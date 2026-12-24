@@ -355,6 +355,83 @@ def test_a_tier_checkout_its_own_tier_refuses_is_refused_by_hand_too(
         assert "holds the checkout or the mirror of an entry" in why
 
 
+@pytest.mark.parametrize("named", ["mine", "mine/pkg", "link", "worktree/pkg"])
+@pytest.mark.parametrize("inner", ["checkout", "mirror", "link", "ignored", "own-mirror"])
+def test_a_tree_named_by_hand_that_holds_an_entry_s_path_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str, inner: str
+) -> None:
+    """`mine` is a clone no tier works in. Another entry's checkout or mirror, or the link to
+    it, lies in it. A forced checkout writes every path its commit tracks, one git ignores
+    today included, so scip-full and the manual Python pass take neither `mine` nor a folder
+    in it."""
+    from server.code.domain.index import repos
+
+    mine = tmp_path / "mine"
+    subprocess.run(["git", "init", "-q", str(mine)], check=True)
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a", "--allow-empty")
+    subprocess.run(["git", "-C", str(mine), *commit], check=True)
+    if named.startswith("worktree"):
+        add = ("worktree", "add", "-q", "--detach", str(tmp_path / "worktree"))
+        subprocess.run(["git", "-C", str(mine), *add], check=True)
+        mine = tmp_path / "worktree"
+    (tmp_path / "link").symlink_to(mine, target_is_directory=True)
+    (mine / "pkg").mkdir()
+    at = {"checkout": str(mine / "sub"), "mirror": str(tmp_path / "bare.git")}
+    if inner == "ignored":
+        (mine / ".gitignore").write_text("sub/\n")
+    elif inner == "link":
+        (mine / "sub").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    elif "mirror" in inner:
+        at = {"checkout": str(tmp_path / "idle"), "mirror": str(mine / "sub.git")}
+    web = repo_config(
+        org="acme",
+        namespace="code-web",
+        scip_producer="go",
+        scip_checkout_dir=str(tmp_path / "web"),
+        git_dir=at["mirror"] if inner == "own-mirror" else str(tmp_path / "web.git"),
+    )
+    idle = repo_config(
+        org="acme",
+        namespace="code-idle",
+        scip_producer="none",
+        scip_checkout_dir=at["checkout"],
+        git_dir=str(tmp_path / "bare.git") if inner == "own-mirror" else at["mirror"],
+    )
+    monkeypatch.setattr(repos, "configured_repos", lambda: [web, idle])
+    for producer in ("clang", "python"):
+        why = compiler_tier.others_tree(web, producer, tmp_path / named)
+        assert "holds the checkout or the mirror of an entry" in why
+
+
+def test_the_loom_checkout_that_keeps_its_mirrors_in_var_can_be_named_by_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source install indexes the clone it runs from, with every mirror and checkout under
+    its `var/`, which Loom's repository ignores and never tracks. One elsewhere in it, or
+    the same layout in another repository, is refused."""
+    from server.code.domain.index import repos
+
+    install, other = tmp_path / "loom", tmp_path / "other"
+    for tree in (install, other):
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        (tree / "var" / "code_repos").mkdir(parents=True)
+    monkeypatch.setattr(compiler_tier, "REPO_ROOT", install.resolve())
+
+    def why(tree: Path, under: str) -> str:
+        cfg = repo_config(
+            org="o",
+            namespace="code-loom",
+            git_dir=str(tree / under / "loom.git"),
+            scip_checkout_dir=str(tree / under / "checkout"),
+        )
+        monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+        return compiler_tier.others_tree(cfg, "python", tree)
+
+    assert why(install, "var/code_repos") == ""
+    for tree, under in ((install, "repos"), (install, "variants"), (other, "var/code_repos")):
+        assert "holds the checkout or the mirror of an entry" in why(tree, under)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("producer", ["go", "none"])
 async def test_scip_full_skips_an_entry_that_can_never_run_clang_before_its_first_index(

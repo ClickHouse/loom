@@ -55,6 +55,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.tier_health import REFUSAL_HELD
 from server.core import org_registry, pg
 from server.core.errors import EgressRefused, caller_text
+from server.core.paths import REPO_ROOT
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
 from server.settings import settings
@@ -685,14 +686,15 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
 def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     """Why `producer` must not move `tree`, a checkout the caller names, '' when it may: a
     tier that does not work under the entry lock the caller holds (each of the entry's but
-    clang's, any of another entry's) moves it, any tier keeps out of its own there for an
-    entry's path inside, or another entry names it and runs no tier there. A folder inside
-    such a tree counts, and so does one whose `.git` leads to it. Run in a thread, as
+    clang's, any of another entry's) moves it, another entry names it and runs no tier
+    there, or it holds an entry's path (`_holds_entry_path_by_hand`). A folder inside such a
+    tree counts, and so does one whose `.git` leads to it. Run in a thread, as
     `shared_tree`."""
     from server.code.domain.index.repos import local_repos
 
     git_dir = _checkout_git_path(tree, "--absolute-git-dir")
-    named = {str(tree), str(git_dir.parent if git_dir else tree)}
+    top = _checkout_git_path(tree, "--show-toplevel")  # what a forced checkout in it moves
+    named = {str(tree), str(git_dir.parent if git_dir else tree), str(top or tree)}
     for c in (cfg, *local_repos()):
         own = ("clang", producer) if (c.org, c.namespace) == (cfg.org, cfg.namespace) else ()
         for p in runnable_producers(c):
@@ -702,12 +704,22 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
             # a tier `shared_tree` keeps out of its checkout moves nothing there
             if p not in own and not shared_tree(c, p):
                 return f"it is the {p} tier's checkout of {c.label}"
-            # what keeps that tier out keeps the caller out, the entry's own passes included
-            if its != entry_checkout(c) and holds_entry_path(c, its):
-                return f"it {HOLDS_ENTRY_PATH}"
         if not own and any(_same_tree(t, entry_checkout(c)) for t in named):
             return f"it is the checkout of {c.label}"
+    if any(_holds_entry_path_by_hand(cfg, t) for t in named):
+        return f"it {HOLDS_ENTRY_PATH}"
     return ""
+
+
+def _holds_entry_path_by_hand(cfg: RepoConfig, tree: str) -> bool:
+    """`holds_entry_path` for a tree a caller names. What git ignores there today counts: the
+    commit it goes to may track it. A source install may name itself, as Loom's repository
+    never tracks its `var/`, where the mirrors and checkouts are. So may the entry its own
+    checkout, which its tier moves the same way."""
+    if _same_tree(tree, entry_checkout(cfg)):
+        return False
+    var = str(REPO_ROOT / "var") if _same_tree(tree, str(REPO_ROOT)) else ""
+    return holds_entry_path(cfg, tree, untracked=var)
 
 
 def _same_tree(tree: str, other: str) -> bool:

@@ -72,11 +72,12 @@ def configured_paths() -> Held:
     return held(entry_paths(configured_repos()))
 
 
-def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str]) -> bool:
+def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str], *, untracked: str = "") -> bool:
     """Whether a checkout or a mirror of an entry, `cfg` included, or a link on the way to
     one lies inside `tree`: a forced checkout or a clean of `tree` could overwrite or remove
     it. A tier's sibling checkout lies beside its entry's, so that one stands for both. The
-    tree's own `.git`, which neither git command touches, may be a mirror."""
+    tree's own `.git`, which neither git command touches, may be a mirror. `untracked` is a
+    directory in it that no commit of the tree tracks: a forced checkout writes nothing there."""
     from server.code.domain.index.repos import configured_repos, entry_checkout
 
     paths = {p for c in (cfg, *configured_repos()) for p in (c.git_dir, entry_checkout(c))}
@@ -84,6 +85,8 @@ def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str]) -> bool:
     at = _inode(git)  # by its own place: a link to it elsewhere in the tree counts
     ways = {w for p in paths if p for w in links_of(p)}
     ways = {w for w in ways if w != git and (at is None or _inode(w) != at)}
+    if untracked:
+        ways = {w for w in ways if not f"{w}{os.sep}".startswith(f"{untracked}{os.sep}")}
     return tree in _held(ways, inside=True)
 
 
