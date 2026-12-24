@@ -545,11 +545,14 @@ def test_an_ingest_row_has_a_rate_only_when_every_call_answered_and_every_docume
     lad = _lad(tmp_path)
     count = SimpleNamespace(result_rows=[[0]])
     lad.stores.ch = SimpleNamespace(query=lambda sql, **kw: count)
-    run = {"landed": 0, "refuse_first_batch": False}
+    run: dict[str, Any] = {"landed": 0, "first_batch": "answered"}
 
     def answer(request: httpx.Request) -> httpx.Response:
-        if run["refuse_first_batch"] and b'"ladder/new0"' in request.content:
-            return _answer(503, code="SERVER_BUSY")
+        if b'"ladder/new0"' in request.content:
+            if run["first_batch"] == "refused":
+                return _answer(503, code="SERVER_BUSY")
+            if run["first_batch"] == "timed out":
+                raise httpx.ReadTimeout("timed out", request=request)
         return _answer(200)
 
     client = functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(answer))
@@ -570,12 +573,15 @@ def test_an_ingest_row_has_a_rate_only_when_every_call_answered_and_every_docume
     got = leg()
     assert got["error"] is None and got["docs_per_s"] > 0
     # the refused batch's documents never land
-    run["refuse_first_batch"], run["landed"] = True, 100 - ladder.INGEST_BATCH
+    run["first_batch"], run["landed"] = "refused", 100 - ladder.INGEST_BATCH
     assert leg() == {
         "error": "80 of 100 documents landed",
         "failed": {"503:SERVER_BUSY": 1},
         "docs_per_s": None,
     }
+    # a call timed out after its commit: every document landed, but its wait is not a rate
+    run["first_batch"], run["landed"] = "timed out", 100
+    assert leg() == {"error": None, "failed": {"ReadTimeout": 1}, "docs_per_s": None}
 
 
 def test_only_a_postgres_deployment_with_no_org_directory_does_not_delete_the_org(
