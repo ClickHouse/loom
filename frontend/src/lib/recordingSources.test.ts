@@ -170,8 +170,9 @@ describe("a recording refusal", () => {
     expect(lines.join(" ")).not.toMatch(/\d/);
     expect(transcriptionCodeLines("gdrive", ["pending_transcription", "transcription_failed:no_speech"])).toEqual([
       "Some files wait for transcription",
-      "Not transcribed: transcription failed (no speech)",
+      "Not transcribed: no speech",
     ]);
+    expect(transcriptionCodeLines("gdrive", ["transcription_failed:new_code"])).toEqual(["Not transcribed: new_code"]);
     expect(transcriptionCodeLines("recording", null)).toEqual([]);
   });
 

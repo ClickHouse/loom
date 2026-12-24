@@ -655,8 +655,10 @@ item is judged by its own job. Then for each media item whose transcript is not 
 - **Queues a job** otherwise: an ingestion job in `home(src)[0]`, the namespace or the
   source's mirror, at the address `media:<source id>:<digest of the item's address>`, with
   no file name or title, actor the sync worker, class `imported`, and the item's kind,
-  address, revision and file id in its media record (`media.source`). A new item takes
-  room under the turn's document bound, so one turn cannot queue a whole folder past it.
+  address, revision and file id in its media record (`media.source`), with, for a meeting
+  a scope by user listed, the key of that user, which its copy names as a transcript's
+  does. A new item takes room under the turn's document bound, so one turn cannot queue
+  a whole folder past it.
 
 The job, on any replica, opens the item again: a recording's details and a fresh download
 address (the listing's may have expired), or the Drive file's metadata, each request in a

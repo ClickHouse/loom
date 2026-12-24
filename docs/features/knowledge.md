@@ -741,9 +741,11 @@ The field names any other extension it holds
 (`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
 Check and Add stay off until it names only these. Under the field, a chip per type adds
 its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. The form sends the same `include` keys in the server's
-order, whatever order the patterns were typed in. A source's details list its `include`
-under **File types**, and a filter item's `kinds`, as these patterns.
+the four default patterns back. Once the field names an audio or video pattern, a line
+under it says that every file of that kind is pulled, whatever its extension, and
+transcribed. The form sends the same `include` keys in the server's order, whatever
+order the patterns were typed in. A source's details list its `include` under **File
+types**, and a filter item's `kinds`, as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:

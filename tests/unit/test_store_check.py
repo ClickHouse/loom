@@ -701,6 +701,24 @@ def test_a_machine_copy_stands_while_its_recording_holds_its_media(
     assert (state.state, state.checked, state.missing_at_store) == ("done", 6, 3)
 
 
+# Fails when a transcriber's copy of a source that reads people's meetings is judged by its
+# meeting rather than by the user it was listed for, as that source's transcripts are.
+def test_a_scoped_machine_copy_is_judged_by_the_user_it_was_listed_for(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people["bo@example.com"] = False  # the store no longer knows bo
+    world.transcript(
+        src, "zoom://calls/1", host="ada@example.com", machine=True, answer="not_found"
+    )
+    world.transcript(src, "zoom://calls/2", host="bo@example.com", machine=True, answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+    assert [r[2].split(":")[0] for r in world.asked()] == ["media"] * 2
+    assert sorted(world.users_asked()) == ["ada@example.com", "bo@example.com"]
+    assert not any(r[2].startswith("instances:") for r in world.requests)
+
+
 @pytest.mark.parametrize(
     ("files", "media", "answer"),
     [
@@ -1461,17 +1479,19 @@ def test_the_pace_key_is_per_credential_and_never_the_credential() -> None:
 def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> None:
     """A copy read from a meeting transcript is read marked as one, to be asked about its
     meeting transcript rather than a cloud recording it has none of, a transcriber's copy
-    marked as one, to be asked about its recording's media, and a summary retires with its
-    transcript, so it is never read."""
+    marked as one, to be asked about its recording's media, with the user a scope by user
+    listed it for, and a summary retires with its transcript, so it is never read."""
     meetings = "https://api.zoom.us/v2/meetings"
     start = "2026-12-01T10:00:00+00:00"
 
-    def copy(uri: str, uuid: str, ingested_format: str, revision: str) -> dict[str, Any]:
+    def copy(
+        uri: str, uuid: str, ingested_format: str, revision: str, host_key: str = ""
+    ) -> dict[str, Any]:
         metadata = {
             "ingested_from": uuid,
             "ingested_format": ingested_format,
             "source_revision": revision,
-        }
+        } | ({"source_host_key": host_key} if host_key else {})
         return {
             "org": ORG,
             "namespace": NS,
@@ -1489,7 +1509,7 @@ def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> 
     rows = [
         copy(cloud, "rec1", "transcript", start),
         copy(meeting, "rec2", "transcript", f"{start}#meeting"),
-        copy(machine, "rec3", "transcript", f"stt:{start}"),
+        copy(machine, "rec3", "transcript", f"stt:{start}", host_key="a1b2c3d4e5f60718"),
         copy(f"{meetings}/rec1/meeting_summary", "rec1/summary", "meeting_summary", start),
     ]
 
@@ -1515,8 +1535,8 @@ def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> 
 
     page, at = asyncio.run(scenario())
     assert page == at
-    assert [(t.uri, t.meeting, t.machine) for t in page] == [
-        (cloud, False, False),
-        (meeting, True, False),
-        (machine, False, True),
+    assert [(t.uri, t.meeting, t.machine, t.host_key) for t in page] == [
+        (cloud, False, False, ""),
+        (meeting, True, False, ""),
+        (machine, False, True, "a1b2c3d4e5f60718"),
     ]

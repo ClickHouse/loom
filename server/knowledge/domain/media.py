@@ -167,6 +167,9 @@ class MediaSourceRef:
     revision: str  # the item's revision at the store
     size_bytes: int | None
     address: str  # the address the transcript is written at
+    # The key of the user a recording scope by user listed the item for, which its copy
+    # names as a transcript copy does (`source_host_key`); '' for every other item.
+    host_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -343,9 +346,8 @@ def _held(d: object, ref: MediaSourceRef | None) -> HeldDocument:
 def _source_ref(d: object) -> MediaSourceRef:
     if not isinstance(d, dict) or d.get("kind") not in SOURCE_KINDS:
         raise ValueError("source: an object of a known kind is required")
-    ids: dict[str, Any] = {
-        k: d.get(k) for k in ("source_id", "item_id", "file_id", "revision", "address")
-    }
+    keys = ("source_id", "item_id", "file_id", "revision", "address", "host_key")
+    ids: dict[str, Any] = {k: d.get(k) for k in keys}
     if not all(isinstance(v, str) for v in ids.values()):
         raise ValueError("source: its ids and address are strings")
     return MediaSourceRef(

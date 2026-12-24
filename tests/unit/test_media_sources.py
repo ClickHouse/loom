@@ -37,6 +37,7 @@ from server.knowledge.domain.document_gate import HeldDocument, held_record
 from server.knowledge.domain.ingest_states import OPEN_STATES, JobFailed
 from server.knowledge.domain.media import MediaSourceRef
 from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.transcript_upload import TranscriptUpload
 from server.knowledge.store.documents import DocumentRow
 
 ORG, NS, SOURCE_ID = "acme", "eng", "src-1"
@@ -676,6 +677,41 @@ def test_a_store_transcript_at_the_address_keeps_a_meeting_from_its_machine_copy
     else:
         with pytest.raises(_Reached):
             _write(media_sources.RecordingMedia(), ref)
+
+
+@pytest.mark.parametrize(
+    ("config", "host_key"),
+    [
+        ({"scope": "users", "users": ["ada@example.com"], "audience": "namespace"}, "a1b2c3d4"),
+        ({"ids": ["84512345678"]}, ""),
+    ],
+)
+def test_a_machine_copy_names_the_user_its_listing_named(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], host_key: str
+) -> None:
+    """A copy of a meeting a scope by user listed names that user, as its transcript copies
+    do, so the store check judges it by the user; one of an id list names none."""
+
+    async def zoom_recording(token: str, uuid: str) -> dict[str, Any]:
+        return {"id": "84512345678", "topic": "Planning", "start_time": "2026-01-01T10:00:00Z"}
+
+    monkeypatch.setattr(recording, "zoom_recording", zoom_recording)
+    src = dataclasses.replace(
+        _src(), kind="recording", config={"provider": "zoom", "transcribe": True} | config
+    )
+    ref = dataclasses.replace(
+        _ref("2026-01-01T10:00:00Z"), kind="recording", file_id="a1", host_key=host_key
+    )
+    upload = TranscriptUpload("", None, "", (), (), 0)
+    session = source_sync_recording.Session("zoom", "token")
+    copy = asyncio.run(
+        source_sync_recording.machine_copy(
+            src, session, ref, upload, BY, media.coverage_of(60.0, ())
+        )
+    )
+    assert copy is not None
+    assert copy.item.metadata.get("source_host_key", "") == host_key
+    assert copy.item.metadata[media.TRANSCRIBED_BY_KEY]["backend"] == "local"
 
 
 @pytest.mark.parametrize(

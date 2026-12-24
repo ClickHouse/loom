@@ -52,6 +52,7 @@ import {
   fileTypePatterns,
   fileTypesProblem,
   NO_FILE_TYPE,
+  mediaKindsNotice,
   parseFileTypes,
   kindLabel,
   databaseIds,
@@ -1058,6 +1059,16 @@ describe("the file types field", () => {
     );
     // Audio and video take every extension the server reads as them.
     expect(parseFileTypes("*.m4a .wav mov").include).toEqual(["audio", "video"]);
+  });
+
+  // Fails when one audio or video extension turns on the transcription of every file of
+  // its kind with nothing under the field to say so.
+  it("says that one audio or video extension transcribes every file of its kind", () => {
+    expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
+      "Every audio file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.",
+    );
+    expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
+    expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");
   });
 
   // Fails when a stored source's types, written back as patterns, read as other types,

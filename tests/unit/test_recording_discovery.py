@@ -922,6 +922,20 @@ def test_an_incremental_walk_reads_a_machine_copy_again_only_once_its_listing_ch
     assert world.docs[uri]["metadata"]["source_revision"] == f"{started}#meeting"
 
 
+def test_a_meeting_queued_for_transcription_names_the_user_its_listing_named(
+    world: _World,  # noqa: F811
+    store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A settled meeting a user's listing names with no transcript is queued with that
+    user's key, which its copy names as a transcript's copy does."""
+    jobs = _transcribing(monkeypatch)
+    world.sources = [_scoped(transcribe=True)]
+    store.add_meeting(ORDER[1], store.meeting("m-1", _days_ago(3), transcript=False))
+    asyncio.run(source_sync.run_sync())
+    assert [(r.item_id, r.file_id, r.host_key) for r in jobs] == [("m-1", "v-m-1", KEYS[1])]
+
+
 def test_checkpoints_are_saved_at_most_every_thirty_seconds_and_at_each_window_end(
     world: _World,  # noqa: F811
     store: RecordingStore,

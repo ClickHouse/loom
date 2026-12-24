@@ -1152,8 +1152,7 @@ async def _without_transcript(
         return "no_transcript"
     if not wants_job:
         return sync.give_up(f, result, "no_transcript")
-    # The bare start: never a meeting transcript's revision with its suffix.
-    start = str(f.get("start") or f["modifiedTime"]).partition("#")[0]
+    start = str(f["start"])  # the bare start: never a meeting transcript's revision
     if prior is not None:
         if prior["source_revision"] == media.machine_revision(start):
             return "unchanged"  # the machine copy stands until the store's transcript comes
@@ -1182,6 +1181,7 @@ async def _without_transcript(
         revision=start,
         size_bytes=found.size,
         address=meta.address,
+        host_key=str(f.get("host_key") or ""),
     )
     return await media_sources.queue_item(
         src, ref, fmt=fmt, media_type=media_type, f=f, turn=result
@@ -1247,8 +1247,9 @@ async def machine_copy(
     `upload` and the meeting read again at the store, since the job holds no name, time or
     person: titled by its topic and start as a new instance is, its participants (read
     with a participant scope) filling the turn map, which the write's opt-out relabel then
-    applies, and its host, participants and groups giving a participants audience's list.
-    None when the store no longer has the instance. A rate limit and a refused credential
+    applies, its host, participants and groups giving a participants audience's list, and
+    its metadata naming the user a scope by user listed it for, as `render`'s does. None
+    when the store no longer has the instance. A rate limit and a refused credential
     raise for the job; ParticipantsUnreadable when the participants read got no answer."""
     found = await recording.zoom_recording(session.token, ref.item_id)
     if found is None:
@@ -1278,6 +1279,8 @@ async def machine_copy(
     )
     meta = _attended(meta, people, known)
     metadata = media_sources.transcribed_metadata(by, coverage) | meeting_id_metadata(meeting)
+    if ref.host_key:  # the store check judges the copy by the user it was listed for
+        metadata["source_host_key"] = ref.host_key
     host = str(found.get("host_email") or "").lower()
     access = recording_kind.access(host, people, source.scope, datetime.now(UTC), known=known)
     item = DiscussionItem(meta, title, converted.text, converted.turn_map, metadata)

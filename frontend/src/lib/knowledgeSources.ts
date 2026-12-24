@@ -3181,8 +3181,13 @@ export const RECORDING_REASONS: readonly string[] = [
 function reasonLabel(reason: string): string {
   if (reason in REASON_LABEL) return REASON_LABEL[reason];
   if (!reason.startsWith(TRANSCRIPTION_FAILED)) return reason;
+  return `transcription failed (${mediaCodeLabel(reason)})`;
+}
+
+/** The label of a failed media item's reason's code ("too long"), or the code itself. */
+function mediaCodeLabel(reason: string): string {
   const code = reason.slice(TRANSCRIPTION_FAILED.length);
-  return `transcription failed (${MEDIA_CODE_LABEL[code] ?? code})`;
+  return MEDIA_CODE_LABEL[code] ?? code;
 }
 
 /** Why documents were not converted, most first: "no extractor or transcriber for this
@@ -3197,13 +3202,16 @@ export function unconvertedDetail(reasons: Record<string, number>): string {
 
 /** A mirrored source's `transcription_codes` as lines without numbers, since a mirror's
  *  figures stay in it: "Some meetings wait for transcription" ("Some files" for Drive),
- *  then each reason media went untranscribed. */
+ *  then each reason media went untranscribed ("Not transcribed: no speech"). */
 export function transcriptionCodeLines(kind: string, codes: readonly string[] | null | undefined): string[] {
   const lines: string[] = [];
   for (const code of codes ?? []) {
     if (code === "pending_transcription")
       lines.unshift(`Some ${kind === "recording" ? "meetings" : "files"} wait for transcription`);
-    else lines.push(`Not transcribed: ${code === "no_extractor" ? REASON_LABEL.no_extractor : reasonLabel(code)}`);
+    else
+      lines.push(
+        `Not transcribed: ${code.startsWith(TRANSCRIPTION_FAILED) ? mediaCodeLabel(code) : reasonLabel(code)}`,
+      );
   }
   return lines;
 }
@@ -3440,6 +3448,18 @@ export function parseFileTypes(text: string): ParsedFileTypes {
     unknown: [...unknown],
     notTypes: [...notTypes],
   };
+}
+
+/** The kinds of `include` that take every file of their media type, each transcribed. */
+const MEDIA_KINDS = ["audio", "video"] as const;
+
+/** What the File types field says once it names audio or video: any one of a kind's
+ *  extensions takes every file of the kind, and each file is transcribed; "" when it
+ *  names neither. */
+export function mediaKindsNotice(include: readonly string[]): string {
+  const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
+  if (!kinds.length) return "";
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
 }
 
 /** The File types field's refusal when it names no type. */

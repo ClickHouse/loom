@@ -1051,7 +1051,8 @@ cloud transcript's absence, by the series.
 
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
-person), and a person stands for the series: the series is visible while Zoom's user
+person; a transcriber's copy takes it from its job, which the listing that queued it
+named), and a person stands for the series: the series is visible while Zoom's user
 lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
 slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
 403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
@@ -1127,15 +1128,16 @@ deletions itself, on Zoom's word alone:
   copy (`stt:` revision, from the copies the full listing read at its start) was read
   from. A meeting in both listings moved between the two requests, so it is kept, and the
   next full listing settles it. Any other trashed recording with no transcript file is no
-  evidence: it says nothing of the meeting transcript a copy may have been read from, which the store check, or the turn when it reads that meeting
-  transcript, asks about. A trashed meeting whose summary Zoom still lists is recorded and
-  never written from its meeting transcript first. A person's trash is recorded once
-  their window is written: a window the turn does not finish records none of it, and the
-  next turn lists it again. A meeting two of the source's people list (one person named
-  by id and by email) is recorded once a turn. A trash listing Zoom refuses records
-  nothing; a rate limit ends the turn as on any listing, before the person's window is
-  written. An incremental listing reads no trash, and a source that does not follow the
-  store sends no trash request.
+  evidence: it says nothing of the meeting transcript a copy may have been read from,
+  which the store check, or the turn when it reads that meeting transcript, asks about. A
+  trashed meeting whose summary Zoom still lists is recorded and never written from its
+  meeting transcript first. A person's trash is recorded once their window is written: a
+  window the turn does not finish records none of it, and the next turn lists it again. A
+  meeting two of the source's people list (one person named by id and by email) is
+  recorded once a turn. A trash listing Zoom refuses records nothing; a rate limit ends
+  the turn as on any listing, before the person's window is written. An incremental
+  listing reads no trash, and a source that does not follow the store sends no trash
+  request.
 
 When the turn found any, after each person's window and at the turn's end, it reads the
 controls again, and while the source still follows the store it records a

@@ -351,6 +351,7 @@ def _job(**changes: Any) -> media.MediaJob:
         revision="2026-11-03T14:00:00Z",
         size_bytes=1_000_000,
         address="recording://acme/meetings/item-1",
+        host_key="a1b2c3d4e5f60718",
     )
     by = media.TranscribedBy("openai_compatible", "remote-1", "cpu", ("word_times",), ("speakers",))
     fields: dict[str, Any] = {"seconds": 59.5, "transcribed_by": by, "source": ref, "bound": None}
@@ -364,6 +365,7 @@ def test_a_jobs_media_record_round_trips() -> None:
     job = _job()
     assert media.MediaJob.of(job.to_json()) == job
     assert media.MediaJob.of(job.to_json()).source.address == "recording://acme/meetings/item-1"
+    assert media.MediaJob.of(job.to_json()).source.host_key == "a1b2c3d4e5f60718"
     upload = media.MediaJob()
     assert media.MediaJob.of(upload.to_json()) == upload
     bounded = media.MediaJob(bound=7_200)
@@ -378,6 +380,7 @@ def test_a_jobs_media_record_round_trips() -> None:
         lambda d: d["transcribed_by"].update(capabilities=["visual"]),
         lambda d: d["source"].update(kind="mail"),
         lambda d: d["source"].update(size_bytes=-1),
+        lambda d: d["source"].update(host_key=None),
         lambda d: d.update(seconds=-1),
         lambda d: d.update(bound=1.5),
         lambda d: d["source"].update(address="a" * 5_000),

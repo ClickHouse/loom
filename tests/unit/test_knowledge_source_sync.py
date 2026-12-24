@@ -5345,13 +5345,13 @@ def test_a_turn_merges_what_its_gate_could_not_read_into_the_stored_block() -> N
     turn = source_sync.TurnResult()
     turn.blocked = [RETENTION_UNREADABLE]
     turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
-    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00")
+    source_sync._record_turn(detail, turn, "2026-12-13T13:00:00+00:00", transcribing=False)
     assert detail["blocked"] == [RETENTION_UNREADABLE, SUPPRESSION_UNREADABLE]
     # A later turn that reads both clears them; with nothing left, the key goes.
     detail["blocked"] = [RETENTION_UNREADABLE]
     turn = source_sync.TurnResult()
     turn.block_checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE)
-    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00")
+    source_sync._record_turn(detail, turn, "2026-12-13T13:15:00+00:00", transcribing=False)
     assert "blocked" not in detail
 
 

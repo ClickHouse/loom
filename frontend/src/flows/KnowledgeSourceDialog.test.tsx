@@ -304,6 +304,21 @@ describe("AddSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  // Fails when one audio extension turns on the transcription of every audio file in the
+  // folders with nothing under the field to say so.
+  it("says under the field that an audio extension transcribes every audio file", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const notice = /^Every audio file is pulled, whatever its extension, and transcribed/;
+    expect(screen.queryByText(notice)).toBeNull();
+    fireEvent.change(field, { target: { value: "*.pdf, *.wav" } });
+    expect(screen.getByText(notice)).toBeInTheDocument();
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Every audio file is pulled"));
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
   it("a type's chip adds its pattern, and Use the default file types puts them back", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
