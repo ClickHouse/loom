@@ -511,15 +511,9 @@ async def _point_lookup(
     `claude-code`) asking for a key loom_search just served must find the row even when the
     MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
     the fallback, filtered to the caller's user, and it answers a live row before another
-    agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `beside`, on ClickHouse, the
-    fallback is read beside the own row, and the lookup does not wait for it once that is
-    found or fails: most gets name a key another agent wrote, so reading it only after a
-    miss would add a round trip to most of them. It stays a second statement, as the
-    fallback leaves `agent` open and costs more than the own row in a namespace of many
-    agents. Otherwise the fallback waits for the miss: under the Postgres authority, where a
-    lookup is a primary-key read and a second one would hold a second pooled connection;
-    for a read-modify-write's strong read, which reads its own key; and for a caller that
-    bounds the reads it runs at once and waits for each (`readable_version`)."""
+    agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `beside` (the memory.get op), on
+    ClickHouse, the fallback is read at once with the own row, and the lookup stops waiting
+    for it once the own row answers; otherwise it is read after a miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -548,19 +542,26 @@ async def _point_lookup(
         session_id="*",
     )
     any_agent_read = None
-    if beside and not strong and not pg.enabled():
-        # Not `create_deferred_task`: on a miss this is the get's own read, so it stays in
-        # the caller's `stops_when_cut()` and `best_effort()` blocks. Once the own row is
-        # found or fails, it runs to its end rather than being cancelled, as a cancelled
-        # statement closes its connection and is logged as failed.
+    if beside and not pg.enabled():
+        # A plain task, so on a miss it is read in the caller's cut block. Once the own row
+        # answers it runs to its end: a cancelled statement is logged as failed.
         any_agent_read = asyncio.create_task(
             read(namespace_wide, scope, "point_lookup_wide"), name="memory.get any-agent lookup"
         )
-        register_deferred_task(any_agent_read).add_done_callback(retrieve_task)
-    own = await read(identity, request_scope(), "point_lookup")
+        register_deferred_task(any_agent_read)
+        any_agent_read.add_done_callback(retrieve_task)
+    try:
+        own = await read(identity, request_scope(), "point_lookup")
+    except asyncio.CancelledError:
+        if any_agent_read is not None:
+            any_agent_read.cancel()  # the get was cut
+        raise
     if own is not None:
         return own
-    any_agent = await (any_agent_read or read(namespace_wide, scope, "point_lookup_wide"))
+    if any_agent_read is not None:
+        any_agent = await any_agent_read
+    else:
+        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
     return any_agent if any_agent is not None and same_user(any_agent, identity) else None
 
 
@@ -746,7 +747,8 @@ async def namespace_head_versions(
     }
 
 
-async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def handle_memory_get(input: MemoryGetInput, *, beside: bool = False) -> MemoryGetOutput:
+    """memory.get in process; `beside` is the op's (`_point_lookup`)."""
     from server.operations import read_projection
 
     input = _within_read_scope(input)
@@ -780,7 +782,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.core.ch import own_write_reads
 
     with own_write_reads():  # the value a set/update just wrote
-        out = await _handle_memory_get(input)
+        out = await _handle_memory_get(input, beside=beside)
     out._projection = keep
     if out.found and not out.unchanged:  # an unchanged poll exposes no body
         from server.memory.app.query import _record_read_exposure
@@ -793,7 +795,7 @@ async def handle_memory_get_op(input: MemoryGetInput) -> MemoryGetOutput:
     """The memory.get op: `handle_memory_get`, and for a key the namespace holds no row of,
     the caller's own private note under it, else where it looked (`searched`). Only the op
     answers a note: a handler that reads a team's row in process never gets one."""
-    out = await handle_memory_get(input)
+    out = await handle_memory_get(input, beside=True)
     if out.found:
         return out
     another_time = any(v is not None for v in (input.as_of, input.known_as_of, input.version))
@@ -907,7 +909,7 @@ async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replac
     return await names_replaced.row_marks(input.org, row, op="memory.get")
 
 
-async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
+async def _handle_memory_get(input: MemoryGetInput, *, beside: bool = False) -> MemoryGetOutput:
     import server.memory.store as memory_repo
 
     # Chunk-prefixed keys come from memory.search chunk hits; route to
@@ -923,7 +925,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         session_id=input.session_id,
     )
     _prepare_names(input)
-    row = await _point_lookup(identity, input, beside=True)
+    row = await _point_lookup(identity, input, beside=beside)
     if row is None:
         return await _get_miss(identity, input.memory_key)
 
@@ -1058,13 +1060,13 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         raised,
         sha=sha,
         canonical_key=(
-            str(row.memory_key) if resolved_from is not None else canonical.get(input.memory_key)
+            str(raised.memory_key) if resolved_from is not None else canonical.get(input.memory_key)
         ),
         duplicate_of=duplicate_of,
-        superseded_by=successors.get(str(row.memory_id), ""),
+        superseded_by=successors.get(str(raised.memory_id), ""),
         events=served_events,
         resolved_from=resolved_from,
-        conflict_verdict=verdict_from_status(row.status, duplicate_of),
+        conflict_verdict=verdict_from_status(raised.status, duplicate_of),
         recall_by_agent=recall_by_agent,
         instruction_refs=refs,
         upstream_changes=upstream_read.changes,
@@ -1077,7 +1079,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     set_dependencies(out, states)
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     await asyncio.gather(
-        mark_protected(input.org, [(out, row)]), _read_flagged_fields(input, row, sha, out)
+        mark_protected(input.org, [(out, raised)]), _read_flagged_fields(input, raised, sha, out)
     )
     return out
 

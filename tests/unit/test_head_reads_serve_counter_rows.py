@@ -204,6 +204,35 @@ async def test_a_clickhouse_recall_breakdown_counts_from_the_usage_totals(
 
 
 @pytest.mark.asyncio
+async def test_a_clickhouse_recall_breakdown_reads_its_agents_beside_the_usage_totals(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-agent read and the totals read each wait until the other has started."""
+    from server.memory.store import served
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    agents_started, totals_started = asyncio.Event(), asyncio.Event()
+
+    async def served_by_agent(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        agents_started.set()
+        await asyncio.wait_for(totals_started.wait(), 10)
+        return []
+
+    read = ch.query_all
+
+    async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if "memory_usage_totals" in sql:
+            totals_started.set()
+            await asyncio.wait_for(agents_started.wait(), 10)
+        return await read(sql, params, **kw)
+
+    monkeypatch.setattr(served, "served_by_agent", served_by_agent)
+    monkeypatch.setattr(ch, "query_all", query_all)
+    out = await handlers.handle_memory_get(_get_input(include_recall_breakdown=True))
+    assert _recall(out) == (9, TOTALS["last_recalled_at"])
+
+
+@pytest.mark.asyncio
 async def test_a_clickhouse_followed_duplicate_reads_only_the_canonicals_totals(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

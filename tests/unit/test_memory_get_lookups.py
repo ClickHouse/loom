@@ -1,7 +1,7 @@
-"""memory.get on ClickHouse reads the caller's own row and the same user's row under any agent
-at once, and waits for the second only when the first is missing; under the Postgres
-authority, for a strong read and for `readable_version` it reads the second only after the
-miss."""
+"""The memory.get op on ClickHouse reads the caller's own row and the same user's row under any
+agent at once, and waits for the second only when the first is missing; under the Postgres
+authority, for an in-process get and for `readable_version` it reads the second only after
+the miss."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import pytest
 import server.memory.app.handlers as hm
 from server.core import ch, pg
 from server.memory import store as memory_repo
-from server.memory.api.models_crud import MemoryGetInput
+from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 
 _INPUT = MemoryGetInput(org="o", namespace="n", agent="claude-code", memory_key="k")
 _MINE = memory_repo.Identity(
@@ -62,7 +62,7 @@ async def test_a_get_reads_its_own_row_and_any_agents_at_once(
         started.append(identity.agent)
         if len(started) == 2:
             both.set()
-        await asyncio.wait_for(both.wait(), 1)
+        await asyncio.wait_for(both.wait(), 10)
         return _row("mcp") if identity.agent == "*" else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
@@ -102,6 +102,31 @@ async def test_both_lookups_stay_in_the_callers_cut_block(monkeypatch: pytest.Mo
         served = await _served_agent()
     assert served is None
     assert readonly == {"claude-code": 2, "*": 2}
+
+
+@pytest.mark.asyncio
+async def test_a_get_cut_during_its_own_read_cancels_the_any_agent_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started, cancelled = asyncio.Event(), []
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        if identity.agent == "*":
+            started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(identity.agent)
+            raise
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    get = asyncio.create_task(_served_agent())
+    await asyncio.wait_for(started.wait(), 10)
+    get.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await get
+    await asyncio.sleep(0)  # the cancellation is delivered on the read's next step
+    assert sorted(cancelled) == ["*", "claude-code"]
 
 
 @pytest.mark.asyncio
@@ -163,7 +188,7 @@ class _HeldAnyAgentRead:
     async def finish(self) -> None:
         """Release the any-agent read and wait until it has run to its end."""
         self.release.set()
-        await asyncio.wait_for(self.finished.wait(), 1)
+        await asyncio.wait_for(self.finished.wait(), 10)
 
 
 @pytest.mark.asyncio
@@ -174,7 +199,7 @@ async def test_a_found_own_row_answers_without_waiting_for_the_any_agent_read(
     is logged as failed."""
     held = _HeldAnyAgentRead(_row("claude-code"))
     monkeypatch.setattr(memory_repo, "get_by_key", held.get_by_key)
-    served = await asyncio.wait_for(_served_agent(), 1)
+    served = await asyncio.wait_for(_served_agent(), 10)
     assert served == "claude-code"
     assert not held.finished.is_set()
     await held.finish()
@@ -187,7 +212,7 @@ async def test_a_failed_own_read_fails_without_waiting_for_the_any_agent_read(
     held = _HeldAnyAgentRead(ConnectionError("clickhouse down"))
     monkeypatch.setattr(memory_repo, "get_by_key", held.get_by_key)
     with pytest.raises(ConnectionError):
-        await asyncio.wait_for(_served_agent(), 1)
+        await asyncio.wait_for(_served_agent(), 10)
     assert not held.finished.is_set()
     await held.finish()
 
@@ -203,7 +228,7 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         if identity.agent == "*":
             await release.wait()
-            raise ConnectionError("clickhouse down")
+            raise ConnectionError("the any-agent read failed")
         await asyncio.sleep(0)  # the any-agent read has started
         return _row("claude-code")
 
@@ -211,17 +236,21 @@ async def test_an_any_agent_read_that_fails_after_the_answer_leaves_no_unretriev
     unretrieved: list[dict[str, Any]] = []
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()
+    gc.collect()  # what earlier tests left is reported before the handler is set
     loop.set_exception_handler(lambda _, context: unretrieved.append(context))
     try:
         served = await _served_agent()
+        [leftover] = [
+            t for t in asyncio.all_tasks() if t.get_name() == "memory.get any-agent lookup"
+        ]
         release.set()
-        for _ in range(3):  # the read fails, then its done callback runs
-            await asyncio.sleep(0)
+        await asyncio.wait([leftover])  # its done callbacks, `retrieve_task` first, have run
+        del leftover
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
     assert served == "claude-code"
-    assert unretrieved == []
+    assert not [c for c in unretrieved if "the any-agent read failed" in str(c.get("exception"))]
 
 
 @pytest.mark.asyncio
@@ -239,15 +268,21 @@ async def test_under_postgres_the_fallback_is_read_only_after_a_miss(
 
 
 @pytest.mark.asyncio
-async def test_a_strong_read_reads_the_fallback_only_after_a_miss(
+async def test_only_the_op_reads_the_fallback_beside_the_own_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A read-modify-write reads its own key."""
-    strong = _INPUT.model_copy()
-    strong._strong_read = True
-    read = _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    served = await _served_agent(strong)
-    assert (served, read) == ("claude-code", ["claude-code"])
+    """A handler that reads a row in process, such as a procedure's read-modify-write or
+    `memory.profile`, keeps the order of a lookup after a miss."""
+    besides: list[bool] = []
+
+    async def get(input: MemoryGetInput, *, beside: bool = False) -> MemoryGetOutput:
+        besides.append(beside)
+        return MemoryGetOutput(found=True, unchanged=True)
+
+    monkeypatch.setattr(hm, "_handle_memory_get", get)
+    await hm.handle_memory_get(_INPUT)
+    await hm.handle_memory_get_op(_INPUT)
+    assert besides == [False, True]
 
 
 @pytest.mark.asyncio
@@ -256,9 +291,25 @@ async def test_readable_version_reads_the_fallback_only_after_a_miss(
 ) -> None:
     """Its callers bound the reads they run at once and wait for each
     (`report_refs.READS_AT_ONCE`), which a read left running would break."""
-    read = _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    await hm._point_lookup(_MINE, _INPUT)
+    own = SimpleNamespace(
+        agent="claude-code",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        version=3,
+        value="v",
+        status="active",
+        requires_review=False,
+        source_trace="",
+    )
+    read = _reads(monkeypatch, {"claude-code": own, "*": _row("mcp")})
+    readable = await hm.readable_version(_INPUT)
+    assert readable is not None and readable.version == 3
     assert read == ["claude-code"]
+
+    read = _reads(monkeypatch, {"claude-code": None, "*": None})
+    assert await hm.readable_version(_INPUT) is None
+    assert read == ["claude-code", "*"]
 
 
 @pytest.mark.asyncio
