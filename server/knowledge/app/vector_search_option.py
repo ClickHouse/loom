@@ -189,7 +189,8 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    # A chunk past its expiry has no index row (`server/knowledge/store/vector_index.py`).
+    # A build copies no chunk past its expiry: an index holds the live chunks not past
+    # it (`server/knowledge/store/vector_index.py`).
     scope = (org, namespace)
     days = (await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, {scope}))[scope]
     chunks_live = await repo.live_chunks(org, namespace, model=model, days=days)

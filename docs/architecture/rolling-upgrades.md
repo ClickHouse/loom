@@ -13019,15 +13019,18 @@ in ClickHouse as before.
      chunks expire that lacks the mark (the count's reason `unstamped`); its graph serves
      until the new one moves in. N-1 refuses `hnsw` for a namespace whose chunks expire
      and N does not: an index set through N during the rollout is built again that way.
-     N's audit builds an index again when it counts rows more than
+     N's audit builds an index again when it counts rows more than twice
      `merge_with_ttl_timeout` past their expiry (the reason `expired`); N-1 counts none,
      and a walk N-1 left in a `build` row holds counts without `expired`, which N's walk
      adds its own to. A rollback needs no step: N-1 neither reads nor writes the
-     columns, the TTL stays on the index tables, and a row N-1 writes expires no earlier
-     than its chunk. `tests/unit/test_vector_index_worker.py` checks both rebuilds and a
-     walk N-1 left, `tests/unit/test_vector_index_retention.py` that the build names the
-     migration that adds the columns, and the mixed-version gate does not check this
-     rule.
+     columns, and the TTL stays on the index tables. N-1's retention pass has no target
+     for them, so while a release below this one reconciles retention, during the
+     rollout or after a rollback, a change to the chunk window reaches `loom.chunks` and
+     not the index tables: until N reconciles again, an index row can expire on the old
+     window before its chunk, and the hourly audit copies back what that drops.
+     `tests/unit/test_vector_index_worker.py` checks both rebuilds and a walk N-1 left,
+     `tests/unit/test_vector_index_retention.py` that the build names the migration that
+     adds the columns, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

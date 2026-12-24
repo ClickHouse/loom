@@ -680,7 +680,8 @@ async def copy_revision(
     # The rows are picked in an inner query: an outer WHERE would read the replaced
     # columns, not the stored ones. `SELECT *` keeps a column a newer build added.
     # `created_at` is when they were written there: what the erasure ledger is read
-    # against for a later move of them, and what their TTL and their index rows' read.
+    # against for a later move of them, and what their TTL and the TTL of their index
+    # rows read.
     # `stamp` is the target's retention stamps (`retention_days`, `org_retention_days`,
     # `warm_days`), never the source's.
     # The copies' postings are written by the view (`mirrored_insert_settings`).

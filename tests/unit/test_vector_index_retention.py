@@ -248,7 +248,7 @@ def test_the_build_copies_no_chunk_past_its_expiry_and_counts_the_rows_left(
         run(["USE loom"], _CHUNK, {"uri": uri, "age": age}, path=tmp_path)
     run(["USE loom"], _INDEXED, {"uri": "doc://old"}, path=tmp_path)
 
-    expiring = repo._EXPIRING[False]
+    expiring = repo._WALK_READS.of(False, 7)
     assert _n(tmp_path, expiring.missing, **_RANGE, days=7) == 2
     assert _n(tmp_path, repo.MISSING, **_RANGE) == 2  # the old one's row is there already
     run(["USE loom"], expiring.fill, {**_RANGE, "days": 7, "rows": 9}, path=tmp_path)
@@ -308,7 +308,7 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     ):
         span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
         for staged in (False, True):
-            reads = store._EXPIRING[staged]
+            reads = store._WALK_READS.of(staged, 7)
             run(["USE loom"], reads.missing, span, path=tmp_path)
             run(["USE loom"], reads.fill, {**span, "rows": 1}, path=tmp_path)
         for tail in (False, True):
@@ -352,11 +352,11 @@ def test_a_staging_tables_ttl_merge_leaves_a_built_part_that_holds_a_row_to_keep
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A staged part that holds its graph and one row past its expiry under the chunks'
-    clause: the staging table's TTL drops only a part whose every row expired, so its
-    background TTL merges leave the part, its rows and its graph as they are. A copy of
-    the table without `ttl_only_drop_parts`, given the same rows in the same process,
-    has its part written anew by a TTL merge, without the row and without the graph,
-    which a staging table's merges leave out."""
+    clause: the staging table's TTL drops only a part whose every row expired, so the
+    merge choice its background makes picks no TTL merge of the part, and its rows and
+    graph stay as they are. A copy of the table without `ttl_only_drop_parts`, given the
+    same rows, has its part written anew by a TTL merge, without the row and without the
+    graph, which a staging table's merges leave out."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     staged, control = "chunk_vectors_staging", "chunk_vectors_staging_control"
     override = {"org": "o", "namespace": "docs", "retention_days": 7, "warm_days": 0}
@@ -386,19 +386,18 @@ def test_a_staging_tables_ttl_merge_leaves_a_built_part_that_holds_a_row_to_keep
     built = run(["USE loom", _graphed(staged), _graphed(control)], parts, path=tmp_path)
     assert [(int(p["rows"]), int(p["graph"]) > 0) for p in built] == [(2, True), (2, True)]
 
-    # Background merges run while clickhouse-local does: wait until the control's TTL
-    # merge ran, so the staging table had the same time for one.
-    run(
-        [f"ALTER TABLE loom.{t} RESET SETTING {held}" for t in (staged, control)],
-        "SELECT 1",
+    # An OPTIMIZE without FINAL runs the merge choice the background runs, TTL merges
+    # included once the pool takes them, and the merge it picks before it returns.
+    chosen = run(
+        [
+            *(f"ALTER TABLE loom.{t} RESET SETTING {held}" for t in (staged, control)),
+            *(f"OPTIMIZE TABLE loom.{t}" for t in (staged, control)),
+        ],
+        parts,
         path=tmp_path,
     )
-    for _ in range(20):
-        waited = [r for r in run(["SELECT sleep(1)"] * 2, parts, path=tmp_path) if r != 0]
-        if int(waited[1]["rows"]) == 1:
-            break
-    assert (int(waited[1]["rows"]), int(waited[1]["graph"])) == (1, 0)
-    assert waited[0] == built[0]
+    assert (int(chosen[1]["rows"]), int(chosen[1]["graph"])) == (1, 0)
+    assert chosen[0] == built[0]
 
 
 @needs_clickhouse

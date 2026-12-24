@@ -37,7 +37,7 @@ warm tier either. It reaches the index build's staging table the same way: the p
 build moves into `loom.memory_vectors` keep the TTL they were written under. The chunks'
 window reaches their vector copies in `loom.chunk_vectors` and its staging table the
 same way (`CHUNK_TABLES`), and the index build rebuilds a namespace whose rows outlive
-their expiry by a TTL merge period (`ttl_days`).
+their expiry by the time a TTL merge may take to remove them (`ttl_days`).
 """
 
 from __future__ import annotations

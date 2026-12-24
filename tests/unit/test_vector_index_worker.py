@@ -68,16 +68,16 @@ from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
-# The times, as ages in seconds, of a ready index whose parts the build moved in a TTL
-# merge period and an audit period ago, at the fake's period.
-_MERGED = {vi.STARTED_AT: 20_000, vi.DROPPED_AT: 19_990, vi.READY_AT: 19_000}
+# The times, as ages in seconds, of a ready index whose parts the build moved in twice
+# the fake's TTL merge period and an audit period ago (`Pass.ttl_grace_s`).
+_MERGED = {vi.STARTED_AT: 34_000, vi.DROPPED_AT: 33_990, vi.READY_AT: 33_000}
 # The fills, the reads of missing rows and the counts the build sends: whether a fill or a
 # read of missing rows is of the staging table, whether a count's range has no end, and
 # whether the namespace's rows expire.
 WALKS = {
-    (staged, expiring): reads
-    for expiring, by_table in ((False, repo._BUILD_READS), (True, repo._EXPIRING))
-    for staged, reads in by_table.items()
+    (staged, expiring): repo._WALK_READS.of(staged, int(expiring))
+    for staged in (False, True)
+    for expiring in (False, True)
 }
 FILLS = {reads.fill: key for key, reads in WALKS.items()}
 MISSINGS = {reads.missing: key for key, reads in WALKS.items()}
@@ -353,7 +353,7 @@ class _CH:
             tail, expiring = COUNTS[sql]
             assert ("upto" in p) == (not tail)
             assert (p.get("days"), p.get("grace")) == (
-                (self.days, self.ttl_timeout) if expiring else (None, None)
+                (self.days, 2 * self.ttl_timeout) if expiring else (None, None)
             )
             keys = [
                 k
@@ -2813,7 +2813,26 @@ async def test_a_dead_row_in_a_build_older_than_seven_days_rebuilds(ch: _CH) -> 
     assert ch.written()[1] == vi.BUILDING and ch.builds[1][1]["phase"] == vi.PHASE_DROP
 
 
-async def test_rows_past_their_expiry_and_the_ttl_merge_period_rebuild(
+@pytest.mark.parametrize("days", [30, 0])
+async def test_a_pass_reads_the_ttl_merge_period_only_where_rows_expire(ch: _CH, days: int) -> None:
+    """A pass reads the index table's `merge_with_ttl_timeout` only when a namespace it
+    builds has rows that expire, and its audit counts the rows past their expiry by twice
+    that: a period until ClickHouse picks the TTL merge and one for the merge to run,
+    which builds the merged part's graph (the fake checks the count's `grace`)."""
+    ch.days = days
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, stamped=True, **_MERGED)
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY]
+    counted = [sql for _, sql, _, _ in ch.calls if sql in COUNTS]
+    read = [sql for _, sql, _, _ in ch.calls if sql == table_settings.ENGINE_SQL]
+    assert counted and len(read) == (1 if days else 0)
+
+
+async def test_rows_a_ttl_merge_left_past_their_expiry_rebuild(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """In a namespace whose rows expire, the audit counts the index rows a TTL merge was
@@ -2862,14 +2881,15 @@ async def test_a_walk_goes_on_from_counts_a_release_before_expiry_wrote(ch: _CH,
     assert counted[0] == "doc://001" and ch.state().detail["dead"] == 1
 
 
-async def test_rows_that_expire_while_the_build_runs_wait_for_a_ttl_merge_period(
+async def test_rows_that_expire_while_the_build_runs_wait_for_their_parts_ttl_merge(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The catch-up right after the swap, and every audit until the parts it moved in had
-    a TTL merge period and an audit period, call the index ready whatever expired while
-    the build ran: the partition's next TTL merge may come a period after the one before
-    the swap, and a build begun at once would begin again after each long one. An audit
-    after that builds again for any row left."""
+    """The catch-up right after the swap, and every audit until the parts it moved in are
+    twice the TTL merge period and an audit period old, call the index ready whatever
+    expired while the build ran: ClickHouse may pick the partition's next TTL merge a
+    period after the one before the swap, then run it, and a build begun at once would
+    begin again after each long one. An audit after that builds again for any row
+    left."""
     reasons = _counted(monkeypatch)
     ch.days = 30
     ch.add(1, 2)
@@ -2881,12 +2901,12 @@ async def test_rows_that_expire_while_the_build_runs_wait_for_a_ttl_merge_period
 
     await _until(ch, vi.READY)
     assert reasons == [] and ch.state().detail[vi.SERVING] == vi.HNSW
-    ch.times[SCOPE][vi.READY_AT] = (ch.ttl_timeout + vi.AUDIT_SECONDS - 1) * 1000
+    ch.times[SCOPE][vi.READY_AT] = (2 * ch.ttl_timeout + vi.AUDIT_SECONDS - 1) * 1000
     ch.audit_due()
     await build.run_once()
     assert reasons == [] and ch.written()[-1] == vi.READY
     assert ch.state().ages_ms[vi.AUDITED_AT] == 0  # audited: the count waits for the period
-    ch.times[SCOPE][vi.READY_AT] = (ch.ttl_timeout + vi.AUDIT_SECONDS) * 1000
+    ch.times[SCOPE][vi.READY_AT] = (2 * ch.ttl_timeout + vi.AUDIT_SECONDS) * 1000
     ch.audit_due()
     await build.run_once()
     assert reasons == [vi.BEGAN_EXPIRED] and ch.state().serving_graph() is not None

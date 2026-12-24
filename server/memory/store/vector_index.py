@@ -45,9 +45,10 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
-    OVERDUE_SQL,
     RESCORED_ROWS_PER_GRAPH,
     UNEXPIRED_SQL,
+    count_columns,
+    expiry_params,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -149,15 +150,13 @@ FILL_SETTINGS: dict[str, Any] = {
 
 def _counts(span: str, expiring: bool) -> str:
     """The index rows of a range, their distinct keys, their dead rows: those that are
-    not the servable head of their key, and with `expiring` the rows past their expiry
-    and the table's TTL merge period, which are never dead (`COUNT_NAMES`)."""
+    not the servable head of their key, and with `expiring` the rows `{grace}` seconds
+    past their expiry, the time a TTL merge may take to remove them, which are never
+    dead (`COUNT_NAMES`)."""
     dead = f"({_KEY}) NOT IN (SELECT {_KEY} FROM {_SOURCE} AND {span} AND {_SERVABLE})"
-    expired = "0"
-    if expiring:
-        dead, expired = f"{UNEXPIRED_SQL} AND {dead}", f"countIf({OVERDUE_SQL})"
     return (
-        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf({dead}) AS dead, "
-        f"{expired} AS expired FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, {count_columns(dead, expiring)} "
+        f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
     )
 
 
@@ -273,25 +272,23 @@ LOAD_PROBE_STAGING = (
 )
 
 # The build's statements that read or fill one table, by whether it is the staging
-# table.
+# table, and the same in a namespace whose rows expire: a walk's read of missing rows
+# and its fill leave out the heads past their expiry.
 _BUILD_READS: Final = {
     False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
     True: staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
     ),
 }
-# The same in a namespace whose rows expire: a walk's read of missing rows and its fill
-# leave out the heads past their expiry.
-_EXPIRING: Final = {
-    staged: _BUILD_READS[staged]._replace(missing=_missing(table, True), fill=_fill(table, True))
-    for staged, table in ((False, _INDEX), (True, _STAGING))
-}
-
-
-def _walk_reads(staged: bool, days: int) -> staging.BuildReads:
-    """The build's statements on the staging table with `staged`, else the index table,
-    in a namespace whose rows expire `days` after their `created_at` (0: never)."""
-    return (_EXPIRING if days else _BUILD_READS)[staged]
+_WALK_READS: Final = staging.WalkReads(
+    _BUILD_READS,
+    {
+        staged: _BUILD_READS[staged]._replace(
+            missing=_missing(table, True), fill=_fill(table, True)
+        )
+        for staged, table in ((False, _INDEX), (True, _STAGING))
+    },
+)
 
 
 # The namespaces that hold a row of the index table and no `method` row.
@@ -372,17 +369,15 @@ async def batch_end(
 def _range_params(
     org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
 ) -> dict[str, Any]:
-    params: dict[str, Any] = {
+    return {
         "org": org,
         "ns": namespace,
         "model": model,
         "dim": dim,
         "after": _cursor(after),
         "upto": _cursor(upto),
+        **expiry_params(days),
     }
-    if days:
-        params["days"] = days
-    return params
 
 
 async def missing(
@@ -401,7 +396,7 @@ async def missing(
     table with `staged`; in a namespace whose rows expire `days` after their
     `created_at`, those not past it."""
     rows = await (ch or _default_client()).query_all(
-        _walk_reads(staged, days).missing,
+        _WALK_READS.of(staged, days).missing,
         _range_params(org, namespace, model, dim, after, upto, days),
         settings=SOURCE_SETTINGS,
     )
@@ -428,7 +423,7 @@ async def fill(
     params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _walk_reads(staged, days).fill,
+            _WALK_READS.of(staged, days).fill,
             params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -449,11 +444,15 @@ async def counts(
     after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
     among them (`dead`) and, in a namespace whose rows expire `days` after their
     `created_at`, those past it by `grace_s` too (`expired`)."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "model": model,
+        "after": _cursor(after),
+        **expiry_params(days, grace_s),
+    }
     if upto is not None:
         params["upto"] = _cursor(upto)
-    if days:
-        params |= {"days": days, "grace": grace_s}
     with statement_timeout(FILL_TIME_LIMIT_SECONDS):
         rows = await (ch or _default_client()).query_all(
             _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS

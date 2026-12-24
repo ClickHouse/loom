@@ -173,8 +173,9 @@ RESET_RESTORE: Final = "restore"
 # passed the plane's bound, a purge request came after its start, the build row it
 # found names another model or width or is older than a process below the migration,
 # or a release before the staging table wrote it in the middle of a build; its rows
-# outlived their expiry and the index table's TTL merge period, or its rows expire and
-# it began before they carried their source row's time (`IndexSpec.stamped_migration`).
+# outlived their expiry by the time a TTL merge of the index table may take, or its rows
+# expire and it began before they carried their source row's time
+# (`IndexSpec.stamped_migration`).
 BEGAN_WORN: Final = "worn"
 BEGAN_PURGE: Final = "purge"
 BEGAN_STALE: Final = "stale"
@@ -330,9 +331,9 @@ _DUE_SKEW_MS: Final = 60_000
 
 # What a walk counts of the index rows of a range: how many, their distinct keys, the
 # dead rows among them, whose source row is no longer live, and in a namespace whose rows
-# expire the rows past their expiry and the index table's TTL merge period: a TTL merge
-# was due to remove them. A row past its expiry is never dead: it leaves by that merge,
-# or by the build its count begins.
+# expire the rows past their expiry by longer than a TTL merge of the index table may
+# take to remove them. A row past its expiry is never dead: it leaves by that merge, or
+# by the build its count begins.
 COUNT_NAMES: Final = ("n", "keys", "dead", "expired")
 # A row's expiry, `{days}` after its `created_at`, widened to DateTime64: DateTime ends
 # in 2106, so a window of a century computed on it wraps. `{days}` is a UInt32: the
@@ -342,6 +343,24 @@ _EXPIRY_SQL: Final = "toDateTime64(created_at, 0) + toIntervalDay({days:UInt32})
 # seconds past it.
 UNEXPIRED_SQL: Final = f"{_EXPIRY_SQL} > now()"
 OVERDUE_SQL: Final = f"{_EXPIRY_SQL} + toIntervalSecond({{grace:UInt32}}) <= now()"
+
+
+def count_columns(dead: str, expiring: bool) -> str:
+    """The `dead` and `expired` columns of a walk's count (`COUNT_NAMES`), where `dead`
+    is the store's test of a dead row. With `expiring` a row past its expiry is never
+    dead, and `expired` counts the rows `{grace}` seconds past it; else it is 0."""
+    if expiring:
+        return f"countIf({UNEXPIRED_SQL} AND {dead}) AS dead, countIf({OVERDUE_SQL}) AS expired"
+    return f"countIf({dead}) AS dead, 0 AS expired"
+
+
+def expiry_params(days: int, grace_s: int | None = None) -> dict[str, int]:
+    """The parameters of the expiry terms in a namespace whose rows expire `days` after
+    their `created_at`, with `OVERDUE_SQL`'s `grace_s` when given; none when they never
+    expire (0), whose statements hold no such term."""
+    if not days:
+        return {}
+    return {"days": days} if grace_s is None else {"days": days, "grace": grace_s}
 
 
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:

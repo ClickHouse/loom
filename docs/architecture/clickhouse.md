@@ -1273,11 +1273,14 @@ table one by one only by the TTL of `chunks`, which both tables share: an index 
 carries its chunk's `created_at`, a revision copy gives the chunk and its index row one
 time, and in a namespace whose chunks expire neither the build nor a restore's fill
 copies a chunk past its expiry, and the build builds the index again when its audit
-counts rows more than `merge_with_ttl_timeout` past it, the old graph serving until the
-new one moves in. A part `REPLACE PARTITION` moves keeps the TTL it was written under,
-and the rows that expired while its build ran wait for its TTL merge: the audit begins
-no such build until the parts are `merge_with_ttl_timeout` and an audit period old, or
-it would begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
+counts rows more than twice `merge_with_ttl_timeout` past it, the old graph serving
+until the new one moves in. ClickHouse picks a partition's TTL merge at most every
+`merge_with_ttl_timeout`, and on the index table that merge builds the merged part's
+graph, which can take as long again: a row that waits less may be in a merge that runs.
+A part `REPLACE PARTITION` moves keeps the TTL it was written under, and the rows that
+expired while its build ran wait for its TTL merge: the audit begins no such build
+until the parts are twice `merge_with_ttl_timeout` and an audit period old, or it would
+begin one after every build that runs longer than that. A `MATERIALIZE TTL` on
 these tables records each part's expiry and rewrites no part
 (`materialize_ttl_recalculate_only`), so it builds no graph again. The staging table's
 merges leave the graph out, so its TTL drops only a part whose every row expired

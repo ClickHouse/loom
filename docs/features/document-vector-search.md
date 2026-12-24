@@ -162,17 +162,19 @@ statements.
 A namespace whose chunks expire, by `LOOM_RETENTION_CHUNKS_DAYS` or its own
 `retention_days`, takes the index like any other. Each index row carries its chunk's
 `created_at`, and the index table takes the TTL of `chunks` without its warm tier, so a
-row expires at the same instant as its chunk and leaves at the table's next TTL merge,
-within `merge_with_ttl_timeout` (4 hours by default). A search never returns a chunk its
-TTL removed: every row a search returns is read from `chunks`. An expired chunk is
-returned, by the scan as through the index, until the TTL merge of `chunks` removes it.
-A build copies no chunk past its expiry, and the hourly audit builds the index again
-when it finds rows still there that long past their expiry; the index serves until the
-new one moves in. Rows that expired while a build ran wait for the TTL merge of the
-parts it moved in: the audit builds again for them no sooner than that period and an
-hour after the build ends. Under the Postgres authority a namespace's `retention_days` leaves its
-chunks and their index rows alone, as it leaves the documents;
-`LOOM_RETENTION_CHUNKS_DAYS` still applies to both.
+row expires at the same instant as its chunk and leaves at the table's next TTL merge.
+ClickHouse picks one per partition at most every `merge_with_ttl_timeout` (4 hours by
+default), and on the index table the merge builds the merged part's graph, which can
+take as long again. A search never returns a chunk its TTL removed: every row a search
+returns is read from `chunks`. An expired chunk is returned, by the scan as through the
+index, until the TTL merge of `chunks` removes it. A build copies no chunk past its
+expiry, and the hourly audit builds the index again when it finds rows more than twice
+`merge_with_ttl_timeout` past their expiry; the index serves until the new one moves in.
+Rows that expired while a build ran wait for the TTL merge of the parts it moved in: the
+audit builds again for them no sooner than twice that period and an hour after the build
+ends. Under the Postgres authority a namespace's `retention_days` leaves its chunks and
+their index rows alone, as it leaves the documents; `LOOM_RETENTION_CHUNKS_DAYS` still
+applies to both.
 
 A build that began while a server that writes index rows without their chunk's time was
 live is built again once none is, in a namespace whose chunks expire: until then its
