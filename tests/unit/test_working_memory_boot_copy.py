@@ -1,8 +1,8 @@
 """The one-time step `heads_copied:working_memory`: it walks the live blocks of ClickHouse's
 loom.working_memory and copies them into Postgres with their versions, leaves out the blocks
-of an unfinished user or namespace erasure and those whose key Postgres cannot store,
-refuses to start while the ledger holds a namespace list it cannot read, and keeps the
-ClickHouse rows (server/memory/app/working_memory_boot.py)."""
+of an unfinished user or namespace erasure and those whose key or label Postgres cannot
+store, refuses to start while the ledger holds a namespace list it cannot read, and keeps
+the ClickHouse rows (server/memory/app/working_memory_boot.py)."""
 
 from __future__ import annotations
 
@@ -213,7 +213,7 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_block_whose_label_postgres_cannot_store_is_left_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Its label set holds the same entry, which `heads_copied:label_sets` leaves out.
+    # The copy's `::jsonb` cast refuses such an entry.
     rows = [
         _block(block_key="nul", input_namespaces=["user:a\x00b"]),
         _block(block_key="surrogate", reach_removed=["e\udc80#0:everyone"]),

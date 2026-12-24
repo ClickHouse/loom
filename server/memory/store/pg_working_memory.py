@@ -227,7 +227,8 @@ _COPY = (
 
 async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """Insert copied rows with their labels, each kept as it is if its block is already
-    stored; the rows inserted. Every key and text is storable, and the times naive UTC."""
+    stored; the rows inserted. Every key, text and label entry is storable, and the times
+    naive UTC."""
     if not rows:
         return 0
     columns = [[r[c] for r in rows] for c in KEY + ("content",)]

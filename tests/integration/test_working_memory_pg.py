@@ -266,6 +266,7 @@ async def test_the_boot_copy_inserts_its_rows_with_their_labels_and_resumes_from
             "created_at": at,
             "updated_at": at,
             "version": 0,
+            **UNLABELLED,
         },
     ]
     cursor = json.dumps([*IDENTITY.values(), "nul\x00key"])
