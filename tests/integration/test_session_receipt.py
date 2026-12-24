@@ -262,7 +262,11 @@ async def test_session_receipt_out_of_reach_answers_as_missing(desk: Desk) -> No
     await desk.team("run.begin", run_id="R", session_id=S, goal="g")
     await desk.team("memory.get", memory_key="retry-limit")
     assert (await desk.receipt())["own"] is True
-    for token in desk.outsiders():
+    outsiders = desk.outsiders()
+    # A look at Ana's run is a call of the looker's own that names it.
+    for look in ("run.get", "run.reliance"):
+        await desk.post(look, {"namespace": TEAM, "run_id": "R"}, token=outsiders[-1])
+    for token in outsiders:
         missing = await desk.receipt(token=token, session_id="none")
         assert missing["empty_reason"] == "no_such_session"
         assert await desk.receipt(token=token) == {**missing, "session_id": S}
@@ -431,6 +435,11 @@ async def test_a_changed_and_a_deleted_memory(desk: Desk) -> None:
         "retry-limit": "changed",
         "ledger-freeze": "deleted",
     }
+    # A history serves every version of its key in one answer: one serving, at the newest.
+    await desk.team("memory.history", memory_key="retry-limit")
+    got = await desk.receipt(since_hours=3)
+    [history] = [read for read in got["reads"] if read["operation"] == "memory.history"]
+    assert [(i["memory_key"], i["since"]) for i in history["items"]] == [("retry-limit", "current")]
 
 
 async def test_list_finds_this_checkouts_session(desk: Desk) -> None:

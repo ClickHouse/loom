@@ -794,7 +794,8 @@ async def session_servings(
     rows: SessionRows, *, ch: _CHClient | None = None
 ) -> tuple[list[Serving], bool]:
     """The memories the session was served that the caller may see, one for each answer a
-    memory was in, in time order, and whether there are more than SERVINGS_MAX."""
+    memory was in, in time order, and whether there are more than SERVINGS_MAX. An answer
+    that holds several versions of a memory (`memory.history`) served its newest."""
     inner = labelled(
         "namespace AS ns, item_key AS mem_key, request_id AS rid,"
         f" {_ANSWER} AS answer, ts AS at, operation AS op, version AS ver,"
@@ -805,7 +806,8 @@ async def session_servings(
     found = await (ch or _default_client()).query_all(
         f"""
         SELECT ns, mem_key, answer, any(rid) AS request, min(at) AS served_at,
-               any(op) AS operation_v, argMax(ver, at) AS version_v, argMax(sha, at) AS sha_v,
+               any(op) AS operation_v, argMax(ver, (at, ver)) AS version_v,
+               argMax(sha, (at, ver)) AS sha_v,
                groupUniqArray(4)(run) AS runs_v, max(mine) AS own_v
         FROM ({inner})
         GROUP BY ns, mem_key, answer

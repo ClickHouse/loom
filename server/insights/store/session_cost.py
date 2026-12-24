@@ -14,13 +14,21 @@ from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.session_sql import BY_RUN, BY_SESSION, WINDOW, SessionRows, labelled, own, seen
 from server.insights.domain.session_receipt import CallFacts, LedgerSum, TurnSum
+from server.observability.run_context import RUN_ID_NAMES_RUN_READ
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
 # The namespaces one session is looked for in; past it the read says it is cut.
 NAMESPACES_MAX = 512  # not a setting: what one parameter of names carries
-# A person's look at a session names it too, and is no part of it: counted, a look at an id
-# that does not exist would make the next one find it.
-_NOT_A_LOOK = "operation NOT IN ('session.receipt', 'code.session_timeline')"
+# A look at a session, or at one of its runs, names it too and is no part of it: counted, a
+# look at an id that does not exist would make the next one find it, and a look at another
+# person's run would make its session the looker's own.
+_LOOKS = (
+    "session.receipt",
+    "code.session_timeline",
+    "run.reliance",
+    *sorted(RUN_ID_NAMES_RUN_READ),
+)
+_NOT_A_LOOK = f"operation NOT IN {_LOOKS}"
 
 
 @dataclass(frozen=True, slots=True)

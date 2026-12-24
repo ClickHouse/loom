@@ -1612,9 +1612,11 @@ The handler is `server/insights/app/session_receipt.py`.
   `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}` (`seen` in
   `server/core/session_sql.py`): all rows where the caller is admin, its own elsewhere.
 - **Turns, runs and background rows name no person.** They count only in a namespace the
-  caller administers or has a request row or a receipt of its own in, so a label sent on a
-  call opens no one's spend. When no namespace is left, the answer is that of a session that
-  does not exist.
+  caller administers or has a request row or a receipt of its own in. A caller that sends
+  another's session on a call of its own so reads, in that namespace, what the session's
+  turns and background work add up to and how its client's recalls went: sums that
+  `cost.summary` and `run.get` give a viewer of the namespace. When no namespace is left,
+  the answer is that of a session that does not exist.
 - **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
   that name one of the session's runs and not this session, whether they name none or
   another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither
@@ -1623,7 +1625,8 @@ The handler is `server/insights/app/session_receipt.py`.
   in and the run, so it is in the receipts of both.
 - **One serving is one memory in one answer.** The statement (`session_servings`) groups by
   namespace, key and request, so a memory two legs of one search noted is one serving, and
-  lists the first 5,000 in time order.
+  one whose versions `memory.history` lists is one, at the newest of them. It lists the
+  first 5,000 in time order.
 - **What became of a memory is read now.** `heads_at_keys` reads the heads of the served keys
   inside the caller's label scope, and `since_of` (`server/memory/domain/session_memory.py`)
   compares text hashes: a pin or a verification writes a version and changes no text. A
@@ -1635,9 +1638,11 @@ The handler is `server/insights/app/session_receipt.py`.
   of `misled`, `used` and `likely_used`, on the newest serving before the report.
 - **The private store is not read**, so an answer that carried a mirror's text is in no
   receipt.
-- **Reading a session leaves no receipt and no usage event.** Its own ledger rows, and those
-  of `code.session_timeline`, name the session looked at, so the statements leave out both
-  ops: a look at an unknown id never makes the session exist.
+- **Reading a session leaves no receipt and no usage event.** `session.receipt` is in
+  `NO_RECEIPT` as an inspection. Its own ledger rows and those of `code.session_timeline`
+  name the session looked at, and those of `run.get`, `run.reliance` and `decision.pr_block`
+  the run, so the statements leave these ops out: a look at an unknown id never makes the
+  session exist, and a look at another person's run never makes its session the looker's.
 - **The two halves are read side by side** inside what is left of the op's latency budget, 800 ms
   unless an operator changes it. One that fails leaves the other, unless that one shows the caller
   nothing: the op then answers the error, since only both halves tell that a session is not the
