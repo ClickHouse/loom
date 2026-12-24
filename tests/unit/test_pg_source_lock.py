@@ -423,7 +423,7 @@ async def test_a_cancel_during_release_never_closes_under_the_unlock(monkeypatch
 @pytest.mark.asyncio
 @pytest.mark.parametrize("first", ["lost", "hangs"])
 async def test_a_dead_reused_session_is_replaced_once(monkeypatch, first):
-    monkeypatch.setattr(pg, "_LOCK_FIRST_STATEMENT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(pg, "_LOCK_SETUP_TIMEOUT_S", 0.05)
     monkeypatch.setattr(pg.settings, "pg_statement_timeout_ms", 5000)
     opens = Opens(monkeypatch)
     leave = asyncio.Event()
@@ -462,7 +462,7 @@ async def test_a_dead_reused_session_is_replaced_once(monkeypatch, first):
 @pytest.mark.asyncio(loop_scope="function")
 async def test_a_replaced_session_waits_only_for_what_is_left(monkeypatch, pg_clock):
     monkeypatch.setattr(pg_source_lock, "time", pg_clock)
-    monkeypatch.setattr(pg, "_LOCK_FIRST_STATEMENT_TIMEOUT_S", 0.4)
+    monkeypatch.setattr(pg, "_LOCK_SETUP_TIMEOUT_S", 0.4)
     opens = Opens(monkeypatch)
     await _write()
     opens.opened[0].effects["set_config"] = "hang"

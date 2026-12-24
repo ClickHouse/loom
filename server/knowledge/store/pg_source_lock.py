@@ -46,7 +46,7 @@ async def exclusive(org: str, *namespaces: str, wait_s: float) -> AsyncIterator[
     locks fill, and a write of two namespaces holds one short place, not two;
     `pg.lock_session` says how the session is reused. On top of `wait_s`, a new session's
     place wait and connect are each bounded as a pooled acquire is, and the statement that
-    sets the timeouts before each lock by `first_timeout_s`; a stale reused session is
+    sets the timeouts before each lock by `setup_timeout_s`; a stale reused session is
     replaced once (`_locked`), with one more place wait and connect."""
     hold = Hold()
     async with AsyncExitStack() as stack:
@@ -115,6 +115,6 @@ async def _set_timeouts(session: pg.LockSession, wait_s: float) -> int:
         f"{wait_ms + 1000}ms",
         # The session has no timeout of its own: a backend that stops answering here must
         # not hold the source lease for as long as TCP takes to notice.
-        timeout=session.first_timeout_s,
+        timeout=session.setup_timeout_s,
     )
     return wait_ms

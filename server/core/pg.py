@@ -1446,20 +1446,20 @@ async def _close(conn: Any) -> None:
 # not a setting: an idle lock session lives as long as an idle pooled connection does
 _LOCK_IDLE_LIFETIME_S = 300.0
 # not a setting: one round trip on a live backend, so it trips only on a dead reused session
-_LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
+_LOCK_SETUP_TIMEOUT_S = 1.0
 
 
 class LockSession:
-    """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
-    bounds its first statement, and each statement that sets the timeouts before a later
-    lock. The caller sets `dirty` while its own lock statements run: a session cut off in
-    them may hold a lock, so its release terminates it."""
+    """A session for a source write's advisory lock (`lock_session`). `setup_timeout_s`
+    bounds each statement that sets its timeouts. The caller sets `dirty` while its own lock
+    statements run: a session cut off in them may hold a lock, so its release terminates
+    it."""
 
     def __init__(self, conn: Any, *, reused: bool) -> None:
         self.conn = conn
         self.reused = reused
-        self.first_timeout_s = (
-            _LOCK_FIRST_STATEMENT_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
+        self.setup_timeout_s = (
+            _LOCK_SETUP_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
         )
         self.dirty = False
         self.stacked = False
