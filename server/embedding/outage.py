@@ -13,7 +13,9 @@ from typing import Any
 
 from server.clients._http_errors import CredentialsRefused, refused_key
 from server.core.errors import ProviderUnavailableError
+from server.embedding._provider import EmbedderInputTooLarge
 from server.llm import customer
+from server.observability.genai import uncached
 
 # The text of the probe: one word every embedding model answers, as the boot check of the
 # embedding dimension sends.
@@ -25,6 +27,21 @@ PROBE_TEXT = "loom"
 # every text after a provider that went down to wait out the client's retries.
 # not a setting: only trades calls between those two cases, nothing a deployment sizes
 UNPROBED_TEXTS = 4
+
+
+def refused_text(e: BaseException) -> str:
+    """Why `e` may be about one text, for the log, or "" when it is every text's: too long
+    for the model by the embedder's own count (its class), or the provider's status for a
+    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
+    the provider can answer one text's content 403). A provider that refuses every request
+    answers the same (an unknown model, a parameter it does not take, an account without
+    access), so a caller sends a plain word before it blames the text. Anything else (a
+    refused key, a hold, an outage, a malformed answer, missing credentials) is every
+    text's."""
+    if isinstance(e, EmbedderInputTooLarge):
+        return type(e).__name__
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
 
 
 class Outage:
@@ -52,12 +69,12 @@ class Outage:
 
     async def probe(self, embedder: Any) -> bool:
         """Sends `PROBE_TEXT` alone after a call the provider did not answer, records the
-        outcome, and says whether the provider answered. An answer says the call's texts
-        were the cause: a batch is then isolated, and a text sent alone waits with no
-        attempt spent. No answer counts toward `down`. A refused key or a held call is
+        outcome, and says whether the provider answered: an answer says the call's texts
+        were the cause. No answer counts toward `down`. A refused key or a held call is
         raised as the call's own would be; any other answer says the provider answers."""
         try:
-            await embedder.embed_many([PROBE_TEXT])
+            with uncached():  # a vector cached by an earlier probe would answer for it
+                await embedder.embed_many([PROBE_TEXT])
         except ProviderUnavailableError as e:
             self.probes_unanswered += 1
             self.error = e
@@ -73,10 +90,9 @@ class Outage:
         return True
 
     async def left_alone(self, embedder: Any) -> bool:
-        """Says whether a text sent alone that the provider did not answer is the cause, so
-        it waits with no attempt spent: yes while texts may still go without a probe since
-        the last answered one (`UNPROBED_TEXTS`), else when the provider answers a probe
-        (`probe`)."""
+        """Says whether a text sent alone that the provider did not answer is the cause: yes
+        while texts may still go without a probe since the last answered one
+        (`UNPROBED_TEXTS`), else when the provider answers a probe (`probe`)."""
         if self._unprobed:
             self._unprobed -= 1
             return True

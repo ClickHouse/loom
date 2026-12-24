@@ -1,7 +1,7 @@
-// Detached delivery. A write the host must not wait for (a conversation
-// append that embeds server-side, a brief revision that runs a model) is
-// written to a job file and handed to hooks/loom-flush.mjs, spawned detached
-// and unref'd: the hook exits at once and the flusher outlives it.
+// Detached delivery. A write the host must not wait for (a Stop's
+// conversation appends, sent one at a time; a brief revision that runs a
+// model) is written to a job file and handed to hooks/loom-flush.mjs, spawned
+// detached and unref'd: the hook exits at once and the flusher outlives it.
 //
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }

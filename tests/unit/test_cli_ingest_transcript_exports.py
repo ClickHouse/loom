@@ -938,7 +938,13 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
         )
 
     async def fake_embed(
-        content: str, *, org: str, namespace: str, thread_id: str, msg_id: str
+        content: str,
+        *,
+        org: str,
+        namespace: str,
+        thread_id: str,
+        msg_id: str,
+        hold: bool = False,
     ) -> h.EmbeddedTurn:
         if cancel_next_embed:
             raise asyncio.CancelledError
@@ -1014,11 +1020,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=recent.replace(tzinfo=None),
         ),
-        req,
-        "m-cancel",
-        recent.replace(tzinfo=None),
         h.EmbeddedTurn("stored historical prose", [], 0, "fake-model", "timeout"),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-cancel"][1].dim == 2
 
@@ -1083,11 +1085,7 @@ async def test_conversation_import_replay_finishes_missing_embedding_after_cance
             run_id="-",
             ts=late_ts,
         ),
-        req,
-        "m-race",
-        late_ts,
         h.EmbeddedTurn("raced turn", [0.3, 0.4], 2, "fake-model", ""),
-        guard_existing_vector=True,
     )
     assert stored_embs["m-race"][1].dim == 2
     assert stored_embs["m-race"][2] >= late_ts

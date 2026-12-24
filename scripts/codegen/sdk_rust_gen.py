@@ -114,6 +114,7 @@ OPEN_ENUMS = frozenset(
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",

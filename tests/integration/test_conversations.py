@@ -1,4 +1,5 @@
-"""Conversations plane — append, list, search."""
+"""Conversations plane — append, list, search. An append answers once its turn is stored and
+builds the turn's vector after its answer: a test that reads the vector waits for it."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+
+from tests.integration._eventually import eventually
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
@@ -414,16 +417,20 @@ async def test_the_embedding_row_keeps_the_embedded_text_and_a_hit_shows_its_sta
     content = f"gazelle {nonce} " * 200  # about 3,800 characters, all on topic
     mid = uuid.uuid4().hex
     appended = await agent.conversations.append(tid, mid, "user", content)
+    assert (appended["indexed"], appended["not_indexed"]) == (False, "pending")
 
-    stored = ch_client.query(
-        "SELECT msg_id, agent, thread_id, role, content_excerpt, embedding_dim > 0, "
-        "tombstoned_at, user_id, run_id, embed_attempts, embed_last_error, embed_failed_at, "
-        "embedding_model, toDateTime(ts) "
-        "FROM loom.conversation_embeddings FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND msg_id = {mid:String}",
-        parameters={"org": agent.org, "ns": agent.namespace, "mid": mid},
-    ).result_rows
-    [row] = [tuple(r) for r in stored]
+    async def vector_row() -> list[tuple] | None:
+        stored = ch_client.query(
+            "SELECT msg_id, agent, thread_id, role, content_excerpt, embedding_dim > 0, "
+            "tombstoned_at, user_id, run_id, embed_attempts, embed_last_error, "
+            "embed_failed_at, embedding_model, toDateTime(ts) "
+            "FROM loom.conversation_embeddings FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND msg_id = {mid:String}",
+            parameters={"org": agent.org, "ns": agent.namespace, "mid": mid},
+        ).result_rows
+        return [tuple(r) for r in stored] or None
+
+    [row] = await eventually(vector_row, max_wait=30, description="the turn's vector row")
     assert row[:12] == (
         mid,
         agent.agent,

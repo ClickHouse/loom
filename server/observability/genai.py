@@ -276,14 +276,30 @@ def admitted_identity() -> dict[str, str]:
     return dict(_identity.get() or {}) if admitted_org() else {}
 
 
+_uncached: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "loom_genai_uncached", default=False
+)
+
+
 def cache_org() -> str:
     """The org the embedding, query-entity and verb-synonym caches scope their keys by:
     `admitted_org`, but "" under private work (`codes_only`), whose vectors and answers they
     keep none of, since a later hit or a row of the shared table would carry what a mirror
-    holds. "" scopes nothing: the caller skips its cache."""
+    holds. Inside `uncached` it is "" too. "" scopes nothing: the caller skips its cache."""
     from server.core.diagnostics import codes_only
 
-    return "" if codes_only() else admitted_org()
+    return "" if codes_only() or _uncached.get() else admitted_org()
+
+
+@contextmanager
+def uncached() -> Iterator[None]:
+    """Calls made inside go to their provider, never to a cache (`cache_org`): a probe asks
+    whether the provider answers."""
+    token = _uncached.set(True)
+    try:
+        yield
+    finally:
+        _uncached.reset(token)
 
 
 def set_worker_identity(

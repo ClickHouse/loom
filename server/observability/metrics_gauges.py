@@ -43,7 +43,12 @@ _repair_walk_started: dict[str, float] = {}
 _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
-_PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# How far the conversation embedding repair's last walk trailed the end of its window, and
+# when it walked (Unix seconds), set at each pass of `conversation_embed_repair`
+# (`server/knowledge/workers/conversation_embed_repair.py`) and reported the way the purge
+# lag is.
+_conversation_embed_lag: list[tuple[float, float]] = []
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -1433,7 +1438,7 @@ def _register_worker_gauges(meter: Any) -> None:
 
     meter.create_observable_gauge(
         name="loom.knowledge.purge.lag_s",
-        callbacks=[_purge_lag_age],
+        callbacks=[_aged_lag(_purge_lag)],
         description="Seconds since the oldest document removed for privacy and not yet "
         "purged left every read, as the knowledge_document_purge pass last read it, aged "
         "since. 0 with none. Reported for an hour after that pass, by its process.",
@@ -1450,6 +1455,15 @@ def _register_worker_gauges(meter: Any) -> None:
         "mirrors, quota and spend waits in force and the jobs of an org the passes refuse "
         "left out. Reported by its process until two of the pass's longest gaps between "
         "readings have passed, ten minutes at least.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.conversation.embed_repair_lag_seconds",
+        callbacks=[_aged_lag(_conversation_embed_lag)],
+        description="Seconds the conversation embedding repair's last walk trailed the "
+        "newest turn it takes (five minutes old), aged since; 0 when it caught up. Reported "
+        "for an hour after that pass, by its process.",
         unit="s",
     )
 
@@ -2437,6 +2451,16 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
+def set_conversation_embed_lag(lag_s: float) -> None:
+    """Publish how far the conversation embedding repair walk trails the newest turn it
+    takes. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _conversation_embed_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float) -> None:
     """Publish the age of the oldest open job of `fmt` (audio or video) waiting for its
     transcript, with whether a route declared the format, reported for `fresh_s` after now.
@@ -2578,17 +2602,23 @@ def _register_security_canary_gauges(meter: Any) -> None:
     )
 
 
-def _purge_lag_age(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
+def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
+    """A callback reporting the lag a pass last published in `levels`, aged since, for
+    `_LAG_FRESH_S` after it published; a lag of 0 stays 0."""
 
-    with _worker_failure_lock:
-        items = list(_purge_lag)
-    now = time.time()
-    return [
-        Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
-        for lag, at in items
-        if now - at <= _PURGE_LAG_FRESH_S
-    ]
+    def cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            items = list(levels)
+        now = time.time()
+        return [
+            Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
+            for lag, at in items
+            if now - at <= _LAG_FRESH_S
+        ]
+
+    return cb
 
 
 def _stt_queue_age_reading(_options: Any) -> Any:
@@ -2613,7 +2643,7 @@ def _tags_pending_owners(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_tags_pending)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _revocation_overdue_entries(_options: Any) -> Any:
@@ -2622,7 +2652,7 @@ def _revocation_overdue_entries(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_revocation_overdue)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _cards_probe_failing_sources(_options: Any) -> Any:
@@ -2631,7 +2661,7 @@ def _cards_probe_failing_sources(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_cards_probe_failing)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _rolling_overdue_sources(_options: Any) -> Any:
@@ -2640,7 +2670,7 @@ def _rolling_overdue_sources(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_rolling_overdue)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _extractors_below_floor_versions(_options: Any) -> Any:
@@ -2649,7 +2679,7 @@ def _extractors_below_floor_versions(_options: Any) -> Any:
     with _worker_failure_lock:
         items = list(_extractors_below_floor)
     now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 
 
 def _quota_near_orgs(_options: Any) -> Any:
@@ -2661,7 +2691,7 @@ def _quota_near_orgs(_options: Any) -> Any:
     return [
         Observation(n, attributes={"unit": unit})
         for unit, n, at in items
-        if now - at <= _PURGE_LAG_FRESH_S
+        if now - at <= _LAG_FRESH_S
     ]
 
 
@@ -2685,7 +2715,7 @@ def _lineage_lag(gauge: str) -> Any:
             return []
         lag, at = got
         now = time.time()
-        if now - at > _PURGE_LAG_FRESH_S:
+        if now - at > _LAG_FRESH_S:
             return []
         return [Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)]
 
@@ -2721,7 +2751,7 @@ def _erasure_saga_readings() -> (
     with _worker_failure_lock:
         readings, at = dict(_erasure_sagas), _erasure_sagas_at
     since = time.time() - at
-    if not at or since > _PURGE_LAG_FRESH_S:
+    if not at or since > _LAG_FRESH_S:
         return None
     scopes = list(dict.fromkeys([*ERASURE_SCOPE_TYPES, *(scope for scope, _ in readings)]))
     return readings, scopes, max(0.0, since)

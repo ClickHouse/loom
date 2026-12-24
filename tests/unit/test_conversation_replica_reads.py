@@ -16,6 +16,7 @@ from server.knowledge.api.models_conversations import (
 )
 from server.knowledge.app import conversations as app
 from server.knowledge.store import conversations as repo
+from server.memory.app import after_write
 
 
 class _Replicas:
@@ -101,15 +102,15 @@ async def test_saved_state_reads_see_the_write_on_a_lagging_replica(monkeypatch,
     async def logging_on(*args, **kwargs):
         return True
 
-    async def embed(content, **kwargs):
-        return app.EmbeddedTurn(content, [0.1], 1, "fake", "")
+    async def embed(contents, **kwargs):
+        return [app.EmbeddedTurn(content, [0.1], 1, "fake", "") for content in contents]
 
     ch = _Replicas()
     if operation in ("save_existing", "unsave"):
         ch.saved_turn()
     monkeypatch.setattr(repo, "_default_client", lambda: ch)
     monkeypatch.setattr(repo, "namespace_logging_enabled", logging_on)
-    monkeypatch.setattr(app, "_embed_turn", embed)
+    monkeypatch.setattr(app, "_embed_turns", embed)
     monkeypatch.setattr(app, "get_embedder", lambda: SimpleNamespace(model_name="fake"))
     identity = dict(org="o", namespace="n", agent="a", user_id="u")
     if operation == "append":
@@ -123,6 +124,7 @@ async def test_saved_state_reads_see_the_write_on_a_lagging_replica(monkeypatch,
             )
         )
         assert out.stored and out.reason == ""
+        await after_write.drain(timeout_s=1.0)  # the vector row is stored after the answer
     elif operation == "unsave":
         out = await app.handle_conversation_unsave_message(
             ConversationUnsaveMessageInput(

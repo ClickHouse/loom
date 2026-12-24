@@ -209,6 +209,34 @@ tests:
               summary: Audit rows older than four hours are not verified yet
               description: The audit verifier has not verified the audit windows of the last 5h 0m 0s.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomauditverifybehind
+  - name: the conversation embedding repair two hours behind for 30 minutes
+    interval: 1m
+    input_series:
+      - series: loom_conversation_embed_repair_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 7200x60
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Conversation turns wait more than an hour for their vectors
+              description: "The conversation embedding repair walk trails the turns it takes by 2h 0m 0s: appended turns whose vector did not land after their answer are found by their words but not by meaning, and a turn older than conversation_embed_repair_window_seconds is never repaired. The pass's last_outcome in /v1/admin/workers.status counts what it tried, embedded and failed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomconversationembedrepairbehind
+  - name: the conversation embedding repair caught up
+    interval: 1m
+    input_series:
+      - series: loom_conversation_embed_repair_lag_seconds{job="loom/loom.loom",instance="loom-workers-0:7"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: LoomConversationEmbedRepairBehind
+        exp_alerts: []
   - name: the verifier three hours behind
     interval: 1m
     input_series:

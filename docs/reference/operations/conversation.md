@@ -33,10 +33,10 @@ Log one chat turn (role + content) to a thread.
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
-| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
+| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.compact`
 
@@ -181,10 +181,10 @@ Historical turn import payload (keeps `conversation.append` wire-unchanged).
 | --- | --- | --- |
 | `msg_id` | `str` | The message id: the one sent, or the content hash the server derived. |
 | `ts` | `datetime` | Server time of this call; the message's timestamp when it was written. |
-| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted, before this call or while it ran. |
+| `stored` | `bool` | False when recording is off, a new import is older than the namespace's retention, or the turn was deleted before this call or, for an import, while it ran. |
 | `reason` | `Literal['', 'duplicate', 'logging_disabled', 'deleted']` | "" (written), "duplicate" (this msg_id already landed and is live; stored=True), "logging_disabled" or "deleted" (stored=False). |
-| `indexed` | `bool` | True when the turn holds a search vector after this call (written now, or already there on a duplicate); false when it is not stored or has none. |
-| `not_indexed` | `Literal['', 'embed_failed', 'high_sensitivity', 'role']` | "embed_failed": no vector under the current embedder (the embed raised or did not finish; a re-sent conversation.import within retention embeds it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise. |
+| `indexed` | `bool` | True when the turn holds a search vector after this call: an import's, written now, or one already there on a duplicate; false when it is not stored or has none yet. |
+| `not_indexed` | `Literal['', 'pending', 'embed_failed', 'high_sensitivity', 'role']` | "pending": an appended turn's vector is built after this answer, and conversation search finds the turn by meaning once it lands (a turn left without one is embedded by a worker); "embed_failed": no vector under the current embedder (the… |
 
 ## `conversation.list`
 
