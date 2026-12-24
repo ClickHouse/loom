@@ -543,6 +543,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"
     ),
+    "server/knowledge/domain/kinds/github.py::_backport_regex": (
+        "none: the pattern of a source profile's backport rule"
+    ),
     "server/knowledge/domain/link_audits.py::labels_to_promote": (
         "none: an origin, label counts and the precision floor settings"
     ),
