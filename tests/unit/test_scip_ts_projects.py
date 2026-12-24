@@ -6719,8 +6719,10 @@ def test_an_import_moves_by_a_copy_of_a_package_in_a_tracked_node_modules(
         ("lib", "b/node_modules/lib/index.ts", None, "src/node_modules/b", True),
         ("@x/lib", "@types/x__lib/index.d.ts", None, "src", True),
         ("lib", "@types/lib/index.d.ts", None, "src", True),
+        ("@x/.hidden", "@x/.d.hidden.ts", None, "src", True),
         ("@x/lib", "@y/lib.ts", None, "src", False),
         ("@x/lib", "@x/li.ts", None, "src", False),
+        ("@x/lib", "@types/lib/index.d.ts", None, "src", False),
     ],
     ids=[
         "js-name",
@@ -6730,8 +6732,10 @@ def test_an_import_moves_by_a_copy_of_a_package_in_a_tracked_node_modules(
         "two-levels",
         "types",
         "unscoped-types",
+        "a-dot-name",
         "another-scope",
         "a-shorter-name",
+        "types-unmangled",
     ],
 )
 def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_modules(
@@ -6752,10 +6756,12 @@ def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_mod
     its extension, `chart` for `chart.js` and `lib` for `lib.v2`, with a suffix and an
     extension after it, so it takes `@x/chart.ts`, `@x/lib.d.v2.ts` or `@x/lib-native.ts`
     in the nearer `node_modules`, the copy `lib/index.ts` there or in a `node_modules`
-    below it, or the types `@types/x__lib` for `@x/lib` and `@types/lib` for `lib`. The
-    window adds or deletes the copy, and git the directories a deletion empties, so the
-    import takes it at one end and `packages/.../index.ts` at the other (tsc 5.9.3), which
-    moves it; `@y/lib.ts` and `@x/li.ts` it takes at neither end, which moves nothing."""
+    below it, the types `@types/x__lib` for `@x/lib` and `@types/lib` for `lib`, or
+    `@x/.d.hidden.ts` for `@x/.hidden`, whose name less its extension is empty. The window
+    adds or deletes the copy, and git the directories a deletion empties, so the import
+    takes it at one end and `packages/.../index.ts` at the other (tsc 5.9.3), which moves
+    it; `@y/lib.ts`, `@x/li.ts` and `@types/lib` for `@x/lib` it takes at neither end,
+    which moves nothing."""
     _write(tmp_path, ".gitignore", "/node_modules/\n")
     group, _, leaf = name.rpartition("/")
     (tmp_path / "node_modules").mkdir()
