@@ -30,7 +30,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Final
 
-from server.clients import github_issues
+from server.clients import github_issues, page_step
 from server.clients.github_issues import Installation, IssueLookup
 from server.core.datetimes import parse_iso_aware
 from server.core.ttl_cache import TtlCache
@@ -142,7 +142,7 @@ async def _with_text(
             nodes, _ = await github_issues.comments(
                 inst, key, int(issue["number"]), max_bytes=TEXT_COMMENT_BYTES
             )
-        except github_issues.VendorError:
+        except (github_issues.VendorError, page_step.PageStuck):
             return read
     record = github.record_of(issue, nodes, key)
     composed = compose_issue(record, github.ignore_lists(record, item), store_kind="github")
