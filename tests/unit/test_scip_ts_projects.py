@@ -7740,12 +7740,14 @@ def test_a_manifest_in_a_node_modules_or_dot_directory_counts_by_any_field(
 
 
 def test_tree_at_reads_each_link_and_the_whole_name_of_each_file_asked(tmp_path: Path) -> None:
-    """The base's tree is searched, not split (`_tree_at`): each link, `lnk`, comes back by
-    its name, and each asked regular file by the record whose whole name it is, so `na` is
-    not taken from `x\\tna`, whose name ends with a tab and it; an asked link reads the
-    regular files too."""
+    """The base's tree (`_tree_at`): each link, `lnk`, comes back by its name, and each
+    asked regular file by the record whose whole name it is, so `na` is not taken from
+    `x\\tna`, `\\tna` or ` \\tna`, whose names end with a tab and it; an asked link reads
+    the regular files too."""
     _write(tmp_path, "na", "b\n")
     _write(tmp_path, "x\tna", "a\n")
+    _write(tmp_path, "\tna", "c\n")
+    _write(tmp_path, " \tna", "d\n")
     (tmp_path / "lnk").symlink_to("na")
     base = _commit(tmp_path, "base")
     blob = {
@@ -7758,7 +7760,7 @@ def test_tree_at_reads_each_link_and_the_whole_name_of_each_file_asked(tmp_path:
     assert tree.files == frozenset()
     tree = _MOD._tree_at(tmp_path, base, {"x\tna", "lnk"})
     assert tree.asked == {blob["x\tna"]: ["x\tna"]}
-    assert tree.files == {"na", "x\tna"}
+    assert tree.files == {"na", "x\tna", "\tna", " \tna"}
 
 
 def test_followed_at_reads_a_name_by_its_bytes_and_none_a_nul_cuts(tmp_path: Path) -> None:

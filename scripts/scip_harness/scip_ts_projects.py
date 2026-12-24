@@ -1868,28 +1868,14 @@ def _tree_at(checkout: Path, commit: str, asked: set[str]) -> _CommitTree:
     is not UTF-8 is left out, as `_entries` reads none: a window's lists hold none
     (`_read_lines`), but a link's name `manifest_links` gives can be one, which a caller
     reads by its bytes (`_followed_at`)."""
-    # the listing is searched, not split, as a large tree holds hundreds of thousands of
-    # records and a window asks for a few: each link's record, then each asked name's
-    listed = b"\0" + _listing_at(checkout, commit)
+    listed = _listing_at(checkout, commit)
     links: dict[str, bytes] = {}
-    at = listed.find(b"\x00120000 ")
-    while at != -1:
-        end = listed.find(b"\0", at + 1)
-        for _mode, _kind, oid, name in _entries(listed[at + 1 : end]):
-            links[name] = oid
-        at = listed.find(b"\x00120000 ", end)
     found: dict[bytes, list[str]] = {}
-    for name in asked:
-        try:
-            record = b"\t" + name.encode() + b"\0"
-        except UnicodeEncodeError:
-            continue
-        # the record whose whole name it is: a longer name can end with a tab and this one
-        at = listed.find(record)
-        while at != -1 and len(meta := listed[listed.rfind(b"\0", 0, at) + 1 : at].split()) != 3:
-            at = listed.find(record, at + 1)
-        if at != -1 and meta[1] == b"blob" and meta[0] != b"120000":
-            found.setdefault(meta[2], []).append(name)
+    for mode, kind, oid, name in _entries(listed):
+        if mode == b"120000":
+            links[name] = oid
+        elif kind == b"blob" and name in asked:
+            found.setdefault(oid, []).append(name)
     files: frozenset[str] = frozenset()
     if asked & links.keys():
         regular = (
