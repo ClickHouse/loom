@@ -1011,9 +1011,12 @@ op 404 as one it does not serve, and a worker uploads those documents with `put`
 both builds serve. A text type carries its text as a
 `put` does. A document type the deployment's extractor converts, such as
 `application/pdf`, carries base64 of the file's bytes with `payload_encoding: base64`
-and the bytes' SHA-256 as `text_sha256`, at most four of them a call and at most the
-file bound a source's sync reads (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`). Its copy
-stores the extractor's Markdown and the bytes' hash as `source_bytes_sha256`, and an
+and the bytes' SHA-256 as `text_sha256`, at most four of them a call. Its payload has
+a `put`'s bound of 8,000,000 characters, so a file holds at most 6,000,000 bytes, and a
+longer payload refuses the call with 422. When the file bound a source's sync reads
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`) is lower, a file past it answers
+`too_large`. Its copy stores the extractor's Markdown and the bytes' hash as
+`source_bytes_sha256`, and an
 entry whose copy holds the same bytes, revision, title and list answers `unchanged`
 without an extraction, so a batch sent again costs the extractor nothing. A document id
 appears once a call, and the call is refused with 422 otherwise.
@@ -1030,7 +1033,9 @@ call stops at the first that fails: that entry answers `failed` with the `error_
 `reason` and `retry_after_s` a `put` of it would have been refused with
 (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
 `secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. An entry is written whole or not at all.
+written. An entry is written whole or not at all. On a mirrored source whose namespace
+has no mirror yet, the first entry whose list the call accepts makes the mirror, as a
+`put` of it would; a batch with no such entry, or one that ends before it, makes none.
 
 The call decides the whole batch before it writes: one keyed read of the copies at the
 entries' addresses, the exclusion list and the card's tags once, each entry's access
@@ -1048,7 +1053,10 @@ and one documents commit under the turn's proof, as `put` writes its copy. A fai
 that write as a whole (the turn ended, a store, the provider) writes none of them and
 ends the batch at its first. When the provider refuses a window of several entries as
 too long without naming it, the first answers `failed` with `BATCH_SPLIT`, and the
-worker sends them again in smaller batches. A dependency that cannot answer
+worker sends them again in smaller batches. When the model gateway refuses the
+embedding call, nothing is written and each entry to write answers `over_budget`, as its
+`put` would, up to an entry the write's own checks refused, such as one a required suite
+holds, which answers its own `failed` code and ends the batch. A dependency that cannot answer
 now, the extractor, the embedding provider or a store, answers its code, such as
 `EXTRACTOR_UNAVAILABLE` or `PROVIDER_UNAVAILABLE`, with the wait it asked for in
 `retry_after_s`, or 30 seconds. A claim that does not hold before any entry is

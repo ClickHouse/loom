@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import functools
 import hashlib
 import logging
@@ -85,6 +86,7 @@ from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import sources as store
@@ -109,11 +111,6 @@ _DEPENDENCY = (
     PostgresUnavailableError,
     HoldsUnreadableError,
 )
-# The metadata key of a document type's copy that holds the SHA-256 of its bytes.
-BYTES_KEY = "source_bytes_sha256"
-# The labelled entries one audit row names by their address's hash; the stored count
-# covers the rest.
-AUDITED_LABELS_MAX = 200  # not a setting: bounds one audit row
 
 
 class Answered(Exception):
@@ -127,15 +124,16 @@ class Answered(Exception):
 @dataclass(frozen=True)
 class Planned:
     """One entry decoded and checked, before any write: its place in the call, its copy's
-    address in the turn's home and the document's in the namespace, its text, its checked
-    fields, the list its copy stores (None for a namespace source's), an extraction's
-    hidden passages, the tags and metadata its copy stores and the label declaration it
-    is labelled from."""
+    address in the turn's home and the document's in the namespace, its text and the
+    text's size in UTF-8 bytes, its checked fields, the list its copy stores (None for a
+    namespace source's), an extraction's hidden passages, the tags and metadata its copy
+    stores and the label declaration it is labelled from."""
 
     i: int
     uri: str
     address: str
     text: str
+    size: int
     upload: turns.Upload
     revision: str
     permissions: access_list.AccessList | None
@@ -149,20 +147,43 @@ class _Lane:
     """One put_batch call: its turn, the copies held at its addresses, what it reads
     once, its results by entry and where it stopped."""
 
-    def __init__(self, turn: turns.Turn, entries: Sequence[KnowledgeSourceWorkerBatchEntry]):
+    def __init__(
+        self,
+        turn: turns.Turn,
+        entries: Sequence[KnowledgeSourceWorkerBatchEntry],
+        private: contextlib.AsyncExitStack,
+    ):
         self.turn = turn
         self.entries = entries
-        self.home = turn.home  # '' for a mirrored source with no mirror
+        self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
+        self.home = ""  # where the copies live, once `enter` took it
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
         self.now = utc_now()
         self.held: dict[str, dict[str, Any]] = {}
-        self.withheld: Counter[str] = Counter()  # access lists kept from readers, by reason
+        # Each access list kept from readers, by its entry and reason.
+        self.withheld: list[tuple[int, str]] = []
         self.admitted: list[str] = []  # the documents answered as their puts admit them
         self.held_back: list[HeldDocument] = []  # the one a required suite held
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._copies: int | None = None
+        self._private = private
+
+    async def enter(self, turn: turns.Turn) -> None:
+        """Take `turn`'s home as where the call's copies live: a mirror's work is private
+        from here to the end of the call (`turns.mirror_scope`), and the copies at the
+        entries' addresses are read there once."""
+        self.turn, self.home = turn, turn.home
+        await self._private.enter_async_context(turns.mirror_scope(turn.src, turn.home))
+        with sequential_reads():  # a replica behind a person's write would say free
+            self.held = await store.documents_at(turn.src.org, turn.home, self.uris)
+
+    def withheld_counts(self) -> Counter[str]:
+        """The access lists kept from readers, by reason, of the entries up to the one
+        that ended the batch: an entry after it is not answered, and is counted when it
+        is sent again."""
+        return Counter(reason for i, reason in self.withheld if i <= self.stop)
 
     def fail(self, i: int, failure: BaseException) -> None:
         """End the batch at entry `i` with `failure`'s status. ClaimLostError and
@@ -214,17 +235,17 @@ async def handle_knowledge_source_worker_put_batch(
     turn = await turns.current(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
-    turn = await turns.with_mirror(turn, any(e.access is not None for e in input.entries))
-    lane = _Lane(turn, input.entries)
     src = turn.src
-    if lane.home:
-        async with turns.mirror_scope(src, lane.home):
-            await _put_batch(lane)
-    else:  # a mirrored source with no mirror: no entry carries a list, none is stored
+    async with contextlib.AsyncExitStack() as private:
+        lane = _Lane(turn, input.entries, private)
+        # A mirrored source with no mirror has none made until an entry's list is
+        # accepted (`_plan`).
+        if turn.home:
+            await lane.enter(turn)
         await _put_batch(lane)
     # Counted outside the write's private scope, which drops every public metric, with
     # no source or address.
-    for reason, n in lane.withheld.items():
+    for reason, n in lane.withheld_counts().items():
         metrics.record_access_withheld(reason, n)
     answer = lane.output()
     statuses = Counter(r.status for r in answer.results)
@@ -241,23 +262,18 @@ async def handle_knowledge_source_worker_put_batch(
 
 
 async def _put_batch(lane: _Lane) -> None:
-    turn, src = lane.turn, lane.turn.src
-    uris = [copy_uri(src, e.document_id) for e in lane.entries]
-    if lane.home:
-        with sequential_reads():  # a replica behind a person's write would say free
-            lane.held = await store.documents_at(src.org, lane.home, uris)
     planned: list[Planned] = []
     text_bytes = 0  # of the planned texts, which the call holds until its write
     for i, entry in enumerate(lane.entries):
         try:
-            p = await _plan(lane, i, entry, uris[i])
+            p = await _plan(lane, i, entry)
         except Answered as a:
             lane.results[i] = a.result
             continue
         except Exception as failure:  # noqa: BLE001 — one entry's failure ends the batch with a status for every entry
             lane.fail(i, failure)
             break
-        text_bytes += len(p.text.encode("utf-8"))
+        text_bytes += p.size
         if text_bytes > BATCH_TEXT_BYTES_MAX:
             # Never the first planned entry, which the live text bound keeps under it:
             # the worker sends this entry and the rest again in smaller batches.
@@ -267,7 +283,7 @@ async def _put_batch(lane: _Lane) -> None:
     if planned:
         try:
             kept_out = await turns.kept_out_among(
-                turn, [(p.address, p.uri, p.upload.title, p.text) for p in planned]
+                lane.turn, [(p.address, p.uri, p.upload.title, p.text) for p in planned]
             )
         except Exception as failure:  # noqa: BLE001 — an unreadable keep-out list ends the batch at its first planned entry
             lane.fail(planned[0].i, failure)
@@ -283,23 +299,25 @@ async def _put_batch(lane: _Lane) -> None:
             await _write(lane, to_write)
     # An entry answered before the batch stopped at an earlier one answers not_attempted,
     # so the record keeps its entry.
-    answered = set(uris[: lane.stop + 1])
-    await turns.record_batch(turn, [u for u in lane.admitted if u in answered], lane.held_back)
+    answered = set(lane.uris[: lane.stop + 1])
+    await turns.record_batch(lane.turn, [u for u in lane.admitted if u in answered], lane.held_back)
 
 
-async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry, uri: str) -> Planned:
+async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> Planned:
     """Entry `i` decoded and checked, writing nothing: Answered for an entry answered
     without a write, ValidationError for invalid input (no field echoed), and a
     derived source's entry that declares nothing refused (DerivationRequiredError)
-    before anything of it is read."""
-    turn, src = lane.turn, lane.turn.src
+    before anything of it is read. The first list a mirrored source with no mirror
+    accepts makes the mirror, as a put of it does, and the call's copies live there."""
+    uri, src = lane.uris[i], lane.turn.src
     declared = write_labels.source_entry_declaration(src, entry)
     try:
-        # The call's turn already holds the mirror any entry's list needs.
-        _turn, permissions, _home = await turns.upload_home(turn, entry, lane.now)
+        turn, permissions, _home = await turns.upload_home(lane.turn, entry, lane.now)
     except AccessRefused as e:
-        lane.withheld[e.reason] += 1
+        lane.withheld.append((i, e.reason))
         raise Answered("access_missing", reason=e.reason) from None
+    if turn.home != lane.home:
+        await lane.enter(turn)
     upload = turns.checked_upload(entry)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
@@ -307,11 +325,11 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry, uri
     if textual:
         if (inflated := turns.upload_text(entry)) is None:
             raise Answered("too_large")
-        text = inflated
+        text, size = inflated
     else:
         data = _bytes_of(entry)
     if turns.list_past_bound(turn, permissions, lane.now):
-        lane.withheld["acl_stale"] += 1
+        lane.withheld.append((i, "acl_stale"))
     # No status of its own: the exclusion list names a document by its address in the
     # namespace, and a worker that does not know one fails its turn on it.
     if await lane.excluded(address):
@@ -326,7 +344,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry, uri
         fmt = document_formats.format_of_media_type(entry.mime_type)
         if not fmt:
             raise Answered("no_extractor")
-        text, hidden = await _extracted(data, fmt, entry.mime_type, upload.title)
+        text, hidden, size = await _extracted(data, fmt, entry.mime_type, upload.title)
     tags, metadata = turns.upload_fields(
         turn, entry, upload, uri, await lane.wanted(), ingested_format=fmt
     )
@@ -337,6 +355,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry, uri
         uri=uri,
         address=address,
         text=text,
+        size=size,
         upload=upload,
         revision=entry.revision,
         permissions=permissions,
@@ -382,11 +401,12 @@ def _holds_bytes(
 
 async def _extracted(
     data: bytes, fmt: str, media_type: str, title: str
-) -> tuple[str, hidden_text.HiddenMarks]:
+) -> tuple[str, hidden_text.HiddenMarks, int]:
     """The extractor's reading of a document type's bytes as Markdown, with the passages
-    the original hid, as a source's sync reads a file: no_extractor when no extractor of
-    the deployment converts it, extraction_failed with the extractor's code. An extractor
-    that cannot take it now raises (ExtractorUnavailable)."""
+    the original hid and its size in UTF-8 bytes, as a source's sync reads a file:
+    no_extractor when no extractor of the deployment converts it, extraction_failed with
+    the extractor's code, too_large past the live text bound. An extractor that cannot
+    take it now raises (ExtractorUnavailable)."""
     name = f"source.{fmt}" if codes_only() else title or fmt
     try:
         artifact = await extractors.extract(
@@ -397,10 +417,10 @@ async def _extracted(
     except extractors.ExtractionFailed as e:
         raise Answered("extraction_failed", reason=e.code) from None
     rendered = convert.artifact_markdown(artifact)
-    if len(rendered.content.encode("utf-8")) > MAX_LIVE_TEXT_BYTES:
+    if (size := len(rendered.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
         raise Answered("too_large")
     checked = artifact.attrs.get("hidden_checked") is True
-    return rendered.content, hidden_text.HiddenMarks(rendered.spans, checked)
+    return rendered.content, hidden_text.HiddenMarks(rendered.spans, checked), size
 
 
 async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:
@@ -419,11 +439,7 @@ async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Scree
         lane.fail(planned[0].i, failure)
         return []
     if refused is not None:
-        at = planned[len(screens)]
-        lane.fail(
-            at.i,
-            ValidationError(refused.message, reason="secret_refused", kinds=refused.extra["kinds"]),
-        )
+        lane.fail(planned[len(screens)].i, refused)
     return screens
 
 
@@ -484,8 +500,9 @@ async def _decided(
 async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
-    with its code. A refused embedding call answers every entry `over_budget`, and any
-    other failure of the write ends the batch at its first entry."""
+    with its code. When the model gateway refuses the embedding call, each entry before
+    that one answers `over_budget`. Any other failure of the write ends the batch at its
+    first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.i
     entries = []
@@ -503,7 +520,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
         entries.append(entry)
     uris = [w.p.uri for w in to_write]
     try:
-        with sequential_reads():  # the newest row, which the screens and the write judge
+        with sequential_reads():  # the newest rows, superseded included, the write judges
             priors = {
                 d.source_uri: d
                 for d in await documents_repo.get_many_by_uris(
@@ -528,15 +545,6 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                 hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
             ),
         )
-    except ModelCallDeferred as failure:  # a wait, not a refusal: caught before it
-        lane.fail(first, failure)
-        return
-    except ModelCallRefused:
-        # The model gateway refused the embedding call for the namespace's identity, over
-        # its budget or not allowed: nothing was written.
-        for w in to_write:
-            lane.results[w.p.i] = Result(status="over_budget")
-        return
     except EmbedderInputTooLarge as failure:
         # The provider does not say which window it refused: a smaller batch finds it.
         if len(to_write) > 1:
@@ -545,7 +553,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
             lane.fail(first, failure)
         return
     except Exception as failure:  # noqa: BLE001 — the write is whole or absent: its first entry fails, the rest are not attempted
-        lane.fail(first, failure)
+        lane.fail(first, failure)  # the gateway's wait (MODEL_CALL_DEFERRED) included
         return
     stored: list[_ToWrite] = []
     for w in to_write:
@@ -556,9 +564,15 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
             lane.results[w.p.i] = Result(status="stored", source_uri=w.p.uri)
             stored.append(w)
             continue
-        code = o.refused.code if o.refused is not None else LoomServerError.code
+        refused = o.refused
+        if refused is not None and refused.code == ModelCallRefused.code:
+            # The model gateway refused the embedding call for the namespace's identity,
+            # over its budget or not allowed: nothing was written.
+            lane.results[w.p.i] = Result(status="over_budget")
+            continue
+        code = refused.code if refused is not None else LoomServerError.code
         lane.results[w.p.i] = Result(
-            status="failed", error_code=code, reason=o.refused.reason if o.refused else ""
+            status="failed", error_code=code, reason=refused.reason if refused else ""
         )
         lane.stop = w.p.i
         lane.held_back += _held_of(done.admission, w.p.uri)
@@ -576,13 +590,13 @@ def _held_of(admission: DocumentAdmission, uri: str) -> list[HeldDocument]:
 async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
     """Each stored copy's declaration counted, and one audit row for the call: the
     source, how many copies it stored, and the label fields of the first
-    `AUDITED_LABELS_MAX` copies whose label is not computed from the writer's reads alone,
-    by the hash of their address: the audit log outlives the documents."""
+    `labels.AUDITED_ENTRIES` copies whose label is not computed from the writer's reads
+    alone, by the hash of their address: the audit log outlives the documents."""
     if not stored:
         return
     src = lane.turn.src
     for w in stored:
-        write_labels.count_declaration(turns.WORKER_PUT_BATCH, w.label)
+        write_labels.count_stored(turns.WORKER_PUT_BATCH, w.label)
     await audit.emit(
         event_type=turns.WORKER_PUT_BATCH,
         org=src.org,
@@ -592,7 +606,8 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
             "source_id": src.source_id,
             "stored": len(stored),
             **write_labels.bulk_audit_fields(
-                [(address_sha256(w.p.uri), w.label, ()) for w in stored[:AUDITED_LABELS_MAX]]
+                [(address_sha256(w.p.uri), w.label) for w in stored],
+                most=write_labels.AUDITED_ENTRIES,
             ),
         },
     )
@@ -600,10 +615,11 @@ async def _audited(lane: _Lane, stored: list[_ToWrite]) -> None:
 
 def _failed(failure: BaseException) -> Result:
     """The result of the entry `failure` stopped: a Loom error's code, reason and wait,
-    `DEPENDENCY_RETRY_S` for a dependency's failure that names none; VALIDATION_FAILED for
-    a window the embedder refused as too long; EXTRACTOR_UNAVAILABLE for an extractor that
-    cannot take the document now, with the wait it asked for; and INTERNAL_ERROR for
-    anything else, logged by its type alone."""
+    `DEPENDENCY_RETRY_S` for a dependency's failure that names none, and a value the
+    source's policy refuses as its put answers it (VALIDATION_FAILED, `secret_refused`);
+    VALIDATION_FAILED for a window the embedder refused as too long; EXTRACTOR_UNAVAILABLE
+    for an extractor that cannot take the document now, with the wait it asked for; and
+    INTERNAL_ERROR for anything else, logged by its type alone."""
     if isinstance(failure, SecretRefusedError):  # as a put answers it
         failure = ValidationError(
             failure.message, reason="secret_refused", kinds=failure.extra["kinds"]

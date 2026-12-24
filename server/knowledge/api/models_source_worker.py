@@ -782,7 +782,8 @@ class _TurnCall(BaseModel):
 
 class KnowledgeSourceWorkerDocument(BaseModel):
     """The fields of one uploaded document: a put's, and each entry's of a put_batch,
-    which widens `mime_type` and `payload_encoding` to a document type's bytes."""
+    which widens `mime_type` and `payload_encoding` to a document type's bytes. Each of
+    the two names the encodings it takes."""
 
     model_config = _PRIVATE
 
@@ -851,9 +852,7 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         f"(`gzip`), at most {MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as "
         "invalid input.",
     )
-    payload_encoding: Literal["identity", "gzip"] = Field(
-        "identity", description="How `payload` carries the text."
-    )
+    payload_encoding: str = Field("identity", description="How `payload` carries the text.")
     access: AccessListIn | None = Field(
         None,
         description="Who may read the document, as the upstream listed it: required on a "
@@ -901,6 +900,9 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
 
     model_config = _PRIVATE
 
+    payload_encoding: Literal["identity", "gzip"] = Field(
+        "identity", description="How `payload` carries the text."
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -925,20 +927,6 @@ BATCH_TEXT_BYTES_MAX = 32_000_000  # not a setting: the put_batch op's wire cont
 # Documents of a type the extractor converts that one put_batch carries at most: bounds
 # the extraction one call waits for.
 BINARY_ENTRIES_MAX = 4  # not a setting: the put_batch op's wire contract
-# The statuses of a put_batch entry: put's, a document type's, the one entry that ended
-# the batch and those after it.
-BATCH_STATUSES = (
-    "stored",
-    "unchanged",
-    "too_large",
-    "over_cap",
-    "over_budget",
-    "access_missing",
-    "no_extractor",
-    "extraction_failed",
-    "failed",
-    "not_attempted",
-)
 
 
 class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
@@ -965,8 +953,7 @@ class KnowledgeSourceWorkerBatchEntry(KnowledgeSourceWorkerDocument):
         "(`gzip`), or base64 of the file's bytes (`base64`), at most "
         f"{MAX_PAYLOAD_CHARS:,} characters; a longer payload is refused as invalid input.",
     )
-    # Wider than put's field, whose schema keeps its two values.
-    payload_encoding: Literal["identity", "gzip", "base64"] = Field(  # type: ignore[assignment]
+    payload_encoding: Literal["identity", "gzip", "base64"] = Field(
         "identity",
         description="How `payload` carries the document: identity or gzip for a text type, "
         "base64 of the file's bytes for a document type.",
@@ -1024,7 +1011,9 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
 
 
 class KnowledgeSourceWorkerBatchResult(BaseModel):
-    # One of `BATCH_STATUSES`.
+    # Put's `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or
+    # `access_missing`; a document type's `no_extractor` or `extraction_failed`; `failed`
+    # for the entry that ended the batch, and `not_attempted` for each entry after it.
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""

@@ -2193,9 +2193,10 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # Logged nowhere: the counter carries it, with no source or address.
         metrics.record_access_withheld(e.reason, 1)
         return KnowledgeSourceWorkerPutOutput(status="access_missing", reason=e.reason)
-    text = upload_text(input)
-    if text is None:
+    inflated = upload_text(input)
+    if inflated is None:
         return KnowledgeSourceWorkerPutOutput(status="too_large")
+    text, _size = inflated
     if list_past_bound(turn, permissions, now):
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
@@ -2238,7 +2239,12 @@ async def upload_home(
     list makes its namespace's mirror, under the turn proved again."""
     try:
         permissions = await _upload_permissions(turn, upload, now)
-        turn = await with_mirror(turn, permissions is not None)
+        src = turn.src
+        if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
+            mirror = await mirrors.ensure_mirror(
+                src.org, src.namespace, still_current=functools.partial(_still_current, turn)
+            )
+            turn = turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
         home, _tag = domain.write_home(turn.src, permissions)
     except AccessRefused as e:
         if e.reason == "namespace_source":
@@ -2251,12 +2257,13 @@ async def upload_home(
     return turn, permissions, home
 
 
-def upload_text(upload: KnowledgeSourceWorkerDocument) -> str | None:
-    """The text of a text type's upload, inflated as sent: None past the bound a copy may
-    have (`too_large`), invalid input for a payload that cannot be read or whose text is
-    not the one `text_sha256` names. No message echoes the payload."""
+def upload_text(upload: KnowledgeSourceWorkerDocument) -> tuple[str, int] | None:
+    """The text of a text type's upload, inflated as sent, and its size in UTF-8 bytes:
+    None past the bound a copy may have (`too_large`), invalid input for a payload that
+    cannot be read or whose text is not the one `text_sha256` names. No message echoes
+    the payload."""
     try:
-        text = observations.inflate(
+        text, size = observations.inflate(
             upload.payload, upload.payload_encoding, limit=MAX_LIVE_TEXT_BYTES
         )
     except observations.PayloadTooLarge:
@@ -2265,7 +2272,7 @@ def upload_text(upload: KnowledgeSourceWorkerDocument) -> str | None:
         raise ValidationError(e.rule) from None
     if sha256_text(text) != upload.text_sha256:
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
-    return text
+    return text, size
 
 
 def list_past_bound(turn: Turn, permissions: access_list.AccessList | None, now: datetime) -> bool:
@@ -2297,19 +2304,6 @@ async def _upload_permissions(
         # its entries meanwhile. The first upload after that stores it.
         permissions = dataclasses.replace(permissions, discoverability="")
     return permissions
-
-
-async def with_mirror(turn: Turn, wanted: bool) -> Turn:
-    """The turn its uploads are stored under: for a mirrored source with no mirror yet,
-    when an upload carries a list (`wanted`), its namespace's mirror made, under the turn
-    proved again, and named the turn's home."""
-    src = turn.src
-    if src.access != MIRRORED_ACCESS or not wanted or turn.home:
-        return turn
-    mirror = await mirrors.ensure_mirror(
-        src.org, src.namespace, still_current=functools.partial(_still_current, turn)
-    )
-    return turn._replace(src=dataclasses.replace(src, mirror=mirror), home=mirror)
 
 
 @contextlib.asynccontextmanager

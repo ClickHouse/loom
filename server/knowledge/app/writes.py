@@ -36,6 +36,8 @@ from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
     LoomServerError,
+    ModelCallDeferred,
+    ModelCallRefused,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -3726,8 +3728,8 @@ class SourceBatch:
     review_route: str
     # The turn's proof, held around the inserts, as `handle_knowledge_upsert`'s.
     commit_guard: Callable[[], AbstractAsyncContextManager[None]]
-    # Each entry's newest row, superseded included, read before the screens: the write
-    # judges the same rows the screens did, and reads none of its own.
+    # Each entry's newest row, superseded included, which the write judges, and reads
+    # none of its own.
     priors: Mapping[str, DocumentRow]
     # What the screen made of each entry, whose text, title and description the entry
     # sends: the write screens none again.
@@ -3741,7 +3743,9 @@ class SourceBatch:
 @dataclass(frozen=True)
 class SourceBatchStored:
     """A source worker's batch as the bulk write left it: each entry's outcome, none for an
-    entry after the first one it refused, and the admission of the entries checked."""
+    entry after the one a check refused (each entry before that one is `refused` with
+    MODEL_CALL_REFUSED when the model gateway refused the embedding call), and the
+    admission of the entries checked."""
 
     outcomes: dict[str, _KnowledgeBulkEntryOutcome]
     admission: DocumentAdmission
@@ -4547,8 +4551,10 @@ async def _bulk_write(
     entries as `source.review_route`; each check that concerns one entry is made in entry
     order and cuts the batch at the first entry it refuses (`_source_checks`), which keeps
     a `refused` outcome with its error's code while those after it get none; the
-    embedding call's length answer is raised as EmbedderInputTooLarge; each row stores
-    its access list and its extraction's marks; the inserts run inside
+    embedding call's length answer is raised as EmbedderInputTooLarge, and the model
+    gateway's refusal of it, a wait apart, writes nothing and answers each entry to write
+    `refused` with MODEL_CALL_REFUSED; each row stores its access list and its
+    extraction's marks; the inserts run inside
     `source.commit_guard()`; and the entries of a commit whose rows are in answer
     `published`. A failure of the whole call (the turn's guard, a store, the provider, the
     org's documents limit) raises with nothing written. Without a `source`, each of those
@@ -4602,7 +4608,18 @@ async def _bulk_write(
         writing, held, windows = await _source_checks(b)
     else:
         (writing, held), windows = await _bulk_checks(b), None
-    embedded = await _embed_entries(b, writing, windows)
+    try:
+        embedded = await _embed_entries(b, writing, windows)
+    except ModelCallRefused as no:  # re-raised but for a source worker's batch
+        if source is None or isinstance(no, ModelCallDeferred):
+            raise
+        # Each entry to write answers the refusal, as its put would, and the entry the
+        # checks cut keeps its own.
+        refused = _KnowledgeEntryRefusal(code=ModelCallRefused.code)
+        for e in writing:
+            revision = write_outcome.live_of(priors.get(e.source_uri)).revision
+            b.outcomes[e.source_uri] = _entry_outcome(e.source_uri, "refused", revision, refused)
+        return b, []
     b.embedded_at = datetime.now(UTC).replace(tzinfo=None)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
     stored: list[_BulkStored] = []

@@ -97,6 +97,7 @@ from server.knowledge.domain.source_bindings import (
 )
 from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
+from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
@@ -3499,7 +3500,7 @@ async def documents_at(
 ) -> dict[str, dict[str, Any]]:
     """`document_at` for each of `uris` in one statement, by address, with each
     document's title and the digest of the bytes it was extracted from
-    (`source_bytes_sha256`, '' for none): an address with no live document is left out.
+    (`BYTES_KEY`, '' for none): an address with no live document is left out.
     The addresses travel as the external table `listed`, as `revisions_at` sends them,
     and the live chunks read are those of the listed addresses alone. A decision
     statement: its answers decide which uploads are written."""
@@ -3518,7 +3519,7 @@ async def documents_at(
         rows = await (ch or _default_client()).query_all(
             "SELECT source_uri, actor, title, "
             "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-            "JSONExtractString(metadata, 'source_bytes_sha256') AS bytes_sha256, "
+            f"JSONExtractString(metadata, '{BYTES_KEY}') AS bytes_sha256, "
             f"content_sha256, {has_live_chunks} AS searchable, access_json "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",

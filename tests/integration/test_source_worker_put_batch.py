@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from server.core import pg
+from server.knowledge.api.models_source_worker import BATCH_ENTRIES_MAX
 from tests.integration._op_timing import count, statements_by_call
 from tests.integration._resources import unique_org
 from tests.integration.test_source_worker_turn_ch import (
@@ -36,7 +37,7 @@ def _batch(base: str, token: str, body: dict[str, Any], key: str) -> httpx.Respo
         f"{base}/v1/{PUT_BATCH}",
         json=body,
         headers={"Authorization": f"Bearer {token}", "Idempotency-Key": key},
-        timeout=60,
+        timeout=180,  # the op's client timeout: a full batch is up to 500 documents
     )
 
 
@@ -235,16 +236,16 @@ def test_a_batch_past_the_request_cap_is_refused_before_it_is_read(
 def test_a_batch_is_one_chunks_insert_and_one_documents_insert(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a batch of new documents writes its chunks or its document rows in more
-    than one insert each, or when a copy does not read back with its fields. The document
-    rows are inserted into ClickHouse under its authority alone."""
+    """Fails when a full batch of new documents writes its chunks or its document rows in
+    more than one insert each, or when a copy does not read back with its fields. The
+    document rows are inserted into ClickHouse under its authority alone."""
     if pg.enabled():
         pytest.skip("the document rows are committed to Postgres under its authority")
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-batch-inserts"
     )
     turn = _claimed(control_plane_url, worker, org)
-    n = 100
+    n = BATCH_ENTRIES_MAX
     entries = [
         _upload(f"page-{i}", f"# Berth {i}\n\nBoats at berth {i} leave before low water.")
         for i in range(n)
