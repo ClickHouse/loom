@@ -1,5 +1,6 @@
 """A supplemental leg (sub-query, set-expansion phrase) runs the main leg's query with its own
-vector, text and k, and its hits carry what the main leg's hits carry."""
+vector, text and k, records no plan of its fact statement over the main leg's in the
+request's report, and its hits carry what the main leg's hits carry."""
 
 from __future__ import annotations
 
@@ -70,7 +71,13 @@ async def test_the_leg_runs_the_main_query_and_keeps_every_hit_field(monkeypatch
     hits = await supplemental._supplemental_leg(ctx, "sub q", 7, set())
 
     assert seen == [
-        replace(_search_query_for(ctx, "ns"), query_vec=[0.5] * 4, top_k=7, query_text="sub q")
+        replace(
+            _search_query_for(ctx, "ns"),
+            query_vec=[0.5] * 4,
+            top_k=7,
+            query_text="sub q",
+            reports_vector_leg=False,
+        )
     ]
     assert seen[0].key_axis is True
     (hit,) = hits

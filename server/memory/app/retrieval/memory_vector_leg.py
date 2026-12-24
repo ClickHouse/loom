@@ -18,15 +18,22 @@ The scan serves, and the leg is named with why, when:
   beside its own, a readable shadow (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
-- the candidates it needs pass `vector_index_candidate_ceiling` (`page_size`), or the
-  rows they rescore pass the bound (`merging`);
+- the statement's rows pass `vector_index_candidate_ceiling`, which no read can fill
+  (`page_size`), or the rows its candidates rescore pass the bound (`merging`);
 - the label removals the request does not hold keep less than
   `vector_filter_postfilter_min_share` of the scope's rows (`permission`), or its
-  filters and those removals together do (`filtered`), by one count that stops at
-  `FILTER_COUNT_SECONDS` and is kept `FILTER_SHARE_SECONDS`;
+  filters and those removals together do (`filtered`), by one count kept
+  `FILTER_SHARE_SECONDS`; a count that fails, cannot read the scope in
+  `FILTER_COUNT_SECONDS` or finds no row gives no share (`filtered`, or `permission`
+  under removals alone);
 - the ranked page is shorter than the statement's limit while the graph had more
-  candidates to give (`filtered` under filters, `permission` under removals alone,
-  else `failed`).
+  candidates to give (`permission` under removals alone, else `filtered`).
+
+A read asks for at most the ceiling's candidates: one clamped there whose keys leave
+the page short falls to the scan as above. So does a page that the clock's terms or the
+heads' state left short: the index keeps a version whose end (`valid_to`, `expires_at`)
+passed, and a dead version until the audit. Such a page is no fault of the graph, so
+the next search reads the graph again; only a failed read is skipped for a while.
 
 A scope whose `hnsw` is the class default, with no `method` row, is ranked by its scan
 with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
@@ -38,17 +45,17 @@ record time runs its own statement (`past_time_search.vector_leg`) and plans non
 from __future__ import annotations
 
 import dataclasses
-import hashlib
-import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import label_scope
+from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
+from server.core.ch_errors import error_code as ch_error_code
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.core.ttl_cache import TtlCache
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -114,9 +121,23 @@ class MemoryLegPlan:
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the
-        reason the plan gave a short page."""
-        reason = self.leg.fallback or vi.SKIP_FAILED
+        reason the plan gave a short page, else `filtered`: the clock's terms and the
+        heads' state filter what the graph proposes."""
+        reason = self.leg.fallback or vi.SKIP_FILTERED
         return MemoryLegPlan(LegPlan(self.leg.namespace, self.scan, reason), self.scan)
+
+
+class FactRows(NamedTuple):
+    """The fact statement's rows, and the plan they were read by."""
+
+    rows: list[dict[str, Any]]
+    # The graph's, or the scan's once a short page of the graph's keys fell to it.
+    plan: MemoryLegPlan
+
+    @property
+    def keyed(self) -> bool:
+        """Whether the rows are the keys a graph proposed, ordered by `distance`."""
+        return self.plan.fact_keys is not None
 
 
 class Narrowing(NamedTuple):
@@ -153,8 +174,9 @@ _skips: TtlCache[tuple[str, str, str], bool] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="memory.index_skips", maxsize=10_000
 )
 # The shares of a scope's rows a request's label removals and its filters keep, by
-# (org, namespace, scope, model, digest of the terms and the values they name).
-_shares: TtlCache[tuple[str, str, str, str, str], Shares] = TtlCache(
+# (org, namespace, scope, model, digest of the terms and the values they name); None
+# when no count gave them.
+_shares: TtlCache[tuple[str, str, str, str, str], Shares | None] = TtlCache(
     vi.FILTER_SHARE_SECONDS, name="memory.index_filter_shares", maxsize=10_000
 )
 
@@ -208,18 +230,21 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
 
 
 def _candidate_count(limit: int, key_axis: bool) -> int | None:
-    """The candidates a graph read of a statement of `limit` rows asks for; None past
-    the ceiling. A key's value row and key row can both be among them, so the read asks
-    for two per row of the statement at least, whatever `vector_hnsw_rescore_multiplier`
-    says: a full read names `limit` keys or more. On the key axis the statement orders
-    its candidates by the nearer of a key's two distances, which the graph's fold of a
-    key's rows gives too. Off it the statement orders by the value distance alone and a
-    key row ranks nothing: the read asks for twice as many, up to the ceiling."""
-    count = max(vi.candidate_count(limit), 2 * limit)
+    """The candidates a graph read of a statement of `limit` rows asks for, at most
+    `vector_index_candidate_ceiling`; None when the statement's rows pass the ceiling,
+    where a full read could not fill it. A key's value row and key row can both be among
+    them, so the read asks for two per row of the statement at least, whatever
+    `vector_hnsw_rescore_multiplier` says: a full read names `limit` keys or more. On the
+    key axis the statement orders its candidates by the nearer of a key's two distances,
+    which the graph's fold of a key's rows gives too. Off it the statement orders by the
+    value distance alone and a key row ranks nothing: the read asks for twice as many.
+    A read clamped to the ceiling names fewer keys than that may: a page it leaves short
+    falls to the scan (`fact_rows`)."""
     ceiling = settings.vector_index_candidate_ceiling
-    if count > ceiling:
+    if limit > ceiling:
         return None
-    return count if key_axis else min(2 * count, ceiling)
+    count = max(vi.candidate_count(limit), 2 * limit)
+    return min(count if key_axis else 2 * count, ceiling)
 
 
 async def plan_leg(
@@ -256,7 +281,7 @@ async def plan_leg(
         shares = await _kept_shares(q, narrowing, params, ch)
         cut = settings.vector_filter_postfilter_min_share
         if shares is None:
-            return _scanned(q, scan, vi.SKIP_PERMISSION if narrowing.removals else vi.SKIP_FILTERED)
+            return _scanned(q, scan, narrowing.reason())
         if shares.readable < cut:
             return _scanned(q, scan, vi.SKIP_PERMISSION)
         if shares.kept < cut:
@@ -317,85 +342,75 @@ def _bound(terms: Sequence[str], params: Mapping[str, Any]) -> dict[str, Any]:
 async def _kept_shares(
     q: SearchQuery, narrowing: Narrowing, params: Mapping[str, Any], ch: _CHClient
 ) -> Shares | None:
-    """The shares of the scope's rows the index holds that the label removals of
-    `narrowing`, then all of its terms, keep, with the values of `params` they name, as
-    far as one count got in `FILTER_COUNT_SECONDS`; None when it failed. A count stopped
-    at its limit gives the shares of the rows it read."""
+    """The shares of the scope's servable rows that the label removals of `narrowing`,
+    then all of its terms, keep, with the values of `params` they name, from one count
+    of the scope (`vector_index.filter_counts`); None when they are unknown: the count
+    failed, could not read the scope in `FILTER_COUNT_SECONDS`, or found no row. A
+    count that passed its limit is kept unknown as a share is, so a scope too large to
+    count costs each set of filters one count a period."""
     terms = narrowing.terms()
     bound = _bound(terms, params)
     # `since` and `until` are the request's own instants, the same at each request that
     # sends them: the key takes their values as they are.
-    text = json.dumps([terms, sorted(bound.items())], default=str)
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    key = (q.org, q.namespace, q.scope, q.embedding_model, digest)
-    shares = _shares.get(key)
-    if shares is not None:
-        return shares
-    bound.update(
-        org=q.org,
-        scope=q.scope,
-        model=q.embedding_model,
-        non_searchable=excluded_from_unfiltered_search(),
-    )
-    held = sorted(_HELD - {"e.org = {org:String}", "e.scope = {scope:String}"})
-    readable = f"countIf({narrowing.removals})" if narrowing.removals else "count()"
-    sql = (
-        f"SELECT {readable} AS readable, countIf({' AND '.join(terms)}) AS kept, count() AS n "
-        "FROM loom.memory_embeddings AS e FINAL "
-        f"PREWHERE e.org = {{org:String}} AND {names_key_sql(q, bound)} "
-        "AND e.scope = {scope:String} "
-        f"WHERE {' AND '.join(held)} "
-        # Stopped at its time, the count is of the rows it read. The text index's direct
-        # read stays off, as on the fact statement, for the same FINAL read.
-        f"SETTINGS max_execution_time = {vi.FILTER_COUNT_SECONDS}, "
-        "timeout_overflow_mode = 'break', query_plan_direct_read_from_text_index = 0"
-    )
+    key = (q.org, q.namespace, q.scope, q.embedding_model, vi.filter_digest(terms, bound))
+    held = _shares.get(key, MISS)
+    if held is not MISS:
+        return held
     try:
-        rows = await ch.query_all(sql, bound)
-    except Exception as e:  # noqa: BLE001 — an unread count is answered by the scan, which is always right
-        log.warning(
-            "memory filter count failed for org %s; its scope is scanned: %s",
-            log_value(q.org),
-            error_summary(e),
+        counts = await repo.filter_counts(
+            q.org,
+            scope=q.scope,
+            model=q.embedding_model,
+            names=names_key_sql(q, bound),
+            removals=narrowing.removals,
+            terms=terms,
+            params=bound,
+            ch=ch,
         )
-        return None
-    row = rows[0] if rows else {}
-    n = int(row.get("n") or 0)
-    shares = Shares(*(int(row[name]) / n if n else 0.0 for name in Shares._fields))
+    except Exception as e:  # noqa: BLE001 — an unread count is answered by the scan, which is always right
+        if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
+            log.warning(
+                "memory filter count failed for org %s; its scope is scanned: %s",
+                log_value(q.org),
+                error_summary(e),
+            )
+            return None
+        counts = None
+    shares = None
+    if counts is not None and counts.n:
+        readable = counts.readable / counts.n if narrowing.removals else 1.0
+        shares = Shares(readable, counts.kept / counts.n)
     _shares.put(key, shares)
     return shares
 
 
 async def fact_rows(
-    plan: Callable[[], Awaitable[MemoryLegPlan]],
+    plan: MemoryLegPlan,
     read: Callable[[str, Mapping[str, Any]], Awaitable[list[dict[str, Any]]]],
     scan_sql: str,
     keyed_sql: Callable[[], Awaitable[str]],
     *,
     limit: int,
-) -> list[dict[str, Any]]:
-    """The fact statement's rows under the scope's `plan` (`plan_leg`), planned inside
-    the fact leg's read so the search's other legs run beside the plan's count and graph
-    read, with the plan recorded in the request's report. The scan statement `scan_sql`
-    serves, or the keyed statement (`keyed_sql`) with the parameters of the keys the
-    graph proposed beside the leg's own, through `read`. A graph's page that is shorter
-    than `limit` while the graph had more candidates to give is read again by the scan:
-    what the candidates left out may hold a nearer live row."""
-    planned = await plan()
-    keys = planned.fact_keys
+) -> FactRows:
+    """The fact statement's rows under the scope's `plan` (`plan_leg`), and the plan they
+    were read by. The scan statement `scan_sql` serves, or the keyed statement
+    (`keyed_sql`) with the parameters of the keys the graph proposed beside the leg's
+    own, through `read`. A graph's page that is shorter than `limit` while the graph had
+    more candidates to give is read again by the scan: what the candidates left out may
+    hold a nearer live row."""
+    keys = plan.fact_keys
     if keys is None:
-        rows = await read(scan_sql, {})
-    else:
-        rows = await read(await keyed_sql(), candidate_params(keys))
-        if planned.full and len(rows) < limit:
-            planned = planned.fell()
-            rows = await read(scan_sql, {})
-    record(planned)
-    return rows
+        return FactRows(await read(scan_sql, {}), plan)
+    rows = await read(await keyed_sql(), candidate_params(keys))
+    if plan.full and len(rows) < limit:
+        return FactRows(await read(scan_sql, {}), plan.fell())
+    return FactRows(rows, plan)
 
 
 def record(plan: MemoryLegPlan) -> None:
-    """Record how a fact statement ranked its namespace, in the request's report
-    (`vector_index_read.reporting`): a later leg over the namespace replaces an earlier
-    one, and a skip that is no part of how the method works is named in `degraded`."""
+    """Record how the fact statement of a search's own leg ranked its namespace, in the
+    request's report (`vector_index_read.reporting`): a later leg over the namespace
+    replaces an earlier one, and a skip that is no part of how the method works is named
+    in `degraded`. A supplemental leg's statement records nothing
+    (`SearchQuery.reports_vector_leg`)."""
     vector_index_read.record(vector_index_read.Plan((plan.leg,)), op="memory.search")

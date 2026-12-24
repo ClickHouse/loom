@@ -63,8 +63,6 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
-import hashlib
-import json
 import logging
 import math
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -458,11 +456,8 @@ async def _kept_share(
         return None
     # `since` is counted back from now, a new value at every request: the key takes the
     # request's `since_seconds` in its place.
-    values = sorted(
-        (name, q.since_seconds if name == "since" else value) for name, value in params.items()
-    )
-    text = json.dumps([terms, values], default=str)
-    key = (q.org, namespace, q.embedding_model, hashlib.sha256(text.encode()).hexdigest())
+    values = {name: q.since_seconds if name == "since" else v for name, v in params.items()}
+    key = (q.org, namespace, q.embedding_model, vi.filter_digest(terms, values))
     share = _shares.get(key)
     if share is not None:
         return share

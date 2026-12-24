@@ -1922,8 +1922,9 @@ distances; the graph folds a key's two rows into one candidate at that distance,
 the keyed read orders its candidates by it, so a memory near the query by its key alone
 is among the rows the statement returns. A read asks for two candidates per row of
 the statement at least, since a key's two rows can both be among them. Off the key axis
-the key rows rank nothing, and the read asks the graph for twice the candidates, up to
-`LOOM_VECTOR_INDEX_CANDIDATE_CEILING`. The key rows are written once every live process
+the key rows rank nothing, and the read asks the graph for twice the candidates. Both
+are clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`; a statement of more rows than the
+ceiling is scanned (`page_size`). The key rows are written once every live process
 runs migration 396 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md));
 until then the index holds value rows alone. A walk's fill of a range copies the legs
 its count of that range took, so a gate that opens between the two splits no batch.

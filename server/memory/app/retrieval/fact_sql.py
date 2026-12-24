@@ -256,11 +256,14 @@ async def _fact_leg_sql(
     """
     settings_head = f"{codes_sql}," if codes_sql else "SETTINGS"
     main_threads_sql = _main_leg_threads_sql(_vs_settings)
+    # The primary key finds the granule of each key a graph proposed, which holds the key:
+    # the key's ngram index drops none of them, at the cost of its own pass over them.
+    keyed_sql = "ignore_data_skipping_indices = 'memory_key_ngram',\n            " if keyed else ""
     sql = f"""{select_from}
         {order_clause}
         LIMIT {{internal_limit:UInt32}}
         {settings_head}
-            {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
+            {main_threads_sql}{keyed_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
             -- hasAnyTokens with no per-query setting. Its DIRECT-READ
             -- shortcut (the __text_index_*_hasAnyTokens virtual columns) hands
             -- back an empty block without the PREWHERE columns under FINAL for

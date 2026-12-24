@@ -30,13 +30,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core import instances
 from server.core.ch import statement_timeout
 from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_writes import partition_blocks
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import staging
@@ -46,6 +46,7 @@ from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
+    FILTER_COUNT_SECONDS,
     HNSW,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
@@ -108,14 +109,12 @@ _INDEXABLE = (
 # Each leg's vector column, and the heads that take a row of it: a key row only beside a
 # value row, for a key vector of the build's width.
 _VECTOR: Final[Mapping[Leg, str]] = {"value": "embedding", "key": "memory_key_embedding"}
-_TAKES: Final[Mapping[Leg, str]] = {
-    "value": _INDEXABLE,
-    "key": (
-        f"{_INDEXABLE} AND memory_key_embedding_dim = {{dim:UInt16}} "
-        "AND length(memory_key_embedding) = {dim:UInt16}"
-    ),
-}
-_SOURCE = "loom.memory_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+_KEY_WIDTH = (
+    "memory_key_embedding_dim = {dim:UInt16} AND length(memory_key_embedding) = {dim:UInt16}"
+)
+_TAKES: Final[Mapping[Leg, str]] = {"value": _INDEXABLE, "key": f"{_INDEXABLE} AND {_KEY_WIDTH}"}
+_OF_SOURCE = "org = {org:String} AND namespace = {ns:String}"
+_SOURCE = f"loom.memory_embeddings FINAL WHERE {_OF_SOURCE}"
 
 # Where a batch that starts after `after` ends: the cursor of the last of the next `n`
 # source rows of the model, and how many there were.
@@ -126,36 +125,41 @@ BATCH_END = (
 )
 
 
-def _missing_rows(table: str, leg: Leg) -> str:
-    """The servable heads of a range that take a `leg` row and hold none in `table`. One
-    row per key: FINAL leaves a key's head alone."""
+def _missing_rows(table: str, legs: Sequence[Leg]) -> str:
+    """The rows of a range's servable heads that `table` lacks, of the legs of `legs` a
+    head takes, each leg under `leg_name`: one read of the source, whose heads ARRAY JOIN
+    expands to their legs, and one set of the rows `table` holds. One head per key: FINAL
+    leaves a key's head alone."""
+    taken = (
+        f"arrayFilter(l -> l = 'value' OR ({_KEY_WIDTH}), ['value', 'key'])"
+        if "key" in legs
+        else "['value']"
+    )
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_TAKES[leg]} AND ({_VERSION}, '{leg}') NOT IN ("
+        f"FROM loom.memory_embeddings FINAL ARRAY JOIN {taken} AS leg_name "
+        f"WHERE {_OF_SOURCE} AND {_RANGE} AND {_INDEXABLE} AND ({_VERSION}, leg_name) NOT IN ("
         f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
     )
 
 
 def _missing(table: str, legs: Sequence[Leg]) -> str:
-    branches = " UNION ALL ".join(f"SELECT 1 {_missing_rows(table, leg)}" for leg in legs)
-    return f"SELECT count() AS n FROM ({branches})"
+    return f"SELECT count() AS n {_missing_rows(table, legs)}"
 
 
 # The fill: the rows of at most `rows` of those heads, copied inside ClickHouse, each
 # with its leg's vector. The rows keep their source's retention stamps: a copy within one
 # (org, namespace). The vector goes under a name of its own: `embedding` would shadow the
-# column the branch's filters read.
+# column the statement's filters read.
 _PLAIN = ", ".join(c for c in (*COPIED_COLUMNS, *STAMP_COLUMNS) if c != "embedding")
 
 
 def _fill(table: str, legs: Sequence[Leg]) -> str:
-    branches = " UNION ALL ".join(
-        f"SELECT {_PLAIN}, {_VECTOR[leg]} AS vector, '{leg}' AS leg_name "
-        f"{_missing_rows(table, leg)}"
-        for leg in legs
+    vector = (
+        "if(leg_name = 'key', memory_key_embedding, embedding)" if "key" in legs else "embedding"
     )
     return (
-        f"INSERT INTO {table} ({_PLAIN}, embedding, leg) SELECT {_PLAIN}, vector, leg_name "
-        f"FROM ({branches}) LIMIT {{rows:UInt32}}"
+        f"INSERT INTO {table} ({_PLAIN}, embedding, leg) SELECT {_PLAIN}, {vector} AS vector, "
+        f"leg_name {_missing_rows(table, legs)} LIMIT {{rows:UInt32}}"
     )
 
 
@@ -342,6 +346,32 @@ CANDIDATES = (
     "GROUP BY agent, user_id, session_id, memory_key "
     "ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 )
+
+# The settings of a search's filter count (`filter_counts`): the source's, the text
+# index's direct read off as on the fact statement, for the same FINAL read, and a time
+# limit past which the count fails rather than stop where it is. They go in the
+# statement's text: a search's client sends no settings of its own.
+FILTER_COUNT_SETTINGS: dict[str, Any] = {
+    **SOURCE_SETTINGS,
+    "query_plan_direct_read_from_text_index": 0,
+    "max_execution_time": FILTER_COUNT_SECONDS,
+    "timeout_overflow_mode": "throw",
+}
+_FILTER_COUNT_CLAUSE = "SETTINGS " + ", ".join(
+    f"{name} = {value!r}" for name, value in FILTER_COUNT_SETTINGS.items()
+)
+
+
+class FilterCounts(NamedTuple):
+    """A scope's servable heads a search counts its narrowing terms over."""
+
+    # Those its label removals keep; all of them with none.
+    readable: int
+    # Those every one of its terms keeps.
+    kept: int
+    # All of them.
+    n: int
+
 
 # The build's statements that read or fill one table, by whether it is the staging
 # table, the walk's on both legs.
@@ -733,6 +763,40 @@ async def candidates(
                 "max_limit_for_vector_search_queries": count,
             },
         )
+
+
+async def filter_counts(
+    org: str,
+    *,
+    scope: str,
+    model: str,
+    names: str,
+    removals: str | None,
+    terms: Sequence[str],
+    params: Mapping[str, Any],
+    ch: _Reads | None = None,
+) -> FilterCounts:
+    """How many of the scope's servable heads of `model` under the namespace term `names`
+    a search's label `removals` keep, how many all its `terms` keep, the removals among
+    them, and how many there are, with the `params` they name: one count over the
+    scope, as the fact statement reads it (identity in `PREWHERE`, row state after
+    FINAL). The count fails past `FILTER_COUNT_SECONDS` (`FILTER_COUNT_SETTINGS`): the
+    table's sort key leads with the agent, the user and the session, the filters most
+    searches carry, so a count stopped part way would hold the rows of those that sort
+    first."""
+    readable = f"countIf({removals})" if removals else "count()"
+    sql = (
+        f"SELECT {readable} AS readable, countIf({' AND '.join(terms)}) AS kept, "
+        "count() AS n FROM loom.memory_embeddings AS e FINAL "
+        f"PREWHERE e.org = {{org:String}} AND {names} AND e.scope = {{scope:String}} "
+        f"WHERE {_SERVABLE} AND embedding_dim > 0 {_FILTER_COUNT_CLAUSE}"
+    )
+    with statement_timeout(1):
+        rows = await (ch or _default_client()).query_all(
+            sql, {**params, "org": org, "scope": scope, "model": model}
+        )
+    row = rows[0] if rows else {}
+    return FilterCounts(*(int(row.get(name) or 0) for name in FilterCounts._fields))
 
 
 async def staging_load_probe(

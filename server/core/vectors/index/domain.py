@@ -39,6 +39,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Callable, Hashable, Iterable, Mapping
@@ -279,8 +280,11 @@ INDEX_SKIP_SECONDS: Final = 30.0
 # with the values they name, whatever their query.
 # not a setting: a stale count costs a filtered read its refill or its scan, never a row.
 FILTER_SHARE_SECONDS: Final = 60.0
-# The time a filter count may take, in ClickHouse; past it the count stops where it is
-# (`timeout_overflow_mode = 'break'`) and gives the share of the rows it read.
+# The time a filter count may take, in ClickHouse. Past it a document count stops where
+# it is (`timeout_overflow_mode = 'break'`) and gives the share of the rows it read. A
+# memory count fails instead and its shares are unknown: the filters it weighs are the
+# leading columns of its table's sort key, so the rows a stopped count read are those of
+# the agents and users that sort first.
 # not a setting: a planning budget, which a stopped count only makes rougher.
 FILTER_COUNT_SECONDS: Final = 0.25
 
@@ -292,7 +296,8 @@ SKIP_BUILDING: Final = "building"
 SKIP_MERGING: Final = "merging"
 # The request's filters leave too small a share of the namespace's rows for the graph,
 # a source of the namespace is withheld, the request reads hidden chunks, or a filtered
-# read of the graph came back short.
+# read of the graph came back short. So is a memory read's short page: the terms every
+# memory search carries (the clock's, a head's state) filter what its graph proposes.
 SKIP_FILTERED: Final = "filtered"
 # The request asks for more candidates than a read through an index asks for.
 SKIP_PAGE_SIZE: Final = "page_size"
@@ -599,6 +604,13 @@ def candidate_count(limit: int) -> int:
     from server.settings import settings
 
     return max(CANDIDATE_FLOOR, math.ceil(limit * settings.vector_hnsw_rescore_multiplier))
+
+
+def filter_digest(terms: Iterable[str], values: Mapping[str, Any]) -> str:
+    """The digest a filter count's shares are kept under: its terms, in order, and the
+    values they name, whatever order those come in."""
+    text = json.dumps([list(terms), sorted(values.items())], default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def postfilter_count(base: int) -> int:

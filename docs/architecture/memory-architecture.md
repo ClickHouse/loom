@@ -1810,32 +1810,47 @@ ready and vouched for is ranked from its graph in
 
 1. The graph read takes the nearest rows of the scope's partition, of either leg (a
    memory's value vector and its key vector), `vector_hnsw_rescore_multiplier` per row
-   of the fact statement's page and at least two, twice that off the key axis up to
+   of the fact statement and at least two, twice that off the key axis, at most
    `vector_index_candidate_ceiling`, and folds them into one candidate per memory key
-   at the nearer of its rows' distances.
+   at the nearer of its rows' distances. The statement holds four rows per row of the
+   search's pool, at least 60, so at the defaults (8 and 1,000) a standard search of
+   ten (a pool of 30) asks for 960 candidates on the key axis, and a reranked or `deep`
+   search of ten (a pool of 60 or 50) is clamped to 1,000.
 2. The fact statement ranks those keys' rows of `memory_embeddings FINAL`, the keys in
    its identity `PREWHERE`, with the scan's rank expression and every term of the
    request, and orders them by `distance`: on the key axis the nearer of a key's value
    and key distances, the distance the graph proposed them by. So only a key's live
    head is served: a key an old version proposed is ranked by its head, or left out
    when it has none, and filters and label removals the graph cannot see still decide.
-   The keys are bound to that statement alone.
+   The keys are bound to that statement alone. Under the Postgres authority the gap
+   leg and the merge with its rows take the same order.
 3. A page shorter than the statement's limit, from a graph that gave every candidate it
-   was asked for, is read again by the scan.
+   was asked for, is read again by the scan, named `filtered` (`permission` under label
+   removals alone). The index keeps a version whose `valid_to` or `expires_at` passed,
+   and a dead version until the audit, so such a page is no fault of the graph: it is
+   not noted in `degraded`, and the next search reads the graph again. A read clamped
+   to the ceiling whose keys leave the page short falls back the same way.
 
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
 when the request's mode ranks by more than the vector distance, it widens the statuses
 or types, or it reads a readable shadow (`filtered`); when the graph is not built
 (`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
-30 seconds (`failed`); when its candidates pass `vector_index_candidate_ceiling` (`page_size`) or the rows they rescore
-pass the bound (`merging`); when the label removals the request does not hold keep less
-than `vector_filter_postfilter_min_share` of the scope's rows (`permission`); and when
-the request's filters, with those removals, keep less than that (`filtered`). One count
-weighs both, stops after a quarter second and is kept a minute for the searches that
-send the same filters, whatever their query. Under filters or removals that keep more,
-the read asks for `vector_filter_fetch_multiplier` times the candidates, and a short
-page falls to the scan named `filtered`, or `permission` under the removals alone.
-`unverified` and `failed` are also noted in `degraded`. A scope whose `hnsw` is the
+30 seconds (`failed`); when the statement's rows pass `vector_index_candidate_ceiling`,
+which no read can fill (`page_size`: a pool above 250 at the defaults), or the rows the
+candidates rescore pass the bound (`merging`); when the label removals the request does
+not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
+(`permission`); and when the request's filters, with those removals, keep less than
+that (`filtered`). One count of the scope's rows weighs both, and its answer is kept a
+minute for the searches that send the same filters, whatever their query. The count
+fails after a quarter second rather than stop where it is: the table's sort key leads
+with the agent, the user and the session, so a stopped count would hold the rows of
+those that sort first. A count that fails, or finds no row, gives no share, and the
+scan serves, named `filtered` (`permission` under removals alone); one past its time is
+kept a minute too. Under filters or removals that keep more, the read asks for
+`vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed` are
+also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
+fact statement: the supplemental legs of a search (its sub-queries and set-expansion
+phrases) search the same namespaces and record nothing. A scope whose `hnsw` is the
 class default, with no method row, has no graph and is ranked by the scan with no
 reason. A search at a past record time runs its own statement over the versions held
 then and reads no graph.
