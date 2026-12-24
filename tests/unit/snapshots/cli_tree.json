@@ -58578,7 +58578,7 @@
             "status": {
              "prog": "loom knowledge vector-search status",
              "usage": null,
-             "description": null,
+             "description": "Print each vector class's default and, for every class the namespace holds, each scope's method, phase and figures (knowledge.vector_search_status).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -58744,7 +58744,7 @@
             "set": {
              "prog": "loom knowledge vector-search set",
              "usage": null,
-             "description": null,
+             "description": "Preview the cost of a method with knowledge.vector_search_set. Pass --apply to set it.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
