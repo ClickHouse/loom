@@ -677,10 +677,12 @@ async def _admission(org: str, names: set[str]) -> AdmitContext:
     caller's own reach, its audience and the label settings, as for a namespace it names).
     A namespace the gate answers as missing, a reach it could not verify (counted as such)
     and an erased namespace's old incarnation are held by no request; one the caller reads
-    and the audience does not is noted as the audience's cut, so the answer reads partial.
-    The checks decide which rows a read may show, not a namespace the call acts on, so
-    none is kept for a repeat of the call (`request_work.handler_checks_unnoted`). Within
-    a request the gate is asked once per namespace (`reach_memo`), whatever scope asks."""
+    and the audience does not is noted as the audience's cut, whose labelled rows no read
+    counts (`reach.note_uncounted`), so the answer reads partial, a leg that counts what
+    the audience cost it included. The checks decide which rows a read may show, not a
+    namespace the call acts on, so none is kept for a repeat of the call
+    (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
+    namespace (`reach_memo`), whatever scope asks."""
     from server.auth import authz, reach
     from server.auth.fail_closed import note_answered_unverified
     from server.core.background import bounded_gather
@@ -697,6 +699,8 @@ async def _admission(org: str, names: set[str]) -> AdmitContext:
         if verdict is None:
             note_answered_unverified()
         known[(org, name, bound)] = verdict
+    if not names.isdisjoint(reach.withheld_namespaces()):
+        reach.note_uncounted()
     held = [n for n in sorted(names) if known[(org, n, bound)]]
     incarnations = await facts(org, held)
     return AdmitContext(frozenset(f"{n}#{incarnations[n].incarnation}" for n in held))

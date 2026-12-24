@@ -18,6 +18,7 @@ from server.auth import authz, namespace_labels, reach
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets, _OrgState
 from server.core import label_scope
 from server.core.label_scope import AdmitContext, LabelScope
+from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import MemorySetOutput
 
 ORG = "acme"
@@ -186,6 +187,10 @@ def test_a_rows_stored_text_is_sent_as_its_writer_wrote_it() -> None:
         "content": "see memory:c~derived/k1",
         "title": "c~derived notes",
         "description": "about c~derived",
+        "content_excerpt": "moved from c~derived (#k1)",
+        "excerpt": "moved from c~derived",
+        "span": "see memory:c~derived/k1",
+        "section": "Notes > c~derived",
     }
     shown = label_scope.present_answer({"results": [hit]}, ["c~derived"])
     assert shown == {"results": [{**hit, "namespace": "c"}]}
@@ -379,7 +384,8 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
 ) -> None:
     """Admission asks the gate itself: a namespace the caller reads and the audience does
     not is held by no request, and is noted as the audience's cut, which the coverage of
-    a search reads as partial for the audience."""
+    a search reads as partial for the audience. No read counts the labelled rows it costs,
+    so a leg that counts what the audience cost it reads partial too."""
     import server.code.domain.index.repos as repos
     from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_classification
@@ -420,8 +426,13 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
     assert await namespace_labels._admission(ORG, {"r1", "r2"}) == _ctx("r1#0", "r2#0")
     group = reach.Audience("group", name="g", sent="group:g")
     with reach.bound(reach.Reach(org=ORG, audience=group)):
+        assert await namespace_labels._admission(ORG, {"r1"}) == _ctx("r1#0")
+        assert not reach.audience_uncounted()
         assert await namespace_labels._admission(ORG, {"r1", "r2"}) == _ctx("r1#0")
         assert reach.audience_cut() and reach.withheld_namespaces() == {"r2"}
+        with coverage_tally.collect() as tally:
+            assert coverage_tally.uncounted(tally) and coverage_tally.audience_uncounted()
+    assert not coverage_tally.uncounted(coverage_tally.Tally())
 
 
 async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(

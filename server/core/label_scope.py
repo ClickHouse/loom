@@ -709,9 +709,12 @@ def present(namespace: str) -> str:
 _NAME_CHAR: Final = r"[A-Za-z0-9_.~/-]"
 _NAME_GOES_ON: Final = r"[A-Za-z0-9_-]"
 # The fields that hold what a row's writer wrote, sent as stored: its text (a memory value,
-# a document's text, title and description), and the identifiers it chose, by the end of
-# their names (a memory key, a source URI, a path, a tag).
-STORED_TEXT_FIELDS: Final = frozenset({"value", "content", "title", "description"})
+# a document's text, title and description) and the clips of it a reply carries (a search
+# hit's excerpt or narrowed span, a chunk's heading breadcrumb), and the identifiers it
+# chose, by the end of their names (a memory key, a source URI, a path, a tag).
+STORED_TEXT_FIELDS: Final = frozenset(
+    {"value", "content", "title", "description", "content_excerpt", "excerpt", "span", "section"}
+)
 STORED_ID_SUFFIXES: Final = ("key", "keys", "uri", "uris", "path", "paths", "tags")
 
 

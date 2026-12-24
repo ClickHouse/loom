@@ -615,13 +615,17 @@ until the `label_sets` watermark moves) whose every entry the request holds now,
 namespace's current incarnation (`label_scope.set_admitted`). The request holds a namespace
 when the gate admits the request to it (`authz.row_reach`: its caller's reach, its audience
 and the label settings; an answer it could not verify holds nothing). A namespace the
-caller reads and a narrowed audience does not is noted as cut by the audience, so the
-coverage of a search, a `loom.search` or a context pack reads partial for the audience, as
-for a namespace the audience cuts; no count of the rows left out is given. The condition
-then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])` inside the target's
-group, and `key_sql` names the shadow beside the target; a statement beside the rows that
-holds no label column, such as a chunk retirement, reads the shadow's name too
-(`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets, the term
+caller reads and a narrowed audience does not is noted as cut by the audience, with the
+labelled rows it costs as rows no read counts (`reach.note_uncounted`), so the coverage of
+a search, a `loom.search` or a context pack reads partial for the audience, as for a
+namespace the audience cuts, a leg that counts what the audience cost it included. No
+answer counts the labelled rows left out, a list's or a search's facet counts included:
+each statement holds only the rows the request reads in its condition, so a count beside
+its own would count none of them, and counting them would take one more statement per
+read. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
+inside the target's group, and `key_sql` names the shadow beside the target; a statement
+beside the rows that holds no label column, such as a chunk retirement, reads the shadow's
+name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets, the term
 reads the shadow's sets in a subquery of `label_sets` that applies the same rule, so no
 statement binds an unbounded array. One read of the sets keeps at most `SETS_READ_MAX`
 rows: the shadow it stopped in and every shadow after it are capped, and their terms read
@@ -639,12 +643,13 @@ A reply names the target wherever it would name the shadow (`label_scope.present
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
 reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a
 count by namespace. What a row's writer wrote is sent as written: its stored text
-(`value`, `content`, `title`, `description`), the identifiers it chose (a field whose name
-ends in `key`, `uri` or `path`, their plurals, or `tags`), and a name after a `/`, which
-is a segment of a key, a URI or a path. So a follow-up call with a key or a URI that
-spells the shadow finds the row. Two values a target and its shadow both hold under one
-key merge: counts add, flags join, lists join and mappings merge; for any other pair the
-target's value is kept.
+(`value`, `content`, `title`, `description`) and the clips of it a reply carries
+(`content_excerpt`, `excerpt`, `span`, `section`), the identifiers it chose (a field
+whose name ends in `key`, `uri` or `path`, their plurals, or `tags`), and a name after a
+`/`, which is a segment of a key, a URI or a path. So a follow-up call with a key or a URI
+that spells the shadow finds the row. Two values a target and its shadow both hold under
+one key merge: counts add, flags join, lists join and mappings merge; for any other pair
+the target's value is kept.
 The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
 target row, and a follow-up call that names the target reads the same row.
 
@@ -663,10 +668,11 @@ answer holds no row records none of them: a `memory.get` or `knowledge.get` that
 nothing, a `memory.search` or `knowledge.search` with no hit, an empty `memory.history`
 page or `memory.timeline`. A `memory.get` miss that names the user who holds the key
 records that row as served, since its hint is read from it.
-Each such fallback is counted (`loom.run.reads_label_fallback{kind}`, `shadow` or
-`target`), so a read path that does not select the columns shows there
-([monitoring](../operations/monitoring.md#watch)). A set or summary
-that cannot be read refuses the record, which fails closed as any record does.
+Each such fallback is counted once per namespace and reply
+(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
+not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A
+set or summary that cannot be read refuses the record, which fails closed as any record
+does.
 
 MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
 `derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a

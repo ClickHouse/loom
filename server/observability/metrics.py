@@ -1159,12 +1159,16 @@ def _init_run_instruments(meter: Any) -> None:
         description="Rows written to runs' records of the namespaces they read",
         unit="1",
     )
-    # Served rows a reply's record took without their label columns, which it records
-    # from what any row of their namespace could carry, by kind (`shadow`, `target`): a
-    # read path that does not select the columns shows here.
+    # Namespaces a reply's record took without their served rows' label columns, one per
+    # namespace and reply, which it records from what any row of the namespace could
+    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
+    # shows here.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
-        description="Served rows recorded from their namespace's labels for want of their own",
+        description=(
+            "Namespaces a reply's record took from their labels for want of their rows' "
+            "label columns, by kind"
+        ),
         unit="1",
     )
     # Bots' writes stored without a label because they declared no derivation and their
