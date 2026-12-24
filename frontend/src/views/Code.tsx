@@ -2356,7 +2356,7 @@ const TIER_ICONS: Record<TierIcon, IconName> = {
   none: "share-network",
 };
 
-const FIRST_RUN_PENDING = { text: "First run pending", tone: "muted" } as const;
+const FULL_INDEX_PENDING = { text: "Full index pending", tone: "muted" } as const;
 
 function lagText(lag: number, watermark: string): { text: string; tone: Fresh["tone"] } {
   if (!watermark) return { text: "Unset", tone: "muted" };
@@ -2712,7 +2712,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               lag={c.lag}
               updatedAt={c.updatedAt}
               updatedLabel={c.updatedLabel}
-              freshness={c.firstRunPending ? FIRST_RUN_PENDING : undefined}
+              freshness={c.fullIndexPending ? FULL_INDEX_PENDING : undefined}
               workers={c.workers.map((name) => [name, W[name]] as [string, CodeWorkerStatus | undefined])}
               note={c.note}
             />

@@ -247,7 +247,7 @@ describe("HealthTab: compiler-tier cards", () => {
     expect((await card("Compiler tier · C++ (scip-clang)")).getByText(/· advanced /)).toBeVisible();
   });
 
-  it("says a tier the entry runs awaits its first run instead of also indexed and Unset", async () => {
+  it("says a tier the entry runs with no watermark awaits a full index, not also indexed and Unset", async () => {
     const ran = { commit: "abc123def456", lag: 0, updated_at: "2026-09-18 20:54:08", note: "", workers: [] };
     codeIndexStatus.mockResolvedValueOnce({
       ...ST,
@@ -270,13 +270,31 @@ describe("HealthTab: compiler-tier cards", () => {
     codeIndexErrors.mockRejectedValue(new Error("boom"));
     render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
     const go = within(
-      (await screen.findByText("Compiler tier · Go (scip-go) · awaiting its first run")).closest(
+      (await screen.findByText("Compiler tier · Go (scip-go) · awaiting a full index")).closest(
         ".rounded-xl",
       ) as HTMLElement,
     );
-    expect(go.getByText("First run pending")).toBeVisible();
+    expect(go.getByText("Full index pending")).toBeVisible();
     expect(go.queryByText("Unset")).toBeNull();
     expect(screen.queryByText(/Go \(scip-go\) · also indexed/)).toBeNull();
+    // a rebuild clears the watermark as well, so the card claims no first run
+    expect(screen.queryByText(/first run/i)).toBeNull();
+  });
+
+  it("says an entry that excludes its last tier runs none, whatever watermark is stored", async () => {
+    codeIndexStatus.mockResolvedValueOnce({
+      ...ST,
+      compiler_tiers: [],
+      state: { scip_commit_go: { value: "abc123def456" } },
+    } as unknown as typeof ST);
+    codeCoverage.mockRejectedValue(new Error("boom"));
+    codeIndexErrors.mockRejectedValue(new Error("boom"));
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const card = within(
+      (await screen.findByText("Compiler tier · not configured")).closest(".rounded-xl") as HTMLElement,
+    );
+    expect(card.getByText(/This entry runs no compiler tier/)).toBeVisible();
+    expect(card.queryByText(/no compiler watermark/)).toBeNull();
   });
 });
 
