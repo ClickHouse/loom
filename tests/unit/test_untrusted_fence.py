@@ -1381,6 +1381,51 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     assert (fenced["rows"][1], count) == (rows[1], 1)
 
 
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [("imported", "imported"), ("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
+    ids=["copied", "unclassed", "unknown", "asserted"],
+)
+def test_a_version_that_names_no_class_is_fenced_on_its_history_and_its_changes(
+    stored: str, named: str
+) -> None:
+    """`memory.history` and `memory.changes` name the class a version stores, and
+    `imported` for one that stores none or a class Loom does not know
+    (`provenance.fenced_class`), so the fence reads the `source_trace` its writer sent as
+    copied, exactly as written. A version written in Loom keeps its class and its trace.
+    Fails when an unclassed version names `""`: its trace then reaches a model unfenced."""
+    from server.memory.app.changes import _change
+    from server.memory.store.past_time import ChangedKey
+    from server.memory.store.rows import build_memory_version_row
+
+    trace = f"[{_SAID}](https://example.com/notes)"
+    head = _decision_head("deploy/order", "asserted")
+    row = build_memory_version_row(head, version=1, updated_at=datetime(2026, 1, 1))
+    row |= {"source_class": stored, "source_trace": trace}
+    changed = ChangedKey(
+        key=("a", "-", "-", "deploy/order"),
+        kind="added",
+        version_before=None,
+        version_after=1,
+        retired_at=None,
+        actor="human:ana",
+        source_class=stored,
+        source_trace=trace,
+        text_changed=True,
+        versions_in_window=1,
+    )
+    for answer, field in (
+        ({"rows": [_history_row(row)]}, "rows"),
+        ({"changes": [_change(changed).model_dump(mode="json")]}, "changes"),
+    ):
+        assert answer[field][0]["source_class"] == named
+        fenced, _ = fence_untrusted(answer, NONCE)
+        if named == "asserted":
+            assert fenced == answer
+        else:
+            assert fenced[field][0]["source_trace"] == _fenced("source_trace", trace)
+
+
 @pytest.mark.parametrize("at", [False, True], ids=["live", "at_another_time"])
 def test_a_projected_copied_memory_read_keeps_its_class_so_its_text_is_fenced(at: bool) -> None:
     """`memory.get` (and each `memory.bulk_get` entry) under `fields` keeps the memory's

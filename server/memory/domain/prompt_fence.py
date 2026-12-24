@@ -237,10 +237,10 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # `authors`), which Loom names.
 UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # The fields fenced exactly as written, their links kept: a repository path, a file a
-# memory matched or names, an uploaded file's name, a fresh read's permalink and a
-# memory's source and provenance pointer name the file a writer changes or the page,
-# document or thread a reader opens, and with a link written as text they would name
-# another.
+# memory matched or names, an uploaded file's name, a fresh read's permalink, a
+# memory's source and provenance pointer, and that pointer as a clean-up row serves it
+# (`source_ref`), name the file a writer changes or the page, document or thread a
+# reader opens, and with a link written as text they would name another.
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {
         "repo_path",
@@ -251,6 +251,7 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
         "permalink",
         "source_resource_id",
         "source_trace",
+        "source_ref",
     }
 )
 # The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`), fenced under

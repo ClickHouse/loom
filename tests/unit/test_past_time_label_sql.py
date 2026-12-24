@@ -25,6 +25,7 @@ import pytest
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -202,7 +203,9 @@ SHADOW = naming.shadow_of(NS)
 SHADOW_SET = 7
 
 
-def _held(namespace: str, version: int, value: str, *, deleted: bool = False) -> str:
+def _held(
+    namespace: str, version: int, value: str, *, deleted: bool = False, expires: str = "NULL"
+) -> str:
     """A version of `KEY` in `namespace`, carrying the shadow's label set there."""
     label_set = SHADOW_SET if namespace == SHADOW else 0
     deleted_at = "'2026-01-02 00:00:00'" if deleted else "NULL"
@@ -210,14 +213,14 @@ def _held(namespace: str, version: int, value: str, *, deleted: bool = False) ->
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
         f" '00000000-0000-0000-0000-00000000000{label_set}', 'semantic', '{value}',"
         f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at}, [],"
-        f" {label_set})"
+        f" {label_set}, {expires})"
     )
 
 
 def _shadowed(history: tuple[str, ...], heads: tuple[str, ...]) -> LocalCH:
     """`history` in `loom.memory_versions` and `heads` in `loom.memory`, which `FINAL`
     reduces to the newest of each namespace."""
-    columns = f"{_COLUMNS}, label_set_id"
+    columns = f"{_COLUMNS}, label_set_id, expires_at"
     return LocalCH(
         ddl("memory_versions"),
         ddl("memory"),
@@ -287,6 +290,55 @@ async def test_a_served_shadow_head_is_judged_before_a_newer_one_an_erasure_stam
     heads = (*history[:2], _held(NS, V3, "C", deleted=True))
     head = await _judged_once(_shadowed(history, heads))
     assert (head.version, head.tombstoned_at) == (V2, None)
+
+
+def _utc(at: object) -> datetime:
+    return datetime.fromisoformat(str(at)).replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize("expired_in", [NS, SHADOW])
+async def test_a_retention_window_judges_the_served_shadow_head(
+    expired_in: str, shadow_read: None
+) -> None:
+    """Under a retention window, the namespace's newest version is stamped deleted by an
+    erasure and the shadow holds the older live head a read by key serves, as above; one
+    of the two is past its own expiry. The change statement lists and counts the key when
+    the head check on the served head (`head_verdict`) serves it, so when the stamped
+    version expired, and leaves it out when the served head expired, which answers
+    `not_retained`. Fails when the window is judged by the history's newest version: the
+    key is then left out where a read by key serves it, or counted where it does not."""
+    expired = "'2026-01-01 12:00:00'"
+    in_ns, in_shadow = (expired, "NULL") if expired_in == NS else ("NULL", expired)
+    history = (
+        _held(NS, V1, "A"),
+        _held(SHADOW, V2, "B", expires=in_shadow),
+        _held(NS, V3, "C", expires=in_ns),
+    )
+    heads = (*history[:2], _held(NS, V3, "C", deleted=True, expires=in_ns))
+    ch = _shadowed(history, heads)
+    key = ("a", "-", "-", KEY)
+    window = replace(_query(_between(V1, V2), V3 + 1), retention_days=30)
+    bounds, held, _ = await past_time.bounds_and_heads(
+        ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    head = held[key]
+    # clickhouse-local answers a time as its text.
+    head = replace(
+        head,
+        expires_at=None if head.expires_at is None else _utc(head.expires_at),
+        created_at=_utc(head.created_at),
+    )
+    now = datetime.fromtimestamp(window.now_s, UTC)
+    verdict = head_verdict(head, bounds[key], Window(days=30, may_have_removed=False), now)
+    assert (head.version, verdict) == (V2, "serve" if expired_in == NS else "not_retained")
+    served = verdict == "serve"
+    page = await past_time.changed_keys(
+        window, scope=WHOLE_NAMESPACE, kinds=(), after=None, limit=10, ch=ch
+    )
+    assert page is not None
+    assert [(c.key, c.kind) for c in page.keys] == ([(key, "revised")] if served else [])
+    counts = await past_time.change_counts(window, scope=WHOLE_NAMESPACE, ch=ch)
+    assert counts == ({"revised": 1} if served else {})
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:

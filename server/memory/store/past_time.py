@@ -1234,11 +1234,11 @@ def _changes(
     partitions written by `until_ns` (`_BEGUN_BY_UNTIL`). The aggregate reads every life
     of those keys: a bound on `created_at` narrows no partition of a `FINAL` read, and a
     later life holds the key's head. With a retention window in force, a key is not
-    returned when a read by key at `until_ns` would not serve it: its head, the newest
-    version of any life, is due (`app.past_time.window_due`: the head's own expiry or
-    the window, and the day the versions of its life leave together), or the window has
-    removed the life of the version that counts at `until_ns`
-    (`app.past_time.aged_out`), an earlier life of a key deleted and written again.
+    returned when a read by key at `until_ns` would not serve it: the head that read
+    serves is due (`app.past_time.window_due`: the head's own expiry or the window, and
+    the day the versions of its life leave together), or the window has removed the life
+    of the version that counts at `until_ns` (`app.past_time.aged_out`), an earlier life
+    of a key deleted and written again.
 
     The two versions carry only what the kind is decided from, and whether the request
     may read them: the label condition is tested on each version's label columns inside
@@ -1257,13 +1257,14 @@ def _changes(
     deleted unless the history's newest delete is its version (else an erasure stamped
     it), it is not above the history's newest version (the history is behind), and it
     is not past its own expiry where any version of the key is `high`. A window in force
-    is judged by the head's expiry and first write as the history's newest version
-    carries them, which are the head's when the head is not above it. The heads are
-    read for the keys the window touches alone: those the narrow pass names. A key may
-    hold a head in the namespace and one in a shadow the request reads, as its history
-    holds the versions of both: the check judges the one a read by key serves
-    (`_HEAD_BY_KEY`), so the join holds one row a key. So a page and the counts hold
-    the same keys, which are those a read by key serves. The heads are ClickHouse's
+    is judged by the head's own expiry and first write, and by the first write of the
+    version that counts at `until_ns`, which the aggregate reads. The heads are read for
+    the keys the window touches alone: those the narrow pass names. A key may hold a
+    head in the namespace and one in a shadow the request reads, as its history holds
+    the versions of both: the check judges the one a read by key serves
+    (`_HEAD_BY_KEY`), so the join holds one row a key, and that head can be below a
+    newer version of the other namespace that no read serves. So a page and the counts
+    hold the same keys, which are those a read by key serves. The heads are ClickHouse's
     under either authority; the Postgres authority's can be ahead of them.
 
     The heads are read under the range the history is (`_change_range`). The `IN` sets
@@ -1278,15 +1279,16 @@ def _changes(
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
     params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
     judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
-    deadlines = having = ""
+    born = having = head_due = ""
     if query.retention_days is not None:
-        deadlines = f""",
-               argMax((expires_at, created_at), version) AS head,
-               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"""
+        born = f",\n               argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"
         window = "toIntervalDay({n:UInt32})"
-        having = f"""
-           AND coalesce(head.1, head.2 + {window}) > {judged_at}
-           AND head.2 + {window} > {judged_at} AND after_born + {window} > {judged_at}"""
+        having = f"\n           AND after_born + {window} > {judged_at}"
+        # Tested on the head a read by key serves, as `app.past_time.window_due` tests
+        # it: the history's newest version can be another namespace's, above that head.
+        head_due = f"""
+          AND (head_expires_at IS NULL OR head_expires_at > {judged_at})
+          AND head_created_at + {window} > {judged_at}"""
         params["n"] = int(query.retention_days)
     before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
     after_live = "has({live:Array(String)}, after.2)"
@@ -1315,7 +1317,7 @@ def _changes(
                countIf({_IN_WINDOW} AND {_READ}) AS versions_in_window,
                max(version) AS held_newest,
                maxIf(version, tombstoned_at IS NOT NULL) AS held_delete,
-               max(sensitivity = 'high') AS held_high{deadlines}
+               max(sensitivity = 'high') AS held_high{born}
         FROM loom.memory_versions FINAL
         WHERE {in_range}
           AND ({_KEY_COLS}) IN ({touched})
@@ -1325,7 +1327,8 @@ def _changes(
         ) AS changed
         INNER JOIN (
         SELECT {_KEY_COLS}, version AS head_version,
-               isNotNull(tombstoned_at) AS head_deleted, expires_at AS head_expires_at
+               isNotNull(tombstoned_at) AS head_deleted, expires_at AS head_expires_at,
+               created_at AS head_created_at
         FROM loom.memory FINAL
         WHERE {in_range} AND /*label*/
           AND ({_KEY_COLS}) IN ({touched})
@@ -1333,7 +1336,8 @@ def _changes(
         ) AS heads USING ({_KEY_COLS})
         WHERE head_version <= held_newest
           AND (NOT head_deleted OR head_version = held_delete)
-          AND (NOT held_high OR head_expires_at IS NULL OR head_expires_at > {judged_at})"""
+          AND (NOT held_high OR head_expires_at IS NULL
+               OR head_expires_at > {judged_at}){head_due}"""
     return label_scope.fill(sql, label, params), params
 
 

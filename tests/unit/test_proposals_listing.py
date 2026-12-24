@@ -472,9 +472,10 @@ _FIVE = [
 async def test_a_proposal_names_the_class_its_row_stores(listing: Any) -> None:
     """A proposal names its row's copied class, so the fence reaches the preview, tags and
     type of one a copy rule's run wrote (`imported`), `""` for Loom's own text, and
-    `imported` for a row that names none, as its stated source does. Fails when the
+    `imported` for a row that names none. Its stated source names the class as stored,
+    `""` for that row, which the fence reads by the proposal's class. Fails when the
     proposal names no class: its text is then served unfenced, though its `source` says it
-    was copied."""
+    was copied; or when the stated source names a class the writer's row does not hold."""
     rows = [
         _located(_DEPLOY, "one", 11) | {"source_class": "imported"},
         _located(_SECRET, "two", 12) | {"source_class": "asserted"},
@@ -486,9 +487,9 @@ async def test_a_proposal_names_the_class_its_row_stores(listing: Any) -> None:
         ("two", ""),
         ("three", "imported"),
     ]
-    # The stated source names the class too, `imported` for the row that names none.
+    # The stated source names the class as stored, "" for the row that names none.
     stated = [p.source.source_class for p in out.proposals if p.source is not None]
-    assert stated == ["imported", "asserted", "imported"]
+    assert stated == ["imported", "asserted", ""]
 
 
 async def test_the_fetch_names_only_the_returned_rows(listing: Any) -> None:

@@ -310,9 +310,10 @@ reached the version history yet: a read of one of its versions answers `pending`
 it has. A key deleted and written again lists no revision of the earlier life once the
 retention window has removed that life. Every revision of a key an expiry anonymized is
 listed as its redaction marker, with no text or hash. The anonymized revision's
-`redaction_reason` is `expired:anonymize|<expire_reason>`, and an earlier revision's is
-`expired:anonymize` alone: the expiry reason may be text copied from outside Loom, and only
-the anonymized revision names the class it was written under. A revision whose text
+`redaction_reason` is `expired:anonymize`, followed by `|<expire_reason>` when its write
+gave one; an earlier revision it redacts names `expired:anonymize` alone: the expiry
+reason may be text copied from outside Loom, and only the anonymized revision names the
+class it was written under. A revision whose text
 matches a deletion is listed with `withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
@@ -412,8 +413,11 @@ A key a read by key would not serve has no entry and is not counted, as in
 `memory.history`: its head is gone or one you may not read, an erasure stamped it
 deleted, the retention window passed it, it is `high` and past its own expiry, or the
 history has not reached its current version yet. A count then never says that a key you
-cannot read changed. A head that changes while the read runs is the one exception: such a
+cannot read changed. A head that changes while the read runs is one exception: such a
 key can be counted with no entry, and a page can then hold fewer entries than `limit`.
+A `high` key whose own expiry passes between two pages, with no retention window in
+force, is the other: the later page keeps the first page's counts, so the key stays
+counted and in `cut`, and no later page lists it.
 
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
@@ -478,7 +482,10 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
 on every row from the token and the operation. The `source_class` values are in
 [memory concepts](../../concepts/memory.md). A request may only downgrade its class to
-`external`, `imported` or `derived`.
+`external`, `imported` or `derived`. `memory.history` and `memory.changes` name
+`imported` for a version that stores no class, written before rows stored one, or a
+class Loom does not know, so over MCP its `source_trace` is fenced as copied text
+([provenance](../provenance.md)).
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
