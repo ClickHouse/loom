@@ -27675,6 +27675,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     recording_links: NotRequired[bool]
     card: NotRequired[Optional["SourceCardSummary"]]
     profile: NotRequired[Optional["ProfileAnswer"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -27771,6 +27773,25 @@ class ProfileAnswer(TypedDict, total=False):
     changed: Required[bool]
 
 
+class KnowledgeSourceTranscription(TypedDict, total=False):
+    "What transcribing a source's audio and video would take, projected from a listing"
+
+    audio_hours_per_window: NotRequired[Optional[float]]
+    window_days: NotRequired[Optional[int]]
+    daily_quota_hours: Required[float]
+    fits: Required[bool]
+    files_counted: NotRequired[int]
+    estimated: NotRequired[bool]
+    cut: NotRequired[bool]
+    backfill_hours: Required[float]
+    backfill_days: NotRequired[Optional[int]]
+    backfill_days_at_quota: NotRequired[Optional[int]]
+    cost_usd_per_window: NotRequired[Optional[float]]
+    backfill_cost_usd: NotRequired[Optional[float]]
+    route: Required[Literal["local", "remote", "none", "unpriced", "unread"]]
+    meeting_transcripts: NotRequired[bool]
+
+
 class KnowledgeSourceCheckInput(TypedDict, total=False):
     "Probe a registered document source with its stored credential or its owner's"
 
@@ -27810,6 +27831,8 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     users_estimated: NotRequired[bool]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
     checks: NotRequired[list["KnowledgeSourceCheck"]]
+    transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
+    transcription_unread: NotRequired[bool]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -28141,6 +28164,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     revoked_purge_at: NotRequired[str]
     rolling_since: NotRequired[str]
     rederived_total: NotRequired[int]
+    rederive_queued: NotRequired[int]
     max_derived_age_s: NotRequired[int]
     purged_unrederived: NotRequired[int]
     window_phase: NotRequired[Optional[Literal["backfill", "full", "incremental"]]]

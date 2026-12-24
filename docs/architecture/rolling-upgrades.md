@@ -19243,7 +19243,31 @@ in ClickHouse as before.
      `tests/unit/test_session_brief_run_fill.py` check N's side, and the mixed-version
      gate does not check this rule.
 
-804. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
+804. **A failed search mirror of `apply.mirror` or `memory.touch` is recorded for the
+     repair** (no migration, no new projection name): N records a search mirror that
+     failed for the clean-up's expiry, a run's retention, `memory.apply`'s label or
+     demote, or `memory.touch` (which `memory.apply`'s expire runs) as a
+     `memory_expiry_mirror` projection failure, one per call and writer, whose items are
+     `demote`s, a name and an action N-1's repair already replays. N's replay of a
+     demote copies the live head's expiry, confidence and tags one above the head's
+     version; N-1's copies the expiry and confidence alone, at read + 1. So a failed
+     label mirror that N-1's repair replays is resolved with the vectors' old tags,
+     which search's tag filter reads until a write sets the key's tags again; a touch,
+     an expiry or a demote it replays lands whole, though a write over the head that
+     lands while N-1 replays can lose its expiry or confidence to the copy, as it can
+     for the sweep's own demotes on N-1. N-1 records none of its own failed mirrors of
+     these writes: a memory the clean-up expires on an N-1 replica whose mirror fails is
+     still found by search until the expiry sweep tombstones it, a touched one is served
+     to its old expiry, and a label or a demote leaves the vectors' old tags or
+     confidence. Both builds read and write rows of one form.
+     `tests/unit/test_clean_up_pass.py`, `tests/unit/test_memory_apply.py`,
+     `tests/unit/test_memory_touch_expiry.py`, `tests/unit/test_run_retention.py`,
+     `tests/unit/test_memory_expiry.py` and `tests/unit/test_projection_repair_jobs.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+## What checks them
+
+805. **`memory.changes` and `memory.clean_up` are content reads** (no migration;
      `audience` on both ops and `include_per_item` on `memory.clean_up`, the `audience`
      echo in both answers, `source_class` on `memory.clean_up`'s rows). N classes as
      content the free text a writer sent that each serves, `memory.changes`'
