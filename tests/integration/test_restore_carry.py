@@ -2464,11 +2464,17 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     an apply of that record to another restore of the backup scrubs it again. In the last
     case the version is a later write of an older head's text, which the memory tables
     copied: the copy holds that head and not the version, and the shared copy the record
-    names goes while the head, of the same text, stays."""
+    names goes while the head, of the same text, stays. In every case an agent's request to
+    change the memory, quoting its text, which the search rows' copy holds, goes as the
+    store's redaction deleted it."""
     from server.cli import restore_carry
     from server.core import instances
+    from server.core.datetimes import naive_utc_now
+    from server.core.hashing import sha256_text
     from server.knowledge.store import connected_accounts
+    from server.memory.domain.protection import RefusedChange
     from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import change_requests
 
     async def no_worker_ran(ch: Any = None) -> int:
         return 0
@@ -2491,6 +2497,31 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
     if older_text:  # the version the store promotes and redacts holds that head's text
         await o.set("u", key, "another text")
         first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    asked = RefusedChange(
+        o.org, o.ns, first["memory_id"], key, int(first["version"]), "text", _HEAD_SECRET
+    )
+    request = change_requests.ask_row(
+        asked,
+        fingerprint=sha256_text(key),
+        requester="asker",
+        identity={"agent": "a", "user_id": "u", "session_id": "-"},
+        reason=f"it should say {_HEAD_SECRET}",
+        base_sha256="",
+        asked_by="process:bot",
+        asked_agent="bot",
+        asked_session="",
+        now=naive_utc_now().replace(microsecond=0),
+    )
+    await change_requests.put([request], ch=store)
+    requests = (
+        "SELECT count() FROM loom.memory_change_requests WHERE org = {o:String} "
+        "AND memory_key = {k:String}"
+    )
+
+    def asked_held() -> int:
+        return _count(ch_client, requests, o.org, k=key)
+
+    assert asked_held()
     await o.call("memory.promote", k)
     shared_row = (
         "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
@@ -2501,14 +2532,16 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         return _count(ch_client, shared_row, o.org, k=key, s=_HEAD_SECRET)
 
     assert shared_held()
-    backup["memory_embeddings"] = _rows(ch_client, o.org, "memory_embeddings")
+    backup |= {
+        t: _rows(ch_client, o.org, t) for t in ("memory_embeddings", "memory_change_requests")
+    }
     ended = datetime.now(UTC)
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
     if case == "rewritten":  # the store's head holds the version's text again, unshared
         await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
-    assert not shared_held()  # the store's scrub
+    assert not shared_held() and not asked_held()  # the store's scrub
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
 
     async def traced() -> list[str]:
@@ -2523,14 +2556,14 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         assert await restore_carry.export(store, record, orgs={o.org}) == 0
         for t, rows in backup.items():
             _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
-        assert shared_held() and await traced(), n
+        assert shared_held() and await traced() and asked_held(), n
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(
                 record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
             )
         out = capsys.readouterr().out
         assert rc == 0, out
-        assert not shared_held(), (n, out)
+        assert not shared_held() and not asked_held(), (n, out)
         assert not await traced(), (n, out)
         if older_text:  # the copy's head, which the store never redacted, keeps its text
             got = await o.call("memory.get", k)

@@ -1445,7 +1445,8 @@ async def scrub_absent_version(
     the memory tables. Against the key's live head, read again as the redaction reads it:
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
     not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
-    copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
+    copy's heads (`_copy_set_chunks`), and the change requests on the key
+    (`purge_change_requests`); with `shared`, the shared copies promoted from the
     key that hold the version's text, and their search rows, those the store scrubbed
     (`shared_carried`, those taken put in `shared_used`) included, each under the store's
     bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with `suggestions`, the
@@ -1503,7 +1504,25 @@ async def scrub_absent_version(
             found = True
             if apply:
                 await link_suggestions.scrub_redacted(*args)
+    if derived:
+        found = await purge_change_requests(key, apply=apply) or found
     return found, keys
+
+
+async def purge_change_requests(key: IdentityKey, *, apply: bool) -> bool:
+    """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
+    restored copy that holds no such version, or keeps it as its head: what agents asked to
+    change on the memory at `key`, which `memory.redact` deletes by the key, as a request
+    may quote the removed text (`change_requests.purge_keys`). Returns whether any is held.
+    Without `apply`, counted and left."""
+    from server.memory.store import change_requests
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    asked = [(agent, user_id, session_id, memory_key)]
+    held = await change_requests.held_on_keys(org, namespace, asked)
+    if held and apply:
+        await change_requests.purge_keys(org, namespace, asked)
+    return held
 
 
 async def carried_shared_taken(

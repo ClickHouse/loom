@@ -256,6 +256,20 @@ async def texts(
     }
 
 
+async def held_on_keys(
+    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether a request or a decision on the memories at `keys` is stored, which
+    `purge_keys` deletes."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {_NS}"
+        " AND (agent, user_id, session_id, memory_key)"
+        " IN {keys:Array(Tuple(String, String, String, String))} LIMIT 1",
+        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+    )
+    return bool(rows)
+
+
 async def purge_keys(
     org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
 ) -> None:

@@ -3909,19 +3909,21 @@ async def _scrub_beside(
     the typed `records` of the version it deleted are deleted. The shared copies of its
     key the record names as the store's redaction scrubbed are scrubbed whatever the head
     keeps (`scrub_recorded_shared`): the store's head is no promotion. The cached answers
-    and precedents of the key and of those copies' keys, which `memory.redact` deleted,
-    are deleted with none of those left: a copy holds those of its backup. The version's
+    and precedents of the key and of those copies' keys, and the change requests on the
+    key (`purge_change_requests`), which `memory.redact` deleted, are deleted with none of
+    those left: a copy holds those of its backup. The version's
     `memory.redact` row, naming those shared copies, is written before the head's rows,
     which a run again reads: a repeated row is harmless, a missing one is not, and a later
     export carries the head and the copies by it (`_KEPT_HEADS`, `_APPLY_SHARED`). A run
     after an apply of the record wrote that row (`applied`), which leaves nothing to clear
-    and finds no cache to delete nor a shared copy holding text, issues nothing: a restore
-    of the cache tables alone brings back caches it deletes again. A head whose history
-    row the copy lacks gets one, as the head holds it once cleared (`_keep_history`). The
-    dry run counts the caches and the shared copies, and lists what it would issue as the
-    apply decides it."""
+    and finds no cache nor change request to delete nor a shared copy holding text, issues
+    nothing: a restore of the cache tables alone brings back caches it deletes again. A
+    head whose history row the copy lacks gets one, as the head holds it once cleared
+    (`_keep_history`). The dry run counts the caches, the change requests and the shared
+    copies, and lists what it would issue as the apply decides it."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import (
+        purge_change_requests,
         record_schemas,
         redaction_removal,
         scrub_recorded_shared,
@@ -3945,7 +3947,8 @@ async def _scrub_beside(
     removed = False
     for cache_key in cached:
         removed = await _key_caches(run, org, cache_key, count=True) or removed
-    if held["applied"] and not (quotes or terms or records or removed or shared):
+    asked = await purge_change_requests(key, apply=False)
+    if held["applied"] and not (quotes or terms or records or removed or shared or asked):
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
     if not run.apply:
@@ -3956,6 +3959,8 @@ async def _scrub_beside(
         await _redacted(e, bounds)
         if shared:
             await scrub_recorded_shared(entry, sha, apply=True, carried=shared_left, bounds=bounds)
+        if asked:
+            await purge_change_requests(key, apply=True)
         if records:
             await _purge_records(run, key, records, record_schemas(target))
         if quotes or terms:
