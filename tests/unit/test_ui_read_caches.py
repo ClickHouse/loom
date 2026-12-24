@@ -610,6 +610,9 @@ async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_late
         await _settled()
         assert later.done() and index_status.slot_refused(later.exception())
         assert later.exception().extra["reason"] == "status_busy"
+        # A slot is free: the refusal names the key's earlier computation, not the slots.
+        assert later.exception().message == index_status._TURN_BUSY
+        assert "slot" not in index_status._TURN_BUSY
         assert asked == ["code-x", "code-y"] and slots.held == 1
         hung.set()
         assert (await first).namespace == "code-x"

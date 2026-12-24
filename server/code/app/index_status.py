@@ -94,7 +94,9 @@ logger = logging.getLogger(__name__)
 #   its caller handed over past the TTL, and a key whose computation hangs refuses its
 #   own callers alone. A key whose callers share its computation has one computation
 #   waiting per TTL at most: the wait ends at the TTL read when it starts, so a lowered
-#   TTL leaves the older, longer wait beside the next.
+#   TTL leaves the older, longer wait beside the next. One status is built outside the
+#   turn and the slots: `code.index_status`'s for an entry another Loom instance indexes,
+#   which is built on that call's own state read (`handle_code_index_status`).
 # The entry keeps the notes of the reads its status fell back on, and each answer it serves
 # names them again. The cap bounds memory, since a whole status is up to about 235 KiB: a
 # listing of more entries than it holds reads each status once, from the cache, a published
@@ -123,6 +125,10 @@ _status_turns: weakref.WeakValueDictionary[tuple[str, str], asyncio.Semaphore] =
 )
 # The `reason` of the refusal a wait for a key's turn or for a status slot ends in.
 _SLOTS_BUSY = "status_busy"
+# What a caller refused in the wait for its key's turn is told: the slots may be free.
+_TURN_BUSY = (
+    "an earlier code index status computation of this namespace is still running; retry shortly"
+)
 
 
 async def _acquire_by(held: asyncio.Semaphore, deadline: float) -> None:
@@ -137,12 +143,17 @@ async def _status_slot(key: tuple[str, str], began: float) -> AsyncIterator[None
     """The turn of `key`, then one of the process's status slots, for a status dated
     `began`: both waited for until that status would be a TTL old, then refused (the
     module's rules). So a key holds one slot at most, and the wait for the key's earlier
-    computation is part of the same wait. Only what was acquired is released, the slot
-    first."""
+    computation is part of the same wait. A refusal in the wait for the turn says so
+    (`_TURN_BUSY`) and is logged with its key, which the answer does not name. Only what
+    was acquired is released, the slot first."""
     turn = _status_turns.setdefault(key, asyncio.Semaphore(1))
     slots = _status_sem
     deadline = began + settings.code_status_ttl_s
-    await _acquire_by(turn, deadline)
+    try:
+        await _acquire_by(turn, deadline)
+    except OverloadedError as refused:
+        logger.warning("code index status of %s/%s waited a TTL for its earlier computation", *key)
+        raise OverloadedError(_TURN_BUSY, **refused.extra) from None
     try:
         await _acquire_by(slots, deadline)
         try:

@@ -3149,8 +3149,9 @@ in ClickHouse as before.
      old; N-1 answers with its last status while it computes the next. N computes one
      status of an (org, namespace) at a time, each computation waiting for the earlier
      one of its key and then for one of the process's status slots until the refusal
-     ends that wait; N-1 computes side by side the statuses of calls that ask at once
-     for a key it has kept no status of, or for an entry another Loom instance indexes,
+     ends that wait (a `code.index_status` call for an entry another Loom instance
+     indexes builds its status on its own state read, outside both); N-1 computes side
+     by side the statuses of calls that ask at once for a key it has kept no status of,
      and waits for a slot without a bound.
      A rollback needs no step for the snapshot.
      `tests/unit/test_code_indexed_elsewhere.py` checks N's side of the entry,
