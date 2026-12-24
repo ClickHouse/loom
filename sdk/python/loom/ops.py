@@ -9015,6 +9015,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
+    "memory.record.write": {"if_record_version": "", "audience": "audience"},
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9266,7 +9267,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.record.conflicts": {"reply_offset": "", "audience": "audience"},
     "memory.record.history": {"reply_offset": "", "audience": "audience"},
     "memory.record.query": {"reply_offset": "", "audience": "audience"},
-    "memory.record.write": {"audience": "audience"},
     "memory.related": {"reply_offset": "", "audience": "audience"},
     "memory.search_trace_log": {"reply_offset": "", "audience": "audience"},
     "memory.set_aside": {"audience": "audience"},
@@ -9737,7 +9737,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_observe_record": "observe.record",
     "loom_ops_capabilities": "ops.capabilities",
     "loom_ops_incidents": "ops.incidents",
-    "loom_org_identity_source": "org.identity_source",
     "loom_org_model_calls": "org.model_calls",
     "loom_org_retention": "org.retention",
     "loom_policy_check": "policy.check",
@@ -19926,6 +19925,10 @@ class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     unchecked_namespaces: NotRequired[list[str]]
     search_forms: NotRequired[list[str]]
     derived_line: NotRequired[str]
+    decisions_reach: NotRequired[Literal["org", "scope"]]
+    outside_rows: NotRequired[list["SpeakerOutsideRow"]]
+    outside_rows_more: NotRequired[int]
+    outside_line: NotRequired[str]
 
 
 class SpeakerPreviewNamespace(TypedDict, total=False):
@@ -20079,6 +20082,18 @@ class SpeakerDerivedRow(TypedDict, total=False):
     summary: Required[str]
 
 
+class SpeakerOutsideRow(TypedDict, total=False):
+    "A row an earlier erasure of this person left outside its reach."
+
+    kind: Required[Literal["decision", "document", "memory", "shadow"]]
+    namespace: Required[str]
+    key: Required[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    basis: Required[Literal["quotes", "names"]]
+
+
 class ErasureStatusInput(TypedDict, total=False):
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -20148,6 +20163,9 @@ class ErasureStatusOutput(TypedDict, total=False):
     held_derived: NotRequired[Optional[list["HeldDerived"]]]
     held_sentence: NotRequired[Optional[str]]
     derived_line: NotRequired[Optional[str]]
+    reached_namespaces: NotRequired[Optional[list[str]]]
+    outside_left: NotRequired[Optional[int]]
+    outside_line: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -37326,6 +37344,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37348,6 +37367,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    if_record_version: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

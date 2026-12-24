@@ -16,17 +16,29 @@ labelled from what that token read for the same delegator and audience.
 A write's label is computed from what the app layer gathered (`Evidence`) and what holds
 for its target (`TargetFacts`) by `compute`: the entries a reader of the row must hold,
 the namespaces the removal rules dropped, or the refusal when no label can be computed.
+
+A key has one current version across a target and its shadow: `pair_of` splits a key's
+live versions under both names into the one a request is served and the rest, and a
+revision stores the `union` of the label it replaces and its own, held to the width limit
+where it widens the label (`widened`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import dataclasses
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Final, Literal, cast
+from typing import Any, Final, Literal, cast
 
-from server.core import set_ids
-from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace, person_parts
+from server.core import label_scope, set_ids
+from server.core.label_scope import (
+    PERSON_ENTRY_PREFIX,
+    LabelScope,
+    RemovalRule,
+    entry_namespace,
+    person_parts,
+)
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
@@ -46,6 +58,9 @@ WriterKind = Literal[
 RULE_OF: Final[Mapping[str, WriterRule]] = MappingProxyType(
     {**dict.fromkeys(BOT_CREDENTIALS, "bot"), **dict.fromkeys(PERSON_CREDENTIALS, "person")}
 )
+# The writer rule and kind of a label no write computed (`stored_label` of a
+# server-internal write): it names no writer.
+NOT_COMPUTED: Final = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,9 +256,10 @@ class Refusal:
 @dataclass(frozen=True, slots=True)
 class LabelSet:
     """A write's label: the entries a reader must hold, the removal entries
-    ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind, the
-    declaration it rests on (`external` for content from outside Loom, `complete` for one
-    built from its declarations alone), whether it was computed (`checked`; false with
+    ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind
+    (`NOT_COMPUTED` for a label no write computed), the declaration it rests on
+    (`external` for content from outside Loom, `complete` for one built from its
+    declarations alone), whether it was computed (`checked`; false with
     `unchecked_reason` when the write is stored without one), and the run and items it
     cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`). The write's audit row keeps
     those, the namespaces only the bot's token run read, left out because its run recorded
@@ -252,8 +268,8 @@ class LabelSet:
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
-    writer_rule: WriterRule
-    writer_kind: WriterKind
+    writer_rule: WriterRule | Literal[""]
+    writer_kind: WriterKind | Literal[""]
     declaration: Declaration = ""
     checked: bool = True
     unchecked_reason: str = ""
@@ -350,9 +366,8 @@ def compute(
         return Refusal("derived_from_mirror", tuple(mirrors))
     entries, removed = _removals(gathered, t, rule, frozenset(ev.unread))
     # A person entry is never removed, and counts as one namespace.
-    names = sorted({*(entry_namespace(e) for e in entries), *persons})
-    if len(names) > max_namespaces:
-        return Refusal("label_too_wide", tuple(names), cause="width")
+    if (wide := widened([*entries, *persons], (), max_namespaces)) is not None:
+        return wide
     declaration: Declaration = ""
     if ev.complete:
         declaration = "complete"
@@ -464,3 +479,127 @@ def _removals(
         else:
             removed.append(f"{e}:{why}")
     return entries, removed
+
+
+def widened(
+    entries: Sequence[str], over: Iterable[RowLabel], max_namespaces: int
+) -> Refusal | None:
+    """The `label_too_wide` refusal of a label of `entries` built over the stored labels
+    `over` (none for a computed label, the replaced version's for a union, the merged
+    rows' for a summary) when it names more than `max_namespaces` namespaces and more
+    than each of them: the limit binds where a write widens a label, so a write that adds
+    no namespace to a row stored under a higher limit keeps that row's label."""
+    widest = max((len(_names(held)) for held, _removed in over), default=0)
+    names = _names(entries)
+    if len(names) <= max(max_namespaces, widest):
+        return None
+    return Refusal("label_too_wide", tuple(names), cause="width")
+
+
+def _names(entries: Iterable[str]) -> list[str]:
+    """The namespaces `entries` name, sorted, each once (a person entry whole)."""
+    return sorted({entry_namespace(e) for e in entries})
+
+
+# --- One current version per key --------------------------------------------------------
+
+# A stored row's label: its entries (`input_namespaces`) and its removals (`reach_removed`).
+RowLabel = tuple[tuple[str, ...], tuple[str, ...]]
+# The label of a target row that names and drops no namespace.
+UNLABELLED: Final[RowLabel] = ((), ())
+
+
+def _column(row: Any, name: str, default: Any = None) -> Any:
+    return row.get(name, default) if isinstance(row, Mapping) else getattr(row, name, default)
+
+
+def row_label(row: Any) -> RowLabel:
+    """The label a stored row carries (a mapping or an object with the columns as
+    attributes): `((), ())` for a row of a target that dropped no namespace."""
+    return (
+        tuple(sorted({str(e) for e in _column(row, "input_namespaces") or ()})),
+        tuple(sorted({str(e) for e in _column(row, "reach_removed") or ()})),
+    )
+
+
+def joined(*labels: RowLabel) -> RowLabel:
+    """The label of a row built from every row of `labels`: each entry and each removal
+    any of them carries, sorted."""
+    entries = {e for label, _ in labels for e in label}
+    removed = {r for _, rs in labels for r in rs}
+    return tuple(sorted(entries)), tuple(sorted(removed))
+
+
+@dataclass(frozen=True, slots=True)
+class Pair[R]:
+    """A key's live versions under a target and its shadow, as one request sees them.
+    `served` is the newest version the request's label scope admits, under either name
+    (after a rollback both names may hold a live version), or None; `hidden` the versions
+    it does not admit; `live` every live version. A write compares against `served`
+    alone, and a hidden version is never compared, inherited, counted or named."""
+
+    served: R | None
+    hidden: tuple[R, ...]
+    live: tuple[R, ...]
+
+    def others(self, namespace: str) -> tuple[R, ...]:
+        """Every live version under another name than `namespace`, the name a keyed write
+        stored its row under or a delete removed its served version from: what goes with
+        that row (a version under the same name is the one the row replaces)."""
+        return tuple(r for r in self.live if _column(r, "namespace") != namespace)
+
+    def admitted(self, rows: Sequence[R]) -> tuple[R, ...]:
+        """The versions of `rows`, the pair's own, that the request's label scope admits:
+        a write judges each it would remove as it judges the version it is served."""
+        return tuple(r for r in rows if not any(r is h for h in self.hidden))
+
+
+def pair_of[R](
+    rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
+) -> Pair[R]:
+    """Split a key's live versions by `label_scope.admits`: the served one is the admitted
+    version with the highest `version`. `own_actor` and `table` admit the writer's own
+    versions on a table whose rows carry their writer (`label_scope.OWN_ACTOR_COLUMNS`),
+    for a write that revises or deletes them."""
+    admitted: list[R] = []
+    hidden: list[R] = []
+    for row in rows:
+        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table)
+        (admitted if ok else hidden).append(row)
+    served = max(admitted, key=lambda r: int(_column(r, "version", 0) or 0), default=None)
+    return Pair(served=served, hidden=tuple(hidden), live=tuple(rows))
+
+
+def labelled(label: RowLabel) -> bool:
+    """Whether a row of `label` carries a label entry or a removal."""
+    return bool(label[0] or label[1])
+
+
+def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
+    """`new` with the entries and removals of the version it replaces added: a revision
+    keeps every namespace the replaced text came from, lapsed removals included. The
+    writer's fields are `new`'s. The caller holds it to the width limit (`widened`)."""
+    entries, removed = joined(replaced, (new.entries, new.reach_removed))
+    if (entries, removed) == (new.entries, new.reach_removed):
+        return new
+    return dataclasses.replace(new, entries=entries, reach_removed=removed)
+
+
+def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | None:
+    """The label a keyed write stores over a served version of `replaced`: its computed
+    label with `replaced` added (`union`). A write that computed none (a server-internal
+    write) stores `replaced` itself when it names or drops a namespace, so a value built
+    over labelled text reaches no reader the text did not. Only its entries and removals
+    are stored: the write's audit row records the computed label alone."""
+    if computed is not None:
+        return union(replaced, computed)
+    if not labelled(replaced):
+        return None
+    entries, removed = replaced
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule=NOT_COMPUTED,
+        writer_kind=NOT_COMPUTED,
+        checked=False,
+    )
