@@ -120953,6 +120953,8 @@ pub struct WorklistEntry {
     pub dependent_state: Option<WorklistEntryDependentState>,
     #[serde(default = "default_worklist_entry_replaced")]
     pub replaced: Option<NamesReplaced>,
+    #[serde(default = "default_worklist_entry_source_class")]
+    pub source_class: Option<String>,
     #[serde(default = "default_worklist_entry_open_drafts")]
     pub open_drafts: Option<Vec<OpenDraftOut>>,
 }
@@ -165473,6 +165475,9 @@ fn default_worklist_entry_dependent_state() -> Option<WorklistEntryDependentStat
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_replaced() -> Option<NamesReplaced> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_source_class() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worklist_entry_open_drafts() -> Option<Vec<OpenDraftOut>> {

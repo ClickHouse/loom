@@ -73,31 +73,43 @@ _RECEIPTS: TtlCache[tuple[Any, ...], str] = TtlCache(
 
 @dataclass(frozen=True, slots=True)
 class SessionReach:
-    """The namespaces a caller sees sessions in, and those where it sees everyone's;
-    `unverified` when a check of either could not be verified, and counted as a refusal."""
+    """The namespaces a caller sees sessions in, and those where it sees everyone's; whether
+    a check of the first, or of the second, could not be verified, and counted as a
+    refusal."""
 
     readable: tuple[str, ...]
     admin: tuple[str, ...]
-    unverified: bool = False
+    viewer_unverified: bool
+    admin_unverified: bool
+
+    @property
+    def unverified(self) -> bool:
+        return self.viewer_unverified or self.admin_unverified
 
 
 async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
     """What the caller may see of sessions in `names`: a namespace it reads that is not
-    another person's own place, which an admin's role does not open either. The namespaces
-    are those Loom found the session's rows in: a check that could not be verified counts
-    as a refusal, is noted, and sets `unverified`, so an answer it leaves empty can say the
-    request is the server's."""
+    another person's own place, which an admin's role does not open either. `names` are
+    the namespaces asked about: those Loom found a session's rows in (session.receipt), or
+    the one a listing names or else the caller's runs' (session.list). A check that could
+    not be verified counts as a refusal, is noted, and says so (`viewer_unverified`,
+    `admin_unverified`), so an answer it leaves empty can say the request is the
+    server's."""
     asked = sorted(set(names))
     seen = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.VIEWER) for ns in asked])
     readable = [ns for ns, ok in zip(asked, seen, strict=True) if ok]
     theirs = await others_places(org, readable)
     readable = [ns for ns in readable if ns not in theirs]
     verdicts = await bounded_gather(_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable])
-    unverified = None in seen or None in verdicts
-    if unverified:
+    reach = SessionReach(
+        readable=tuple(readable),
+        admin=tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok),
+        viewer_unverified=None in seen,
+        admin_unverified=None in verdicts,
+    )
+    if reach.unverified:
         degradations.partial("identity", "session_reach_unverified")
-    admin = tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok)
-    return SessionReach(readable=tuple(readable), admin=admin, unverified=unverified)
+    return reach
 
 
 async def session_principals(org: str) -> OwnPrincipals:
@@ -188,7 +200,9 @@ async def _whole(
     names = {*(c.namespace for c in calls), *served, *(run.namespace for run in runs)}
     reach = await session_reach(org, names)
     if not reach.readable:
-        return _nothing(input, unverified=reach.unverified)
+        if reach.unverified:
+            note_answered_unverified()  # an outage of the grants is no missing session
+        return _nothing(input)
     key = (
         org,
         label_actor(),
@@ -280,7 +294,9 @@ async def _receipt(
         # The half that failed may hold rows of the caller's own.
         if halves.failed is not None:
             raise halves.failed
-        return _nothing(input, unverified=unverified)
+        if unverified:
+            note_answered_unverified()  # an outage of the grants is no missing session
+        return _nothing(input)
     ledger = [s for s in ledger if s.namespace in shown]
     turns = [t for t in turns if t.namespace in shown]
     runs = [run for run in runs if run.namespace in shown]
@@ -387,13 +403,10 @@ async def _reads(rows: SessionRows, *, steps: bool) -> _Reads:
     return _Reads(served, cut, receipt.reads_of(now, facts))
 
 
-def _nothing(input: SessionReceiptInput, *, unverified: bool = False) -> SessionReceiptOutput:
+def _nothing(input: SessionReceiptInput) -> SessionReceiptOutput:
     """The answer for a session the caller sees nothing of, the same as for none. When a
-    check that could not be verified may have hidden it (`SessionReach.unverified`), the
-    request is the server's (`note_answered_unverified`): an outage of the grants is no
-    missing session."""
-    if unverified:
-        note_answered_unverified()
+    check that could not be verified may have hidden it (`SessionReach.unverified`), its
+    caller marks the request the server's first (`note_answered_unverified`)."""
     return SessionReceiptOutput(
         session_id=input.session_id,
         client="",

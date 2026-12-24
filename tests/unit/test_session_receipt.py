@@ -372,12 +372,28 @@ def test_a_session_an_unverified_check_alone_hides_marks_the_request(session: Se
 
 
 def test_a_listing_an_unverified_check_alone_empties_marks_the_request(session: Session) -> None:
-    """No session is listed because the check of the namespace asked could not be verified:
-    the request is the server's. A namespace the caller does not read marks nothing."""
+    """No session is listed, and a check that decides what is listed could not be verified:
+    the request is the server's. That is the viewer check of the namespace asked, or its
+    admin check for an admin with no session of their own there; with no namespace asked,
+    the viewer check of one of the caller's runs' namespaces while the other holds no
+    session of theirs, but not an admin check, which then decides nothing listed. A
+    namespace the caller does not read marks nothing."""
+    empty = SessionListOutput(sessions=[])
     session.unverified = {"team"}
-    assert list_marked(namespace="team") == (SessionListOutput(sessions=[]), True)
-    session.unverified, session.readable = set(), set()
-    assert list_marked(namespace="team") == (SessionListOutput(sessions=[]), False)
+    assert list_marked(namespace="team") == (empty, True)
+    session.unverified, session.admin_unverified = set(), {"team"}
+    assert list_marked(namespace="team") == (empty, True)
+
+    def runs_in(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"namespace": "x"}, {"namespace": "y"}] if "SELECT DISTINCT" in sql else []
+
+    session.answers(STATES, runs_in)
+    session.readable, session.admin_unverified, session.unverified = {"x", "y"}, set(), {"x"}
+    assert list_marked() == (empty, True)
+    session.unverified, session.admin_unverified = set(), {"y"}
+    assert list_marked() == (empty, False)
+    session.admin_unverified, session.readable = set(), set()
+    assert list_marked(namespace="team") == (empty, False)
 
 
 def test_without_sign_in_both_ops_call_a_session_ones_own(

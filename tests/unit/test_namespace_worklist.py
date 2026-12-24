@@ -197,6 +197,7 @@ NOT_UPSTREAM = {
     "dependent_kind": None,
     "dependent_state": None,
     "replaced": None,
+    "source_class": None,
 }
 
 # The order every answer keeps: what is served wrong first, then what waits unserved. A
@@ -4642,7 +4643,14 @@ class _NamingNotes:
         self.delay = 0.0
         self.judged_at = 0.0
 
-    def add(self, key: str, *, session_id: str = "-", tags: tuple[str, ...] = ()) -> None:
+    def add(
+        self,
+        key: str,
+        *,
+        session_id: str = "-",
+        tags: tuple[str, ...] = (),
+        source_class: str = "",
+    ) -> None:
         row = MemoryRow(
             memory_id=_id(len(self.rows)),
             org="o",
@@ -4660,6 +4668,7 @@ class _NamingNotes:
             created_at=AT,
             expires_at=None,
             tags=list(tags),
+            source_class=source_class,
         )
         self.rows[("bot", "ada", session_id, key)] = row
 
@@ -4706,14 +4715,19 @@ def test_a_memory_that_names_a_replaced_decision_is_listed_with_its_whole_identi
     naming: _NamingNotes,
 ) -> None:
     """Fails when an entry leaves out the writer identity, so *Open* finds the copy of
-    another session, or when a person's private note is in the namespace's queue."""
-    naming.add("setup/tests", session_id="s1")
+    another session, or the memory's class, by which the MCP fence tells a copied memory's
+    mark, or when a person's private note is in the namespace's queue."""
+    naming.add("setup/tests", session_id="s1", source_class="imported")
     naming.add("setup/private", tags=("private-to:team",))
     out = _run(kinds=["names_replaced"])
     (entry,) = [e.model_dump() for e in out.entries]
     assert (entry["target_key"], entry["agent"]) == ("setup/tests", "bot")
     assert (entry["user_id"], entry["session_id"]) == ("ada", "s1")
-    assert (entry["ref"], entry["state"]) == (_id(0), "set_aside")
+    assert (entry["ref"], entry["state"], entry["source_class"]) == (
+        _id(0),
+        "set_aside",
+        "imported",
+    )
     assert entry["replaced"]["text"].startswith("names `REDIS_URL`; a decision about Redis was")
     assert entry["replaced"]["memory_key"] == "decisions/store"
     assert "upstream" not in entry

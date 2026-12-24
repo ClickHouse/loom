@@ -22716,6 +22716,7 @@ export interface WorklistEntry {
   dependent_kind?: "requirement" | "hypothesis" | "experiment" | "decision" | null;
   dependent_state?: "refuted" | "set_aside" | null;
   replaced?: NamesReplaced | null;
+  source_class?: string | null;
   open_drafts?: OpenDraftOut[] | null;
 }
 

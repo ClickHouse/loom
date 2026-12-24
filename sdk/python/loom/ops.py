@@ -40233,6 +40233,7 @@ class WorklistEntry(TypedDict, total=False):
     ]
     dependent_state: NotRequired[Optional[Literal["refuted", "set_aside"]]]
     replaced: NotRequired[Optional["NamesReplaced"]]
+    source_class: NotRequired[Optional[str]]
     open_drafts: NotRequired[Optional[list["OpenDraftOut"]]]
 
 

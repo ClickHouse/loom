@@ -29915,6 +29915,7 @@ type WorklistEntry struct {
 	DependentKind             Optional[string]         `json:"dependent_kind,omitempty"`
 	DependentState            Optional[string]         `json:"dependent_state,omitempty"`
 	Replaced                  Optional[NamesReplaced]  `json:"replaced,omitempty"`
+	SourceClass               Optional[string]         `json:"source_class,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 

@@ -39,22 +39,28 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         else await coding_sessions.own_run_namespaces(org, own.actors)
     )
     reach = await session_reach(org, names)
-    if not reach.readable:
-        if reach.unverified:
-            note_answered_unverified()  # an outage of the grants is no empty list
-        return SessionListOutput(sessions=[])
-    found = await coding_sessions.recent_sessions(
-        org,
-        reach.readable,
-        # Without a namespace the list is the caller's own, an admin's too.
-        admin=reach.admin if input.namespace else (),
-        own_actors=own.actors,
-        since=until - _LISTED_FOR,
-        repo=input.repo,
-        branch=input.branch,
-        before=(after.at, after.sid) if after else None,
-        limit=input.limit + 1,
+    found = (
+        await coding_sessions.recent_sessions(
+            org,
+            reach.readable,
+            # Without a namespace the list is the caller's own, an admin's too.
+            admin=reach.admin if input.namespace else (),
+            own_actors=own.actors,
+            since=until - _LISTED_FOR,
+            repo=input.repo,
+            branch=input.branch,
+            before=(after.at, after.sid) if after else None,
+            limit=input.limit + 1,
+        )
+        if reach.readable
+        else []
     )
+    if not found:
+        # Without a namespace no admin check decides what is listed.
+        if reach.viewer_unverified or (input.namespace and reach.admin_unverified):
+            note_answered_unverified()  # an outage of the grants is no empty list
+        set_session_attributes(results=0)
+        return SessionListOutput(sessions=[])
     page = found[: input.limit]
     served = await _served(org, page, reach, own.subjects)
     set_session_attributes(results=len(page))

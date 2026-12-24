@@ -1620,8 +1620,11 @@ The handler is `server/insights/app/session_receipt.py`.
   `cost.agent_summary`, `cost.summary` and `run.get` give a viewer of the namespace. When
   no namespace is left, the answer is that of a session that does not exist; when a check
   that could not be verified may have left none, the request also counts as the server's
-  (`fail_closed.note_answered_unverified`), as a refusal of `row_in_scope` does, and so does
-  a `session.list` that lists nothing for that reason.
+  (`fail_closed.note_answered_unverified`), as a refusal of `row_in_scope` does. So does a
+  `session.list` that lists nothing while a check that decides what it lists could not be
+  verified: the viewer check of a namespace it asks, and with a namespace named, that
+  namespace's admin check, which opens everyone's sessions there. Without a namespace the
+  list is the caller's own, so an admin check decides nothing it lists.
 - **Two branches find the rows**: `session_id = {sid}`, and `run_id IN {runs}` for the rows
   that name one of the session's runs and not this session, whether they name none or
   another one. They are joined with `UNION ALL`, since an `OR` over two columns uses neither
