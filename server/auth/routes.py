@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,18 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 auth_router = APIRouter()
+
+PrivateNotesCheck = Callable[[AuthInfo, str], Awaitable[dict[str, object]]]
+
+# Whether a caller can keep notes private in an org: the memory plane's answer
+# (`server.memory.app.private_notes.availability`), which this package may not import.
+_private_notes_check: PrivateNotesCheck | None = None
+
+
+def use_private_notes(check: PrivateNotesCheck) -> None:
+    """Hand in the check behind whoami's `private_notes` (`server.wiring.wire`)."""
+    global _private_notes_check
+    _private_notes_check = check
 
 
 @auth_router.get("/v1/.well-known/openid-configuration")
@@ -268,11 +281,11 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
 
 async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
     """Whether the caller can keep a note private; None when a read it needs fails."""
-    # Imported here: its import chain comes back to the auth package.
-    from server.memory.app import private_notes
-
+    if _private_notes_check is None:
+        log.error("whoami: the private notes check is not wired; answered as unknown")
+        return None
     try:
-        return await private_notes.availability(acting, acting.org)
+        return await _private_notes_check(acting, acting.org)
     except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
         log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
         return None

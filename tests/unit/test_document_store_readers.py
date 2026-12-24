@@ -81,6 +81,7 @@ READS: dict[str, frozenset[str]] = {
             "head_columns",
             "head_facts",
             "head_labels",
+            "head_reach",
             "heads_owed_at",
             "heads_owed_in",
             "highest_number",
@@ -290,12 +291,14 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
+        "knowledge.app.document_reads.readable_heads",
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
+        "knowledge.app.facet_dictionaries.served_catalogs",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",
@@ -458,6 +461,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a source's re-derivation reads its own stored copies to write each one again over
     # the version it read: a withheld copy is derived as the sync derives it
     "knowledge.app.item_derive._Page._keyed": "retirement and sync",
+    # a sync's catch-up strips its source's stored copies again, each written over the
+    # version it read: a withheld copy is stripped as the sync strips it
+    "knowledge.app.boilerplate.restrip": "retirement and sync",
     # a move reads the old address's identity columns, of a retired head too, for the
     # aliases it writes under the new one
     "knowledge.app.item_links_write.record_move": "writer",

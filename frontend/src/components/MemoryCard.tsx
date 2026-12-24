@@ -275,10 +275,10 @@ export const MemoryCard = memo(function MemoryCard({
                 </span>
               </span>
             )}
-            {entry.tombstoned_at && (
+            {(entry.tombstoned_at || entry.expired) && (
               <span className="inline-flex shrink-0">
-                <Badge text="Deleted" state="danger" size="sm" aria-hidden="true" />
-                <span className="sr-only">, deleted</span>
+                <Badge text={entry.tombstoned_at ? "Deleted" : "Expired"} state="danger" size="sm" aria-hidden="true" />
+                <span className="sr-only">, {entry.tombstoned_at ? "deleted" : "expired"}</span>
               </span>
             )}
             {encoded && (

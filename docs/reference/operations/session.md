@@ -204,6 +204,7 @@ The coding sessions you may see, latest activity first: your own, or with a name
 | `repo` | `str` | `''` | A repository: its remote URL, owner/name or id. |
 | `branch` | `str` | `''` | A branch, by its exact name. |
 | `limit` | `int` | `20` | Sessions per page. |
+| `fields` | `list[str] \| None` | `None` | Session fields to return beside session_id; default all. |
 | `cursor` | `str` | `''` | next_cursor of the previous page, sent with the same filters. |
 
 | Output field | Type | Meaning |

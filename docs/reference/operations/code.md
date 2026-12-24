@@ -34,7 +34,7 @@ The coding-agent sessions of a scope the caller may see, latest activity first.
 | `sessions` | `list[SessionRow]` | One page of sessions, latest activity first. |
 | `next_cursor` | `str` | Pass as cursor for the next page; '' at the end. |
 | `visible` | `Literal['all', 'own']` | Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. |
-| `empty_reason` | `str` | Why page 1 is empty; '' when it is not. |
+| `empty_reason` | `str` | Why page 1 is empty; '' when it is not, or when more pages follow. |
 
 ## `code.agent_use`
 

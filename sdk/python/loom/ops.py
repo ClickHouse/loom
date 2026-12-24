@@ -8746,6 +8746,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "include_hidden": "",
         "include_turns": "",
         "kinds": "",
@@ -8793,8 +8796,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
         "audience": "audience",
     },
@@ -8819,8 +8825,26 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    "memory.pin": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
-    "memory.set": {"only_for": "", "private": "", "stage": "", "audience": "audience"},
+    "memory.pin": {
+        "derived_from": "label_checked",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+        "audience": "audience",
+    },
+    "memory.set": {
+        "derived_from": "label_checked",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "only_for": "",
+        "private": "",
+        "stage": "",
+        "audience": "audience",
+    },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
     "namespace.worklist": {"upstream_key": "", "reply_offset": "", "audience": "audience"},
     "ops.capabilities": {"cursor": ""},
@@ -8836,6 +8860,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
+        "facet_counts": "",
+        "facet_values": "",
+        "facets": "",
         "formats": "",
         "include_turns": "",
         "kinds": "",
@@ -10562,6 +10589,7 @@ class SessionRow(TypedDict, total=False):
     re_ran: Required[int]
     worked_around: Required[int]
     mcp_calls: Required[int]
+    memories_served: NotRequired[int]
 
 
 class CodeAgentUseInput(TypedDict, total=False):
@@ -21064,6 +21092,7 @@ class DocSetSpec(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     date: NotRequired[Optional[Literal["modified", "created"]]]
+    facets: NotRequired[Optional[dict[str, Any]]]
 
 
 class InsightsQueryBody(TypedDict, total=False):
@@ -23536,6 +23565,10 @@ class KnowledgeFacetExplain(TypedDict, total=False):
     entry: NotRequired[Optional[int]]
     generation: NotRequired[Optional[str]]
     inputs: NotRequired[Optional[list[str]]]
+    block: NotRequired[Optional[str]]
+    author: NotRequired[Optional[str]]
+    dataset: NotRequired[Optional[str]]
+    snapshot: NotRequired[Optional[str]]
 
 
 class FetchItemOut(TypedDict, total=False):
@@ -25140,8 +25173,12 @@ class KnowledgeQueryInput(TypedDict, total=False):
 
 class QueryDataset(TypedDict, total=False):
     alias: NotRequired[str]
-    source_uri: Required[str]
-    dataset_id: Required[str]
+    kind: NotRequired[Literal["dataset", "facets"]]
+    source_uri: NotRequired[Optional[str]]
+    dataset_id: NotRequired[Optional[str]]
+    sources: NotRequired[Optional[list[str]]]
+    kinds: NotRequired[Optional[list[str]]]
+    fields: NotRequired[Optional[list[str]]]
 
 
 class QueryFilter(TypedDict, total=False):
@@ -26082,6 +26119,9 @@ class KnowledgeSearchInput(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26181,6 +26221,9 @@ class KnowledgeSearchBody(TypedDict, total=False):
     machine_authored: NotRequired[Literal["demote", "include", "exclude"]]
     include_hidden: NotRequired[bool]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26206,6 +26249,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     columns: NotRequired[Optional[list[str]]]
     rows: NotRequired[Optional[list[list[Any]]]]
     constants: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -26276,6 +26320,7 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
     linked: NotRequired[Optional[list["LinkedItem"]]]
     linked_cut: NotRequired[Optional["NodeCut"]]
+    facets: NotRequired[Optional[dict[str, list[str]]]]
 
 
 class Alternate(TypedDict, total=False):
@@ -26378,6 +26423,18 @@ class GlossaryDefinition(TypedDict, total=False):
     version: Required[int]
     promotion_event: Required[str]
     content_sha256: Required[str]
+
+
+class FacetFieldCounts(TypedDict, total=False):
+    values: Required[list["FacetValueCount"]]
+    other_count: Required[int]
+    distinct_values: Required[int]
+    missing: Required[int]
+
+
+class FacetValueCount(TypedDict, total=False):
+    value: Required[str]
+    count: Required[int]
 
 
 class KnowledgeSourceAddInput(TypedDict, total=False):
@@ -26501,6 +26558,8 @@ class SourceProfile(TypedDict, total=False):
     extractors: NotRequired[list[Union["DefaultExtractor", "ReferenceRule"]]]
     container: NotRequired[Optional["ContainerRule"]]
     facets: NotRequired[list["FacetRule"]]
+    blocks: NotRequired[list["BlockRule"]]
+    boilerplate: NotRequired[list["BoilerplateRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -26645,6 +26704,9 @@ class FacetRule(TypedDict, total=False):
             "SectionRule",
             "DerivedRule",
             "CaptureRule",
+            "BlockFacet",
+            "StackSignatureFacet",
+            "DictionaryFacet",
         ]
     ]
 
@@ -26744,6 +26806,83 @@ class CaptureRule(TypedDict, total=False):
     first: NotRequired[bool]
 
 
+class BlockFacet(TypedDict, total=False):
+    "The values of one key of the item's last valid machine block of a block rule by a"
+
+    kind: Required[Literal["block"]]
+    block: Required[str]
+    key: Required[str]
+
+
+class StackSignatureFacet(TypedDict, total=False):
+    "A fingerprint of the stack trace in a heading's section or a fenced block: its top"
+
+    kind: Required[Literal["stack_signature"]]
+    heading: NotRequired[Optional[str]]
+    fence: NotRequired[Optional[str]]
+    frames: NotRequired[int]
+    frame_pattern: NotRequired[Optional[str]]
+
+
+class DictionaryFacet(TypedDict, total=False):
+    "The name a dataset's column gives each code of another facet field: a dataset"
+
+    kind: Required[Literal["dictionary"]]
+    input: Required[str]
+    source_uri: Required[str]
+    dataset_id: Required[str]
+    key_column: Required[str]
+    value_column: Required[str]
+
+
+class BlockRule(TypedDict, total=False):
+    "A machine block: a fenced block whose info string's first word is `marker`, or an"
+
+    id: Required[str]
+    version: Required[int]
+    marker: Required[str]
+    format: Required[Literal["kv", "yaml", "json"]]
+    fields: Required[dict[str, "BlockFieldDef"]]
+    enums: NotRequired[dict[str, list[str]]]
+    required: NotRequired[list[str]]
+    authors: NotRequired[list[str]]
+
+
+class BlockFieldDef(TypedDict, total=False):
+    "One key a block declares: the type its values parse to, and the links they state."
+
+    type: Required[
+        Literal[
+            "keyword",
+            "enum",
+            "number",
+            "version",
+            "datetime",
+            "duration",
+            "boolean",
+            "person",
+            "address",
+        ]
+    ]
+    multi: NotRequired[bool]
+    link: NotRequired[Optional["BlockLink"]]
+
+
+class BlockLink(TypedDict, total=False):
+    "The links a block field's value states: the identifiers a profile extractor"
+
+    relation: Required[str]
+    extractor: Required[str]
+
+
+class BoilerplateRule(TypedDict, total=False):
+    "Template text stripped from each item before it is stored: a heading's whole"
+
+    id: Required[str]
+    heading: NotRequired[Optional[str]]
+    pattern: NotRequired[Optional[str]]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
     "Register a document source on a namespace, read with a shared credential, the"
 
@@ -26828,6 +26967,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -26859,6 +26999,14 @@ class KnowledgeSourceRepository(TypedDict, total=False):
     id: NotRequired[int]
     private: NotRequired[bool]
     installed: NotRequired[bool]
+
+
+class KnowledgeSourceCheck(TypedDict, total=False):
+    "One line of a check's checklist, in the order the check ran its steps."
+
+    name: Required[str]
+    outcome: Required[Literal["passed", "refused", "attention"]]
+    detail: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -26918,6 +27066,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -27243,6 +27392,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
+    skipped_blocks: NotRequired[dict[str, int]]
     secrets_masked: NotRequired[int]
     secrets_held: NotRequired[int]
     documents_refused: NotRequired[int]
@@ -27254,6 +27404,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     facets_written: NotRequired[int]
     facets_dropped: NotRequired[int]
     facet_rules: NotRequired[dict[str, dict[str, int]]]
+    block_issues: NotRequired[list["KnowledgeSourceBlockIssue"]]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -27296,6 +27447,14 @@ class KnowledgeSourceRevocation(TypedDict, total=False):
     purged: NotRequired[int]
     deferred: NotRequired[int]
     hold_ids: NotRequired[Optional[list[str]]]
+
+
+class KnowledgeSourceBlockIssue(TypedDict, total=False):
+    "A machine block a sync pass's derive ignored."
+
+    address: Required[str]
+    block: Required[str]
+    reason: Required[str]
 
 
 class KnowledgeSourceRepositoryState(TypedDict, total=False):
@@ -27589,6 +27748,8 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     slack_private_channels: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
+    facet_fields: NotRequired[Optional[list["FacetFieldDeclared"]]]
+    facet_count_fields_max: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceEntry(TypedDict, total=False):
@@ -27698,6 +27859,11 @@ class ExtractorDefault(TypedDict, total=False):
 
     id: Required[str]
     version: Required[int]
+
+
+class FacetFieldDeclared(TypedDict, total=False):
+    field: Required[str]
+    types: Required[list[str]]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):
@@ -28391,6 +28557,9 @@ class PreviewItem(TypedDict, total=False):
     keys: NotRequired[Optional[list["PreviewKey"]]]
     keys_total: NotRequired[Optional[int]]
     facets: NotRequired[Optional[list["PreviewFacet"]]]
+    stripped: NotRequired[Optional[list["PreviewStrip"]]]
+    blocks: NotRequired[Optional[list["PreviewBlock"]]]
+    refetch: NotRequired[Optional[bool]]
 
 
 PreviewLink = TypedDict(
@@ -28437,6 +28606,26 @@ class PreviewFacet(TypedDict, total=False):
     type: Required[str]
     rule_id: Required[str]
     change: Required[Literal["added", "removed", "unchanged"]]
+
+
+class PreviewStrip(TypedDict, total=False):
+    "One passage a profile change's strip rules would remove from a stored item."
+
+    rule: Required[str]
+    start: Required[int]
+    end: Required[int]
+    chars: Required[int]
+    excerpt: NotRequired[str]
+
+
+class PreviewBlock(TypedDict, total=False):
+    "One machine block a profile change's block rules would read in a stored item."
+
+    block: Required[str]
+    author: NotRequired[str]
+    state: Required[Literal["valid", "invalid", "malformed"]]
+    trusted: NotRequired[bool]
+    reason: NotRequired[Optional[str]]
 
 
 class RuleChanges(TypedDict, total=False):
@@ -29860,7 +30049,7 @@ class ConfirmResultOut(TypedDict, total=False):
 
 
 class KnowledgeUpsertInput(TypedDict, total=False):
-    "Same fields as knowledge.add. Behavior: replaces existing chunks for"
+    "The fields of knowledge.add, and what the write declares it came from beside what its"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
@@ -29887,11 +30076,14 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
-    "Same fields as knowledge.add. Behavior: replaces existing chunks for"
+    "The fields of knowledge.add, and what the write declares it came from beside what its"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
@@ -29918,6 +30110,9 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     decisions: NotRequired[list[str]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29936,6 +30131,8 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     draft_id: NotRequired[str]
     content_sha256: NotRequired[str]
     last_decision: NotRequired[Optional["LastDecisionOut"]]
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -35527,6 +35724,9 @@ class MemorySetInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -35556,6 +35756,7 @@ class MemorySetInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    derived_from: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -35567,6 +35768,9 @@ class MemorySetBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -35596,11 +35800,14 @@ class MemorySetBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
+    derived_from: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
     version: Required[int]
     pinned: NotRequired[bool]
     memory_id: NotRequired[str]
@@ -43487,6 +43694,9 @@ class SearchQueryInput(TypedDict, total=False):
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -43561,6 +43771,9 @@ class SearchQueryBody(TypedDict, total=False):
     brute_force: NotRequired[bool]
     rerank: NotRequired[str]
     expand: NotRequired[Optional["ExpandRequest"]]
+    facets: NotRequired[Optional[dict[str, Any]]]
+    facet_counts: NotRequired[Optional[list[str]]]
+    facet_values: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -43573,6 +43786,7 @@ class SearchQueryOutput(TypedDict, total=False):
     tracker: NotRequired[Optional[dict[str, Any]]]
     live: NotRequired[Optional["LiveSearchResults"]]
     searched: NotRequired[str]
+    facet_counts: NotRequired[Optional[dict[str, "FacetFieldCounts"]]]
     applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
     set_changed: NotRequired[Optional[bool]]
@@ -44023,6 +44237,7 @@ class SessionListInput(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 
@@ -44038,6 +44253,7 @@ class SessionListBody(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 

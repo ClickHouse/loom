@@ -1,0 +1,54 @@
+"""A write's label from what it read and declared (`server.memory.domain.labels.compute`):
+every row of `label_cases.py`, and the rules stay pure."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from server.core import ch
+from server.memory.domain.labels import Evidence, LabelSet, TargetFacts, compute, ns_of
+from tests.unit.label_cases import CASES, Case
+
+
+@pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in CASES])
+def test_each_case(case: Case) -> None:
+    got = compute(case.evidence, case.target, case.rule, case.kind, max_namespaces=case.max)
+    assert got == case.expect
+
+
+def test_compute_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_io(*_: object, **__: object) -> None:
+        raise AssertionError("the label rules read nothing")
+
+    monkeypatch.setattr(ch, "get_client", no_io)
+    monkeypatch.setattr(asyncio, "get_running_loop", no_io)
+    monkeypatch.setattr(asyncio, "new_event_loop", no_io)
+    for case in CASES:
+        args = (case.evidence, case.target, case.rule, case.kind)
+        first = compute(*args, max_namespaces=case.max)
+        assert compute(*args, max_namespaces=case.max) == first
+
+
+def test_a_namespace_an_item_already_removed_adds_nothing() -> None:
+    """`labels: [<target>]` reads as `labels: []`: the target is never in its own label."""
+    declared = compute(
+        Evidence(declared=("c#0",), labels_given=True),
+        TargetFacts("c"),
+        "bot",
+        "registered_bot",
+        max_namespaces=16,
+    )
+    empty = compute(
+        Evidence(labels_given=True), TargetFacts("c"), "bot", "registered_bot", max_namespaces=16
+    )
+    assert declared == empty
+
+
+def test_a_label_names_its_entries_and_their_set() -> None:
+    label = LabelSet(("r2#3", "r1#0", "user:ana@example.com"), (), "bot", "registered_bot")
+    assert label.names == ("r1", "r2", "user:ana@example.com")
+    assert label.label_set_id != 0
+    assert LabelSet((), (), "bot", "registered_bot").label_set_id == 0
+    assert ns_of("team#12") == "team" and ns_of("user:ana@example.com") == "user:ana@example.com"

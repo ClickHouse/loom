@@ -13,6 +13,7 @@ export const REVIEW_KINDS = [
   "conflict",
   "definition_dispute",
   "user_contradicted",
+  "misleading_memory",
   "evidence_changed",
   "upstream_changed",
   "stale_section",

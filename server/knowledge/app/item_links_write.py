@@ -25,6 +25,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -37,17 +38,29 @@ from server.core.ch import decision_reads, get_client, query_step_tag, sequentia
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
+from server.core.hashing import as_valid_unicode
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
-from server.knowledge.app import anchoring, facet_rules, source_profile
+from server.knowledge.app import anchoring, facet_dictionaries, facet_rules, source_profile
 from server.knowledge.app.source_claims import ClaimNested, claim_sources
-from server.knowledge.domain import declared_links, hidden_text
+from server.knowledge.domain import declared_links, hidden_text, machine_blocks, source_fields
 from server.knowledge.domain.addresses import canonical, end_kind, key
 from server.knowledge.domain.assigned_source import is_copy_address
+from server.knowledge.domain.discussion import TurnMap, discussion_kind
 from server.knowledge.domain.document_access import source_id
 from server.knowledge.domain.extraction import NO_CONTAINER, READ_IN_PART, ContainerSpec
-from server.knowledge.domain.facets import FacetDiff, FacetKey, FacetResult, facet_diff
+from server.knowledge.domain.facets import (
+    COUNT_PREFIX,
+    DictionaryFacet,
+    FacetDiff,
+    FacetKey,
+    FacetResult,
+    FacetRule,
+    apply_dictionaries,
+    dictionary_inputs,
+    facet_diff,
+)
 from server.knowledge.domain.item_links import (
     ALL_ALIAS_REASONS,
     DERIVE_ALIAS_REASONS,
@@ -94,6 +107,9 @@ from server.knowledge.domain.source_profile import (
     digest_current,
     digest_parts,
     digest_text,
+    needs_refetch,
+    strip_entries,
+    stripped_by,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -103,10 +119,10 @@ from server.knowledge.domain.sources import (
     home,
     json_object,
 )
+from server.knowledge.store import discussion_turns, legal_holds, source_access
 from server.knowledge.store import document_facets as facets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import item_links as store
-from server.knowledge.store import legal_holds, source_access
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
@@ -121,6 +137,7 @@ from server.settings import settings
 from server.settings.catalog import links_per_item_cap
 
 if TYPE_CHECKING:
+    from server.knowledge.app.boilerplate import Restrips
     from server.knowledge.app.document_effects import WriteContext
     from server.knowledge.domain.extraction import CompiledExtractor, MatchNote
 
@@ -134,12 +151,14 @@ SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
 EVERY_ASSERTER: Final = (*SOURCE_ASSERTERS, "board:", "person:", "agent:")
 # The writers a derive runs over each stored source item, in rule order: the links the
 # source profile's field rules declare, the URLs the text states, the matches of the
-# profile's reference extractors, then the profile's facet values, which assert no link.
+# profile's reference extractors, the profile's facet values, which assert no link, then
+# the links its machine blocks state.
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
     Contributor("links", ("stated:",), declared_links.stated),
     Contributor("extractors", ("extractor:",), source_profile.extraction_contributor),
     Contributor("facets", (), facet_rules.facets_contributor),
+    Contributor("blocks", ("block:",), machine_blocks.block_links),
 )
 # The profile classes only the write path brings current: they change the stored chunks,
 # which a derive from stored text does not rewrite. A derive stamps one from the write
@@ -268,6 +287,10 @@ class Entry:
     # write that stored them or a check that compared them; None keeps the record's.
     keys_digest: str | None = None
     facets: FacetResult | None = None
+    # the machine blocks its derive ignored, as (block rule id, reason)
+    block_issues: Sequence[tuple[str, str]] = ()
+    # its blocks as read, for a preview
+    blocks: machine_blocks.Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -722,6 +745,8 @@ def _counted(p: Plan) -> None:
             tally.add_extractors(o.entry.extractors)
             if o.entry.facets is not None:
                 tally.add_facets(o.entry.facets)
+            if o.entry.block_issues:
+                tally.add_block_issues(o.entry.item.owner_uri, o.entry.block_issues)
         refused.update(o.counts.refused)
         for w in o.links.inserts:
             label = w.assertion.relation
@@ -807,9 +832,13 @@ def _source_tag(tags: Sequence[str]) -> str:
 def written_by_source(row: DocumentRow) -> bool:
     """Whether a source's sync wrote the row: derived from its stored text. A pushed,
     uploaded or agent-written row owns only its lookup alias and explicit links."""
-    return row.actor == SYNC_WORKER_ACTOR and bool(
-        _source_tag(row.tags) or source_id(row.source_uri, row.tags)
-    )
+    return sync_wrote(row.actor, row.source_uri, row.tags)
+
+
+def sync_wrote(actor: str, source_uri: str, tags: Sequence[str]) -> bool:
+    """`written_by_source` over a row's writer, address and tags, for a read that selects
+    no whole row."""
+    return actor == SYNC_WORKER_ACTOR and bool(_source_tag(tags) or source_id(source_uri, tags))
 
 
 def _writer(row: DocumentRow, actor: str) -> Writer:
@@ -930,12 +959,31 @@ async def _contribute_beside[T](
     run = _CONTRIBUTORS
 
     def every() -> tuple[list[Contribution], list[T]]:
-        made = [_merged([c.run(i) for c in run]) for i in inputs]
-        return made, [beside(i) for i in inputs] if beside is not None else []
+        read = [_with_blocks(i) for i in inputs]
+        made = [_merged([c.run(i) for c in run]) for i in read]
+        return made, [beside(i) for i in read] if beside is not None else []
 
     if any(i.extractors for i in inputs):
         return await asyncio.to_thread(every)
     return await anchoring.off_loop(sum(len(i.title) + len(i.text) for i in inputs), every)
+
+
+def _with_blocks(inp: DeriveInput) -> DeriveInput:
+    """`inp` with its machine blocks read under its profile's block rules, once for every
+    contributor that reads them; as it is for a profile with none. The text is read as
+    stored, each lone surrogate as `?` (one character for one, so every offset holds).
+    A discussion's turn map names who wrote each block: one with no map has no block of
+    a known author, so none is trusted, rather than each taken as its opener's."""
+    rules = inp.profile.profile.blocks
+    if not rules or inp.blocks is not None:
+        return inp
+    if inp.turn_map is None and discussion_kind(inp.metadata):
+        author = ""
+    else:
+        author = str(inp.metadata.get(source_fields.AUTHOR_KEY) or "")
+    text = as_valid_unicode(inp.text)
+    ev = machine_blocks.evaluate(text, rules, inp.turn_map, author, inp.hidden)
+    return replace(inp, blocks=ev)
 
 
 def _merged(parts: Sequence[Contribution]) -> Contribution:
@@ -951,6 +999,8 @@ def _merged(parts: Sequence[Contribution]) -> Contribution:
         held=frozenset(a for p in parts for a in p.held),
         notes=tuple(n for p in parts for n in p.notes),
         facets=next((p.facets for p in parts if p.facets is not None), None),
+        block_issues=tuple(b for p in parts for b in p.block_issues),
+        blocks=next((p.blocks for p in parts if p.blocks is not None), None),
     )
 
 
@@ -1023,7 +1073,12 @@ async def item_source(
 
 
 def _derive_input(
-    d: _Derived, profile: StoredProfile, ext: Extracting = _NOT_EXTRACTING, *, notes: int = 0
+    d: _Derived,
+    profile: StoredProfile,
+    ext: Extracting = _NOT_EXTRACTING,
+    *,
+    notes: int = 0,
+    turn_maps: Mapping[tuple[str, str, int], TurnMap | None] | None = None,
 ) -> DeriveInput:
     row = d.row
     return DeriveInput(
@@ -1042,8 +1097,70 @@ def _derive_input(
         notes=notes,
         facet_compiled=ext.facet_compiled,
         facet_limit=settings.knowledge_facets_per_item_max,
-        hidden=tuple(hidden_text.row_ranges(row)) if profile.profile.facets else (),
+        # what no facet value or machine block is read of
+        hidden=(
+            tuple(hidden_text.row_ranges(row))
+            if profile.profile.facets or profile.profile.blocks
+            else ()
+        ),
+        turn_map=(turn_maps or {}).get((row.namespace, row.source_uri, row.revision)),
     )
+
+
+async def read_turn_maps(
+    org: str, rows: Iterable[DocumentRow]
+) -> dict[tuple[str, str, int], TurnMap]:
+    """The turn maps of the discussions among `rows`, by (namespace, address, revision):
+    one read for them all, none when none is a discussion (only a discussion stores a
+    map). Read with sequential consistency: a write's derive, or a re-strip of a copy a
+    sync just wrote, runs right after the write stored the map, which a replica that has
+    not seen it yet would answer without."""
+    keys = [
+        (r.namespace, r.source_uri, r.revision)
+        for r in rows
+        if discussion_kind(json_object(r.metadata))
+    ]
+    if not keys:
+        return {}
+    with sequential_reads():
+        return await discussion_turns.turn_maps_many(org, keys)
+
+
+async def _with_dictionary_names(
+    org: str, items: Sequence[tuple[_Derived, StoredProfile]], made: list[Contribution]
+) -> list[Contribution]:
+    """`made` with each item's dictionary facets: the codes its dictionary rules read,
+    named through their datasets in its source's registration namespace, one lookup per
+    namespace for the whole wave (`facet_dictionaries.lookup_many`, which reads nothing
+    for a rule whose input holds no code). A failed lookup raises as the store raised it,
+    before anything is written, so the wave is tried again rather than stored without
+    names it would tombstone; a dataset with no served snapshot, or whose document carries
+    a removal entry, names nothing, its codes counted `dictionary_unavailable`."""
+    wanted: dict[str, list[tuple[int, list[FacetRule], dict[str, set[str]]]]] = {}
+    for i, ((d, p), c) in enumerate(zip(items, made, strict=True)):
+        rules = [r for r in p.profile.facets if isinstance(r.rule, DictionaryFacet)]
+        if rules and c.facets is not None:
+            codes = dictionary_inputs(c.facets, rules)
+            if any(codes.values()):
+                wanted.setdefault(d.item.registry_namespace, []).append((i, rules, codes))
+    out = list(made)
+    for namespace, group in wanted.items():
+        needs = [
+            facet_dictionaries.need(r, codes[r.id]) for _, rules, codes in group for r in rules
+        ]
+        found = await facet_dictionaries.lookup_many(org, namespace, needs)
+        for i, rules, _ in group:
+            c = out[i]
+            assert c.facets is not None  # grouped above only with values
+            names = {r.id: found.get(facet_dictionaries.need_key(r)) for r in rules}
+            res = apply_dictionaries(
+                c.facets, rules, names, limit=settings.knowledge_facets_per_item_max
+            )
+            counts = Counter(c.counts)
+            for dropped, n in (res.dropped - c.facets.dropped).items():
+                counts[f"{COUNT_PREFIX}{dropped.rpartition(':')[2]}"] += n
+            out[i] = replace(c, facets=res, counts=dict(counts))
+    return out
 
 
 async def _derive(
@@ -1092,11 +1209,17 @@ async def _derive(
         if tally is not None:
             for e in ext.values():
                 tally.ran(c.spec.label for c in e.extractors)
+        with_profiles = [(d, profiles[d.source]) for d in derived]
+        # a discussion's map names who wrote each of its machine blocks
+        maps = await read_turn_maps(org, [d.row for d, p in with_profiles if p.profile.blocks])
         made = (
-            await contribute([_derive_input(d, profiles[d.source], ext[d.source]) for d in derived])
+            await contribute(
+                [_derive_input(d, p, ext[d.source], turn_maps=maps) for d, p in with_profiles]
+            )
             if _CONTRIBUTORS
             else [Contribution() for _ in derived]
         )
+        made = await _with_dictionary_names(org, with_profiles, made)
         entries = [
             Entry(
                 d.item,
@@ -1112,6 +1235,7 @@ async def _derive(
                 held=c.held,
                 keys_digest=(keyed or {}).get((ns, d.row.source_uri)),
                 facets=c.facets,
+                block_issues=c.block_issues,
             )
             for d, c in zip(derived, made, strict=True)
         ]
@@ -1289,14 +1413,15 @@ type _Failed = tuple[str, DocumentRow | None, DocumentRow | None, str, str | Non
 async def _mark_pending(
     org: str, namespace: str, failed: Sequence[_Failed], *, failed_alone: bool = False
 ) -> None:
-    """A `pending` record for every document of a failed wave, so a sync that marks copies
-    behind or a repair finds it: named by its stored row or, deleted, the row before it,
-    and a stored row no source wrote under source name ''. With `failed_alone` it counts
-    `FAILED_ALONE`, so the catch-up leaves it for FAILED_RETRY_S. It holds the `keys`
-    digest the document's chunks were keyed or checked under, which the derive that
-    repairs it keeps (`_recorded`), or with none, as for a write that stored no new
-    chunks or a catch-up, the replaced record's `keys` part, which still names the
-    profile its chunks were keyed under. Best effort: its own failure is logged."""
+    """A `pending` record for every document of a failed wave, so a sync's catch-up, a
+    sync that marks copies behind or a repair finds it: named by its stored row or,
+    deleted, the row before it, and a stored row no source wrote under source name ''.
+    With `failed_alone` it counts `FAILED_ALONE`, so the catch-up leaves it for
+    FAILED_RETRY_S. It holds the `keys` digest the document's chunks were keyed or
+    checked under, which the derive that repairs it keeps (`_recorded`), or with none, as
+    for a write that stored no new chunks or a catch-up, the replaced record's `keys`
+    part, which still names the profile its chunks were keyed under. Best effort: its
+    own failure is logged."""
     try:
         counts = WriteCounts(reasons={FAILED_ALONE: 1} if failed_alone else {})
         now_ns = time.time_ns()
@@ -1315,6 +1440,17 @@ async def _mark_pending(
         await store.insert_derivations(rows)
     except Exception as e:  # noqa: BLE001 — the mark is best effort; the documents are stored and the next derive of each reads its text
         log.warning("links of documents in %s not marked pending: %s", org, type(e).__name__)
+
+
+async def defer_links(org: str, namespace: str, rows: Sequence[DocumentRow]) -> None:
+    """Count deferred, and mark `pending` (`_mark_pending`), the stored copies `rows` of
+    `namespace` a pass neither wrote nor derived, as a re-strip a later try may pass
+    leaves them, so the sync's catch-up of every source kind finds each at a later turn,
+    whatever its listing marks."""
+    record_links_deferred(len(rows))
+    await _mark_pending(
+        org, namespace, [(r.source_uri, r, r, SYNC_WORKER_ACTOR, None) for r in rows]
+    )
 
 
 # ---- a source's removal, the sync's catch-up and a move ----
@@ -1462,14 +1598,17 @@ def _set_aside(r: DerivationRecord, since: int) -> bool:
 
 
 class CaughtUp(NamedTuple):
-    """What `catch_up` did: the copies it derived; the items it did not reach, the
-    pending ones it read after the copies asked among them: those of a wave whose claims
-    were busy, past the turn's waves, cut off once `exhausted()`, the halves of a split
-    wave no wave was left for, and of the waves after the one whose failure stopped the
-    turn, and every copy asked when it ran no wave (the gate closed, or no home); and
-    each wave whose failure ended it, its items with its failure, in the order they ran,
-    so the one that stopped the turn is last: a copy that failed alone, or the wave a
-    failure a retry may pass stopped."""
+    """What `catch_up` did: the copies it derived, a re-strip's writes among them; the
+    items it did not reach, the pending ones it read after the copies asked among them:
+    those of a wave whose claims were busy, past the turn's waves, cut off once
+    `exhausted()`, the halves of a split wave no wave was left for, and of the waves after
+    the one whose failure stopped the turn, and every copy asked when it ran no wave (the
+    gate closed, or no home); and each wave whose failure ended it, its items with its
+    failure, in the order they ran, so the one that stopped the turn is last: a copy that
+    failed alone, or the wave a failure a retry may pass stopped. A copy a re-strip wrote
+    is neither left nor failed: its write derived it; nor is one whose re-strip a later
+    try may pass, which the re-strip marks `pending` and `Restrips.later` names to the
+    caller."""
 
     derived: int
     left: list[str]
@@ -1478,22 +1617,33 @@ class CaughtUp(NamedTuple):
 
 @dataclass
 class _Turn:
-    """A turn's catch-up waves (`catch_up`): at most `left` of them, and what they
-    derived, did not reach and failed."""
+    """A turn's catch-up waves (`catch_up`): at most `left` of them, each after the
+    re-strip of its copies under `stored` (`boilerplate.restrip`, into `tried`), and what
+    they derived, did not reach and failed."""
 
-    org: str
+    src: KnowledgeSource
     exhausted: Callable[[], bool]
     keys_checked: Mapping[str, tuple[int, str]] | None
     left: int  # the waves the turn may still run
     unreached: list[str]
+    tried: Restrips
+    refetch: list[str] | None
     failed: list[tuple[list[str], Exception]] = field(default_factory=list)
-    derived: int = 0  # the copies derived
+    derived: int = 0  # the copies the waves derived
     done: int = 0  # the copies of the waves that ended
     stopped: int = 0  # the copies of the wave whose failure stopped the turn
 
-    async def waves(self, namespace: str, items: list[str]) -> None:
+    async def waves(self, namespace: str, stored: StoredProfile, items: list[str]) -> None:
         """`items` in waves of WAVE_MAX, in address order, a failed wave's halves run
-        before the next wave, the first half first."""
+        before the next wave, the first half first. Each wave's copies a re-strip under
+        `stored` wrote are derived by that write, and those whose re-strip a later try may
+        pass wait, marked `pending`, so the wave derives, leaves and fails only the others
+        (`Restrips.to_derive`)."""
+        # Imported here: the write path imports this module.
+        from server.knowledge.app import boilerplate
+
+        org, tried = self.src.org, self.tried
+        strips = strip_entries(stored.profile)
         unsplit = map(list, batched(items, WAVE_MAX))
         split: list[list[str]] = []  # the halves of a failed wave, the next one last
         while self.left > 0 and not self.exhausted():
@@ -1502,30 +1652,48 @@ class _Turn:
                 break
             self.left -= 1
             try:
-                n = await catch_up_wave(self.org, namespace, wave, keys_checked=self.keys_checked)
+                await boilerplate.restrip(self.src, stored, namespace, wave, tried)
+                rest = tried.to_derive(wave)
+                n = (
+                    await catch_up_wave(
+                        org,
+                        namespace,
+                        rest,
+                        keys_checked=self.keys_checked,
+                        refetch=self.refetch,
+                        strips=strips,
+                    )
+                    if rest
+                    else 0
+                )
             except ClaimNested:
                 raise
             except Exception as e:  # re-raised if a retry may pass; else the wave is split
+                rest = tried.to_derive(wave)
                 if retry_may_pass(e):
-                    self.failed.append((wave, e))
+                    if rest:
+                        self.failed.append((rest, e))
                     self.stopped = len(wave)
                     raise
-                if len(wave) > 1:
+                if len(rest) > 1:
+                    # halves of the whole wave, so `done` keeps counting its places in order
                     half = len(wave) // 2
                     split += (wave[half:], wave[:half])
                     continue
-                self.failed.append((wave, e))
-                record_links_deferred(1)
-                log.warning("links of a copy in %s deferred: %s", self.org, type(e).__name__)
+                if rest:
+                    self.failed.append((rest, e))
+                    record_links_deferred(1)
+                    log.warning("links of a copy in %s deferred: %s", org, type(e).__name__)
             else:
                 if n is None:
-                    self.unreached.extend(wave)
+                    self.unreached.extend(rest)
                 self.derived += n or 0
             self.done += len(wave)
-        if rest := [u for half in reversed(split) for u in half]:
-            record_links_deferred(len(rest))  # no wave was left for them; they read pending
-            self.done += len(rest)
-        self.unreached.extend(chain(rest, *unsplit))
+        halves = tried.to_derive(chain.from_iterable(reversed(split)))
+        if halves:
+            record_links_deferred(len(halves))  # no wave was left for them; they read pending
+        self.done += sum(map(len, split))
+        self.unreached.extend(chain(halves, *unsplit))
 
 
 async def catch_up(
@@ -1535,6 +1703,9 @@ async def catch_up(
     *,
     keys_checked: Mapping[str, tuple[int, str]] | None = None,
     pending: bool = True,
+    refetch: list[str] | None = None,
+    restrips: Restrips | None = None,
+    profile: StoredProfile | None = None,
 ) -> CaughtUp:
     """Derive the stored copies `uris` again from their stored text, then, with
     `pending`, in the waves they leave, the items whose record the source wrote that still
@@ -1545,6 +1716,19 @@ async def catch_up(
     head still at that revision is stamped with it, and one a write moved since keeps
     what that write's derive stamped.
 
+    Before each wave, a copy the sync stored under other strip rules than the profile's
+    is stripped again from its stored text and written, which derives it
+    (`boilerplate.restrip`, under `profile`, else the profile read once a call): it is
+    neither derived again nor left nor failed nor counted deferred. `restrips` holds what
+    the turn's re-strips did, an earlier one's included, whose copies are not tried
+    again: a copy kept at its stored text, whose stripped text the write refused (a
+    required regression suite holds it, the write path refused it) or a program's own
+    error failed, is derived from that text with the rest; one whose write a later try
+    may pass (`Restrips.later`) is neither derived nor left nor failed: the re-strip
+    counts it deferred and marks its record `pending` for a later turn. A failure of the
+    store in a re-strip fails its wave as one of the derive does. `refetch` gets the live
+    copies of the waves derived that only a fetch makes whole (`catch_up_wave`).
+
     A wave that fails marks its copies `pending`. On a failure no retry would pass
     (`retry_may_pass`) it is split in halves, each a wave of its own run before the next
     wave, the first half first, until the copy that fails is alone: seven splits of a
@@ -1553,36 +1737,42 @@ async def catch_up(
     stops the turn's waves. The copies of a failed wave no later wave derived are counted
     deferred.
 
-    The answer counts the copies derived and names the items not reached and each wave
-    whose failure ended it (`CaughtUp`). Before every live replica runs the link
-    writers, or when the source's copies have no home, it runs no wave and names every
-    copy asked as not reached."""
+    The answer counts the copies derived, a re-strip's writes among them, and names the
+    items not reached and each wave whose failure ended it (`CaughtUp`). Before every
+    live replica runs the link writers, or when the source's copies have no home, it runs
+    no wave and names every copy asked as not reached."""
     asked = list(dict.fromkeys(uris))
     if not await links_open():
         return CaughtUp(0, asked, [])
+    # Imported here: the write path imports this module.
+    from server.knowledge.app import boilerplate
+
     todo = asked[: WAVE_MAX * CATCH_UP_WAVES]
-    turn = _Turn(src.org, exhausted, keys_checked, CATCH_UP_WAVES, asked[len(todo) :])
+    tried = restrips if restrips is not None else boilerplate.Restrips()
+    wrote = len(tried.written)  # an earlier re-strip's: derived by their writes, not here
+    turn = _Turn(src, exhausted, keys_checked, CATCH_UP_WAVES, asked[len(todo) :], tried, refetch)
     with query_step_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await home_of(src)):
                 return CaughtUp(0, asked, [])
-            await turn.waves(namespace, todo)
+            stored = profile if profile is not None else await source_profile.read(src)
+            await turn.waves(namespace, stored, todo)
             more = (
                 await _pending_after(src, namespace, todo, turn.left * WAVE_MAX, exhausted)
                 if pending
                 else []
             )
             todo += more
-            await turn.waves(namespace, more)
+            await turn.waves(namespace, stored, more)
         except ClaimNested:
             raise
         except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; every later turn takes them up again
-            record_links_deferred(len(todo) - turn.done)
             # The waves run in address order over `todo`, a split wave's halves first half
             # first: the one that failed starts at `done`.
-            turn.unreached.extend(todo[turn.done + turn.stopped :])
+            record_links_deferred(len(tried.to_derive(todo[turn.done :])))
+            turn.unreached.extend(tried.to_derive(todo[turn.done + turn.stopped :]))
             log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
-    return CaughtUp(turn.derived, turn.unreached, turn.failed)
+    return CaughtUp(turn.derived + len(tried.written) - wrote, turn.unreached, turn.failed)
 
 
 async def pending_of(
@@ -1633,13 +1823,17 @@ async def catch_up_wave(
     uris: list[str],
     *,
     keys_checked: Mapping[str, tuple[int, str]] | None = None,
+    refetch: list[str] | None = None,
+    strips: AbstractSet[str] = frozenset(),
 ) -> int | None:
     """One wave of `catch_up`, over stored items of any writer: under their claims, the
     heads read again, the live ones a source wrote derived, the other live ones given
     their lookup alias (`unsourced`), and the deleted or absent ones retracted. The live
     items; None, with nothing done, while another writer holds a claim of the wave. A
     wave that fails marks its copies `pending`, a copy alone on a failure no retry would
-    pass `FAILED_ALONE`."""
+    pass `FAILED_ALONE`. `refetch` gets, once the wave is derived, each live copy that a
+    strip rule not among the profile's strip entries `strips` left without text, which
+    only a fetch makes whole (`needs_refetch`)."""
     keys_checked = keys_checked or {}
     async with claim_sources(org, namespace, uris, wait_s=0) as held:
         if not held:
@@ -1677,6 +1871,12 @@ async def catch_up_wave(
             alone = len(uris) == 1 and not retry_may_pass(e)
             await _mark_pending(org, namespace, failed, failed_alone=alone)
             raise
+    if refetch is not None:
+        refetch += [
+            u
+            for u, r in live.items()
+            if needs_refetch(stripped_by(json_object(r.metadata)), strips)
+        ]
     return len(live)
 
 
@@ -1803,13 +2003,17 @@ async def preview_plan[T](
     *,
     notes: int = 0,
     beside: Callable[[DeriveInput], T] | None = None,
+    cuts: Mapping[str, Sequence[tuple[int, int]]] | None = None,
 ) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
     `profile` would do to their links: the registered contributors over each row, the
     extractors of `ext`, read by the caller, keeping the first `notes` matches of each,
     then `plan` alone, one owner a row in their order, nothing written and no record
     read. With it, `beside` over each row's input in the contributors' step, its results
-    in the rows' order."""
+    in the rows' order. `cuts`, by address, holds the ranges of a row's stored text its
+    `content` leaves out (the text a read serves, which a preview plans): a discussion's
+    turn map, whose offsets are into the stored text, is carried across them onto
+    `content` (`machine_blocks.remap_turns`), so each block is its own turn's."""
     derived = [
         _Derived(
             r,
@@ -1821,9 +2025,15 @@ async def preview_plan[T](
         )
         for r in rows
     ]
-    made, extra = await _contribute_beside(
-        [_derive_input(d, profile, ext, notes=notes) for d in derived], beside
-    )
+    org, namespace = rows[0].org, rows[0].namespace
+    stored_maps = await read_turn_maps(org, rows) if profile.profile.blocks else {}
+    maps = {
+        k: machine_blocks.remap_turns(tm, [(a, b, "") for a, b in (cuts or {}).get(k[1], ())])
+        for k, tm in stored_maps.items()
+    }
+    inputs = [_derive_input(d, profile, ext, notes=notes, turn_maps=maps) for d in derived]
+    made, extra = await _contribute_beside(inputs, beside)
+    made = await _with_dictionary_names(org, [(d, profile) for d in derived], made)
     entries = [
         Entry(
             d.item,
@@ -1835,10 +2045,11 @@ async def preview_plan[T](
             held=c.held,
             notes=c.notes,
             facets=c.facets,
+            block_issues=c.block_issues,
+            blocks=c.blocks,
         )
         for d, c in zip(derived, made, strict=True)
     ]
-    org, namespace = rows[0].org, rows[0].namespace
     p = await plan(
         org,
         namespace,

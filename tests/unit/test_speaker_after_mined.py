@@ -1,8 +1,8 @@
-"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with
-no suppression entry costs one keyed read, a document that is no meeting or chat never
-fails its mining over entries that cannot be read, and a held meeting's quoting decisions
-are written on its wait row before they are purged, and purged again by key from that row
-by each later pass until a purge confirms them."""
+"""`speaker_saga.after_mined`: after a document's decisions are mined, a namespace with no
+suppression entry costs one keyed read, a document that is no meeting, chat or page mapped
+by its blocks' authors never fails its mining over entries that cannot be read, and a held
+meeting's quoting decisions are written on its wait row before they are purged, and purged
+again by key from that row by each later pass until a purge confirms them."""
 
 from __future__ import annotations
 
@@ -74,11 +74,20 @@ async def test_unreadable_entries_never_fail_a_document_that_is_no_live_discussi
     assert reads.loads == []
 
 
-async def test_unreadable_entries_fail_a_meeting(
-    reads: Reads, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"ingested_format": "transcript"},
+        # A page whose map names its blocks' authors, though it is no meeting.
+        {"source_kind": "notion", "source_item_type": "other_document"},
+    ],
+    ids=["meeting", "page"],
+)
+async def test_unreadable_entries_fail_a_turn_mapped_document(
+    reads: Reads, monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(speaker_entries, "active_entries", _unreadable)
-    reads.facts[URI] = _facts({"ingested_format": "transcript"})
+    reads.facts[URI] = _facts(metadata)
     with pytest.raises(speaker_saga.suppression.SuppressionUnreadable):
         await speaker_saga.after_mined("o", "eng", URI)
 

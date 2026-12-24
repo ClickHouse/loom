@@ -290,7 +290,9 @@ async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> Anchor
 class _Setting:
     """What a revision is parsed in: its stored record, its frontmatter, what decides its
     repository scope, the scope, the anchor rules it is parsed under, and the scope's
-    repositories, all and those the writer reads."""
+    repositories, all and those the writer reads. The frontmatter is read with the
+    passages the original hid blanked (`hidden_text.row_shape`), as its sections are, so
+    hidden text declares no property, link, decision or repository."""
 
     rec: ParseRow | None
     fm: Frontmatter
@@ -305,7 +307,7 @@ class _Setting:
         cls, row: DocumentRow, wave: WaveReads, writer_reads: WriterReads | None
     ) -> _Setting:
         org, ns = row.org, row.namespace
-        fm = await frontmatter_reads.read(row.content)
+        fm = await frontmatter_reads.read(hidden_text.row_shape(row))
         inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
         scope = inputs.scope(row, fm)
         targets = await wave.targets(org, scope.repo_ids)

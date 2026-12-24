@@ -628,7 +628,7 @@ _INSTEAD: dict[str, str] = {
     "code.hook_events": "the code hook posts what it checked; nothing to call",
     "code.agent_use": "a person's report of how coding agents use the code index; nothing to call",
     "code.agent_sessions": (
-        "a person's list of the coding-agent sessions on the code index; nothing to call"
+        "a person's list of coding-agent sessions in the repositories they read; nothing to call"
     ),
     "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
