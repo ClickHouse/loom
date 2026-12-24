@@ -4,47 +4,51 @@ next read without waiting for it (server/core/grant_cache.py, `_read_ahead`)."""
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+import gc
 from typing import Any
 
 import pytest
 
 from server.core import grant_cache
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
 
 
 class _Reads:
     """A grant read that counts its calls and answers each with the next rank, holding
-    each answer until `go` is set."""
+    each answer until `go` is set; it raises while `fail` is set."""
 
     def __init__(self) -> None:
         self.calls = 0
         self.go = asyncio.Event()
         self.go.set()
+        self.fail = False
 
     async def __call__(self, org: str, subject: str) -> grant_cache.GrantMap:
         self.calls += 1
         rank = self.calls
         await self.go.wait()
+        if self.fail:
+            raise ConnectionResetError("the read failed")
         return grant_cache.GrantMap(ranks={"team": rank}, spellings=frozenset({subject}))
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The cache's monotonic clock, moved by the test, and a TTL of 10 s."""
+    now = ManualClock(t=1000.0)
+    monkeypatch.setattr(grant_cache, "time", now)
+    monkeypatch.setattr(settings, "grant_cache_ttl_seconds", 10.0)
+    return now
 
 
 @pytest.fixture
 def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     read = _Reads()
     monkeypatch.setattr(grant_cache, "_read", read)
-    monkeypatch.setattr(settings, "grant_cache_ttl_seconds", 10.0)
     return read
-
-
-@pytest.fixture
-def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The cache's monotonic clock, moved by the test."""
-    now = [1000.0]
-    monkeypatch.setattr(grant_cache, "time", SimpleNamespace(monotonic=lambda: now[0]))
-    return now
 
 
 async def _rank() -> int | None:
@@ -52,16 +56,16 @@ async def _rank() -> int | None:
 
 
 async def _settled() -> None:
-    """Let the reads started in the background finish."""
-    await asyncio.gather(*list(grant_cache._running))
+    """Let the reads started in the background finish, a failed one too."""
+    await asyncio.gather(*list(grant_cache._running), return_exceptions=True)
 
 
 @pytest.mark.asyncio
 async def test_an_entry_in_its_ttls_first_half_starts_no_read(
-    reads: _Reads, clock: list[float]
+    reads: _Reads, clock: ManualClock
 ) -> None:
     assert await _rank() == 1
-    clock[0] += 4.9
+    clock.advance(4.9)
     assert await _rank() == 1
     await _settled()
     assert reads.calls == 1
@@ -69,10 +73,10 @@ async def test_an_entry_in_its_ttls_first_half_starts_no_read(
 
 @pytest.mark.asyncio
 async def test_an_entry_in_its_ttls_second_half_is_read_again_behind_the_request(
-    reads: _Reads, clock: list[float]
+    reads: _Reads, clock: ManualClock
 ) -> None:
     assert await _rank() == 1
-    clock[0] += 5.0
+    clock.advance(5.0)
     reads.go.clear()
     # Served the cached entry while its next read waits.
     assert await _rank() == 1
@@ -81,21 +85,23 @@ async def test_an_entry_in_its_ttls_second_half_is_read_again_behind_the_request
     # A request while that read is in flight starts no other.
     assert await _rank() == 1
     assert reads.calls == 2
+    clock.advance(1.0)
     reads.go.set()
     await _settled()
-    # The read replaced the entry, whose TTL starts again: past the old entry's TTL it is
-    # served without a read.
-    clock[0] += 6.0
+    # The read replaced the entry at 1006, whose TTL starts again: past the old entry's
+    # TTL and in the new one's first half, it is served without a read.
+    clock.advance(4.5)
     assert await _rank() == 2
+    await _settled()
     assert reads.calls == 2
 
 
 @pytest.mark.asyncio
 async def test_a_read_ahead_that_ran_across_a_grant_change_is_not_kept(
-    reads: _Reads, clock: list[float]
+    reads: _Reads, clock: ManualClock
 ) -> None:
     assert await _rank() == 1
-    clock[0] += 5.0
+    clock.advance(5.0)
     reads.go.clear()
     assert await _rank() == 1
     await asyncio.sleep(0)  # the read has begun
@@ -108,10 +114,63 @@ async def test_a_read_ahead_that_ran_across_a_grant_change_is_not_kept(
     assert reads.calls == 3
 
 
+@pytest.mark.parametrize(
+    "max_stale",
+    [60.0, 1.0],
+    ids=["falls-back-to-the-entry", "raises"],
+)
 @pytest.mark.asyncio
-async def test_no_entry_is_served_past_its_ttl(reads: _Reads, clock: list[float]) -> None:
+async def test_a_failed_read_ahead_keeps_nothing(
+    reads: _Reads,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    max_stale: float,
+) -> None:
+    """Whether the failed read falls back to the served entry or raises, the request is
+    served, the entry's TTL is not extended and nothing is logged as never retrieved."""
+    monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", max_stale)
     assert await _rank() == 1
-    clock[0] += 10.0
+    clock.advance(5.0)
+    reads.fail = True
+    assert await _rank() == 1
+    await _settled()
+    assert reads.calls == 2
+    gc.collect()
+    assert "never retrieved" not in caplog.text
+    # The entry read at 1000 ages out at 1010, and the next request reads in the foreground.
+    reads.fail = False
+    clock.advance(5.0)
+    assert await _rank() == 3
+    assert reads.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_a_read_ahead_that_ran_across_a_watermark_move_is_not_served(
+    reads: _Reads, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marks = {(ORG, grant_cache.GRANTS): 7}
+    monkeypatch.setattr(grant_cache, "_watching", True)
+    monkeypatch.setattr(grant_cache, "_polled_at", clock.t)
+    monkeypatch.setattr(grant_cache, "_marks", marks)
+    monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 60.0)
+    assert await _rank() == 1
+    clock.advance(5.0)
+    reads.go.clear()
+    assert await _rank() == 1
+    await asyncio.sleep(0)  # the read began at mark 7
+    marks[(ORG, grant_cache.GRANTS)] = 8
+    reads.go.set()
+    await _settled()
+    # Kept at mark 7, which mark 8 superseded: the next request reads at mark 8.
+    assert await _rank() == 3
+    assert reads.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_no_entry_is_served_past_its_ttl(reads: _Reads, clock: ManualClock) -> None:
+    assert await _rank() == 1
+    clock.advance(10.0)
     reads.go.clear()
     waiting: asyncio.Task[Any] = asyncio.create_task(_rank())
     await asyncio.sleep(0)
@@ -121,7 +180,7 @@ async def test_no_entry_is_served_past_its_ttl(reads: _Reads, clock: list[float]
 
 
 @pytest.mark.asyncio
-async def test_the_org_values_are_read_ahead_the_same_way(clock: list[float]) -> None:
+async def test_the_org_values_are_read_ahead_the_same_way(clock: ManualClock) -> None:
     loads: list[str] = []
 
     async def load(org: str) -> int:
@@ -129,8 +188,24 @@ async def test_the_org_values_are_read_ahead_the_same_way(clock: list[float]) ->
         return len(loads)
 
     assert await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load) == 1
-    clock[0] += 5.0
+    clock.advance(5.0)
     assert await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load) == 1
     await _settled()
     assert await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load) == 2
     assert loads == [ORG, ORG]
+
+
+@pytest.mark.asyncio
+async def test_a_principals_groups_are_read_ahead_the_same_way(clock: ManualClock) -> None:
+    loads: list[tuple[str, str]] = []
+
+    async def load(org: str, principal: str) -> int:
+        loads.append((org, principal))
+        return len(loads)
+
+    assert await grant_cache.member_value(ORG, "alice", load) == 1
+    clock.advance(5.0)
+    assert await grant_cache.member_value(ORG, "alice", load) == 1
+    await _settled()
+    assert await grant_cache.member_value(ORG, "alice", load) == 2
+    assert loads == [(ORG, "alice"), (ORG, "alice")]

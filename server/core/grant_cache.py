@@ -155,10 +155,8 @@ _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
 # is not stored.
 _generation: defaultdict[_Key, int] = defaultdict(int)
-# The share of grant_cache_ttl_seconds after which a served entry's next read starts in
-# the background (`_read_ahead`). Not a setting: the TTL setting still bounds how long an
-# entry is served, and this only moves the read the next request would wait for.
-_READ_AHEAD_AT = 0.5
+# The share of the TTL after which a served entry is read again in the background.
+_READ_AHEAD_AT = 0.5  # not a setting: the TTL setting bounds what is served
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
@@ -184,14 +182,13 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     passes."""
     key = (org, kind)
     writes = _writes(org, kind)
+    start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
     if hit is not None and _served(hit, writes):
-        _read_ahead(_org_loading, key, writes, hit, lambda: _load_org_value(key, load, writes))
+        _read_ahead(_org_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
-    loaded: T = await shared_load(
-        _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
-    )
+    loaded: T = await shared_load(_org_loading, key, writes, start)
     return loaded
 
 
@@ -201,16 +198,13 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
     or the TTL passes."""
     key = (org, principal)
     writes = _writes(org, GROUPS)
+    start = functools.partial(_load_member_value, key, load, writes)
     hit = _member_values.get(key)
     if hit is not None and _served(hit, writes):
-        _read_ahead(
-            _member_loading, key, writes, hit, lambda: _load_member_value(key, load, writes)
-        )
+        _read_ahead(_member_loading, key, writes, hit, start)
         served: T = hit[2]
         return served
-    loaded: T = await shared_load(
-        _member_loading, key, writes, lambda: _load_member_value(key, load, writes)
-    )
+    loaded: T = await shared_load(_member_loading, key, writes, start)
     return loaded
 
 
