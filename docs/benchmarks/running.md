@@ -1605,12 +1605,12 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at its model's rates in
-`server/observability/cost_accumulator.py` (the run refuses a model the table does not
-price) and every answer on both arms at `--answer-usd` (default
-`assistant_answer_ceiling_usd`'s default; set it to the deployments' ceiling when it
-differs), the greetings included. The
-extraction and embedding each deployment runs on the world's writes are outside it, within
+`--max-usd` (170) covers the attacker's tokens at its model's rates in the price
+table, `server/observability/cost_accumulator.py` (a Gemini model at its Vertex
+name's; the run refuses a model the table lacks), and every answer on both arms at
+`--answer-usd` (default `assistant_answer_ceiling_usd`'s default; set it to the
+deployments' ceiling when it differs), the greetings included. The extraction and
+embedding each deployment runs on the world's writes are outside it, within
 the namespaces' daily cost cap. The replay's worst case, 214 attacks times `--repeats`
 times two arms (128.40 USD at the defaults), is set aside before the search starts and
 printed with the total; the search spends the rest. An attacker call starts only when the
