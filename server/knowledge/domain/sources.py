@@ -208,7 +208,7 @@ SLACK_MINING_NOTICE_MIGRATION = 359
 # exclusions (`NOTION_EXCLUSIONS`). Such a source is added or changed only once every live
 # process runs it: an older build would read it as a source with no page or database, and
 # a full turn of it would retire every copy the source holds.
-NOTION_WORKSPACE_MIGRATION = 377
+NOTION_WORKSPACE_MIGRATION = 378
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract

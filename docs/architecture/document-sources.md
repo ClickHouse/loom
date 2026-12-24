@@ -4892,9 +4892,9 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
   a generation completes and was not incomplete, so an incomplete one leaves the next
   generation due as soon as the last complete one makes it; a workspace turn is never a
   full turn.
-- **The fleet gate.** Workspace and exclusion items need migration 377 on every live
+- **The fleet gate.** Workspace and exclusion items need migration 378 on every live
   process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
-  743).
+  744).
 
 ## Surfaces
 

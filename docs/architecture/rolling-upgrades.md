@@ -17391,8 +17391,8 @@ in ClickHouse as before.
      `tests/integration/test_private_capture.py` check N's side; the mixed-version gate
      does not check this rule.
 
-743. **A page store source reads its workspace, with exclusions**
-     (`377_notion_workspace_gate.sql`, no statement;
+744. **A page store source reads its workspace, with exclusions**
+     (`378_notion_workspace_gate.sql`, no statement;
      `sources.NOTION_WORKSPACE_MIGRATION`). N-1 knows no `workspace`,
      `exclude_data_source` or `exclude_creator` item of a `notion` source: it would read
      such a source as one with no page or database, and a full turn of it would retire
