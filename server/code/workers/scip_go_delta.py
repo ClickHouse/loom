@@ -50,15 +50,17 @@ that entry past its move unless a run of it built the module from the entry's ba
 in full, and owes in full a module the two name from different commits; one the key
 owes in full where the pass's map did not, as another pass may have written its rows,
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
-module still owed whose `go.mod` the target lacks leaves the key with the pass's move
-(`_owe_after_move`), and each module holding one of its files marked from the entry's
-base, or from any base where the entry owes it in full, is owed in its place from the
-entry's base, or in full where the pass's map owes the holder from another commit,
-whether the pass read the entry or another pass wrote it since (`_known_retry`,
-`_absorb`, `_of_checkout`), but for a file the window from the watermark hands on or
-deletes with it, which that window's runs answer for. A pass that stops before its move
-leaves that window to the next pass, whose target can put the `go.mod` back, so the key
-keeps the entry until then. A module whose delta applied is built, whatever line of the
+module still owed whose `go.mod` the target lacks leaves the key at the pass's write
+after its move (`_owe_after_move`), and each module holding one of its files marked
+from the entry's base, or from any base where the entry owes it in full, is owed in
+its place from the entry's base, or in full where the pass's map owes the holder from
+another commit, whether the pass read the entry or another pass wrote it since
+(`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window from the
+watermark hands on or deletes with it, which that window's runs answer for. A pass
+that stops before its move leaves that window to the next pass, whose target can put
+the `go.mod` back, so the key keeps the entry until that write; where a pass stops
+between its move and that write, the next pass reads the entry as another pass's
+(`_absorb`). A module whose delta applied is built, whatever line of the
 output names it failed. A module noted `unavailable` runs again when a window changes
 it, or with a module that failed or was held beside it. A module failure that no retry
 key names clears the watermark, so every module runs until a run gets as far as naming

@@ -2383,6 +2383,7 @@ async def test_a_retried_module_the_window_takes_out_outlives_a_stop_after_the_m
             Path(tempfile.mkdtemp(dir=tmp_path)),
             state,
             changed=[],
+            changed_from={b: ["svc/go.mod"]},
             rows=rows,
             outputs={("--full", "."): {"files": ["main.go", "svc/old.go"]}},
             **no_svc,
