@@ -33,8 +33,7 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import machines
-from server.auth import field_access
+from server.auth import field_access, machines
 from server.core import grant_cache
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, query_step_tag, sequential_reads

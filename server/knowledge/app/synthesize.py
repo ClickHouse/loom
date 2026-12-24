@@ -326,7 +326,9 @@ async def _calculate(
     if isinstance(schemas, KnowledgeSynthesizeOutput):
         return schemas
     await field_masking.refuse_classed_items(
-        input.org, [(input.namespace, d.source_uri) for d in input.datasets], "knowledge.synthesize"
+        input.org,
+        [(input.namespace, dataset_slot(d)[0]) for d in input.datasets],
+        "knowledge.synthesize",
     )
     refused = last = ""
     for _ in range(_PLAN_TRIES):

@@ -645,9 +645,13 @@ def _explained(
 ) -> KnowledgeFacetExplain:
     """`e` masked: a hidden field's entry holds no value, span or excerpt, counted as the
     field's cell in `facets`; another's span moves with the masked text it indexes, and is
-    dropped when no text this answer masks is known to hold it."""
+    dropped when no text this answer masks is known to hold it. The block's `author` is
+    masked as text in either."""
+    author = item.opt(e.author)
     if e.field in item.hidden:
-        return e.model_copy(update={"value": MASKED, "span": None, "excerpt": None})
+        return e.model_copy(
+            update={"value": MASKED, "span": None, "excerpt": None, "author": author}
+        )
     within = title if e.input == INPUT_TITLE else text if e.input == INPUT_TEXT else None
     span = e.span
     if span is not None and within is not None:
@@ -659,6 +663,7 @@ def _explained(
             "value": item.text(e.value),
             "excerpt": item.opt(e.excerpt, cut=Cut.BOTH),
             "span": span,
+            "author": author,
         }
     )
 
