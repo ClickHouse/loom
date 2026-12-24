@@ -65,7 +65,7 @@ export const REMEMBER_WORDS: Partial<Record<CatchUpRememberCause, string>> = {
   write_failed: "Your catch-up position couldn't be confirmed. Try again.",
 };
 
-/** Why Mark as caught up kept no position; never empty. */
+/** Why Mark as caught up did not confirm a new position; never empty. */
 export function rememberWords(cause: string): string {
   return REMEMBER_WORDS[cause as CatchUpRememberCause] ?? "Your catch-up position wasn't saved.";
 }

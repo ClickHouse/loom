@@ -65,7 +65,8 @@ OP = "code.catch_up"
 Kind = Literal["path", "prefix", "symbol"]
 # How the first line names the scope read, so a guessed kind is visible.
 _SCOPE_WORDS: Mapping[str, str] = {"prefix": "folder", "path": "file", "symbol": "symbol"}
-# What standard error says when a position asked for was not kept, by the answer's cause.
+# What standard error says when the answer does not confirm a position asked for, by its
+# cause.
 NOT_REMEMBERED: Mapping[str, str] = {
     "receipts_off": "Not remembered: read receipts are off on this deployment",
     "replicas_behind": (
@@ -74,7 +75,7 @@ NOT_REMEMBERED: Mapping[str, str] = {
     "already_past": (
         "Not remembered: your last catch-up here is past the newest pull request listed"
     ),
-    "write_failed": "Not remembered: the position could not be confirmed; run again",
+    "write_failed": "Not confirmed: the position may not have been kept; run again",
 }
 
 

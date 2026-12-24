@@ -42,7 +42,11 @@ class _Ch:
 
 @pytest.fixture
 def deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.insights.app import provider_runtime
+
     monkeypatch.setattr(settings, "deployment", True)
+    # No environment an earlier test captured: this process's env is its live settings.
+    monkeypatch.setattr(provider_runtime, "_environment_settings", None)
     monkeypatch.setitem(dc.STATE, "drift", [])
     monkeypatch.setitem(dc.STATE, "checked", False)
     monkeypatch.setitem(dc.STATE, "error", "")

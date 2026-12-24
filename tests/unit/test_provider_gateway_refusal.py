@@ -120,8 +120,16 @@ def _commit(
     envelope = f"committed-{version}"
     store["envelopes"][envelope] = setup
     config_id = str(uuid4())
-    row = {"config_id": config_id, "state": "active", "version": version, "envelope": envelope}
-    store["rows"].insert(0, {**row, "parent_id": parent} if parent else row)
+    store["rows"].insert(
+        0,
+        {
+            "config_id": config_id,
+            "state": "active",
+            "version": version,
+            "envelope": envelope,
+            "parent_id": parent,
+        },
+    )
     return config_id
 
 
