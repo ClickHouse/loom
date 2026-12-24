@@ -19064,7 +19064,32 @@ in ClickHouse as before.
      N-1 preview, which answers no `decisions_reach` or `outside_line`, promises no later
      preview. A rollback leaves the table in place for N to read again.
 
-797. **A `keeper` readiness check and the bound of the `/v1/health` ping** (no migration;
+797. **What the memory reads fence of a copied record** (no migration, no stored form). N's
+     answers name a `source_class` on `memory.evidence` (the answer and each item), on each
+     entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
+     each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
+     run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
+     as `""`. N names `imported` there for a row that names no class, and still `""` on a
+     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     a record whose `source_class` is `imported` or `external`, N fences the start of a
+     memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
+     (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
+     `memory.provenance`, a definition's term, aliases and scope on a claim of
+     `memory.definitions.disputes`, its scope and another claim's term and scope in
+     `use_guidance.definition_dispute`, a shared definition's term, aliases and lost names
+     on `memory.definitions.list`, the memory's value and a derived source's text and span
+     on `memory.evidence`, the value, preview, tags and type on the other records above,
+     and the reasons a version stores for its lock, rejection and redaction on the memory
+     reads and `run.reliance`: in an MCP answer's text block, in its `structuredContent`
+     for a client whose model reads it, and in the assistant's tool results. N-1 serves
+     those fields unfenced, so while both builds serve, the same call reads them fenced
+     from N and unfenced from N-1; over HTTP both serve them as stored. N's reply budget
+     counts the markers for a client whose model reads `structuredContent`, so a reply
+     near its budget can be cut sooner on N than on N-1. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+798. **A `keeper` readiness check and the bound of the `/v1/health` ping** (no migration;
      nothing stored). N's `GET /v1/health/ready` and the `readiness` block of
      `GET /v1/health` list a `keeper` check with `required: false`; N-1's list none, so
      a client must not expect the entry from every replica until the rollout ends.

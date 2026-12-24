@@ -161,10 +161,10 @@ The answer carries the spec the binding stores, with every default written out:
   ```
 
 `tracker.source.add` refuses a spec with more read namespaces than
-`knowledge_search_max_namespaces`, a mirror or derived namespace, a kind that is no source
-kind or keeps no numbered items (only `github` item addresses end in a number), an address
-outside its kind's, a relation no read namespace registers, and a relation a read namespace
-registers as a derived rule, each with `BAD_STORE_SPEC`.
+`knowledge_search_max_namespaces`, a mirror, code store or derived namespace, a kind that is
+no source kind or keeps no numbered items (only `github` item addresses end in a number), an
+address outside its kind's, a relation no read namespace registers, and a relation a read
+namespace registers as a derived rule, each with `BAD_STORE_SPEC`.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
 not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
