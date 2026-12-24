@@ -446,8 +446,10 @@ curator's 30-day read of `used` labels stays inside what the table keeps.
 
 - **Readers count the last N - 1 days.** `include_usage`'s counters, the usage fold's
   `used_cited` credit, retractions and clock, the quarantine's rejection count, the
-  `misleading` group of `memory.clean_up` and `run.retract_credit` count only credits whose
-  time is inside the last N - 1 days. A label and its compensations share that time, so
+  `misleading` group of `memory.clean_up`, an
+  [OKF import](../integrations/okf.md#limits)'s check of the rows its agent already
+  reinforced and `run.retract_credit` count only credits whose time is inside the last
+  N - 1 days. A label and its compensations share that time, so
   they enter and leave the window together. The day short of the TTL covers clocks up to
   12 hours apart: a compensation written by a replica running behind, and a merging server
   running ahead of the reader.
@@ -787,13 +789,15 @@ flowchart TD
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
   The release deletes the user's upload record of each original a released document
-  names, unless a document still held or another document the user wrote names it, and
+  names, unless a document still held, another document the user wrote, or an unexpired
+  upload, an open ingestion job or an unpublished commit of the user's names it, and
   the bytes where no live document, unexpired upload or open job of another writer names
   them. A record the release keeps, since a document that came under a hold after the
-  erasure names its original or no stored version of the released documents names it,
-  stays until the originals sweep deletes the original with its upload records or the
-  user's erasure is requested again, which waits at a document still held and deletes
-  the record with none. Under the Postgres authority the upload records are
+  erasure names its original, a write of the user's not yet stored names it, or no
+  stored version of the released documents names it, stays until the originals sweep
+  deletes the original with its upload records or the user's erasure is requested
+  again, which waits at a document still held and deletes the record with none.
+  Under the Postgres authority the upload records are
   rows of
   `loom.document_uploaders`, which a user erasure deletes in `pg_document_catalog.delete`,
   beside a hold with the bytes and catalog row of each original that step finds erasable.
@@ -2064,7 +2068,8 @@ In the dashboard it is **Clean up automatically** in the namespace's settings, o
 
 The pass (`memory_clean_up`, every `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` seconds, a day by
 default) expires at most 50 memories in a UTC day in each namespace. A pass takes up to 500
-namespaces; when more are left, or its time is over, the next pass goes on from there
+namespaces and stops early when too little time is left before its deadline to take
+another; when any are left, the next pass goes on from there
 `LOOM_MEMORY_CLEAN_UP_BEHIND_INTERVAL_S` seconds later (300 by default). Of the memories the
 report lists it takes only those a machine captured: source class `extracted`, `observed` or
 `derived`, with no expiry of their own. A memory a person wrote or changed is left alone.

@@ -871,34 +871,50 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 `order: "recent"` lists newest first by each document's date. A query with no word (no
 run of letters or digits) is ordered by date when the request sends `contains` or a
-filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`), and the answer
-names it in `applied` (`field: order`, `reason: no_query`); with neither it is refused
-with 422 `ORDER_RECENT_NEEDS_A_WORD`, whose `detail.admits` names those filters and whose
-`detail.list_op` names `knowledge.list`. Each section answers the order on its own terms:
+filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`), and the answer names it in `applied` (`field: order`,
+`reason: no_query`); with neither it is refused with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+whose `detail.admits` names those filters and whose `detail.list_op` names
+`knowledge.list`. `namespaces`, `sections`, `lifecycle`, `tags_every`, `facet_counts` and
+the document filters (`formats`, `block_types`, `source_classes`, `session_ids`, `date`)
+list nothing alone. Each section answers the order on its own terms, and checks the
+filters first: one that cannot apply `sources`, `kinds`, `facets`, `linked_to` or
+`not_linked` is skipped with `filtered_out`, whatever the query holds:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Section                  | Under `sources`, `kinds`, `facets` or a link filter                                            | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                                                                                        | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`                                                                      | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`                                                                      | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked; `skipped`, `filtered_out` under `facets` or a link filter | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no
-similarity floor, and its leg names the reranker `skipped` with `order_recent`. Under a
-code scope the scoped repository's documents do not join it: their search ranks by
-relevance and reads no cursor. The conversations section reads by words alone too, and
-matches them as `conversation.search` does, so a query whose every word is shorter than
-three bytes finds no turn there. Each skipped leg leaves the answer `complete`. The
-knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)), and such a
-search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither the order
-nor the filters of this section apply at another time: beside `known_as_of` or `as_of`
-they are refused with 422 `PAST_TIME_UNSUPPORTED`.
+similarity floor, and its leg names the reranker `skipped` with `order_recent`. With no
+word and no `contains` it lists every document its filters keep, one hit per document,
+each unscored with `matched_by: ["filter"]`. Under `facet_counts` the counts cover every
+readable item the filters keep, whatever `top_k` and the page (`coverage.facet_counts_scope`
+is `filters`). Under a code scope the scoped repository's documents do not join it: their
+search ranks by relevance and reads no cursor. The conversations section reads by words
+alone too, and matches them as `conversation.search` does, so a query whose every word is
+shorter than three bytes finds no turn there. Each skipped leg leaves the answer
+`complete`. The knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)),
+and such a search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither
+the order nor the filters of this section apply at another time: beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "", "kinds": ["notion"], "top_k": 50}'
+```
+
+The open issues no change fixes yet, with their count per component:
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "", "facets": {"type": "issue", "state": "open"}, "not_linked": {"relations": ["fixes"], "direction": "in"}, "facet_counts": ["component"]}'
 ```
 
 ### Tag filters
@@ -996,10 +1012,13 @@ predicates, whatever the ranking; a count that left items out, could not be read
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
 facet that `knowledge.search` would refuse fails the call with the same 422 and reason
 before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. `fields` naming `facets` serves each knowledge hit's facet values. The
-coding and tasks tiers' `loom_search` schemas do not list the fields; a call that sends
-them is served. `loom_search`'s text prints each counted field's first values fenced as
-data, since the values come from the items' own text.
+`facet_past_time`. A count over a person field where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
+`person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
+naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
+`loom_search` schemas do not list the fields; a call that sends them is served.
+`loom_search`'s text prints each counted field's first values fenced as data, since the
+values come from the items' own text.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

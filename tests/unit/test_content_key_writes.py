@@ -326,7 +326,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         "server/erasure/store/steps_pg.py:_erase_page",
         "server/erasure/store/steps_pg.py:_erase_knowledge_once",
         "server/memory/store/pg_memory.py:delete_pg_memory_keys",
-        "server/knowledge/store/pg_documents.py:drop_unbacked",
+        "server/knowledge/store/pg_documents.py:drop_purged",
         "server/knowledge/store/pg_documents.py:drop_version",
         "server/knowledge/store/pg_documents.py:_purge_by_uris",
     }
@@ -355,54 +355,6 @@ async def test_the_mark_reads_the_newest_generation_and_raises_the_sagas_receipt
     assert "SET owed_since = now()" in mark and "owed_since IS NULL" in mark
     assert "key_generation = GREATEST(key_generation, (SELECT g FROM newest))" in mark
     assert "WHERE org = $1 AND id = ANY($2::uuid[])" in mark
-
-
-async def test_an_unbacked_heads_drop_that_waits_past_its_bound_leaves_the_head(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A read's drop of an unbacked head whose mark waits past the bound for the org's
-    retirement row, which a retirement's page or a wraps rewrite holds to its commit, rolls
-    back to its savepoint: the head and its key stay for a later read, and the read goes
-    on."""
-    import asyncpg
-
-    from server.knowledge.store import pg_documents
-
-    sent: list[str] = []
-    rolled_back: list[str] = []
-
-    class Conn:
-        async def fetchval(self, sql: str, *args: Any) -> bool:
-            sent.append(sql)
-            return True
-
-        async def execute(self, sql: str, *args: Any) -> str:
-            sent.append(sql)
-            if sql == content_keys._MARK:
-                raise asyncpg.exceptions.LockNotAvailableError("canceling statement")
-            return "DELETE 1"
-
-        @contextlib.asynccontextmanager
-        async def transaction(self) -> AsyncIterator[None]:
-            try:
-                yield
-            except asyncpg.exceptions.LockNotAvailableError:
-                rolled_back.append("savepoint")
-                raise
-
-    @contextlib.asynccontextmanager
-    async def transaction() -> AsyncIterator[Conn]:
-        yield Conn()
-
-    async def nothing(*args: Any, **kwargs: Any) -> None:
-        return None
-
-    monkeypatch.setattr(pg, "transaction", transaction)
-    monkeypatch.setattr(pg, "bound_lock_waits", nothing)
-    monkeypatch.setattr(pg_documents.usage_counts, "apply", nothing)
-    await pg_documents.drop_unbacked("o", "n", "a.md", 2)
-    assert rolled_back == ["savepoint"]
-    assert sent[2:] == [pg_documents.DROP_KEYS, content_keys._MARK]
 
 
 @pytest.mark.parametrize("cause", ["erasure", "retention", "held_purge"])
@@ -549,7 +501,8 @@ def test_nothing_runs_or_installs_pg_repack() -> None:
     paths = [
         *(ROOT / "server").rglob("*.py"),
         *(ROOT / "scripts").rglob("*.py"),
-        *(p for p in (ROOT / "dev").rglob("*") if p.is_file()),
+        # Source files: a test that imports a script under `dev/` leaves its bytecode there.
+        *(p for p in (ROOT / "dev").rglob("*") if p.is_file() and "__pycache__" not in p.parts),
         ROOT / "Dockerfile",
         *(ROOT / ".github/workflows").glob("*.yml"),
     ]

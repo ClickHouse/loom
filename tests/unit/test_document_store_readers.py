@@ -134,6 +134,7 @@ READS: dict[str, frozenset[str]] = {
             "parked_count",
             "publication_may_land",
             "purge_residue",
+            "purged_heads",
             "serving",
             "settled_age",
             "unpublished",
@@ -230,7 +231,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
-            "drop_unbacked",
+            "drop_purged",
             "drop_version",
             "encode_row",
             "failed",
@@ -350,6 +351,8 @@ APPLIES = frozenset(
         "knowledge.app.vector_index_read._left_to_scan",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
     }
 )
 
@@ -394,6 +397,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    # a facet count's check that the committed head of one copy of each admitted access
+    # list still carries that list, read in the list's mirror
+    "knowledge.app.facet_reads._committed": "mirror",
     # a docs check plans a mirror's writes over the heads they would replace, in the
     # repository's code namespace, and answers only the texts sent
     "knowledge.app.document_checks._parsed": "mirror",
@@ -469,15 +475,20 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.item_links_write.record_move": "writer",
     # the heads a links read finds the items it starts from at, or resolves an end or an
     # owner to, those a search's expansion places each hit's item by, those of the
-    # documents a later page of a link-filtered search serves again, and those of the
-    # sample a source profile preview draws, each then checked by `visible`
+    # documents a later page of a link-filtered search serves again, those of the sample
+    # a source profile preview draws, those of a link audit's sampled owners, and those
+    # of the items an entity suggestion's example or an address decision's dry run
+    # names a mention by, each then checked by `visible`
     "knowledge.app.item_links_read.head_rows": (
         "inner",
         "knowledge.app.item_links_read._placed",
         "knowledge.app.item_links_read.seed_refs",
         "knowledge.app.item_links_read.resolve",
+        "knowledge.app.link_audits._readable",
         "knowledge.app.link_filters._holding_among",
         "knowledge.app.source_profile._readable",
+        "memory.app.entity_address_decide.dry_run_mentions",
+        "memory.app.entity_suggestions._examples",
     ),
     # a leak probe checks the canary copy its turn put, read only in the source's mirror
     "knowledge.app.leak_probe._probe": "mirror",
@@ -508,7 +519,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
+    "knowledge.app.restore_reconcile._matched_by_purges": "offline",
+    "knowledge.app.restore_reconcile.delete_purged_heads": "offline",
     "knowledge.app.restore_reconcile.held_sources": "offline",
+    "knowledge.app.restore_reconcile.hold": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
@@ -526,13 +540,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
-    "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
+    "knowledge.app.source_sync_linear_teams._read_copies": "retirement and sync",
     "knowledge.app.source_sync_mirror._in_mirror": "retirement and sync",
     "knowledge.app.source_sync_mirror._refresh_lists": "retirement and sync",
+    "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
-    "knowledge.app.source_sync_slack._rewrite_lists": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
     "knowledge.app.source_sync_worker._vouch": "retirement and sync",
@@ -543,6 +557,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_current": "erasure",
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
+    "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression to the maps: a recording or Drive source's copies are
     # never withheld.
@@ -567,6 +582,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
+    "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
@@ -656,6 +672,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/docset.py": "text",
+    # `item_key_sql`'s text names the chunk rows it keys; it holds no statement.
+    "server/knowledge/domain/facet_counts.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
@@ -684,6 +702,12 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
     # A draft's state reads the live revision of the draft's own document.
     "server/knowledge/store/document_drafts.py": "writer",
+    # A search's facet counts and a facets dataset's presence read the chunks under the
+    # count set's terms, which `facet_reads.count_set` takes from a search's scope; the
+    # mirror groups read them under that scope over the mirrors alone (`_admission`'s
+    # `_filters_where(q, mirrors)`), not the count set. The groups and the admission term
+    # read the mirrors' copies, each judged by its access list.
+    "server/knowledge/store/document_facets.py": "through: knowledge.app.search._where, mirror",
     # A source's re-derivation pages its own copies' keys and counts them, and the alias
     # pass pages every item's key: no text, and a withheld copy is derived as any other.
     "server/knowledge/store/item_derive.py": "retirement and sync, count",
@@ -696,6 +720,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
+    # A facets dataset's statement reads the chunks under the count set's terms, which
+    # `facet_reads.count_set` takes from a search's scope.
+    "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/item_links.py": "through: knowledge.app.link_filters._not_linked",
     "server/knowledge/store/near_duplicates.py": "count, "

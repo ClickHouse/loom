@@ -1470,9 +1470,9 @@ settings:
   # [live]
   # assistant_turn_key_window_s: 3600
 
-  # Characters of the source catalogue in a corpus answer's system block; past it, item
-  # descriptions, then item names, then counts and dates are left out, and a line says
-  # so. [live]
+  # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+  # line takes up to a quarter of it first; past the rest, item descriptions, then item
+  # names, then counts and dates are left out, and a line says so. [live]
   # assistant_catalog_chars: 12000
 
   # Characters of the namespace guide in a corpus answer's system block, its heading and
@@ -4461,6 +4461,11 @@ settings:
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
 
+  # Days between whole comment listings of a tracker team: a comment deleted upstream
+  # with no other change to its issue leaves the issue's copy within this many days.
+  # [live]
+  # knowledge_source_linear_comment_reconcile_days: 7
+
   # Enable optional source push setup, callbacks and Drive renewal; false keeps polling
   # only. [restart]
   # knowledge_source_push_enabled: false
@@ -4682,9 +4687,10 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
-  # The visible links past which a node a links read reaches is a hub, listed and not
-  # walked through (an item read is always walked), and the links one read page takes
-  # per address key past the links a read wants, 10 to 100,000. [live]
+  # The visible links past which a node a links read reaches is a hub: listed, not
+  # walked through, and passed by no derived rule's path (an item read is always
+  # walked). Also the links one read page takes per address key past the links a read
+  # wants, 10 to 100,000. [live]
   # knowledge_links_hub_degree: 200
 
   # The most nodes one links read answers, the items read included, 100 to 20,000; past
@@ -4721,8 +4727,14 @@ settings:
 
   # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
   # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. [live]
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
   # knowledge_links_traverse_max_seeds: 50
+
+  # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+  # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+  # before the limit was lowered is skipped at read with warning `rule_too_long`. [live]
+  # knowledge_derived_rule_max_path: 3
 
   # The reference extractors one source profile runs, Loom's defaults it names included,
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]
@@ -4737,6 +4749,11 @@ settings:
   # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
   # rest are dropped and counted under their rule (`cap`). [live]
   # knowledge_facets_per_item_max: 64
+
+  # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+  # 100 past the first costs one more GraphQL query, and the rest count as
+  # `commits_omitted`. [live]
+  # knowledge_change_alias_commits_max: 50
 
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]
@@ -4762,7 +4779,7 @@ settings:
 
   # The Wilson lower bound an extractor version's audited precision must reach to serve
   # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-  # default one once its labels show it below. [live]
+  # default one once its labels put it under the floor. [live]
   # knowledge_extractor_precision_floor: 0.95
 
   # The labels an extractor version's audit needs before it gives any verdict, 20 to
@@ -5562,8 +5579,8 @@ settings:
   # memory_clean_up_interval_s: 86400
 
   # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
-  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
-  # to 3600). [restart]
+  # a pass that stopped with namespaces left: more than its page of 500, or too little
+  # time before its deadline to take another (1 to 3600). [restart]
   # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below
@@ -7948,9 +7965,7 @@ settings:
   # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
   # long a read that judges a head once it settles (a write whose commit answer was
   # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
-  # projection repair) waits on each head's lock, and how long a read that drops a
-  # knowledge head ClickHouse no longer backs waits for each lock it takes (its
-  # namespace's, its org's rows) before it leaves the head to a later read. [restart]
+  # projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while

@@ -211,6 +211,7 @@
       "methods": {
         "list": [
           "event_type",
+          "resolver_memory_ids",
           "actor",
           "since",
           "until",
@@ -1402,6 +1403,10 @@
               "options"
             ],
             "links_audit": [
+              "body",
+              "options"
+            ],
+            "links_confirm": [
               "body",
               "options"
             ],
@@ -4509,7 +4514,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "promote": [
           "memory_key",
@@ -4661,7 +4668,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "set_from_messages": [
           "messages",
@@ -4807,6 +4816,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }
@@ -4858,7 +4868,8 @@
           "user_corrections",
           "link_suggestions",
           "coverage_sweep",
-          "document_review"
+          "document_review",
+          "facet_person_grouping"
         ],
         "register_category": [
           "name",

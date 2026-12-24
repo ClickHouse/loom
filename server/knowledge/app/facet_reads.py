@@ -17,7 +17,11 @@ left out and the answer says so.
 
 A `knowledge.query` facets dataset (docs/features/knowledge.md#facet-aggregates): the same
 count set over one namespace and its sources, grouped and aggregated by facet values in
-one statement, with the share of its items holding each named field."""
+one statement, with the share of its items holding each named field.
+
+A count or a group-by over a person-typed field is refused while a namespace the request
+reads denies person grouping (`refuse_person_grouping`); a filter on one person and an
+aggregate over the field are not grouping and are never checked."""
 
 from __future__ import annotations
 
@@ -41,10 +45,12 @@ from server.core.errors import (
     ValidationError,
     unknown_source,
 )
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.logging_config import log_value
 from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
+from server.identity.app import facet_grouping
 from server.knowledge.api.models_facets import (
     FacetCondition,
     FacetFieldCounts,
@@ -79,6 +85,7 @@ from server.knowledge.domain.facets import (
     INPUT_TEXT,
     INPUT_TITLE,
     METADATA_INPUT,
+    PERSON_TYPE,
     RULE_UNKNOWN,
 )
 from server.knowledge.domain.query import param_text
@@ -95,7 +102,9 @@ from server.knowledge.store import documents as documents_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet, MirrorGroup
 from server.knowledge.store.documents import DocumentRow
-from server.observability import metrics
+from server.memory.app.provenance import writer_actor
+from server.observability import audit, metrics
+from server.observability.genai import current_operation
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -442,10 +451,11 @@ def predicates(
     return tuple(out)
 
 
-def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...]:
+def count_fields(fields: Sequence[str], known: DeclaredFields | None) -> tuple[str, ...]:
     """The fields to count, each once in the order asked. More than
     `knowledge_facet_count_max_fields` refuses with `limit_exceeded`, a field no source in
-    scope declares with `unknown_facet`."""
+    scope declares with `unknown_facet`; with `known` None, for a search that reads
+    nothing, no field is compared with the declared ones."""
     asked = tuple(dict.fromkeys(fields))
     limit = settings.knowledge_facet_count_max_fields
     if len(asked) > limit:
@@ -457,10 +467,52 @@ def count_fields(fields: Sequence[str], known: DeclaredFields) -> tuple[str, ...
             limit=limit,
             count=len(asked),
         )
-    for field in asked:
-        if field not in known:
-            raise unknown_facet(field, known)
+    if known is not None:
+        for field in asked:
+            if field not in known:
+                raise unknown_facet(field, known)
     return asked
+
+
+async def refuse_person_grouping(
+    org: str, namespaces: Sequence[str], fields: Sequence[str], known: DeclaredFields
+) -> None:
+    """Refuse, 422 `person_grouping_denied`, a count or a group-by over the fields of
+    `fields` that `known` declares as person when a namespace of `namespaces`, the
+    request's readable ones, denies person grouping: deny anywhere refuses the request,
+    since leaving the namespace out would serve counts that look complete. Each denying
+    namespace first gets an audit row naming the op and the fields, never a value, nor the
+    namespace the request was addressed to, which that namespace's admins may not read; a
+    lost row never turns the refusal into a grant. Nothing is read for a request that
+    groups by no person field."""
+    person = sorted({f for f in fields if f in known and PERSON_TYPE in known[f].types})
+    if not person:
+        return
+    denied = await facet_grouping.denied_in(org, namespaces)
+    if not denied:
+        return
+    actor, op = writer_actor(), current_operation()
+    await asyncio.gather(
+        *(
+            audit.emit(
+                "knowledge.person_grouping_refused",
+                org=org,
+                namespace=ns,
+                actor=actor,
+                subject={"op": op, "fields": person},
+            )
+            for ns in denied
+        )
+    )
+    named = quoted_names(denied) or f"{len(denied)} namespaces"
+    raise ValidationError(
+        f"grouping by the person facet {quoted_name(person[0])} is denied in {named}; "
+        "filter by one person instead, count or group by another field, or leave those "
+        "namespaces out",
+        reason="person_grouping_denied",
+        fields=person,
+        denied_in=list(denied),
+    )
 
 
 @dataclass(frozen=True)
@@ -482,14 +534,23 @@ async def resolve(
     values: int | None,
     *,
     sources: Collection[tuple[str, str]] | None = None,
+    selects_nothing: bool = False,
 ) -> FacetAsk:
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses (422)
-    before any search read."""
+    before any search read, a count over a person field that a namespace denies included.
+    For a search whose source filter `selects_nothing`, no declared field is read: it keeps
+    no condition, and each asked field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
-    known = await declared(org, namespaces, sources=sources)
+    known = None if selects_nothing else await declared(org, namespaces, sources=sources)
+    counted = count_fields(fields, known) if fields else ()
+    filters = predicates(facets, known) if facets and known is not None else ()
+    # The filters are checked first: only an otherwise valid request is refused for person
+    # grouping and leaves its audit rows.
+    if known is not None:
+        await refuse_person_grouping(org, namespaces, counted, known)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -502,8 +563,8 @@ async def resolve(
             ),
         )
     return FacetAsk(
-        filters=predicates(facets, known) if facets else (),
-        count_fields=count_fields(fields, known) if fields else (),
+        filters=filters,
+        count_fields=counted,
         count_values=min(values or ceiling, ceiling),
         applied=applied,
     )
@@ -824,6 +885,12 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
     )
     known = await declared_of(input.org, sources)
     fp = facet_query.resolve_facets(plan, known)
+    await refuse_person_grouping(
+        input.org,
+        [input.namespace],
+        [g.column.field for g in fp.groups if g.column is not None],
+        known,
+    )
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(
         org=input.org,

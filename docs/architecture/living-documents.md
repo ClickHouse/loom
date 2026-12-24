@@ -837,9 +837,10 @@ named in (`decision_mark_reads.namespace_hints`). Two kinds of entry read past r
 two: a key that left superseded reads its successor's key and then the successor's view,
 one after the other, and an unknown bare key reads the namespaces that hold it, then
 checks up to 10 of them one after another. A get whose answer cuts its frontmatter makes
-a third read after round two when the frontmatter it serves declares an unknown bare key
-round two did not look up, as when the cut text declares one of the five: it reads the
-namespaces of those keys alone, as round two does, and keeps round two's for the others
+a third read after round two when one of the first five unknown bare keys the
+frontmatter it serves declares is not among those round two looked up, as when the cut
+text declares one of round two's five: it reads those of the five alone, as round two
+does, keeps round two's hints for the rest, and reads nothing for a key past them
 (`decision_mark_reads.served_hints`). Search runs both rounds beside its own document
 read (`hit_documents.fill`), `context.pack` beside the read of its passages' documents
 (`hit_marks.mark_passages`), whose rows also give a worker copy's source state, and
@@ -1987,10 +1988,15 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
   and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
-- **Profile dry run.** A source profile's preview plans each item over the text a read serves
-  (`source_profile._as_served`): a passage a read leaves out gives no match, link, key or count. The write still derives
-  links over the stored text, so the preview may list fewer links than the write adds, and a match across the place a
-  passage was cut can show a link, key or facet value the write does not give.
+- **Derived links, facets and keys.** A source's derive reads each item's text as a read serves it
+  (`item_links_write.served_text`), so a passage a read leaves out gives no link, mention or facet value, and a match
+  across the place it was cut reads as an agent reads the text there; machine blocks alone are read over the stored
+  text, where a block written as an HTML comment is read unless a passage hidden for another reason holds it. Key
+  outputs read that text with no passage shown (`key_outputs.key_text`): a person's choice re-flags the stored chunks
+  and keeps their keys, so no passage gives a key. A source profile's preview plans each item the same way, so it
+  lists the links, keys and facet values a write would give, every span an offset into the served text, but for those
+  of such a comment block, which the served text leaves out. A person's choice of passages to show is a write, whose
+  derive reads the text it now serves.
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
@@ -2676,8 +2682,8 @@ not be read.
   key that left superseded reads its successor's key and then its view after round two's
   state read, and an unknown bare key reads the namespaces that hold it, then checks up
   to 10 of them one after another. A get whose answer cuts its frontmatter makes a third
-  read after round two (`decision_mark_reads.served_hints`), only for the unknown bare
-  keys the frontmatter it serves declares that round two did not look up.
+  read after round two (`decision_mark_reads.served_hints`), only for those of the first
+  five unknown bare keys of the frontmatter it serves that round two did not look up.
 - A decision's key, text and change kind reach only a reader of that decision; its
   part's stored state (`revised`, `deleted`, `gone`) reaches every reader of the document.
 - A confirm writes nothing until every entry's note, address, commit and repository were

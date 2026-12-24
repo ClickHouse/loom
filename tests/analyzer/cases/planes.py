@@ -980,8 +980,8 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.delete_copies(ORG, NS, model=MODEL, cid=2, ch=ch)
     await C.moved_keys(ORG, NS, model=MODEL, to=2, after=(0, "", 0, 0), rows=10, ch=ch)
     await C.delete_moved(ORG, NS, model=MODEL, cid=1, keys=[key], ch=ch)
-    # `_resume` re-centres the clusters it split, not the new ones. More ids send more
-    # statements of the same text (`mean_batches`), so one id renders the shape.
+    # `_resume` passes the clusters it split as `cids`, one array parameter, so one id
+    # renders the shape.
     await C.survivor_means(
         ORG,
         NS,
@@ -1298,6 +1298,15 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import redaction as R
 
     f = c["filters"]
+    await A.list_page(
+        ORG,
+        scope_where=" AND namespace = {ns:String}",
+        scope_params={"ns": NS},
+        event_type="memory.conflict_resolver",
+        resolver_memory_ids=[_UUID],
+        limit=501,
+        ch=ch,
+    )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)
@@ -3162,8 +3171,9 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The attribution opt-out reads: one namespace's stored list, a page of the namespaces
     that hold one (its cursor is bound, so one page renders the statement), the governance
     leg's state of namespaces across orgs, the org's lists a user erasure blanks the adder
-    in, and `collection.list`'s read-back of a page's lists. The case pins the ClickHouse
-    authority: under Postgres the registry reads go to its head and send no statement."""
+    in, `collection.list`'s read-back of a page's lists, and the person-grouping policies
+    whose answer decides a refused count. The case pins the ClickHouse authority: under
+    Postgres the registry reads go to its head and send no statement."""
     from server.erasure.store import steps_principals
     from server.identity.store import namespaces as namespaces_repo
     from server.knowledge.store import attribution_optout as store
@@ -3173,6 +3183,7 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.read_leg_states([(ORG, NS), ("o2", "n2")], ch=ch)
     await steps_principals.opt_out_lists(ORG, ch=ch)
     await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
+    await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:

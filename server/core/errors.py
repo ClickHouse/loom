@@ -86,7 +86,13 @@ class ValidationError(LoomServerError):
     `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
-    with its `field` and every refusal in `refusals`; and nothing was written.
+    with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
+    `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
+    for a rule that would replace a live stored or seed relation or the reverse,
+    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
+    `unknown_relation` or `derived_of_derived` with the path's `field`, and
+    `unknown_facet` for a `project` no source of the namespace declares, naming those
+    that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -112,6 +118,18 @@ class ValidationError(LoomServerError):
     written. `delegation.revoke` answers it with `reason` `use_admin_consent_revoke` to an
     org admin who names a group consent that does not hold them:
     `delegation.admin_consent.revoke` ends it.
+    `memory_schema.register` and `.propose` answer it with `reason` `invalid_link` and the
+    `field` at fault for a `link` whose address field is no string identity field, whose
+    title field is no other string field, or that a built-in record kind's schema
+    declares, or with the relation's refusal (`relation_unknown`, `relation_retired`,
+    `endpoint_type`, `derived_relation`, `attribute_missing` for a relation that requires
+    an attribute) at `link.relation`; nothing was written.
+    `memory.record.write` answers it with `reason` `invalid_address` for a record of a
+    schema that declares a `link` whose address field holds no item address or whose key
+    makes an address over 2,048 characters, or with the relation's refusal, and nothing
+    was written. `knowledge.links.confirm` answers it with `reason` `not_a_finding` for a
+    record whose schema declares no link or that names no item, or with the relation's
+    refusal; nothing was confirmed.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description or a text of an example
     that instructs agents, names an operation or a `loom_` word, links to another origin
@@ -135,7 +153,8 @@ class ValidationError(LoomServerError):
     identity or a group, and read as a person through their consented delegation; nothing
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
-    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
+    read and never stored), `profile_endpoint_type`, `profile_attribute`,
     `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
@@ -143,10 +162,13 @@ class ValidationError(LoomServerError):
     has, `profile_key_kind` for a key output's kind longer than 32 characters and
     `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
     `pattern_too_large` or `template_field` for a rule that does not compile,
-    `container_invalid` for a container rule that names no container field, and
-    `extractor_version_reused` for an extractor id and version given to another rule; an
-    update answers `profile_alone` for `profile` sent beside another change than its
-    `dry_run`; nothing was written.
+    `container_invalid` for a container rule that names no container field,
+    `extractor_version_reused` for an extractor id and version given to another rule, and
+    for its backport rules `backports_kind` on a source of another kind than `github` and
+    `backport_rule_invalid` for a rule a derive would not run as written, its `field`
+    naming the rule and its part, such as `profile.backports[2].title`; an update
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
+    nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -197,8 +219,11 @@ class ValidationError(LoomServerError):
     version, `facet_type_conflict` for a range over a field the sources declare as two
     types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
     `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
-    for more counted fields than that setting allows. `knowledge.query` answers it for a
-    `facets` dataset, before any statement over its items, with `reason`
+    for more counted fields than that setting allows, and with `reason`
+    `person_grouping_denied`, `fields` and `denied_in` for a count over a person-typed
+    field while a namespace the search reads denies person grouping (each such namespace
+    gets an audit row `knowledge.person_grouping_refused`). `knowledge.query` answers it
+    for a `facets` dataset, before any statement over its items, with `reason`
     `facet_dataset_alone` for a plan that reads it beside another dataset, a join or a
     select, `unknown_source` with `field` `sources`, `index` and `nearest` for a name that
     is no live source of the namespace, of one of `kinds` when it names any,
@@ -206,8 +231,9 @@ class ValidationError(LoomServerError):
     field the dataset's sources declare as two types, `facet_filter_op` with `field` for a
     filter other than `eq`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` and `not_null`,
     `aggregate_type` with `field` and `fn` for an aggregate the field's type does not
-    take, and `facet_value_invalid` or `facet_range_type` for a filter value as a search
-    does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
+    take, `facet_value_invalid` or `facet_range_type` for a filter value as a search
+    does, and `person_grouping_denied` for a `group_by` over a person-typed field as a
+    search does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
     `facets` dataset, which `knowledge.query` reads; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
@@ -409,11 +435,13 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
-    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
-    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
-    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
-    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
+    """422 — a save with `only_for` names no session, nor, for `branch`, a branch and its
+    repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. The save
+    is a `memory.set`, a `memory.pin` or an entry of a `memory.bulk_set`. The `X-Loom-Branch`
+    and `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or
+    `X-Loom-Conversation-Id` the session. An entry with the tag `scope:branch` needs its
+    branch and repository whatever session is named. Nothing was written. Leave `only_for`
+    out only for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -1227,6 +1255,9 @@ class PreconditionFailedError(LoomServerError):
     current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's
     item changed since the sample was drawn: draw samples again, which cuts it again from
     the item's text while the match is still there. Nothing was written.
+    `knowledge.links.confirm` answers it with `reason: "finding_changed"` and
+    `current_address` when the finding's record names another item than the
+    `from_address` sent: nothing was confirmed; read the links again.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1925,6 +1956,8 @@ class OverloadedError(LoomServerError):
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
+    facet count or a facets `group_by` over a person-typed field while a namespace's person
+    grouping setting cannot be read (`retry_after_s` 1; nothing was counted); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); every speaker erasure while a live replica runs a build before
     the one that judges a decision at the revision it was mined from and reads the scope's
@@ -1995,9 +2028,11 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
-    changes the attribution opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
+    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
+    changes the attribution opt-out list (its dry run too) or changes
+    `facet_person_grouping`, a `namespace.register_ontology` that sends a relation field,
+    a derived rule or an entity kind's spec, a `memory_schema.register` or `.propose`
+    that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
@@ -2036,7 +2071,14 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored).
+    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    schema declares a `link`, after its record is stored, while another write of its
+    finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
+    the link store failed or refused its link (`reason: "finding_unlinked"`),
+    `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
+    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
+    confirmed).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -2212,6 +2254,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
+    `knowledge.source.update` with card fields answers it with `reason:
+    "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
+    `knowledge.get` names a card whose look-up could not tell whether the probe's reader
+    is shown it: nothing was written, so resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

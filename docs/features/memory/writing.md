@@ -105,7 +105,12 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal; `scope_kept: ...` when a restatement that names no `only_for` [kept the row's scope](#undecided-or-only-for-this-session-or-branch); `everywhere_kept: ...` when a restatement's `repo:` tag was not stored, as the row [applies in every repository](#undecided-or-only-for-this-session-or-branch); `repository_kept: ...` when it was not stored as [a person stands behind the row](#undecided-or-only-for-this-session-or-branch); `branch_unknown: ...` when a write with `only_for: "branch"` [was kept for its session](#undecided-or-only-for-this-session-or-branch); `still_undecided: ...` when a decided write [merged into a memory nobody decided](#undecided-or-only-for-this-session-or-branch); and `ownerless_namespace: ...` when this first write registered the namespace with no owner ([who owns it](../namespaces-and-sharing.md#registering-a-namespace)). |
 | `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-- `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
+- `dry_run=true` runs the write's checks and writes nothing: no row, embedding or audit hash.
+  It answers the verdict, or the refusal the write gives the value: 422 for a text the
+  blacklist or an earlier deletion refuses, as the write answers it. A pinned row answers
+  the verdict `rejected` in place of the 409. The organization's memory limit and the
+  refusals of the commit's admission (a required regression suite, memory protection) are
+  not answered.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
@@ -154,6 +159,10 @@ The first refusal ends the call.
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
    cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+8. **A deleted value**, at the commit. A text that is, or contains, a value its writer
+   deleted answers 422 `VALIDATION_FAILED` with `reason: "forgotten"`
+   ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)). A dry run answers it
+   after its verdict, for a write that would store a row.
 
 `CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
 message. There are two ways through:
@@ -542,7 +551,7 @@ the memory as it treats a [captured](./extraction.md) one that is undecided or s
 | --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: a search serves the memory with the label `(undecided)`, never as a rule, and [automatic recall](./search-and-ask.md#memories-kept-for-one-session-branch-or-person) leaves it out. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
 | `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`, else the `X-Loom-Conversation-Id` header                                                                                                                                                                                                              |
-| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header; another `repo:` tag of the save is left out                                                                                                                                   |
+| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header, else of its own `repo:<id>` tag; another `repo:` tag of the save is left out                                                                                                  |
 
 The context a session is given holds a scoped memory only in that session or on that
 branch; `memory.search`, `memory.get` and `memory.list` serve it anywhere,
@@ -555,20 +564,28 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
     only_for=session session_id=s-41
 ```
 
+- **A save for a branch names the branch and its repository** in one of three ways:
+  - **Headers.** The coding plugins send `X-Loom-Repo`, and their hooks `X-Loom-Branch`. A
+    header wins over a tag.
+  - **Tags.** Any other client, or an agent in one, tags the save `branch:<name>` and
+    `repo:<id>` ([an example](../integrations/mcp-clients.md#a-note-for-one-branch)). One
+    `repo:` tag counts; two different ones, or one that holds no repository id, name none.
+  - **A checkout.** [`loom memory set` and `loom call`](../../reference/cli.md#calling-an-operation)
+    send both headers for the branch checked out where they run:
+    `loom memory set oauth-retries "Cap the OAuth retries at 2." only_for=branch`.
 - **A save for a branch nobody named is kept for its session**, and says so in
   `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
-  call has no `X-Loom-Branch` header and no `branch:<name>` tag, the tag names `main` or
-  `master`, or the call has no `X-Loom-Repo` header. To keep the memory for a branch, save
-  it again with the tag `branch:<name>` in a call that sends `X-Loom-Repo`. A text already
-  kept for a branch stays kept for it.
+  call names no branch or no repository, or its tag names `main` or `master`. The advisory
+  names the tag that is missing: save the memory again with it to keep it for the branch. A
+  text already kept for a branch stays kept for it.
 - **A default branch has no memories of its own.** The coding plugins send no branch on it,
   so the tags `branch:main` and `branch:master` count as none, in every repository. The
   server does not know a default branch of another name (`develop`): a memory kept for it is
   stored with no advisory, and no session's recall serves it. Use `only_for: "session"`
   there.
 - **A call that names no session either is refused** with 422 `SCOPE_UNKNOWN`, and nothing
-  is written. Send `session_id`. Do not send the same save without `only_for`: the one-off
-  would apply everywhere.
+  is written. For a branch the message names the tag to add; else send `session_id`. Do not
+  send the same save without `only_for`: the one-off would apply everywhere.
 - **From a coding agent.** The Claude Code plugin's MCP connection sends the repository and
   the conversation it opened with, and no branch, which a `git checkout` would leave out of
   date: the agent adds the tag `branch:<name>`. After a `/clear`, after a `/resume` typed in
@@ -711,7 +728,9 @@ for an import.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. A
+  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
+  whose text an earlier deletion refuses answers the whole call 422 with
+  `reason: "forgotten"`, as the import answers it. A
   `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
   may land without the flag or the retirement if its peers change first.
 
@@ -1816,7 +1835,11 @@ They answer predicate questions without parsing text.
 
 - A field has a `type` (`string`, `number`, `integer`, `boolean`) and may be `required`,
   an `identity` field, an enum (`enum_values`), or constrained (`pattern`, `min_length`,
-  `max_length`, `min_value`, `max_value`).
+  `max_length`, `min_value`, `max_value`). A `pattern` is an RE2 regular expression of at
+  most 256 characters that compiles within 1 MiB of memory; a declaration with one past
+  either bound is refused (`BAD_CONSTRAINT`). Many copies of a wide character class are
+  past the memory bound, written out or as a long counted repeat such as `^\pL{1,64}$`:
+  write `^\pL+$` and bound the length with `min_length` and `max_length`.
 - Identity fields derive the key when none is given (`key_source="identity"`), so two
   writes of one entity land on one record. A name-like field (`name`, `title`, `label`,
   `*_name`, `*_title`, `*_label`) keys on its words without case, a leading article or a
@@ -1836,6 +1859,123 @@ They answer predicate questions without parsing text.
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
+
+### Findings as links
+
+A schema that declares `link` turns each of its records into a finding: a lead link from
+the item its address field names to the record, asserted by the agent that wrote it. A
+namespace admin who confirms the finding makes the link decided.
+
+```json
+{
+  "namespace": "eng",
+  "name": "finding",
+  "description": "An agent's finding about an item",
+  "fields": [
+    { "name": "item", "type": "string", "identity": true },
+    { "name": "summary", "type": "string", "required": true }
+  ],
+  "link": { "relation": "suspected_cause", "address_field": "item" }
+}
+```
+
+- `relation` is a relation the namespace registers that links an item to a record
+  ([team vocabulary](../team-vocabulary.md)); a derived or retired relation, or one that
+  requires an attribute, which a finding does not carry, is refused.
+- `address_field` is a string identity field. Its value is the item's address.
+- `title_field` is the string field whose text a links read shows as the record's title.
+  Left out, register stores the first required string field that is not an identity
+  field (`summary` here); `memory_schema.list` serves the stored `link`.
+
+```bash
+loom call memory_schema.register --data @schema.json
+loom call memory.record.write --data @record.json
+```
+
+with `record.json`:
+
+```json
+{
+  "namespace": "eng",
+  "schema_name": "finding",
+  "fields": {
+    "item": { "value": "issue://example/app/2" },
+    "summary": { "value": "The retry loop drops the last page of results." }
+  }
+}
+```
+
+The write answers `finding`: the stored `relation` and the link's two ends in that
+relation's direction, the item's address as `from_address` and the record's address as
+`to_address`, `record:<namespace>/<schema>/<memory_key>` with each part percent-encoded.
+For a `relation` sent as an inverse spelling the link is stored under its relation with
+the ends swapped, so `from_address` is the record. A write to a schema without `link`
+answers no `finding`, and so does a write that a later write of the same key overtook
+before its link was written: the later write links the key.
+
+A links read of the item that asks for leads shows the finding:
+
+```bash
+loom call knowledge.get --namespace eng source_uri=issue://example/app/2 links.authority=all
+```
+
+The edge reads `basis: inferred`, `authority: lead` and `asserters: ["agent:<writer>"]`. Its
+record node has `kind: record` and the title field's text as `title`; its `address` is
+the record's, which `knowledge.get` does not read. Read the record with
+`memory.record.query`, filtering on the address field:
+
+```bash
+loom call memory.record.query --namespace eng schema_name=finding filters.item=issue://example/app/2
+```
+
+The finding is the row whose `memory_key` is the address's last segment percent-decoded:
+`record:eng/finding/finding%3A3f9a` names the key `finding:3f9a`. A record is shown only
+to a reader of its own namespace whose token is not bounded to one user and whose label
+scope leaves out no row of the namespace, and only while it is active.
+
+A person who administers the namespace confirms the link they read. In the dashboard, the
+document view's **Links** section lists the finding with **Show leads** on, as
+**Agent finding** with its agent, and its **Confirm** sends this call
+([the Documents page](../dashboard.md#documents)). From the command line:
+
+```bash
+loom call knowledge.links.confirm --namespace eng \
+  finding=record:eng/finding/finding%3A3f9a from_address=issue://example/app/2
+```
+
+The answer names the link with `basis: decided`, its `authority` (`strong`, or `lead` when
+the relation's authority class is `lead`), every `asserters` entry (the agent and the
+person) and `written: false` when the person had confirmed it already. Only a person
+confirms: an agent's token is refused 403 `person_only` over HTTP, the op is not served
+over MCP, and a token bounded to one user is refused 403 before the op runs. A finding
+outside the namespace, in a namespace whose rows the person's label scope may leave out,
+or whose schema or record is not active, answers 404 as a missing one.
+
+Writing the record again with another address moves the link and retracts every
+confirmation of the old one. Both rows carry the identity tuple of the record they were
+written for: the agent's link moves to each new record's writer, and a confirmation stays
+with the user of the record it confirmed, so a write of the key by another user retracts
+it. Erasing the record's user therefore removes the finding's link and its confirmations
+with the record, and a namespace erasure removes both. Erasing the admin who confirmed
+removes the confirmation, and the finding reads as the agent's lead again.
+
+Registering the schema again without `link` removes the declaration: later records
+assert no link, and a confirmation answers `not_a_finding`. Links already written stay
+and still read, titled `<schema>/<memory_key>`, until the schema declares a link again
+and their record is written again, or until they are erased. The dashboard's New schema
+dialog sends no `link`, and says so before it replaces a schema that declares one.
+`memory.set_from_messages` does not register its inferred fields over a schema that
+declares a link; it writes the record against the stored schema.
+
+| Reason               | Status | Answered by                                                 | Means                                                                                                                                                     |
+| -------------------- | ------ | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid_link`       | 422    | `memory_schema.register`, `.propose`                        | `field` names the part at fault; a relation the namespace refuses answers its own reason at `link.relation`. Nothing is written.                          |
+| `invalid_address`    | 422    | `memory.record.write`                                       | The address field holds no item address (`scheme:rest`), or the key makes an address over 2,048 characters. Nothing is stored.                            |
+| `not_a_finding`      | 422    | `knowledge.links.confirm`                                   | The record's schema declares no link. Nothing is confirmed.                                                                                               |
+| `finding_changed`    | 409    | `knowledge.links.confirm`                                   | Code `PRECONDITION_FAILED`, keyed on `detail.reason`: the record now names `current_address`. Read the links again.                                       |
+| `finding_busy`       | 503    | both                                                        | Another write of the finding holds it. After a record write the record is stored: write it again to link it. A confirmation confirmed nothing: try again. |
+| `finding_unlinked`   | 503    | `memory.record.write`                                       | The record is stored and its link is not: the link store failed or refused it. Write the record again to link it, or to read the refusal.                 |
+| `rollout_incomplete` | 503    | `memory_schema.register`, `.propose`, `memory.record.write` | A replica still runs a build that stores no link: retry once the upgrade is done.                                                                         |
 
 ## Change webhooks
 
@@ -2080,6 +2220,17 @@ Conflict and duplicate settings are in
 - **A misspelled argument is refused** (422 `UNKNOWN_ARGUMENT`); an unknown one with no
   close match is served and named in `ignored_args`.
 - Error codes are in the [errors reference](../../reference/errors.md).
+
+## Where to use it
+
+- `memory_schema.register` ([reference](../../reference/operations/memory_schema.md#memory_schemaregister)):
+  in the dashboard, Settings → Structure, which sends no `link`;
+  `loom call memory_schema.register`, which also takes `link`
+  ([findings as links](#findings-as-links)); over MCP, through `loom_op`.
+- `knowledge.links.confirm` ([reference](../../reference/operations/knowledge.md#knowledgelinksconfirm)):
+  in the dashboard, **Confirm** on the finding's row of the document view's **Links**
+  section, with **Show leads** on; `loom call knowledge.links.confirm`. It is not served
+  over MCP: only a person confirms a finding.
 
 ## Related
 

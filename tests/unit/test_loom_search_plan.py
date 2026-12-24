@@ -537,3 +537,40 @@ async def test_a_failed_knowledge_scope_is_kept_for_its_section(
     asked = loom_plan.knowledge_input(_input(), "this", order="relevance")
     prepared, read = await loom_plan._prepare_knowledge(asked, "", None)
     assert prepared is error and not read.marked
+
+
+@pytest.mark.parametrize(
+    ("sent", "reason"),
+    [
+        ({"facets": {"state": "closed"}}, "filtered_out"),
+        ({"linked_to": {"address": "issues/1.md"}}, "filtered_out"),
+        ({"not_linked": {"relations": ["fixes"], "direction": "in"}}, "filtered_out"),
+        ({"since": T}, "no_query"),
+    ],
+)
+async def test_an_empty_query_under_a_filter_is_a_listing_the_knowledge_section_serves(
+    asked: _Asked, monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], reason: str
+) -> None:
+    """An empty query under a facet, link or date filter is planned as a listing in date
+    order, which `applied` names. The knowledge section lists; every other section is
+    skipped, for the filter it cannot apply or else for the missing query, and either
+    reason leaves the answer complete. Fails when the request is refused, ranked by
+    relevance, or a section that cannot list answers."""
+    from server.core.read_envelope import NARROWING_REASONS
+    from server.knowledge.app import knowledge_search
+
+    async def compiled(input: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(knowledge_search, "compile_links", compiled)
+    monkeypatch.setattr(knowledge_search, "compile_facets", compiled)
+    asked.tracker = _TRACKER
+    plan = await loom_plan.build_plan(SearchInput(org=ORG, namespace=HOME, query="", **sent))
+    assert plan.order == "recent" and plan.listing
+    assert plan.order_applied is not None
+    assert (plan.order_applied.field, plan.order_applied.reason) == ("order", "no_query")
+    skips = _skips(dataclasses.replace(plan, sections=frozenset({"live", *plan.sections})))
+    assert skips.pop("knowledge") is None
+    assert skips.pop("catalog") is not None
+    assert skips == {name: reason for name in skips}
+    assert reason in NARROWING_REASONS and "filtered_out" in NARROWING_REASONS

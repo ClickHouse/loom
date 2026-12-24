@@ -2609,7 +2609,8 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
     "deleted" or "rewritten" when the row was deleted or rewritten since the run read it (a
     race). The write is a new version by the extractor: the row's actor and age move to
     it. By its memory_id: memory.update reads a `-` user or session as any, so a key two
-    identities hold would be ambiguous there."""
+    identities hold would be ambiguous there. In the row's own namespace: a namespace
+    restored from it holds the id and the same value, which the hash would match."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import handle_memory_update_by_id
     from server.memory.app.write import served_sha256
@@ -2624,7 +2625,8 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
                 tags=tags,
                 char_limit=row.char_limit,  # None would drop the row's cap
                 if_match_sha256=served_sha256(row),
-            )
+            ),
+            in_namespace=row.namespace,
         )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.

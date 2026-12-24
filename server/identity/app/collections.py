@@ -37,7 +37,12 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import attribution_settings, namespace_lifecycle, registration
+from server.identity.app import (
+    attribution_settings,
+    facet_grouping,
+    namespace_lifecycle,
+    registration,
+)
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -441,12 +446,12 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
+    labels, counts, in_sessions, rules, page_settings, opt_outs = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
-        _page_lifecycles(input.org, authorized),
+        _page_settings(input.org, authorized),
         _page_opt_outs(input.org, administered),
     )
     entries = [
@@ -461,7 +466,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
-            **lifecycles.get(ns, {}),
+            **page_settings.get(ns, {}),
         )
         for ns in page
         if (role := roles.get(ns)) is not None
@@ -512,15 +517,26 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-async def _page_lifecycles(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive of each of the page's collections, as the caller is served it; none
-    when the read fails, noted: a list answers without them."""
+# The directory columns of a page's settings: the archive and the person grouping.
+_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
+
+
+async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
+    """The archive and the person grouping of each of the page's collections, as the
+    caller is served them, from one directory read; none when the read fails, noted: a
+    list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
-            return await namespace_lifecycle.served_rows(org, namespaces)
-    except Exception as e:  # noqa: BLE001 — the list answers without the archive
+            rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
+            lifecycles = await namespace_lifecycle.served_rows(org, rows)
+    except Exception as e:  # noqa: BLE001 — the list answers without the settings
+        # One read holds both, so the archive's reason names the grouping's loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
+    return {
+        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
+        for ns, lifecycle in lifecycles.items()
+    }
 
 
 async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptOutEntryOut]]:

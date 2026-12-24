@@ -77,13 +77,12 @@ NOT_UNDER_LITE = (
     "Part two does not run under Loom Lite: it opens the stores beside the running server, "
     "and chDB lets one process open them."
 )
-# Step 6 writes the copy after the run read its namespace. A Standard token is a bot's,
-# whose write carries the label of what its token read, and this build stores no labelled
-# write: the import is refused 422 label_too_wide with cause unstored.
+# Step 6's claim. Step 6 writes after the run read its namespace, so a Standard token's
+# write carries a label that names it, and this build stores no labelled write.
 IMPORTED = (
-    "loom import exits 0 under a person's token: your sign-in, a My coding agent token or "
-    "one from loom mint-token --user-token. A Standard token's import is refused "
-    "label_too_wide"
+    "loom import exits 0; on a server with sign-in, under a person's token: your sign-in, a "
+    '"My coding agent" token or one from loom mint-token --user-token. A Standard token\'s '
+    "import is refused label_too_wide"
 )
 
 # The tests replace these module names with a scripted server.
@@ -281,7 +280,7 @@ def _guarded(run: Run) -> str:
 
 def _shipped(run: Run, *argv: str, expected: str = "") -> None:
     """`loom <argv>`, the shipped command, with this run's token. What it prints is shown
-    only when it fails, under `expected`, by default its exit code."""
+    only when it fails, after `expected` (by default `loom <command> exits 0`)."""
     parser = argparse.ArgumentParser(prog="loom")
     register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(argv)
@@ -351,8 +350,8 @@ PART_ONE = (
 
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
     """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
-    (this shell's `LOOM_STORAGE=chdb`, or a server `loom lite` labelled `lite:<port>`) it
-    never can: it opens the stores the server holds."""
+    (this shell's `LOOM_STORAGE=chdb`, or a server that `loom lite` labelled `lite:<port>`)
+    it never can: it opens the server's stores in this process."""
     if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
         LITE_LABEL_PREFIX
     ):

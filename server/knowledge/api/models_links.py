@@ -64,7 +64,8 @@ class LinksRequest(ClosedModel):
     # The links as they stood at this time: asserted by then, not retracted by then, and
     # holding then.
     as_of: AwareDatetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # Also links derived from other links; this server names it in `ignored_args`.
+    # Add links computed at read from this namespace's derived rules (`derived: true` on
+    # each edge, with `via` and projected facet values). Off by default.
     derived: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The cursor a cut's `next` carried; send the other fields as first sent.
     cursor: str | None = Field(default=None, min_length=1, max_length=CURSOR_CHARS_MAX)
@@ -184,6 +185,35 @@ class GraphEdge(_Sparse):
     # For a link to an entity address: how it resolves for the caller; left out
     # otherwise.
     entity: EntityResolution | None = None
+    # True: computed at read from a derived rule, never stored; left out otherwise.
+    derived: bool | None = None
+    # A derived link: the addresses of the items its path passes through, in order.
+    via: list[str] | None = None
+    # A derived link: the rule's facet field and the linked item's values of it.
+    projected: Annotated[dict[str, list[str]], CONTENT] | None = None
+
+
+class DerivedWarning(BaseModel):
+    """Why a derived rule answered fewer links than it could."""
+
+    # The derived rule.
+    rule: str
+    # relation_retired (a relation of its path is not accepted), nodes (the node cap),
+    # seeds (too many items at one step), hub (an item past the hub degree was not
+    # walked through), rules_capped (more rules than one read evaluates),
+    # rule_unreadable (stored in a form this server cannot read) or rule_too_long (its
+    # path is longer than knowledge_derived_rule_max_path).
+    reason: Literal[
+        "relation_retired",
+        "nodes",
+        "seeds",
+        "hub",
+        "rules_capped",
+        "rule_unreadable",
+        "rule_too_long",
+    ]
+    # relation_retired: the relation that is not accepted; '' otherwise.
+    relation: str = ""
 
 
 class NodeCut(_Sparse):
@@ -214,12 +244,13 @@ class GraphCut(BaseModel):
 class GraphNode(_Sparse):
     """One linked item, listed once however many links reach it."""
 
-    # Its address: knowledge.get with `namespace` and this `source_uri` reads it.
+    # Its address: knowledge.get with `namespace` and this `source_uri` reads it (except
+    # kind `record`: memory.record.query reads an agent's finding).
     address: str
     # Its title; '' for an entity.
     title: Annotated[str, CONTENT] = ""
-    # The kind of source that wrote it, `document` for an item no source wrote, or an
-    # entity's kind.
+    # The kind of source that wrote it, `document` for an item no source wrote, `record`
+    # for an agent's finding (a typed record), or an entity's kind.
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""
@@ -259,6 +290,9 @@ class Graph(_Sparse):
     truncated: bool = False
     # Where the graph was cut, and the call that serves the rest.
     cut: GraphCut | None = None
+    # With `links.derived`: why a derived rule answered fewer links, [] when none did;
+    # left out otherwise.
+    derived_warnings: list[DerivedWarning] | None = None
 
 
 class LinkedItem(BaseModel):

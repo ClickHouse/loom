@@ -18,6 +18,7 @@ from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import cursor_envelope, gcra
 from server.core.errors import (
+    BackendUnavailableError,
     CursorFiltersChangedError,
     CursorInvalidError,
     ReplyBudgetTooSmallError,
@@ -33,11 +34,13 @@ from server.knowledge.api.models_catalog import (
     ModeView,
     RungView,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import (
     catalog,
     catalog_page,
     catalog_probe,
+    composites,
     conformance,
     lifecycle,
     sync_health,
@@ -49,13 +52,21 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.catalog_card import access_digest, parse_examples
+from server.knowledge.domain.catalog_card import (
+    CardType,
+    access_digest,
+    card_uri,
+    parse_examples,
+)
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import composites as composite_store
 from server.knowledge.store.catalog import stat_row
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.test_composite_cards import _row as composite_row
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -901,19 +912,27 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
             state="current",
         )
 
-    class _Provider:
+    class _Registrations:
+        card_type = "registration"
+
         async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
-            return [
-                card("repository_set", "api"),
-                card("registration", "aaa"),
-                card("registration", "elsewhere", OTHER),
-            ]
+            return [card(self.card_type, "aaa"), card(self.card_type, "elsewhere", OTHER)]
+
+        async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
+            return []
+
+    class _Sets:
+        card_type = "repository_set"
+
+        async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
+            return [card(self.card_type, "api")]
 
         async def index_lines(self, org: str, namespace: str) -> list[catalog.IndexLine]:
             return []
 
     monkeypatch.setattr(catalog, "_providers", [])
-    catalog.register_provider(_Provider())
+    catalog.register_provider(_Sets())
+    catalog.register_provider(_Registrations())
     out = _ask()
     assert [(c.type, c.name) for c in out.sources] == [
         ("source", "chat"),
@@ -926,6 +945,8 @@ def test_a_registered_providers_cards_follow_the_sources_by_type(
 class _Live:
     """A provider of two live sources' cards, one named as the document source `chat` is,
     each built only when no name or its own is asked for."""
+
+    card_type = "registration"
 
     async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
         live = RungView(name="live")
@@ -1001,6 +1022,92 @@ def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) 
     assert live is not None and live.type == "registration" and live.mode is not None
     assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
     assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "card_type", "shown"),
+    [
+        ("private", "source", True),
+        ("events", "registration", True),
+        ("events", "source", False),
+        ("events", "repository_set", False),
+    ],
+)
+def test_whether_a_card_is_shown_is_read_without_its_parts(
+    world: _World, name: str, card_type: CardType, shown: bool
+) -> None:
+    """Fails when the look-up a field a card refuses asks for (`card_shown`) answers
+    otherwise than the full card, or reads a stats, probe or cost row or a mirror's plan,
+    which marks the reader's request as one that read a mirror."""
+    catalog.register_provider(_Live())
+    world.admitted = frozenset({M_LIST})
+    assert (asyncio.run(catalog.full_card(ORG, NS, name, card_type)) is not None) is shown
+    assert bool(world.plans) is (name == "private")  # the full card reads the mirror's plan
+    world.plans.clear()
+    world.stats_reads.clear()
+    world.probe_reads.clear()
+    world.cost_reads.clear()
+    assert asyncio.run(catalog.card_shown(ORG, NS, name, card_type)) is shown
+    assert world.plans == [] and world.stats_reads == []
+    assert world.probe_reads == [] and world.cost_reads == []
+
+
+def _unverified_composite(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The live provider and the composite provider registered, with an approved
+    composite `weekly` in NS, whose reach the reader's grant cannot verify; the names each
+    read of the composites asked for."""
+    row = composite_row(NS, "weekly", "approved")
+    asked: list[list[str]] = []
+
+    async def serving(
+        org: str, namespaces: Any, *, names: Any = (), cap: int
+    ) -> list[composite_store.CompositeRow]:
+        asked.append(sorted(names))
+        return [row] if NS in namespaces and (not names or "weekly" in names) else []
+
+    monkeypatch.setattr(composites.store, "serving", serving)
+    catalog.register_provider(_Live())
+    catalog.register_provider(composites.CompositeCards())
+    world.unverified = {NS}
+    return asked
+
+
+@pytest.mark.parametrize("card_type", ["registration", "repository_set"])
+def test_a_card_look_up_asks_only_the_provider_of_its_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, card_type: CardType
+) -> None:
+    """Fails when a look-up of a provider's card asks every provider: a composite of the
+    name in a namespace whose reach could not be verified then notes that reach
+    (`authz.readable_among`), though no card of the type looked up is shown."""
+    asked = _unverified_composite(world, monkeypatch)
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", card_type)) is False
+        assert asyncio.run(catalog.full_card(ORG, NS, "weekly", card_type)) is None
+    assert notes == [] and asked == []
+    # The composite's own look-up reads it and notes the reach it could not verify.
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", "composite")) is False
+    assert notes == ["identity: composite_reach_unverified"] and asked == [["weekly"]]
+
+
+def test_the_example_check_takes_a_call_of_a_registration_a_composite_shares_the_name_of(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a card write's example call (`check_shown`) answers 503, to
+    retry, for a call of a registration address no card is shown at, because a composite
+    of that name lies in a namespace whose reach could not be verified: the registration's
+    absence is certain, so the call reads a document, which takes the field. A call of the
+    composite's address still answers 503."""
+    _unverified_composite(world, monkeypatch)
+
+    def call(card_type: CardType) -> KnowledgeGetInput:
+        address = card_uri(NS, "weekly", card_type)
+        return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=address, revision=2)
+
+    asyncio.run(catalog_probe.check_shown(SHARED, call("registration")))
+    with pytest.raises(BackendUnavailableError) as e:
+        asyncio.run(catalog_probe.check_shown(SHARED, call("composite")))
+    assert e.value.extra["reason"] == catalog_probe.CARD_SHOWN_UNVERIFIED
 
 
 @pytest.mark.parametrize(

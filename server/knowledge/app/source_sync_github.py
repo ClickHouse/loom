@@ -83,7 +83,11 @@ GitHub neither deletes nor transfers a pull request. The first turn that reads a
 repository's pull requests lists it whole again, so the earlier ones are written too
 (`pulls_status` `backfilling`, `deferred` while a rate limit holds that listing, then
 `ok`); an installation that does not read pull requests keeps the stored ones and reads
-`missing_permission`, and an item that no longer sets `pulls` retires them by rule. An
+`missing_permission`, and an item that no longer sets `pulls` retires them by rule. A pull
+request's read takes the issues it closes and its commits, and an issue's comment query
+asks its duplicate marks while its state reason is `duplicate` and, in a repository whose
+pull requests are read, the pull requests that close it; an issue with none of these and
+no comment costs no query (`github.issue_facts`, `github_pulls.change_facts`). An
 issue stored before documents carried GitHub's node id is fetched again whenever a listing
 names it, and a repository with one is listed whole again once (`ids_status`), so its
 copies keep their id across a transfer. A turn of an earlier build, during a rolling
@@ -101,7 +105,7 @@ import functools
 import itertools
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
@@ -120,6 +124,7 @@ from server.knowledge.domain.kinds.issues import ComposedIssue, compose_issue
 from server.knowledge.domain.removals import Mechanism
 from server.knowledge.domain.sources import BACKFILL_STATUSES, KnowledgeSource, json_object
 from server.observability.metrics import record_change_request_written
+from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
 
@@ -1145,16 +1150,22 @@ async def _write(
     n = int(entry["number"])
     nodes: list[dict[str, Any]] = []
     total = 0
+    node: dict[str, Any] = {}
     listed = entry.get("comments")
-    # An issue with no comment costs no comment query.
-    if type(listed) is not int or listed > 0:
+    # Its duplicate marks count only while its state reason is `duplicate`, and the pull
+    # requests that close it are asked only of a repository whose pull requests are read.
+    duplicates = entry.get("state_reason") == "duplicate"
+    # An issue with no comment and no fact to ask costs no comment query.
+    if type(listed) is not int or listed > 0 or duplicates or repo.pulls:
         try:
-            nodes, total = await github_issues.comments(
+            nodes, total, node = await github_issues.issue_thread(
                 inst,
                 repo.key,
                 n,
                 max_bytes=DOCUMENT_MAX_BYTES,
                 policy=_step_policy(run, result),
+                duplicates=duplicates,
+                pulls=repo.pulls,
             )
         except (page_step.PageStuck, github_issues.VendorError) as e:
             return _unread(e, repo, f, result, "comments_unread")
@@ -1167,7 +1178,14 @@ async def _write(
     _count_dropped(repo.counts, composed)
     if composed.cut_comments or unread:
         result.comments_cut += 1
-    doc = github.document(entry, composed, repo.key, digest=repo.digest, unread_comments=unread)
+    doc = github.document(
+        entry,
+        composed,
+        repo.key,
+        digest=repo.digest,
+        unread_comments=unread,
+        facts=github.issue_facts(entry, node, repo.key),
+    )
     await sync.require_current(src)
     try:
         return await _write_document(src, result, f, doc)
@@ -1249,6 +1267,7 @@ async def _write_pull(
                 int(entry["number"]),
                 max_bytes=DOCUMENT_MAX_BYTES,
                 policy=_step_policy(run, result),
+                commits_max=settings.knowledge_change_alias_commits_max,
             )
         )
     except (page_step.PageStuck, github_issues.VendorError) as e:
@@ -1272,22 +1291,34 @@ async def write_pull(
     *,
     unless_digest: str = "",
     counts: Counter[str] | None = None,
+    read_rest: Callable[[], Awaitable[github_pulls.PullDetail]] | None = None,
 ) -> str:
     """Compose the pull request `d` of repository `key` under its `item`'s ignore lists and
     write it at `f`'s revision (`_write_document`), the registration read again first, or
     answer `skipped` when an ignore list leaves it out; `unchanged`, reading and writing
     nothing more, when its composed text has the SHA-256 `unless_digest`. The comments the
-    composer left out go into `counts`, the repository's of a turn. SourceGone once the
-    source is no longer active; any other failure of the write goes on to the caller."""
+    composer left out go into `counts`, the repository's of a turn. `read_rest` reads what
+    `d` left out of the pull request (its earlier commits) only once it is to be written,
+    so a check that writes nothing asks GitHub no more. SourceGone once the source is no
+    longer active; any other failure of the write, or of `read_rest`, goes on to the
+    caller."""
     record = github_pulls.pull_record_of(d, key)
     composed = compose_issue(record, github.ignore_lists(record, item), store_kind="github")
     if composed is None:
         return sync.counted(result, False)
     if counts is not None:
         _count_dropped(counts, composed)
-    doc = github_pulls.pull_document(d, composed, key, revision=str(f["modifiedTime"]))
-    if unless_digest and doc.metadata.get(github_pulls.TEXT_DIGEST_KEY) == unless_digest:
+    if unless_digest and github_pulls.text_digest(composed.text) == unless_digest:
         return "unchanged"
+    if read_rest is not None:
+        d = await read_rest()
+    doc = github_pulls.pull_document(
+        d,
+        composed,
+        key,
+        revision=str(f["modifiedTime"]),
+        commits_max=settings.knowledge_change_alias_commits_max,
+    )
     if composed.cut_comments or d.unread:
         result.comments_cut += 1
     await sync.require_current(src)
@@ -1383,7 +1414,7 @@ async def _retire(
     ordered = sorted(candidates, key=lambda f: (candidates[f] == "lookup", f))
     lookups = _Lookups(inst, states, result, candidates)
     removed, deferred = result.removed, result.deferred
-    whole = await sync.retire_absent(
+    undecided = await sync.retire_absent(
         src,
         {copy["file_id"]: copy["source_uri"] for copy in listed},
         lookups.gone,
@@ -1402,7 +1433,7 @@ async def _retire(
             result.deferred - deferred,
             " ".join(f"{k}={v}" for k, v in sorted(lookups.answers.items())) or "none",
         )
-    return candidates.keys() if whole else lookups.decided
+    return lookups.decided if undecided else candidates.keys()
 
 
 @dataclass

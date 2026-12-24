@@ -279,7 +279,7 @@ async def links_of(
 ) -> item_links_read.NodeLinks:
     """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
-    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub, skip=()))[seed]
 
 
 async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
@@ -296,8 +296,10 @@ async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
     seed = item_links_read.SeedRef("", "", SEED, "pub", (key(ORG, SEED),))
 
-    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub))[seed]
-    stored = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, ends="stored"))[seed]
+    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=()))[seed]
+    stored = (
+        await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=(), ends="stored")
+    )[seed]
 
     assert resolved.links == []
     assert [link.other_address for link in stored.links] == [canonical(pr)]
@@ -1138,19 +1140,35 @@ async def test_get_names_the_link_options_it_does_not_serve(
 
     world.skipped = ["far"]
     inp = KnowledgeGetInput(
-        org=ORG, namespace="pub", source_uri=SEED,
+        org=ORG, namespace="pub", items=[{"namespace": "pub", "source_uri": SEED}],
         links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 6},
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
     assert out.graph is not None and out.graph.nodes[0].address == SEED
-    assert out.ignored_args == ["links.derived"]
+    assert out.ignored_args == ["links.derived"]  # a read of several walks no derived rule
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
+    assert "derived_warnings" not in out.graph.model_dump(mode="json")
+
+
+async def test_derived_is_served(world: LinkWorld) -> None:
+    """`links.derived` is served, not named in `ignored_args`: the graph always carries
+    `derived_warnings`, [] when no rule answered fewer links."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    out = KnowledgeGetOutput(found=True, source_uri=SEED)
+
+    await document_reads._links(inp, world.seed_row(SEED), out)
+
+    assert out.ignored_args is None
+    assert out.graph is not None
+    assert out.graph.model_dump(mode="json")["derived_warnings"] == []
 
 
 def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
@@ -1437,23 +1455,33 @@ async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
 
 
 async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[bool, Any]] = []
+    seen: list[tuple[bool, Any, bool]] = []
 
     async def newest(
-        org: str, ns: str, uris: list[str], superseded: bool, ch: Any, columns: Any
+        org: str,
+        ns: str,
+        uris: list[str],
+        superseded: bool,
+        ch: Any,
+        columns: Any,
+        own_write: bool = False,
     ) -> Any:
-        seen.append((superseded, columns))
+        seen.append((superseded, columns, own_write))
         return {"a": {"superseded_at": None}, "b": {"superseded_at": AT}}
 
     monkeypatch.setattr(documents, "_newest", newest)
 
     both = await documents.head_columns(ORG, "pub", ["a", "b"], ("title", "version"), deleted=True)
     assert set(both) == {"a", "b"}
-    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"))
+    assert seen[-1] == (True, ("source_uri", "version", "superseded_at", "title"), False)
     assert set(await documents.head_columns(ORG, "pub", ["a", "b"], (), deleted=False)) == {"a"}
+    # `own_write` reaches the read as asked.
+    own = await documents.head_columns(ORG, "pub", ["a"], (), deleted=False, own_write=True)
+    assert set(own) == {"a"}
+    assert seen[-1] == (False, ("source_uri", "version", "superseded_at"), True)
     # `head_labels` is the same read over its own columns.
     assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
-    assert seen[-1] == (False, documents._HEAD_LABELS)
+    assert seen[-1] == (False, documents._HEAD_LABELS, False)
 
 
 async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(

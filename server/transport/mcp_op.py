@@ -238,18 +238,19 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets,
-    says issues and releases are read with the typed tools, names the help call and gives
-    a catalogue read as its example, with no memory example and no namespace sentence; the
-    empty-result rule follows the example. It names no write op on either listing."""
+    the text routes counts of documents matching text to `insights.query` document sets
+    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    typed tools, names the help call and gives a catalogue read as its example, with no
+    memory example and no namespace sentence; the empty-result rule follows the example.
+    It names no write op on either listing."""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
     if read_surface:
         # compact keeps about the first 280 characters: the routing, the help call and the
-        # example
+        # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count documents matching text with "
-            "insights.query doc_sets. Issues and releases are read with loom_search and "
-            'loom_fetch. Unsure? {"op": "help", "query": "<words>"} lists ops.\n'
+            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
+            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
         )
@@ -471,6 +472,10 @@ _INSTEAD: dict[str, str] = {
         "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
         "import or cancels one",
         "the CLI's `loom call` with this operation",
+    ),
+    "knowledge.links.confirm": person_decision(
+        "in the Library document view's Links section → Confirm, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the finding's address and the item's address",
     ),
     # The proof is the person's sign-in with the alias, from a form their browser posts.
     "person.alias_confirm": person_decision(
@@ -765,6 +770,11 @@ _PERSON_FIELD_INSTEAD = {
         "A person attests that the namespace's readers may read the source's private "
         "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
         f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
+    ),
+    "private_teams_attested": (
+        "A person attests that every reader of the namespace may read the tracker's private "
+        "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
+        f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "

@@ -137,6 +137,7 @@ leaves an audit row `namespace.clean_up_auto` with the old value and the new one
 | `archived_on`, `preferred_namespaces`, `archived_down_rank_factor` | The date the namespace is archived from, the namespaces that replace it (up to 8) and the factor a search's `lifecycle: down_rank` multiplies its hits' scores by (null: `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR`); a collection takes them through `collection.settings_set`. Omitted keeps the stored value; `null` clears `archived_on` and `archived_down_rank_factor` and keeps `preferred_namespaces`, which `[]` clears. A reader is shown only the replacements it can read. Setting one answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs the migration that adds them. See [archived sources](knowledge.md#archived-sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `link_suggestions`                                                 | `false` turns [link and kind suggestions](memory/link-suggestions.md) off for the namespace's coding captures; omitted keeps the stored value. The dashboard has no control for it: set it with `loom namespace set <ns> link_suggestions=false --apply` or the SDK's `namespaces.register(link_suggestions=False)`. Turning it off answers 503 `OVERLOADED` (`retry_after_s` 30) until every live replica runs a build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `curator_mode`                                                     | Whether the curator's scheduled pass reads the namespace: `off` (the default), `findings`, which reports what `curator.status` reports and calls no model, or `assist`, which also asks a model whether each pending proposal fits the namespace's guide and drafts an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it, as a candidate an administrator reviews, and prepares a correction plan for a reported fact that a shared document contradicts, which changes nothing until a person accepts it. In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not marked `high`, cut to 2,000 characters, the questions people keep asking that no search answered, the text of open missing-knowledge reports, cut to 600 characters, the passages of its shared documents that answer them, and each reported fact of its shared scope that is not marked `high`, with the words of the report about it and the passages of its shared documents on the subject. Only a shared memory namespace takes `findings` or `assist`: a person's own namespace and a namespace of another kind take `off`. A pass also needs the deployment's own switch: `curator.status` lists [what the curator needs](../architecture/curator.md#what-the-curator-needs) in the namespace, whether each is met and who can change it. In `findings` and in `assist` a pass also stores the namespace's [finding counts](../architecture/curator.md#the-finding-counts), one row a day: they are stored only while the curator worker is on and the namespace's mode is not `off`. See [the namespace's mode](../architecture/curator.md#the-namespaces-mode). |
+| `facet_person_grouping`                                            | `allow` (the default) or `deny`, under which a read refuses to count or group the namespace's items by a person facet; a filter by one person still works. See [person grouping](#person-grouping).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 ```python
 from loom import Agent
@@ -245,11 +246,72 @@ the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
 [retention and erasure](memory/retention-and-erasure.md)). An `all_mine` search skips a
 soft-deleted namespace, and a call that names no namespace never lands in one, so its
-memories stop reaching an agent's recall; a call that addresses it still reads it.
-`namespace.register` with `active=true` reactivates it. A namespace with an active
+memories stop reaching an agent's recall; a call that addresses it still reads it. An
+operation addressed by a memory id alone, such as `memory.get_by_id`, names no namespace:
+for an id that only a soft-deleted namespace holds it answers as for a missing memory,
+and for one a live namespace holds too it answers that namespace's row; `memory.get` by
+key still reads the soft-deleted one's
+([snapshots](memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore)).
+A call that names the namespace beside the id reads the row there: a removal request
+(`knowledge.reports.request_removal`) and a correction plan (`knowledge.corrections.*`)
+filed in a soft-deleted namespace find the memories they name. `decision.review` finds a
+decision by its id alone, so for one that `decision.review_queue` lists there it answers
+404, or reviews the decision of a live namespace that holds the same id. `namespace.register`
+with `active=true` reactivates the namespace. A namespace with an active
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
+
+### Person grouping
+
+`facet_person_grouping` decides whether a read may group a namespace's items by a facet
+field the sources declare as `person` ([facets](knowledge.md#facets)). It is `allow`
+until an administrator sets `deny`. Under `deny` in any namespace a request reads, a
+`knowledge.search` `facet_counts` and a `knowledge.query` facets plan's `group_by` over
+a person field are refused with 422 `VALIDATION_FAILED`, reason
+`person_grouping_denied`, which names the refused `fields` and the namespaces that deny
+it (`denied_in`). `search.query` refuses such a count the same way, before any section
+runs. Each denying namespace gets an audit row `knowledge.person_grouping_refused`
+naming the operation and the fields, never a person; a request with another fault, such
+as an unknown facet field, gets that refusal and leaves no row. A filter on one person
+(`facets: {"assignee": "<address>"}`), an aggregate over the field and counts over every
+other field still work. A count or group-by over a person field whose namespaces'
+setting cannot be read answers 503 `OVERLOADED` (`retry_after_s` 1).
+
+An administrator of the namespace sets it through `namespace.register`, and an
+administrator of a collection through `collection.settings_set`. A call that sends the
+stored value, or none, changes nothing. A change answers 503 `OVERLOADED`, reason
+`rollout_incomplete` (`retry_after_s` 30), until every live replica runs the migration
+that adds the setting; it is committed before the call answers and leaves an audit row
+`namespace.facet_person_grouping` with the value before and after. `loom namespace set`
+reads the namespace's row and sends its stored owner and tags with the field:
+
+```bash
+loom namespace set crashes --org acme facet_person_grouping=deny --apply
+```
+
+Over HTTP the body carries them itself: `owner_email` is required, and a register that
+omits `tags` clears them.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/namespace.register" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "crashes", "owner_email": "ops@example.com", "tags": ["team"], "facet_person_grouping": "deny"}'
+```
+
+A collection takes the same field:
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research facet_person_grouping=deny
+```
+
+`namespace.get` and `collection.list` read it back. In the dashboard it is the
+**Person grouping** row of the settings' General tab. The **Find a passage** panel
+counts a person field only once the person turns its count on, and offers no person
+count in a place that denies grouping itself. When a search is refused because another
+namespace it reads denies it, the panel stops counting person fields and says which
+ones it stopped counting. Either way it says which namespaces turned grouping off and
+keeps each such field as a filter.
 
 ### Settings of a namespace or a collection
 
@@ -274,6 +336,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `archived_on`                                           | General    | admin | no      | `archived_on=2026-01-31`                  |
 | `preferred_namespaces`                                  | General    | admin | no      | `preferred_namespaces=eng`                |
 | `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`           |
+| `facet_person_grouping`                                 | General    | admin | no      | `facet_person_grouping=deny`              |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com` |
 
 ## Membership and grants
@@ -1191,10 +1254,13 @@ definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 the memories agents reported as misleading
 ([below](#misleading-memories-in-the-worklist)), the `upstream_changed` kind
 the memories resting on a memory that changed since
-([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
-document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
-the `stale_term` kind the team vocabulary terms whose code changed
-([below](#possibly-stale-terms-in-the-worklist)), the `report`
+([below](#changed-upstreams-in-the-worklist)), the `entity_suggestion` kind the entity
+suggestions that wait for an admin's decision, one entry per entity kind
+([entity graph](entity-graph.md#entity-suggestions-and-decisions-on-addresses)), the
+`stale_section` kind the document sections that may be stale
+([below](#stale-document-sections-in-the-worklist)), the `stale_term` kind the team
+vocabulary terms whose code changed ([below](#possibly-stale-terms-in-the-worklist)), the
+`report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -1222,13 +1288,13 @@ that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-
 name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-misleading memories, changed evidence, changed upstreams, stale document sections, possibly stale terms,
-reports, stale
-verifications, reviews, meeting and chat decisions,
-proposals, link suggestions, change requests, duplicates, learnings, drafted answers,
-skill drafts, document drafts, suite drafts, extractor audits, channels waiting for their
-notice, questions, corrections, then memories that name something of a replaced decision, so
-what is served wrong comes first, then what waits unserved, then what may only need a look. The
+misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
+sections, possibly stale terms, reports, stale verifications, reviews, meeting and chat
+decisions, proposals, link suggestions, change requests, duplicates, learnings, drafted
+answers, skill drafts, document drafts, suite drafts, extractor audits, channels waiting for
+their notice, channels a propose item offered, questions, corrections, then memories that
+name something of a replaced decision, so what is served wrong comes first, then what waits
+unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1275,7 +1341,7 @@ response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
 `skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
+`entity_suggestion`, `stale_term`, `report`, `duplicate`, `curator_draft`, `suite_draft`,
 `extractor_audit_due`, `channel_pending_notice` and `channel_proposed`, which are listed
 to an admin.
 

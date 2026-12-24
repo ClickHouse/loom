@@ -365,9 +365,15 @@ other definition as an item with its own writer, `- [<other key> by=<writer>] <l
 the text on one line cut at 160 characters. When a disputed definition's dispute object
 reads `incomplete`, the last printed of the definitions that share a key with it ends
 with `(disputed: the definitions of this name may not all be shown in full)`
-([reading the memory section](../features/unified-search.md#reading-the-memory-section));
-`--json-agent` carries each hit's `use_guidance` as served, `stage` and `said_by` on an
-undecided hit, and `event` on an out-of-date one.
+([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
+The excerpt of a memory whose linked code changed, is gone or moved ends with a note, such
+as `(its code changed since it was written, commit 4be1c22d0e: check before relying on it)`,
+which the cut of a long excerpt never drops. A search with no hit prints the server's
+sentence on where it looked (`Nothing found. Searched: support, nothing else.`), or
+`(no hits)` when the server sends none. `--json-agent` carries each hit's `use_guidance` as
+served, `stage` and `said_by` on an undecided hit, `event` on an out-of-date one,
+`code_state` and `code_changed_since` on one whose code is `changed`, `unresolved` or
+`missing`, and `fact_scope_label` on one kept for a session, a branch or a person.
 
 ### Re-embed after changing the embedder
 
@@ -567,6 +573,33 @@ the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` pr
 `request-id: <id>` on standard error after the answer, and after the lines of a call
 that failed when the failure carries one: the id a report of the failure names.
 
+A person's act goes only from a person's terminal, since an agent's shell can hold the
+person's session. The command asks before it sends one, and without a terminal it sends
+nothing, says who must run it and exits 2:
+
+- `memory.change_request_decide`, `knowledge.draft_decide`, `knowledge.composite.approve`
+  and `collection.document_rules_set`;
+- `namespace.register` that sets `memory_protection`, `protected_prefixes`,
+  `document_review` or `classification`, also through `loom namespace set --apply`;
+- `knowledge.update_metadata` that sets `protected` or `hidden_visible`, or that confirms a
+  document an agent may not change.
+
+The question is a stop in the command, not an authorization: an agent that can run commands
+as you acts as you ([protected memories](../features/memory/conflicts-and-refusal.md#protected-memories)).
+
+`loom call memory.set` and `loom call memory.pin` with `only_for=branch`, run in a git
+checkout, name its repository and branch in the `X-Loom-Repo` and `X-Loom-Branch` headers,
+so the [memory is kept for that branch](../features/memory/writing.md#undecided-or-only-for-this-session-or-branch).
+The repository is the `upstream` remote's, else `origin`'s. Where the coding plugin takes it
+from elsewhere (`LOOM_REPO_REMOTE`, or a fork without an `upstream` remote that Loom matched
+to its upstream), pass the tags `branch:<name>` and `repo:<id>` yourself: a note saved under
+another id is not recalled in that checkout. Neither header is sent for a save with a
+`branch:` or `repo:` tag of its own, outside a checkout, without such a remote, on a detached
+HEAD, or on the default branch (the one `upstream/HEAD` or `origin/HEAD` names, else `main`
+or `master`): the server then keeps the memory for the session the call names, or refuses
+the call and says which tags to send. A target written as a path (`/v1/memory.set`) sends
+neither.
+
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
 A field the SDK must see applied (a filter or a confirm the op's
@@ -579,7 +612,10 @@ failed (one line `loom call: <message>` and the refusal's detail lines on standa
 error), and 2 for a usage error, which is refused before any request. The detail lines
 of a [validation refusal](./errors.md#the-error-envelope-over-http) are the errors it
 lists, one a line as `<field>: <message>`, then `and <n> more not listed` when the
-server left errors out.
+server left errors out. A refused change of a pinned or protected memory that carries `next`
+also prints the command that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change):
+`to suggest the change instead: loom call memory.suggest_change --data '<json>'`.
 
 ### Operation fields
 
@@ -850,7 +886,7 @@ python scripts/codegen/docs_reference.py
 | `loom docs deleted` | list the deleted documents a restore can still bring back | `--namespace`, `--org`, `--audience`, `--server`, `--profile`, `--json`, `<PREFIX>`, `--limit`, `--cursor` |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). | `--namespace`, `--repo-group`, `--branch`, `--days`, `--client`, `--json`, `--org`, `--server`, `--profile` |
 | `loom rename-plan` | Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`). | `<NAME>`, `<NEW_NAME>`, `--namespace`, `--symbol-id`, `--patch`, `--offset`, `--include-mentions`, `--org`, `--server`, `--profile` |
-| `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index, one place a line (`loom lookup --help`). |  |
+| `loom lookup` | Print where a name is defined, what calls it, or what a file declares, from the code index of this checkout's repository, one place a line (`loom lookup --help`). |  |
 | `loom lookup def` | print where NAME is defined | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup callers` | print the call sites of NAME | `<NAME>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
 | `loom lookup outline` | print the file's declarations | `<PATH>`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |
@@ -911,7 +947,7 @@ python scripts/codegen/docs_reference.py
 | `loom session list` | list your sessions, latest first | `--namespace`, `--branch`, `--limit`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs` | List your active runs and a PR's runs, read one run whole, grade a closed run and retract a run's credit (`loom runs --help`; `loom history run` prints the text a run was served). | `--namespace`, `--repo`, `--state`, `--all`, `--pr`, `--watch`, `--interval`, `--json`, `--org`, `--server`, `--profile` |
 | `loom runs list` | the runs, one line each | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `--status`, `--agent`, `--session`, `-q`, `--served-key`, `--served-kind`, `--limit`, `name=value` [fields](#operation-fields) of `run.list` |
-| `loom runs show` | one run: its state, code, checks, decisions, grade and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
+| `loom runs show` | one run: its state, code, checks, decisions, grade, the memories it used and those that misled it, and figures | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN>`, `--served` |
 | `loom runs grade` | record whether a closed run's result held up | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `<grade>`, `--source`, `--reason`, `--ref` |
 | `loom runs retract-credit` | cancel the usage credit of a run or of a window; a dry run without --apply | `--json`, `--org`, `--server`, `--profile`, `--namespace`, `<RUN_ID>`, `--since`, `--until`, `--apply`, `--dry-run` |
 | `loom guardrails` | Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`). |  |
@@ -973,7 +1009,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written but the release of a source whose upstream API was turned off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
-| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--exclude-data-source`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--profile-file`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
+| `loom knowledge source add` | Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--exclude-data-source`, `--include`, `--meeting-id`, `--config`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--profile-file`, `--no-mining`, `--backfill-days`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--private-channels`, `--audience-attested`, `--private-teams-attested`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--exclude-data-source`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--config`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--participants-notified`, `--private-repositories-attested`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--rolling-days`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget`, `--recheck-after-s`, `--profile-file`, `--dry-run`, `--apply`, `--json`, `--derivation` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file`, `--app-key-file`, `--app-id`, `--installation-id` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |

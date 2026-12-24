@@ -39,7 +39,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from server.code.domain.extract.lane_units import ancestor_candidates, dotted_scope
-from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS
+from server.code.domain.extract.name_scope import LANGUAGE_EXTENSIONS, TOP_LEVEL_SCOPE
 
 # The packages of the JVM platforms and their standard libraries: an import of one names
 # no repository file
@@ -443,9 +443,10 @@ class TypeOrigins:
 
     def _directly_in(self, scope: str, dirs: Collection[str]) -> bool:
         """Whether the file scope `scope` is that of a present file directly in one of
-        `dirs`. A directory's scope is its path dotted as written, `scala-2.13` included."""
+        `dirs`. A directory's scope is its path dotted as written, `scala-2.13` included, and
+        the top level's is `TOP_LEVEL_SCOPE` (`dotted_scope`)."""
         for d in dirs:
-            prefix = f"{d.replace('/', '.')}." if d else "root."
+            prefix = f"{d.replace('/', '.') if d else TOP_LEVEL_SCOPE}."
             stem = scope[len(prefix) :] if scope.startswith(prefix) else ""
             if stem and "." not in stem and self._jvm_file(f"{d}/{stem}" if d else stem):
                 return True

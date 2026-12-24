@@ -21,8 +21,8 @@ export function countReview(
 
 export async function listConflicts(
   id: Pick<Identity, "org" | "namespace">,
-  opts: { limit?: number; before_version?: number } & RequestOpts = {},
-): Promise<{ rows: ConflictRow[]; next_before_version: number | null }> {
+  opts: { limit?: number; before_version?: number | string } & RequestOpts = {},
+): Promise<{ rows: ConflictRow[]; next_before_version: number | null; next_version_cursor?: string | null }> {
   const body: Record<string, unknown> = {
     org: id.org,
     namespace: id.namespace,

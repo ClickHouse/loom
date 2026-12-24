@@ -1,0 +1,412 @@
+"""A tracker source's lifecycle options: `archived` (keep or retire archived issues),
+`private_teams` (who reads the private teams' issues) and `private_teams_attested`, the
+person's attestation namespace access needs; how each parses and answers, the gate they
+wait for, what an add refuses before any tracker request, what it stores and audits, and
+what an update may change. The handler cases run over the source registry of
+test_knowledge_source_slack and the API of `tests.unit.linear_fake`."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core.errors import BadConfigError
+from server.core.hashing import sha256_text
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceAddInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
+)
+from server.knowledge.app import (
+    mirrors,
+    source_controls,
+    source_gates,
+    source_probes,
+    source_sync,
+)
+from server.knowledge.app import sources as app
+from server.knowledge.domain import kinds
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.kinds import linear as kind
+from server.knowledge.domain.sources import KnowledgeSource
+from server.settings import settings
+from tests.unit.linear_fake import FakeTracker
+from tests.unit.test_knowledge_source_slack import MIGRATIONS, _refusal, _World
+from tests.unit.test_knowledge_source_slack import world as world  # the fixture
+from tests.unit.test_knowledge_sources import NS, ORG
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+
+KEY = "lin_api_unit-test-key"
+DASHBOARD_SOURCES = Path(__file__).resolve().parents[2] / "frontend/src/lib/knowledgeSources.ts"
+MIRROR = "acl-0123456789abcdef01234567"
+MEMBERS = {"private_teams": {"access": "members"}}
+NAMESPACE = {"private_teams": {"access": "namespace"}, "private_teams_attested": True}
+
+
+# ---- parsing and answers ---------------------------------------------------------------
+
+
+def test_the_options_parse_and_refuse_what_they_do_not_take() -> None:
+    parsed = kinds.parse_kind_options(
+        "linear",
+        {"archived": "retire", "private_teams": {"access": "members"}},
+        prior={},
+    )
+    assert parsed == {"archived": "retire", "private_teams": {"access": "members"}}
+    for sent in ({"archived": "drop"}, {"private_teams": {"access": "everyone"}}):
+        with pytest.raises(BadConfigError) as refused:
+            kinds.parse_kind_options("linear", sent, prior={})
+        assert refused.value.extra["reason"] == "kind_options"
+
+
+def test_the_attestation_is_stored_as_its_time_and_statement_hash_and_answered_as_a_flag() -> None:
+    stored = kinds.parse_kind_options("linear", {"private_teams_attested": True}, prior={})
+    attested = stored["private_teams_attested"]
+    assert set(attested) == {"at", "sha256"}
+    assert attested["sha256"] == sha256_text(kind.PRIVATE_TEAMS_ATTESTATION)
+    assert "private_teams_attested" in kinds.PERSON_ONLY
+    team = [{"type": "team", "id": "t1"}]
+    src = KnowledgeSource(ORG, NS, "tracker", "linear", "s1", items=team, kind_options=stored)
+    answered = kinds.entry_options(src)
+    assert answered is not None and answered["private_teams_attested"] is True
+    assert answered["archived"] == "keep"  # the default
+
+
+def test_the_dashboard_shows_the_statement_whose_hash_is_stored() -> None:
+    """Fails when the attestation the add form asks a person to tick differs from the
+    statement whose SHA-256 the stored attestation holds."""
+    text = DASHBOARD_SOURCES.read_text(encoding="utf-8")
+    shown = re.search(r'export const PRIVATE_TEAMS_ATTESTATION =\s*"([^"]*)";', text)
+    assert shown is not None, f"PRIVATE_TEAMS_ATTESTATION not found in {DASHBOARD_SOURCES.name}"
+    assert shown.group(1) == kind.PRIVATE_TEAMS_ATTESTATION
+
+
+def test_a_source_of_project_items_answers_none_of_the_team_options() -> None:
+    """Fails when the entry of a source that reads no issues shows an option its add and
+    update refuse."""
+    project = [{"type": "project", "id": "p1"}]
+    src = KnowledgeSource(ORG, NS, "tracker", "linear", "s1", items=project)
+    answered = kinds.entry_options(src)
+    assert answered is not None
+    assert not {"archived", "private_teams", "private_teams_attested"} & answered.keys()
+
+
+@pytest.mark.parametrize(
+    ("access", "options", "reads"),
+    [
+        ("mirrored", MEMBERS, "members"),
+        ("namespace", MEMBERS, ""),  # a members source never kept in the namespace
+        ("namespace", {"private_teams": {"access": "namespace"}}, ""),  # unattested
+        (
+            "namespace",
+            {**NAMESPACE, "private_teams_attested": {"at": "x", "sha256": "0"}},
+            "namespace",
+        ),
+        ("namespace", {}, ""),
+    ],
+)
+def test_who_reads_the_private_teams(access: str, options: dict[str, Any], reads: str) -> None:
+    src = KnowledgeSource(ORG, NS, "tracker", "linear", "s1", access=access, kind_options=options)
+    assert kind.private_reads(src) == reads
+
+
+def test_archived_issues_are_kept_unless_the_source_retires_them() -> None:
+    keep = KnowledgeSource(ORG, NS, "tracker", "linear", "s1")
+    retire = KnowledgeSource(
+        ORG, NS, "tracker", "linear", "s1", kind_options={"archived": "retire"}
+    )
+    assert not kind.retires_archived(keep) and kind.retires_archived(retire)
+
+
+# ---- the gate ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("key", ["archived", "private_teams", "private_teams_attested"])
+def test_each_option_waits_for_the_gate(key: str) -> None:
+    items = [{"type": "team", "id": "t1"}]
+    assert (
+        source_gates.gate_of("linear", items, {key: "x"}, {}) == domain.LINEAR_LIFECYCLE_MIGRATION
+    )
+
+
+def test_the_gate_names_its_migration_file() -> None:
+    names = [p.name for p in MIGRATIONS.glob("*_linear_lifecycle_gate.sql")]
+    assert names == [f"{domain.LINEAR_LIFECYCLE_MIGRATION:03d}_linear_lifecycle_gate.sql"]
+
+
+# ---- add and update ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def tracker(world: _World, monkeypatch: pytest.MonkeyPatch) -> FakeTracker:
+    """The fake tracker, sign-in and mirrored sources on, the namespace's mirror, every
+    process at the gate."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+
+    async def _mirror(org: str, namespace: str, **_: Any) -> str:
+        return MIRROR
+
+    monkeypatch.setattr(mirrors, "ensure_mirror", _mirror)
+    monkeypatch.setattr(mirrors, "live_mirror", _mirror)
+    monkeypatch.setattr(source_sync, "store", world.store)
+    world.fleet["runs"] = domain.LINEAR_LIFECYCLE_MIGRATION
+    return FakeTracker().install(monkeypatch)
+
+
+def _add(options: dict[str, Any], *items: dict[str, Any]) -> KnowledgeSourceAddInput:
+    return KnowledgeSourceAddInput(
+        org=ORG,
+        namespace=NS,
+        name="tracker",
+        kind="linear",
+        items=list(items) or [{"type": "workspace"}],
+        credential=KEY,
+        kind_options=options,
+    )
+
+
+def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="tracker", **kw)
+
+
+def _stored(world: _World) -> KnowledgeSource:
+    return world.store.rows[(ORG, NS, "tracker")]
+
+
+def test_member_access_keeps_the_source_in_the_mirror(world: _World, tracker: FakeTracker) -> None:
+    tracker.team(1, "ENG")
+    asyncio.run(app.handle_knowledge_source_add(_add(MEMBERS)))
+    src = _stored(world)
+    assert src.access == domain.MIRRORED_ACCESS and domain.linear_mirrored(src)
+    assert domain.mirror_synced(src) and kind.private_reads(src) == "members"
+
+
+def test_member_access_needs_sign_in_and_mirrored_sources(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    assert _refusal(app.handle_knowledge_source_add(_add(MEMBERS)))["reason"] == (
+        "members_need_auth"
+    )
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    refused = _refusal(app.handle_knowledge_source_add(_add(MEMBERS)))
+    assert refused["reason"] == domain.REASON_MIRRORED_SOURCES_OFF
+    assert "knowledge_mirrored_sources_enabled" in refused["message"]
+    assert tracker.requests == [] and world.store.rows == {}
+
+
+@pytest.mark.parametrize(
+    ("auth", "mirrored", "admin", "self_service", "offered", "reason"),
+    [
+        (True, True, True, True, True, None),
+        (False, True, True, True, False, "members_need_auth"),
+        (True, False, True, True, False, domain.REASON_MIRRORED_SOURCES_OFF),
+        (True, True, False, True, False, None),  # a caller who may not add sources
+        (True, True, True, False, False, None),  # add answers on no one's call
+    ],
+)
+def test_the_list_offers_member_access_where_the_add_check_takes_it(
+    world: _World,
+    tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+    auth: bool,
+    mirrored: bool,
+    admin: bool,
+    self_service: bool,
+    offered: bool,
+    reason: str | None,
+) -> None:
+    """Fails when `linear_private_team_members` offers member access where an add of it
+    is refused, withholds it where the add takes it, or answers a caller who may not add
+    sources: the dashboard shows the members choice by it."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", mirrored)
+    monkeypatch.setattr(settings, "knowledge_source_self_service_enabled", self_service)
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return admin
+
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.linear_private_team_members is offered
+    if admin and self_service:
+        tracker.team(1, "ENG")
+        added = app.handle_knowledge_source_add(_add(MEMBERS).model_copy(update={"dry_run": True}))
+        if offered:
+            assert asyncio.run(added).dry_run
+        else:
+            refused = _refusal(added)
+            assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", reason)
+
+
+def test_namespace_access_and_its_attestation_go_together(
+    world: _World, tracker: FakeTracker
+) -> None:
+    unattested = {"private_teams": {"access": "namespace"}}
+    refused = _refusal(app.handle_knowledge_source_add(_add(unattested)))
+    assert refused["reason"] == "private_teams_not_attested"
+    assert "--private-teams-attested" in refused["message"]
+    assert "the dashboard (Add a source, Private teams)" in refused["message"]
+    refused = _refusal(
+        app.handle_knowledge_source_add(_add({**MEMBERS, "private_teams_attested": True}))
+    )
+    assert refused["reason"] == "private_teams_attested"
+    assert tracker.requests == [] and world.store.rows == {}
+
+
+def test_an_attested_namespace_source_stores_and_audits_the_attestation(
+    world: _World, tracker: FakeTracker
+) -> None:
+    tracker.team(1, "ENG")
+    out = asyncio.run(app.handle_knowledge_source_add(_add(NAMESPACE)))
+    src = _stored(world)
+    assert src.access == domain.NAMESPACE_ACCESS and kind.private_reads(src) == "namespace"
+    assert src.kind_options["private_teams_attested"]["sha256"] == sha256_text(
+        kind.PRIVATE_TEAMS_ATTESTATION
+    )
+    subject = app.source_add_audit_subject(_add(NAMESPACE), out.model_dump())
+    assert subject["private_teams_attestation"] == {
+        "sha256": sha256_text(kind.PRIVATE_TEAMS_ATTESTATION)
+    }
+
+
+def test_a_source_of_projects_takes_no_lifecycle_option(
+    world: _World, tracker: FakeTracker
+) -> None:
+    project = {"type": "project", "id": "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"}
+    for options in ({"archived": "retire"}, MEMBERS):
+        refused = _refusal(app.handle_knowledge_source_add(_add(options, project)))
+        assert refused["reason"] == "kind_options"
+        assert "team or workspace items" in refused["message"]
+
+
+def test_an_update_whose_items_read_no_team_takes_no_lifecycle_option(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update that replaces the workspace with a project stores the archive
+    choice on a source that reads no team: the options are checked on the items the
+    update leaves, not on those the source held."""
+    tracker.team(1, "ENG")
+    asyncio.run(app.handle_knowledge_source_add(_add({})))
+
+    async def _probe(*a: Any, **kw: Any) -> source_probes.Probe:
+        return source_probes.Probe(documents=1)  # the project is there
+
+    monkeypatch.setattr(source_probes, "probe", _probe)
+    project = {"type": "project", "id": "0b6f1a52-3c1e-4a57-9d1b-5f2a9e7c4d10"}
+    sent = _update(
+        add_items=[project],
+        remove_items=[{"type": "workspace"}],
+        kind_options={"archived": "retire"},
+    )
+    refused = _refusal(app.handle_knowledge_source_update(sent))
+    assert refused["reason"] == "kind_options"
+    assert "team or workspace items" in refused["message"]
+    src = _stored(world)
+    assert src.items == [{"type": "workspace"}] and not kind.retires_archived(src)
+
+
+def test_an_update_sets_the_archive_choice_and_never_the_access(
+    world: _World, tracker: FakeTracker
+) -> None:
+    tracker.team(1, "ENG")
+    asyncio.run(app.handle_knowledge_source_add(_add({})))
+    asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"archived": "retire"})))
+    assert kind.retires_archived(_stored(world))
+    refused = _refusal(app.handle_knowledge_source_update(_update(kind_options=MEMBERS)))
+    assert (refused["reason"], refused["message"]) == (
+        "access_fixed",
+        "private_teams: set when the source is added; add a new source to change it",
+    )
+    refused = _refusal(
+        app.handle_knowledge_source_update(_update(kind_options={"private_teams_attested": True}))
+    )
+    assert (refused["reason"], refused["message"]) == ("access_fixed", kind.WITHDRAW_HINT)
+
+
+def test_an_update_of_the_archive_choice_waits_for_the_gate(
+    world: _World, tracker: FakeTracker
+) -> None:
+    tracker.team(1, "ENG")
+    asyncio.run(app.handle_knowledge_source_add(_add({})))
+    world.fleet.update(ready=False, runs=domain.LINEAR_LIFECYCLE_MIGRATION - 1)
+    refused = _refusal(
+        app.handle_knowledge_source_update(_update(kind_options={"archived": "retire"}))
+    )
+    assert refused["code"] == "OVERLOADED"
+    assert domain.LINEAR_LIFECYCLE_MIGRATION in world.fleet["asked"]
+    assert not kind.retires_archived(_stored(world))
+
+
+@pytest.mark.parametrize("sent", [False, True])
+def test_an_update_never_changes_a_stored_attestation(
+    world: _World, tracker: FakeTracker, sent: bool
+) -> None:
+    tracker.team(1, "ENG")
+    asyncio.run(app.handle_knowledge_source_add(_add(NAMESPACE)))
+    stored = _stored(world).kind_options["private_teams_attested"]
+    refused = _refusal(
+        app.handle_knowledge_source_update(_update(kind_options={"private_teams_attested": sent}))
+    )
+    assert (refused["reason"], refused["message"]) == ("access_fixed", kind.WITHDRAW_HINT)
+    assert _stored(world).kind_options["private_teams_attested"] == stored
+
+
+# ---- the transport -----------------------------------------------------------------------
+
+
+def _posted(monkeypatch: pytest.MonkeyPatch, options: dict[str, Any]) -> Any:
+    """`knowledge.source.add` over HTTP with `options` as its `kind_options`, sign-in off."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.transport.http as http
+
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    monkeypatch.setattr(http, "emit_agent_event", lambda **kw: None)
+    served = FastAPI()
+    http.attach(served)
+    body = _add({}).model_dump(mode="json", exclude_none=True) | {"kind_options": options}
+    return TestClient(served, raise_server_exceptions=False).post(
+        "/v1/knowledge.source.add", json=body
+    )
+
+
+def test_the_transport_takes_the_options_the_wire_model_names(
+    world: _World, tracker: FakeTracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer = _posted(monkeypatch, {"private_teams": {"access": "members"}, "archived": "retire"})
+    # Past the transport: the handler's own refusal, as sign-in is off here.
+    detail = answer.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "members_need_auth"), detail
+
+
+@pytest.mark.parametrize(
+    ("options", "where"),
+    [
+        ({"archived": "later"}, ["kind_options", "archived"]),
+        ({"private_teams": {"access": "all"}}, ["kind_options", "private_teams", "access"]),
+    ],
+)
+def test_the_transport_refuses_a_value_the_wire_model_does_not_take(
+    world: _World,
+    tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    where: list[str],
+) -> None:
+    answer = _posted(monkeypatch, options)
+    assert answer.status_code == 422, answer.text
+    detail = answer.json()["detail"]
+    assert detail["code"] == "VALIDATION_FAILED"
+    assert [e["loc"] for e in detail["errors"]] == [where]
+    assert tracker.requests == [] and world.store.rows == {}

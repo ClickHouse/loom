@@ -573,6 +573,18 @@ _PENDING_NOT_SET_ASIDE: Final = (
 # Whether the source still holds an item whose record is not retracted: a range of the
 # namespace's key, read whole when it holds none.
 _HOLDS_ITEMS: Final = f"SELECT 1 AS held {_OF_SOURCE} AND state IN ('pending', 'current') LIMIT 1"
+# The items with a record version the source wrote past a version that reads `current`
+# without a digest part, with no FINAL: the PREWHERE reads the version and source name of
+# the namespace's records, and the other columns only of a granule where one passes.
+# One wave gives its records one version, so the position names the address too.
+_UNSTAMPED_SINCE: Final = (
+    f"SELECT source_uri, version FROM {DERIVATION_TABLE} "
+    "PREWHERE version >= {v:UInt64} AND source_name = {src:String} "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND state = 'current' "
+    "AND NOT has(splitByChar(';', profile_digest), {part:String}) "
+    "AND (version, source_uri) > ({v:UInt64}, {address:String}) "
+    "ORDER BY version, source_uri LIMIT {n:UInt32}"
+)
 # A record already pending stays as it is; the filter is the inner query's, since beside
 # the REPLACE `state` would be the replacement's.
 _PENDING_RECORDS: Final = f"""INSERT INTO {DERIVATION_TABLE}
@@ -707,6 +719,34 @@ async def holds_items(
     params = {"org": org, "ns": namespace, "src": source_name}
     with decision_reads():
         return await (ch or _default_client()).query_one(_HOLDS_ITEMS, params=params) is not None
+
+
+async def unstamped_since(
+    org: str,
+    namespace: str,
+    source_name: str,
+    part: str,
+    after: tuple[int, str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """`(source_uri, version)` of up to `limit` derivation record versions `source_name`
+    wrote past `after`, a `(version, address)` position, by position, that read
+    `current` without the digest part `part` (`class=digest`). With no FINAL, a version
+    a later one replaced may be among them: the caller reads each item's newest record."""
+    v, address = after
+    params = {
+        "org": org,
+        "ns": namespace,
+        "src": source_name,
+        "part": part,
+        "v": v,
+        "address": address,
+        "n": limit,
+    }
+    rows = await (ch or _default_client()).query_all(_UNSTAMPED_SINCE, params=params)
+    return [(str(r["source_uri"]), int(r["version"])) for r in rows]
 
 
 async def retract_source_rows(
@@ -918,16 +958,18 @@ async def end_rows(
     per_end: int,
     at: datetime | None = None,
     valid_at: datetime | None = None,
+    skip: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[EndRow]:
     """The live rows at each of `keys`, at most `per_end` per key in the key's order past
     its position in `after` (a key absent from it reads from its start), of links that
     owner namespaces in `owners` assert: the stored `(relation, direction)` `pairs`, or
-    every relation in `direction` with no pairs; under `terms`, the one authority rule.
-    With `at`, the rows live then instead: asserted by then and not retracted by then,
-    each assertion's newest version tested; with `valid_at`, only links that hold then.
-    One `UNION ALL` arm per key, so each key's read stops at its own `LIMIT`, and
-    END_ARMS_MAX arms a statement, END_STATEMENTS_AT_ONCE statements at once."""
+    every relation in `direction` with no pairs, none under a relation `skip` names;
+    under `terms`, the one authority rule. With `at`, the rows live then instead:
+    asserted by then and not retracted by then, each assertion's newest version tested;
+    with `valid_at`, only links that hold then. One `UNION ALL` arm per key, so each
+    key's read stops at its own `LIMIT`, and END_ARMS_MAX arms a statement,
+    END_STATEMENTS_AT_ONCE statements at once."""
     if not keys or not owners:
         return []
     params: dict[str, Any] = {
@@ -951,6 +993,9 @@ async def end_rows(
     elif direction != "both":
         params["direction"] = direction
         filters += " AND direction = {direction:String}"
+    if skip:
+        params["skip"] = list(skip)
+        filters += " AND relation NOT IN {skip:Array(String)}"
     if terms.where:
         filters += f" AND {terms.where}"
     columns = _END_COLUMNS.format(served=terms.served)

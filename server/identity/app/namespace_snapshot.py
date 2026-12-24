@@ -27,6 +27,7 @@ from server.identity.api.models import (
     _SnapshotTypeRow,
 )
 from server.identity.app import namespace as _registry
+from server.identity.app import namespace_kinds
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -252,6 +253,8 @@ async def _write_target_row(
         if not pg.enabled():
             # The claim cap reads account ties from this table.
             await grant_cache.changed(input.org)
+            # Brought back: an op by memory id here counts it a holder of its ids at once.
+            namespace_kinds.forget(input.org)
         return
     if existing is not None:
         return
