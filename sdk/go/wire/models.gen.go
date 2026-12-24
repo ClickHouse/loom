@@ -16900,37 +16900,39 @@ type MemoryFindingRef struct {
 
 // MemoryForFileHit is a model used by Loom operations.
 type MemoryForFileHit struct {
-	Private          *bool                    `json:"private,omitempty"`
-	PrivateTo        *string                  `json:"private_to,omitempty"`
-	KindState        Optional[KindState]      `json:"kind_state,omitempty"`
-	Origin           Optional[string]         `json:"origin,omitempty"`
-	Confirmation     Optional[Confirmation]   `json:"confirmation,omitempty"`
-	CheckFlags       Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
-	MemoryKey        string                   `json:"memory_key"`
-	MemoryType       string                   `json:"memory_type"`
-	Value            string                   `json:"value"`
-	ValueTruncated   *bool                    `json:"value_truncated,omitempty"`
-	Tags             *[]string                `json:"tags,omitempty"`
-	Confidence       *float64                 `json:"confidence,omitempty"`
-	Pinned           *bool                    `json:"pinned,omitempty"`
-	Status           *string                  `json:"status,omitempty"`
-	Agent            *string                  `json:"agent,omitempty"`
-	UpdatedAt        Optional[string]         `json:"updated_at,omitempty"`
-	Namespace        *string                  `json:"namespace,omitempty"`
-	Actor            *string                  `json:"actor,omitempty"`
-	SupersedesKey    *string                  `json:"supersedes_key,omitempty"`
-	Supersedes       *string                  `json:"supersedes,omitempty"`
-	SupersedesKind   *string                  `json:"supersedes_kind,omitempty"`
-	MatchedFiles     *[]string                `json:"matched_files,omitempty"`
-	SourceResourceID *string                  `json:"source_resource_id,omitempty"`
-	SourceClass      *string                  `json:"source_class,omitempty"`
-	Verification     *string                  `json:"verification,omitempty"`
-	CodeState        json.RawMessage          `json:"code_state,omitempty"`
-	UseGuidance      Optional[UseGuidance]    `json:"use_guidance,omitempty"`
-	CodeMoved        *[]CodeLink              `json:"code_moved,omitempty"`
-	Event            Optional[EventFlag]      `json:"event,omitempty"`
-	FactScope        *string                  `json:"fact_scope,omitempty"`
-	FactBranch       *string                  `json:"fact_branch,omitempty"`
+	NamesReplaced     *[]NamesReplaced         `json:"names_replaced,omitempty"`
+	NamesReplacedMore *int64                   `json:"names_replaced_more,omitempty"`
+	Private           *bool                    `json:"private,omitempty"`
+	PrivateTo         *string                  `json:"private_to,omitempty"`
+	KindState         Optional[KindState]      `json:"kind_state,omitempty"`
+	Origin            Optional[string]         `json:"origin,omitempty"`
+	Confirmation      Optional[Confirmation]   `json:"confirmation,omitempty"`
+	CheckFlags        Optional[[]CheckFlagOut] `json:"check_flags,omitempty"`
+	MemoryKey         string                   `json:"memory_key"`
+	MemoryType        string                   `json:"memory_type"`
+	Value             string                   `json:"value"`
+	ValueTruncated    *bool                    `json:"value_truncated,omitempty"`
+	Tags              *[]string                `json:"tags,omitempty"`
+	Confidence        *float64                 `json:"confidence,omitempty"`
+	Pinned            *bool                    `json:"pinned,omitempty"`
+	Status            *string                  `json:"status,omitempty"`
+	Agent             *string                  `json:"agent,omitempty"`
+	UpdatedAt         Optional[string]         `json:"updated_at,omitempty"`
+	Namespace         *string                  `json:"namespace,omitempty"`
+	Actor             *string                  `json:"actor,omitempty"`
+	SupersedesKey     *string                  `json:"supersedes_key,omitempty"`
+	Supersedes        *string                  `json:"supersedes,omitempty"`
+	SupersedesKind    *string                  `json:"supersedes_kind,omitempty"`
+	MatchedFiles      *[]string                `json:"matched_files,omitempty"`
+	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
+	Verification      *string                  `json:"verification,omitempty"`
+	CodeState         json.RawMessage          `json:"code_state,omitempty"`
+	UseGuidance       Optional[UseGuidance]    `json:"use_guidance,omitempty"`
+	CodeMoved         *[]CodeLink              `json:"code_moved,omitempty"`
+	Event             Optional[EventFlag]      `json:"event,omitempty"`
+	FactScope         *string                  `json:"fact_scope,omitempty"`
+	FactBranch        *string                  `json:"fact_branch,omitempty"`
 }
 
 // MemoryForFileInput is the request to memory.for_file.
@@ -18655,6 +18657,8 @@ type MemorySchemaSummary struct {
 
 // MemorySearchHit is a model used by Loom operations.
 type MemorySearchHit struct {
+	NamesReplaced      *[]NamesReplaced         `json:"names_replaced,omitempty"`
+	NamesReplacedMore  *int64                   `json:"names_replaced_more,omitempty"`
 	Private            *bool                    `json:"private,omitempty"`
 	PrivateTo          *string                  `json:"private_to,omitempty"`
 	KindState          Optional[KindState]      `json:"kind_state,omitempty"`
@@ -21321,9 +21325,10 @@ type OpsCapabilitiesOutput struct {
 
 // OpsFailingSource is a model used by Loom operations.
 type OpsFailingSource struct {
-	Namespace string `json:"namespace"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	NoAccess  *[]string `json:"no_access,omitempty"`
 }
 
 // OpsHealthCheck is a model used by Loom operations.
@@ -29720,6 +29725,7 @@ type WorklistEntry struct {
 	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
 	DependentKind             Optional[string]         `json:"dependent_kind,omitempty"`
 	DependentState            Optional[string]         `json:"dependent_state,omitempty"`
+	Replaced                  Optional[NamesReplaced]  `json:"replaced,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 

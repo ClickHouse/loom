@@ -20,7 +20,11 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app.search import date_window, pg_validation, private, taken_up, term_leg
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
-from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
+from server.memory.app.search.guidance import (
+    attach_search_guidance,
+    flag_replaced,
+    hit_in_read_scope,
+)
 from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.payload import (
     _apply_bodies,
@@ -391,6 +395,7 @@ async def _parked_slice(
                 hits.append(hit)
                 if served_at is not None:
                     served_at.append(at)
+    await flag_replaced(input, hits)
     return hits, (j if j < len(rows) else -1), dropped
 
 
@@ -537,6 +542,7 @@ async def _select_served_hits(
         # Before the verdict is settled and the taken-up copies are told: neither may rest
         # on an idea a pack does not print.
         drop_unsettled(guided_hits, input._repo_tags, surface="context_pack")
+    await flag_replaced(input, guided_hits)
     return guided_hits, len(guided_hits) < len(final_hits)
 
 

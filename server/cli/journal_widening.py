@@ -25,11 +25,11 @@ that namespace nor the row, since the org's admins may not read them; the report
 for the operator. Its request id is the restore's id (`restore_id`) and the row's place, so
 a second run of the same restore finds the events the first wrote and writes none again.
 The subject names ids only (`ids`): the row's key but the scope the event is filed on, the
-record and its change, the parent a collection was moved under, and the members whose
-change widened a set where every reader of the event's scope sees them (`_NAMED`). Any
-other set's members are counted in the event, and named in the operator's report alone
-(`members`) unless they are values (`_VALUES`), as are a named set's members when the
-event names only the first of them.
+record and the request id its change was made under, the parent a collection was moved
+under, and the members whose change widened a set where every reader of the event's scope
+sees them (`_NAMED`). Any other set's members are counted in the event, and named in the
+operator's report alone (`members`) unless they are values (`_VALUES`), as are a named set's
+members when the event names only the first of them.
 
 A change the deployment's configuration made (its record carries the configuration
 generation, `governance_journal.configuration`) gets no event: the configuration writes it
@@ -622,9 +622,12 @@ def _request_id(record: Opened) -> str:
 def _change_of(record: Opened) -> str:
     """The governed write `record` came from: the write id its body carries, which every
     record of one write shares, and no other write's. A record whose body carries none is
-    a change of its own, so a restriction of its write is never taken for its own part:
-    that write's restrictive records precede its widening ones (`governed_write`), and
-    show as the restriction a widening reverses, never as one that supersedes it."""
+    a change of its own, so a restriction of its write is never taken for its own part.
+    That write's restrictive records precede its widening ones by the outbox clock
+    (`governed_write`), so they show as the restriction a widening reverses. On ClickHouse
+    each insert takes the clock of the replica that received it: replicas whose clocks
+    differ by more than the write between them can show one as superseding the widening,
+    which lists it as not to redo."""
     return f"write:{record.body.get(WRITE_ID) or record.record_id}"
 
 

@@ -889,10 +889,18 @@ stored) and `removed`. With extractors, each listed item also holds its first 10
 matches, each extractor's in the title, then in the body, in text order, each with its
 span, its text and up to 60 characters either side, the end it asserted and its outcome,
 and the sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. A range check reads the highest number among the
-drawn items the caller may read, never the stored highest, which would count the items
-hidden from the caller. The answer carries the titles and match context of the items it
-lists, so the dry run is receipted as a read of each listed item at the revision it read
+`match_<reason>` for each drop reason. The plan, its matches and keys run over the text a
+read serves (`source_profile._as_served`, through `hidden_text.served`): a passage a read
+leaves out gives no match, link, key or count, and every span is an offset into that
+text. The write derives links over the stored text, passages included, so for an item
+with such a passage the dry run may list fewer links than the write adds, and list as
+removed a stored link only the passage states, which the write keeps. The served text
+joins the text either side of a cut, so a match across that place can show a link, key or
+facet value the write does not give; it is kept, since leaving it out would show where a
+passage was cut. A range check reads the highest number among the drawn items the caller
+may read, never the stored highest, which would count the items hidden from the caller.
+The answer carries the titles and match context of the items it lists, so the dry run is
+receipted as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
@@ -996,11 +1004,13 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   hidden only now holds; it keys the new chunks the same way and hands their digest to
   its derive, and reads the profile only for a cut or a passage shown. Keys are not
   embedded, so `embed_input_sha256` is unchanged and a keys-only rewrite reuses every
-  vector. The dry run runs the same matcher over each kept row in the contributors'
-  thread step (`preview_plan`'s `beside`), its range checks reading the highest number
-  among the sampled items its caller may read, and `key_outputs.document_keys` gives the
-  keys a profile's key outputs put on a stored row's chunks, none for an ingested
-  file's, whose chunks hold only its artifact's keys.
+  vector. The dry run runs the same matcher over each kept row, as a read serves its
+  text, in the contributors' thread step (`preview_plan`'s `beside`): a passage the read
+  keeps (a hidden slide or sheet, or one a person showed to agents) gives no key and is
+  counted `key_hidden`, and one it leaves out is not read. Its range checks read the
+  highest number among the sampled items its caller may read, and
+  `key_outputs.document_keys` gives the keys a profile's key outputs put on a stored
+  row's chunks, none for an ingested file's, whose chunks hold only its artifact's keys.
 - **Checks.** An apply, a dry run and an add refuse an id two entries take
   (`extractor_duplicate`), an unknown default, more extractors than the deployment runs,
   an id a field rule has, a rule or container rule that does not compile, a key output
@@ -1681,7 +1691,9 @@ added and removed first, at most 50 an item, with the totals `facets_added`,
 `facets_removed`, `facets_unchanged` and `facets_dropped`, and drops by
 `facet:<rule id>:<reason>`. `facets_dropped` counts the values dropped, as the sync
 does: a template that matched no generation is listed among an item's drops
-(`template_unmatched`) and drops no value. It writes nothing.
+(`template_unmatched`) and drops no value. It writes nothing, and reads each item as a
+read serves its text (`source_profile._as_served`), so a passage a read leaves out gives
+no value.
 
 ## Erasure
 

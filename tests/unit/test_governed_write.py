@@ -513,7 +513,8 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """600 members removed and 600 added: each effect's member list in pages, every body
-    within BODY_MAX_IDS and BODY_MAX_BYTES, and every member in one page."""
+    within BODY_MAX_IDS and BODY_MAX_BYTES, every member in one page, and every page of
+    either effect naming the one write."""
     gone = [f"user:person{i:04d}.long-name@example.com" for i in range(600)]
     came = [f"user:joiner{i:04d}.long-name@example.com" for i in range(600)]
     group = {"org": "acme", "group_id": "g-1", "deleted": 0, "version": 1}
@@ -535,6 +536,8 @@ async def test_a_large_group_change_is_paged_into_bounded_records(
         assert sorted(paged) == members
     widening = journal.changes("widening")
     assert len({c.record_id for c in widening}) == len(widening)  # one id per page
+    pages = [*journal.changes("restrictive"), *widening]
+    assert len({c.body[governance_journal.WRITE_ID] for c in pages}) == 1
 
 
 def _members(count: int, length: int) -> list[str]:

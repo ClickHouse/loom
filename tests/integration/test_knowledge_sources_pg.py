@@ -456,22 +456,30 @@ async def test_the_erasure_strips_a_mapping_and_keeps_options_it_cannot_read(dsn
 
 
 async def test_the_admin_reads_join_the_registry_and_the_sync_heads(ch: Any) -> None:
+    """A failing head is read with the items its turns could not read, from the detail
+    as the sync writes it (`state_row`), a name JSON escapes included."""
     org = unique_org("sources-pg")
     await sources.insert_source(_source(org), ch=ch)
     await sources.insert_source(_source(org, name="quiet", source_id=OTHER_ID), ch=ch)
     await _copied_sync_rows()
+    unread = ["acme/api", "acme/caf\u00e9"]
+    detail = sources.state_row(SOURCE_ID, "", {"status": "failed", "no_access": unread}).detail
     await pg.execute(
         "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, status, "
-        "last_synced_at) VALUES ($1, $2, $3, 'docs', $4, 'failed', now()), "
-        "($1, $2, $3, 'quiet', $5, 'ok', now())",
+        "last_synced_at, detail) VALUES ($1, $2, $3, 'docs', $4, 'failed', now(), $6), "
+        "($1, $2, $3, 'quiet', $5, 'ok', now(), '')",
         org,
         SYNC_STATE_CONSUMER,
         NS,
         SOURCE_ID,
         OTHER_ID,
+        detail,
     )
     failing, found = await sources.failing_sources(org, sample=3, scope="", scope_params={}, ch=ch)
-    assert (failing, found) == (1, [{"namespace": NS, "name": "docs", "status": "failed"}])
+    assert (failing, found) == (
+        1,
+        [{"namespace": NS, "name": "docs", "status": "failed", "no_access": unread}],
+    )
 
 
 def _id(n: int) -> str:
@@ -535,8 +543,8 @@ async def test_the_failing_sources_count_and_order_the_failed_heads_of_live_sour
     assert await failing(2) == (
         3,
         [
-            {"namespace": NS, "name": "e", "status": "auth_failed"},
-            {"namespace": NS, "name": "a", "status": "failed"},
+            {"namespace": NS, "name": "e", "status": "auth_failed", "no_access": []},
+            {"namespace": NS, "name": "a", "status": "failed", "no_access": []},
         ],
     )
     count, sample = await failing(5)

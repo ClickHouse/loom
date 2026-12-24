@@ -1618,7 +1618,7 @@ def _changes(
     """The restrictive and the widening records of a write: one per effect and filing
     place, each naming the keys it changed and every changed field of each, paged to fit
     a record body, and the write's id (`WRITE_ID`)."""
-    rest = {WRITE_ID: str(uuid.uuid4())}
+    write = {WRITE_ID: str(uuid.uuid4())}
     by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
     for old, new in pairs:
         found = classify(table, old, new, default=default)
@@ -1631,12 +1631,12 @@ def _changes(
             if fields:
                 filed = found.filed_on[effect]  # type: ignore[index]
                 place = (effect, filed, *record_place(table, row, filed))
-                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, rest))  # type: ignore[arg-type]
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields, write))  # type: ignore[arg-type]
     out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
     change_id = request_id_var.get() or uuid.uuid4().hex
     recorded_actor, generation = _configured.get() or (actor, "")
     for (effect, filed, org, namespace), entries in by.items():
-        for body in paged("rows", entries, **rest):
+        for body in paged("rows", entries, **write):
             out[effect].append(
                 Change(
                     _kind(table),

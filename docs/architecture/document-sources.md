@@ -4399,36 +4399,94 @@ installation of a GitHub App that the deployment's operator creates and installs
   reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
   listing of another kind does.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
-  end of a rate limit's pause, the start of its last listing that reached its end
-  (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
-  cursor, phase and start (`full_started_at`) and the start of its last one that reached
-  its end (`full_listed_at`), the digest of its ignore lists, and
-  its stored copies; keys this build does not write are kept, and so is the entry of a
-  repository that is no longer an item. List and inspect serve it as the sync block's
-  `repositories`. A turn logs one line per repository with its counts and status, never
-  a title or a body.
-- **Copies the turn keeps.** A turn retires nothing: the copies of a repository removed
-  from the items, renamed, or no longer the installation's, and of an issue deleted,
-  transferred or ignored after it was written, stay searchable to the namespace's
-  readers. Removing the source retires its copies.
-- **Access.** A turn reads the installation's list of repositories only as far as it
-  names the source's: it stops once it named each of them, or once its pages left
-  outnumber the ones it has not named, each of which costs one lookup instead. A
-  repository the list names is read. One it does not name is looked up: it is read when
-  GitHub answers it to the token, as public or, with the attestation, private. A
-  repository the turn cannot read, or whose listing fails, is `no_access` with a reason
-  (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
-  answer that could not be read, or `private_unattested`): it keeps its stamp and
-  copies, the others are read, and the turn fails naming it
-  (`no_access: <owner>/<name>`). A later turn that reads it shows it `ok` again,
-  even while one of its issues waits.
+  repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
+  reason, the end of a rate limit's pause, the start of its last listing that reached its
+  end (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
+  last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
+  whether the installation listed it (`in_installation`) and how many complete whole
+  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
+  stored issues they leave out that no turn retired yet, by number with the revision of
+  each one's copy (`ruled`), and its stored copies; keys this build does not write are
+  kept. The entry of a repository that is no longer an item stays while a copy of it is
+  left, then goes. List and inspect serve it as the sync block's `repositories`. The
+  source's `no_access` holds the names of the repositories that are `no_access` (20 at
+  most), which `ops.incidents` names beside the failing source. A turn logs one line per
+  repository with its counts and status, and one per retirement with its candidates by
+  rule, the copies retired and deferred and what the lookups answered, never a title or a
+  body.
+- **Retirement.** A stored issue is retired only on evidence of its own, once a turn,
+  after every repository was read, through `source_sync.retire_absent`, so a copy under a
+  legal hold gets a `deferred` record instead and every removal records how it was
+  decided (`mechanism`, never a listing's count or digest). The stored issues the turn
+  listed are passed as listed, also on a turn with no candidate, so a deferred one listed
+  again at its own address has its record cancelled:
+  - _Deleted or transferred_ (`lookup`). A full listing that reaches its end is followed
+    by a sweep (`phase: sweep`) of the repository's stored issues the turn's listings did
+    not name, in number order from `swept_after`, 100 at a time
+    (`github_issues.EXIST_BATCH`) in one GraphQL query whose numbers are typed variables
+    (`github_issues.exist`). One GitHub answers missing for (`null` or `NOT_FOUND`) is a
+    candidate, which its own REST lookup decides, its redirect never followed
+    (`github_issues.lookup`): a 404 or 410 retires it, and so does a redirect to another
+    repository's issue (a transfer, told apart from a rename of its own repository by
+    GitHub's id in the redirect, never by the name); a redirect to its own repository's id,
+    an answer of the issue, a failed lookup and a repository with no recorded id keep it.
+    A batch that fails drops the repository's candidates of the turn; the cursor moves
+    past an issue only once the turn decided it, so one a stop left undecided is asked
+    again.
+  - _Ignored_ (`rule`). A listed issue an ignore list leaves out (`ignore_labels`,
+    `ignore_issue_authors`) is retired if a copy of it is stored; adding a label changes
+    the issue, so the next listing of changes names it. The listing's stamp moves past the
+    issue on that turn, so one the turn does not retire, or whose repository is
+    `no_access` on it, is kept in the repository's `ruled` with its copy's revision. A later
+    turn retires it once a listing of the repository reaches its end without naming it
+    again: a label removed since changed the issue, so that listing would name it. An entry
+    whose copy no longer has that revision was written again since, by a build that does
+    not read `ruled`, and is dropped. A change of the item's lists empties `ruled` and
+    lists the repository whole at once (`phase: list`), which retires the issues the lists
+    now leave out and writes again those they no longer do. An ignored commenter's
+    comments are left out of the issue (`ignore_comment_authors`); the issue stays.
+  - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
+    retired. So is every copy of one that two complete whole lists of the installation, a
+    full interval apart, lacked: one the installation listed, or one outside it that
+    GitHub answered for before and answers 404 to now. The first complete list that lacks
+    it makes it `withdrawn_pending` (reason `withdrawn`), and the turns between whole lists
+    do not ask for it; a whole list cut short counts nothing. A repository listed or
+    answered again is `ok` with the count reset, and one whose issues were retired is
+    listed whole again. Both recur from the repository's state, so a turn that leaves them
+    undecided leaves them to the next.
+  - _A turn that stops._ The rule's and the scope's candidates are judged before any
+    lookup's, so a rate limit or a refused credential a lookup meets leaves them decided;
+    a turn that such a stop ended earlier drops its lookups and still retires them, since
+    they need no answer from GitHub. Such a turn retires by rule only an issue its own
+    listings named ignored, or one of `ruled` once a listing of its repository reached its
+    end. A turn the pass bound cuts retires nothing: the next one finds the same
+    candidates, from the sweep's cursor, `ruled` and the repositories' states.
+- **Access.** A turn reads the installation's whole list once a full interval
+  (`github_installation_listed_at`), which counts the withdrawn repositories; the turns
+  between read it only as far as it names the source's: they stop once it named each of
+  them, or once its pages left outnumber the ones not named, each of which costs one
+  lookup instead. A repository the list names is read; one it names under another name by
+  GitHub's id is `no_access` with reason `renamed: <owner/name>`, its copies kept, until
+  the item names the new one. One it does not name is looked up: it is read when GitHub
+  answers it to the token, as public or, with the attestation, private. A repository the
+  turn cannot read, or whose listing fails, is `no_access` with a reason (`http_<status>`
+  for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an answer that could
+  not be read, or `private_unattested`): it keeps its stamp and copies, nothing of it is
+  retired, the others are read, and the turn fails naming it
+  (`no_access: <owner>/<name>`), which `ops.incidents` lists. A later turn that reads it
+  shows it `ok` again, even while one of its issues waits.
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, `retry-after`, or a message naming the limit, which
   `github.rate_limit_answer` reads for the code plane's client too), or a GraphQL
   `RATE_LIMITED` error, is observed as a 429 with `retry-after`, so the budget pauses,
-  and ends the turn `rate_limited`.
+  and ends the turn `rate_limited`, whichever request met it: the installation's list, a
+  lookup of a repository outside it, a page, a comment query, a sweep batch or an issue's
+  lookup. The repository being read shows `rate_limited` with the pause's end
+  (`reset_at`); no other status is set and no lookup retires anything. A turn during the
+  pause is refused at its first draw of the paused class, and after it each repository
+  resumes from its stamp, its full listing's cursor or its sweep's.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An
