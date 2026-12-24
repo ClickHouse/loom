@@ -1672,11 +1672,12 @@ in.
   file. An answer that names files and shows no line of them (`loom_code_map`,
   a pack without a `task`, `loom_code_files`, `loom_code_history`,
   `loom_code_bisect_candidates`, `loom_code_test_home`,
-  `code.repo.set_documents`) gets no line, nor does a rename plan, which runs
-  with the changed files left out. A file the
-  answer says is not in the index is not named. Git gets 2.4 s; after two
-  answers in a row that it did not compare in time, the hook starts no git in
-  the session for 10 minutes.
+  `code.repo.set_documents`) gets no line. A rename plan gets one for each
+  changed file it edits: none when loom-code-shunt left those files out of it
+  (above), and any when it ran as sent, as every plan asked through `loom_op`
+  does. A file the answer says is not in the index is not named. Git gets
+  2.4 s; after two answers in a row that it did not compare in time, the hook
+  starts no git in the session for 10 minutes.
 
   **The second ask.** `working_tree` (`LOOM_WORKING_TREE`) is `note` by
   default: the lines above and no request. With `send`, after `loom_code_symbol`,

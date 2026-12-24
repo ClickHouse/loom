@@ -2791,7 +2791,8 @@ The hook is one policy and a thin adapter per client:
   whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
   caller's `changed_paths` that is not a list of strings (the input model refuses it)
   and a list holding a path the op refuses (`changed_paths()` in
-  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent, as does
+  a plan asked through `loom_op`, which this hook does not see.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -3113,7 +3114,8 @@ since the two histories parted (`git diff asOf...HEAD`, or the local diff from t
 base), so the hook calls those newer and the rest another version. `mine` is null where git
 cannot tell the two apart, as in a shallow clone without the commit where they parted; the
 hook then says that it cannot compare the checkout. It takes `asOf` from
-the answer's `as_of.commit`. `code.symbol`, `code.callers`, `code.callees` and
+the answer's `as_of.commit`, or from `as_of` itself in a diagram and a rename plan, which
+give the commit as text. `code.symbol`, `code.callers`, `code.callees` and
 `code.impact` name no commit, so for them it is the repository entry's, and for up to ten
 minutes after the index moved on a line can name a file that no longer differs, or miss
 one that does.

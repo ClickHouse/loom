@@ -73,15 +73,14 @@ const PAUSE_MS = 10 * 60 * 1000;
 // none is tried.
 const SESSION = "code-note-session";
 
-// Their answers name files and show no line of them; a rename plan runs with the
-// checkout's changed files left out of it.
+// Their answers name files and show no line of them.
 const NO_LINES = new Set([
   "code.files",
   "code.history",
   "code.bisect_candidates",
   "code.test_home",
-  "code.rename_plan",
   "code.repo.set_documents",
+  "code.repo_set_documents", // as `loom_op` also takes it
 ]);
 
 /** The namespace a call that names none is answered from: the MCP connection's, which is
@@ -171,7 +170,8 @@ async function main() {
   if (!checkout) return undefined;
 
   const { root, entry } = checkout;
-  const short = String(body.as_of?.commit ?? "");
+  const { as_of: at } = body; // a diagram and a rename plan give the commit as text
+  const short = typeof at === "string" ? at : String(at?.commit ?? "");
   const compare = (asOf, offline) => localChanges(root, { ...entry, asOf }, { offline, deadline });
   // What git alone can tell comes first: the search for consent and a slow server take no
   // line from it, and are no reason to pause, as a slow comparison is.

@@ -1185,7 +1185,9 @@ the plan never edits a file that differs locally, and names the checkout's
 namespace on a call that names none. The hook approves the call as it
 rewrites it: the op is a read that edits nothing. A plan for another
 repository, a checkout whose changes cannot be told, more than 5,000 paths or
-a `changed_paths` the op refuses runs as sent.
+a `changed_paths` the op refuses runs as sent, and so does one asked through
+`loom_op`. `loom-code-note.mjs` names each changed file that a plan of the
+checkout's repository edits.
 
 **Off switches.** `LOOM_CODE_SHUNT=off`, `local_first` /
 `LOOM_CODE_LOCAL_FIRST=on`, and `git config loom.codeShunt off` (or

@@ -186,6 +186,7 @@ test("codeResponsePaths covers every code op response shape", () => {
   assert.deepEqual(codeResponsePaths({ matches: [], related }), ["m", "d", "dependency"]);
   assert.deepEqual(codeResponsePaths({ evidence: [{ path: "v" }, { from: "x" }] }), ["v"]);
   assert.deepEqual(codeResponsePaths({ frames: [{ path: "f", resolved: true }, { frame: "u" }] }), ["f"]);
+  assert.deepEqual(codeResponsePaths({ edges: 1, node_index: [{ path: "n", line: 3 }, { path: "" }] }), ["n"]);
   assert.deepEqual(codeResponsePaths({ paths: ["h1", "h2"] }), ["h1", "h2"]);
   assert.deepEqual(codeResponsePaths({ examples: [{ caller: "f", path: "x", line: 3, body: "f()" }] }), ["x"]);
   assert.deepEqual(codeResponsePaths({ results: [], bundle: { files: at("b"), left_out: at("l") } }), ["b"]);

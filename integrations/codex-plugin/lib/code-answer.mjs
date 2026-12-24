@@ -54,13 +54,14 @@ export function codeResponsePaths(body, { max = 50 } = {}) {
   take(body.impacted_symbols); // impact
   take(body.touched_symbols);
   take(body.matches); // grep
-  take(body.files); // grep by file
+  take(body.files); // grep by file, rename_plan
   take(body.related?.matches);
   take(body.related?.definitions);
   take(body.related?.dependencies);
   take(body.evidence); // verify
   take(body.hops); // path_guards
   take(body.frames); // trace (resolved frames)
+  take(body.node_index); // diagram
   take(rows(body.paths).map((path) => ({ path }))); // history (plain strings)
   take(body.examples); // examples
   take(rows(body.tests).filter((row) => row?.lines)); // tests_for (`closest` rows show no line)

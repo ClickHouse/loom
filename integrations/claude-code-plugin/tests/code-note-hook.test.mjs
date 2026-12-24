@@ -364,7 +364,26 @@ for (const [client, server, args] of [
     // The rules for an answer that gets no line read the op's own name and arguments.
     assert.equal(await ask([], { ...list, ...routed("code.callees", { ...input, namespace: "code-other" }) }), "");
     const documents = { body: { definitions: [], paths: ["a.py"] }, args };
-    assert.equal(await ask([], { ...documents, ...routed("code.repo.set_documents", { namespace: "code-x" }) }), "");
+    for (const op of ["code.repo.set_documents", "code.repo_set_documents"]) {
+      assert.equal(await ask([], { ...documents, ...routed(op, { namespace: "code-x" }) }), "", op);
+    }
+  });
+
+  test(`under ${client} a diagram and a rename plan got through loom_op get the line at the commit they name`, async (t) => {
+    const { dir, sha, ask } = await session(t);
+    const next = commit(dir, "a.py", "a = 2\n");
+    const nodes = [{ path: "a.py", line: 1 }, { path: "src/" }, { path: "" }];
+    for (const [op, input, body] of [
+      ["code.diagram", { kind: "calls", name: "f" }, { edges: 1, node_index: nodes }],
+      ["code.rename_plan", { name: "f", new_name: "g" }, { files: [{ path: "a.py", edits: 1 }] }],
+    ]) {
+      const at = (as_of) => ask([], { ...routed(op, input), body: { ...body, as_of }, args, agent_id: op });
+      assert.equal(await at(next), "", `${op}: the cached entry is of an older commit`);
+      assert.equal(await at(sha), NEWER("a.py (changed since the index)"), op);
+      write(dir, "a.py", "a = 3\n");
+      assert.equal(await at(next), NEWER("a.py"), op);
+      write(dir, "a.py", "a = 2\n");
+    }
   });
 
   test(`under ${client} a loom_op call that asks no code question prints and sends nothing`, async (t) => {

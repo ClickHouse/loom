@@ -3912,6 +3912,9 @@ read that edits nothing. A plan whose `namespace` or `org` names another reposit
 sent, as does one in a checkout whose changes cannot be told (`index_base_unknown`,
 `base_diff_capped`), one whose list would pass the op's 5,000 paths and one whose
 `changed_paths` the op refuses: not a list of strings, or a path not repository-relative.
+A plan asked through `loom_op` runs as sent too. When a plan of the checkout's repository edits
+files you changed, a line names them
+([lines older than your files](#lines-older-than-your-files)).
 Apply the plan by running its `patch_command`.
 
 ### Turning it off
