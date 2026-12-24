@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import importlib.util
 import itertools
 import os
 import re
@@ -2393,6 +2394,7 @@ def test_a_move_whose_switch_began_on_the_target_resumes_without_a_copy(
     assert _states(there) == {"source": "moved"} and _states(here) == {"target": "moved"}
 
 
+@pytest.mark.skipif(importlib.util.find_spec("chdb") is None, reason="chdb-core is not installed")
 def test_an_abandon_deletes_the_rows_on_a_loom_lite_store(tmp_path: Path) -> None:
     """On a chDB store, as Loom Lite's abandon runs it: the lightweight delete with its
     parameter and setting removes the moves named, and leaves the others. Run in a child,
