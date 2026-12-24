@@ -279,7 +279,8 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     else:
         assert repo.statuses == ["applied: "]
         assert repo.marks == {"scip_stale:clang:src/bad.cpp": "c" * 40}
-        assert repo.states == {"scip_commit": "c" * 40}
+        # a full run without the source claims no constructor coverage: the claim goes
+        assert repo.states == {"scip_ctor_calls": "0", "scip_commit": "c" * 40}
 
 
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:
