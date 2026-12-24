@@ -177,6 +177,7 @@ _security_events: Any = None
 _read_audience: Any = None
 _members_in: Any = None
 _code_audience_config: Any = None
+_masked_values: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -302,6 +303,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_rerank_instruments(meter)
         _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
+        _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
@@ -1597,6 +1599,21 @@ def _init_upstream_budget_instruments(meter: Any) -> None:
     )
 
 
+def _init_field_class_instruments(meter: Any) -> None:
+    """The field-class masking instrument (docs/architecture/sharing.md, Field classes)."""
+    global _masked_values
+    # Its `class` values are the built-in classes and at most 64 custom ones.
+    _masked_values = meter.create_counter(
+        name="loom.read.masked_values",
+        description=(
+            "Values a read served as masked because the caller's access does not include"
+            " their field class, by class and surface: one per hidden cell and one per"
+            " text field whose spellings of a hidden value were replaced"
+        ),
+        unit="1",
+    )
+
+
 def _init_live_instruments(meter: Any) -> None:
     """The live broker's instruments. `kind` is the engine (or a re-read leg's source
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
@@ -2065,6 +2082,19 @@ def record_security_event(*, outcome: str) -> None:
         return
     try:
         _security_events.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_masked_values(*, cls: str, surface: str, n: int) -> None:
+    """`n` on `loom.read.masked_values`; `surface` is `search`, `fetch`, `list`, `grep`,
+    `outline`, `synthesize`, `download`, `live`, `ingest_status`, `dataset`, `covering`,
+    `citations`, `corrections`, `metadata` or `draft`. Never raises."""
+    if _masked_values is None or n <= 0:
+        return
+    try:
+        _masked_values.add(n, attributes={"class": cls, "surface": surface})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

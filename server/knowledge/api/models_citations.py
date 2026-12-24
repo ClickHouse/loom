@@ -200,9 +200,12 @@ class CitationAnswer(BaseModel):
     _doc_source_class: str = PrivateAttr(default="")
     _doc_ingested_at: datetime | None = PrivateAttr(default=None)
     # Not on the wire: the text around the quote and the quote's place in it, set on a
-    # `found` answer only for a caller inside the server that asked for passages.
+    # `found` answer only for a caller inside the server that asked for passages, with
+    # where the document row it was cut from is stored, (namespace, address), which its
+    # field-class masking reads.
     _passage: str = PrivateAttr(default="")
     _quote_spans: list[list[int]] = PrivateAttr(default_factory=list)
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
     # Not on the wire: where a `found` quote of a meeting or chat stands in the document's
     # text (None when its words cannot be placed), then that place with the document's
     # fields, which `discussion` is built from.

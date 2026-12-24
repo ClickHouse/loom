@@ -73,6 +73,7 @@ from server.knowledge.app import (
     drafts,
     facet_reads,
     fetch_items,
+    field_masking,
     fresh_reads,
     hidden_reads,
     item_links_read,
@@ -458,6 +459,12 @@ class CheckedList:
 
 
 async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
+    output = await _knowledge_list(input)
+    await field_masking.mask_list(input.org, output)
+    return output
+
+
+async def _knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
     fault = list_filters.combination_fault(_set_fields(input))
     if fault is not None:
         raise ValidationError(
@@ -981,7 +988,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
         output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
-        return await anchor_views.outline(output, doc, chunks, anchors, marks)
+        output = await anchor_views.outline(output, doc, chunks, anchors, marks)
+        await field_masking.mask_outline(input.org, output, (doc.namespace, doc.source_uri))
+        return output
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -1010,6 +1019,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         input, checked.row.title or "", checked.row.source_class, chunks, labels
     )
     output.hidden_omitted = len(admitted) - len(kept)
+    await field_masking.mask_outline(
+        input.org, output, (checked.row.namespace, checked.row.source_uri)
+    )
     source_publication.retain_document(plan, checked)
     source_publication.retain(
         SearchProofs(
@@ -1214,6 +1226,8 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    # Only the namespace's own document is read at a past time; masked before it is paged.
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     now_only = (("links", input.links), ("explain", input.explain))
     if ignored := [name for name, sent in now_only if sent is not None]:
         output.ignored_args = ignored
@@ -1235,10 +1249,13 @@ async def _fit_answer(
     input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput
 ) -> KnowledgeGetOutput:
     """`output` with the live `row`'s links when `input.links` asks for them (`_links`),
-    then paged (`_fit_page`): last, so the page is measured with every other field the
-    answer carries."""
+    masked (`field_masking.mask_document`), then paged (`_fit_page`): last, so the page is
+    measured with every other field the answer carries and cut from the masked text."""
     if input.links is not None and row is not None and row.superseded_at is None:
         await _links(input, row, output)
+    # A deleted address's drafts are the address's own.
+    held = row if row is not None else input
+    await field_masking.mask_document(input.org, output, (held.namespace, held.source_uri))
     _fit_page(output, input)
     return output
 
@@ -1289,6 +1306,7 @@ async def _graph_alone(
     item_links_read.note_walk(output, walk, input)
     room = _graph_room(output, input)
     output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
+    await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     return output
 
 

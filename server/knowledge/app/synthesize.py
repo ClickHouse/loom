@@ -17,6 +17,7 @@ from server.core.ch import query_tag, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, ValidationError
+from server.core.field_classes import Cut
 from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeSynthesizeInput,
@@ -29,6 +30,7 @@ from server.knowledge.api.models_query import KnowledgeQueryInput
 from server.knowledge.app import (
     discussion_hits,
     document_rules,
+    field_masking,
     hit_documents,
     marks_read,
     source_access,
@@ -137,7 +139,10 @@ async def _synthesize(
     )
     if not chunks and calculation is None:
         return _abstain("no_chunks")
-    chunks, code_states = await _marked(input.org, input.namespace, chunks)
+    # Masked before any model reads them, as cut out of their documents.
+    chunks, code_states = await _marked(
+        input.org, input.namespace, await _unclassed(input.org, input.namespace, chunks)
+    )
     wins = cs.windows(chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
     wins = wins[: input.max_windows]
@@ -314,10 +319,15 @@ async def _calculate(
     by knowledge.query, which checks it against them, with its note for the
     reduce; a refused plan is proposed again once, with why. Or the abstention:
     the schema needs an answer, the model would need to ask first, or no plan
-    it proposed held."""
+    it proposed held. Once the datasets resolve, so one the caller cannot read is not
+    found, and before any model reads, refused as knowledge.query refuses it over
+    datasets whose items hold values of a field class the caller does not read."""
     schemas = await _schemas(input)
     if isinstance(schemas, KnowledgeSynthesizeOutput):
         return schemas
+    await field_masking.refuse_classed_items(
+        input.org, [(input.namespace, d.source_uri) for d in input.datasets], "knowledge.synthesize"
+    )
     refused = last = ""
     for _ in range(_PLAN_TRIES):
         with llm_stage("knowledge_synthesize_plan"):
@@ -457,12 +467,31 @@ async def _discussed(
 ) -> list[_CitedChunk]:
     """`located` with the `discussion` of each cited chunk of a meeting or chat
     (`discussion_hits.attach_discussion`), its reads tagged as their own stage: the map
-    stage's tag is still the task's."""
+    stage's tag is still the task's; then each masked as it is served
+    (`field_masking.mask_cited_chunks`)."""
     with query_tag("knowledge.synthesize.discussion"):
         await discussion_hits.attach_discussion(
             input.org, located, include_turns=input.include_turns
         )
+    await field_masking.mask_cited_chunks(input.org, located)
     return located
+
+
+async def _unclassed(org: str, namespace: str, chunks: list[CorpusChunk]) -> list[CorpusChunk]:
+    """`chunks` with the values of the classed fields the caller does not read masked in
+    their text (`field_masking`), before any model reads it, so no note or answer quotes
+    one. A chunk is cut out of its document, so it may begin or end inside a value. A
+    mirrored copy's chunk is masked under its mirror row."""
+    texts = await field_masking.mask_texts(
+        org,
+        [(c.stored_at or (namespace, c.source_uri), (c.text,)) for c in chunks],
+        "synthesize",
+        cut=Cut.BOTH,
+    )
+    return [
+        c if text is c.text else replace(c, text=text)
+        for c, (text,) in zip(chunks, texts, strict=True)
+    ]
 
 
 async def _marked(
@@ -473,7 +502,8 @@ async def _marked(
     the section as possibly stale; and each chunk's code state ('' for a section that
     tracks no code, `unknown` for every chunk when the marks could not be read). A
     document's row and marks are read where it is stored: a mirrored copy's at its
-    mirror row."""
+    mirror row. A mark's note may quote its document, so the line is masked as the
+    document's whole texts are (`field_masking`): `chunks` were masked as cut ones."""
     keys = sorted({c.stored_at or (namespace, c.source_uri) for c in chunks})
     try:
         rows, page = await asyncio.gather(
@@ -484,14 +514,12 @@ async def _marked(
         return chunks, {(c.source_uri, c.idx): "unknown" for c in chunks}
     live = {(r["namespace"], r["source_uri"]): r for r in rows}
     served = marks_read.served(page)
-    out: list[CorpusChunk] = []
     states: dict[tuple[str, int], SectionCodeState] = {}
-    led: set[tuple[str, tuple[str, ...]]] = set()
-    for c in chunks:
+    led: dict[tuple[str, tuple[str, ...]], tuple[int, str]] = {}  # section -> (chunk, line)
+    for i, c in enumerate(chunks):
         key = c.stored_at or (namespace, c.source_uri)
         row, doc = live.get(key), served.get(key)
         if row is None or doc is None:
-            out.append(c)
             continue
         view = marks_read.section_view(
             doc, c.section_path, live_sha256=row["content_sha256"], live_version=row["version"]
@@ -501,9 +529,16 @@ async def _marked(
         )
         stale = next((m for m in view.marks if m.demotes), None)
         if stale is not None and (c.source_uri, c.section_path) not in led:
-            led.add((c.source_uri, c.section_path))
-            c = replace(c, text=f"{mark_notes.synth_stale_line(stale)}\n{c.text}")
-        out.append(c)
+            led[(c.source_uri, c.section_path)] = (i, mark_notes.synth_stale_line(stale))
+    leads = list(led.values())
+    lines = await field_masking.mask_texts(
+        org,
+        [(chunks[i].stored_at or (namespace, chunks[i].source_uri), (line,)) for i, line in leads],
+        "synthesize",
+    )
+    out = list(chunks)
+    for (i, _), (line,) in zip(leads, lines, strict=True):
+        out[i] = replace(chunks[i], text=f"{line}\n{chunks[i].text}")
     return out, states
 
 

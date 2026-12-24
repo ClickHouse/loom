@@ -16164,6 +16164,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"grants.create":                          {{"field_classes", ""}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},

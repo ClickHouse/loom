@@ -5,12 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import aliases, bot_flags
+from server.auth import aliases, bot_flags, field_access
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
@@ -21,6 +21,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
+from server.core.field_classes import check_defined, defined
 from server.core.listed_names import quoted_name
 from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
@@ -68,6 +69,15 @@ def public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:
 
 def _version() -> int:
     return time.time_ns()
+
+
+class Granted(NamedTuple):
+    """A grant `store_grant` wrote: when, under which subject, and the field classes it
+    lists."""
+
+    at: datetime
+    subject: str
+    field_classes: list[str]
 
 
 async def adopt_namespace(
@@ -235,7 +245,8 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     so no approval step. A pending elevation the new role does not satisfy
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
-    (`bot_flags.check_grant_change`)."""
+    (`bot_flags.check_grant_change`). Field classes are checked before anything is
+    written (`_classes`); [] clears them at any time."""
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     return await create_grant(input, check)
 
@@ -245,13 +256,14 @@ async def create_grant(
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
     not write over, checked on the row read under the grant's claim."""
-    now, _ = await store_grant(input, may_replace)
+    granted = await store_grant(input, may_replace)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
         subject=input.subject,
         role=input.role,
-        granted_at=now,
+        granted_at=granted.at,
+        field_classes=granted.field_classes,
     )
 
 
@@ -261,16 +273,17 @@ async def store_grant(
     *,
     issuer: str | None = None,
     public_grant: bool = False,
-) -> tuple[datetime, str]:
+) -> Granted:
     """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
     target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
     the row under the subject's canonical spelling.
-    Returns when it was granted and the subject the row is stored under, which
-    `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
-    caller: the maker of an invitation the caller accepts. `public_grant`: the caller
-    writes a grant to `public` (`enforce_principal_target`). A row stored under an email,
-    which no account of the org verified, gets its invited row in the router's email-to-org
-    index after it (best effort)."""
+    Returns when it was granted, the subject the row is stored under, which
+    `grants.create` does not answer, and the field classes it lists. `issuer` is stamped
+    as `granted_by` in place of the caller: the maker of an invitation the caller
+    accepts. `public_grant`: the caller writes a grant to `public`
+    (`enforce_principal_target`). A row stored under an email, which no account of the
+    org verified, gets its invited row in the router's email-to-org index after it (best
+    effort)."""
     from server.auth import identity_index
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
@@ -279,19 +292,18 @@ async def store_grant(
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
     async with _group_held(input.org, input.subject):
-        granted, subject = await _create_grant(input, may_replace, issuer)
-    if "@" in subject:
-        await identity_index.invited(subject, input.org)
-    return granted, subject
+        granted = await _create_grant(input, may_replace, issuer)
+    if "@" in granted.subject:
+        await identity_index.invited(granted.subject, input.org)
+    return granted
 
 
 async def _create_grant(
     input: GrantsCreateInput,
     may_replace: Callable[[GrantState], None] | None,
     issuer: str | None = None,
-) -> tuple[datetime, str]:
-    """`grants.create`'s write and what follows it; returns when it was granted and the
-    subject it was written under."""
+) -> Granted:
+    """`grants.create`'s write and what follows it."""
     # A grant to a verified email is written under its account's login handle, so the
     # person keeps one row; any other spelling is written as typed. The downgrade
     # guard reads that same row.
@@ -304,14 +316,14 @@ async def _create_grant(
             f"the account of {quoted_name(input.subject)} signs in under the reserved name "
             "public, so no grant is written for it"
         )
-    now = await _write_or_lower(input, subject, may_replace, issuer)
+    now, classes = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to
         # all of them, from a page-added branch to standard page-added ones.
         from server.code.app.index import maintainers
 
         await maintainers.sync_quietly(input.org, input.namespace)
-    return now, subject
+    return Granted(now, subject, classes)
 
 
 async def _write_or_lower(
@@ -319,13 +331,14 @@ async def _write_or_lower(
     subject: str,
     may_replace: Callable[[GrantState], None] | None,
     issuer: str | None = None,
-) -> datetime:
+) -> tuple[datetime, list[str]]:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
-    `_taking_admin`, once `may_replace` passed the admin's row: before the admin is
-    taken off the repository's other branches, and again as the write reads it."""
+    `_taking_admin`, once `may_replace`, the field classes (`_classes`) and the fleet
+    passed the admin's row: before the admin is taken off the repository's other branches,
+    on this process's cached answer of the fleet, and again as the write reads it."""
 
-    async def _write(_row: GrantState | None) -> datetime:
+    async def _write(_row: GrantState | None) -> tuple[datetime, list[str]]:
         return await _write_grant(input, subject, may_replace, issuer)
 
     async with grant_change(input.org, input.namespace, subject):
@@ -336,6 +349,12 @@ async def _write_or_lower(
             return await _write_grant(input, subject, may_replace, issuer)
         if may_replace is not None:
             may_replace(row)
+    # An undefined class, then one not every replica reads yet, is refused before the admin
+    # is taken off the repository's other branches; the write resolves the classes again
+    # against the row it replaces, and asks the fleet again.
+    _classes(input.field_classes, row.field_classes)
+    if input.field_classes:
+        await field_access.require_rollout(cached=True)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -344,9 +363,12 @@ async def _write_grant(
     subject: str,
     may_replace: Callable[[GrantState], None] | None = None,
     issuer: str | None = None,
-) -> datetime:
+) -> tuple[datetime, list[str]]:
     """`grants.create`'s read of the current grant and its write, under the
-    grant's claim."""
+    grant's claim; when it was granted and the field classes the row lists
+    (`_classes`). A row sent with classes waits for every live replica to read them
+    (`field_access.require_rollout`) once they are defined, so an undefined class is
+    refused 422 and never asked to retry."""
     existing = await _refuse_accidental_downgrade(input, subject, may_replace)
     if existing is not None and _active_admin(existing) and input.role != "admin":
         await _refuse_last_admin(input)
@@ -354,6 +376,9 @@ async def _write_grant(
     pending_since = existing.pending_since if existing is not None else None
     if pending_role is not None and grant_rank(input.role) >= grant_rank(str(pending_role)):
         pending_role, pending_since = None, None
+    classes = _classes(input.field_classes, existing.field_classes if existing else ())
+    if input.field_classes:
+        await field_access.require_rollout()
     now = datetime.now(UTC).replace(tzinfo=None)
     # granted_by is who issued the grant: the maker of an invitation being accepted
     # (`issuer`), else the authenticated caller, as grants.approve records the
@@ -363,22 +388,33 @@ async def _write_grant(
     granted_by = issuer or (
         auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
     )
-    await grants_repo.insert_row(
-        {
-            "org": input.org,
-            "namespace": input.namespace,
-            "subject": subject,
-            "role": input.role,
-            "status": "active",
-            "pending_role": pending_role,
-            "pending_since": pending_since,
-            "granted_at": now,
-            "granted_by": granted_by,
-            "revoked_at": None,
-            "version": _version(),
-        }
-    )
-    return now
+    row: dict[str, Any] = {
+        "org": input.org,
+        "namespace": input.namespace,
+        "subject": subject,
+        "role": input.role,
+        "status": "active",
+        "pending_role": pending_role,
+        "pending_since": pending_since,
+        "granted_at": now,
+        "granted_by": granted_by,
+        "revoked_at": None,
+        "version": _version(),
+        "field_classes": classes,
+    }
+    await grants_repo.insert_row(row)
+    return now, classes
+
+
+def _classes(sent: list[str] | None, stored: Collection[str]) -> list[str]:
+    """The field classes a grant row lists: those `sent`, else `stored`, the classes of
+    the grant it replaces, as the row is written whole. A class sent that `stored` does
+    not list must be defined (422 `field_class_undefined`), so one removed from
+    `field_classes_custom` refuses new uses only."""
+    if sent is None:
+        return list(stored)
+    check_defined((c for c in sent if c not in stored), field="field_classes")
+    return sorted(set(sent))
 
 
 async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
@@ -404,6 +440,7 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
             pending_since=p.pending_since,
             granted_at=p.granted_at,
             granted_by=p.granted_by,
+            field_classes=list(p.field_classes),
         )
         for p in page
     ]
@@ -411,7 +448,12 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     next_cursor = None
     if truncated:
         next_cursor = encode_bound_cursor(scope, page[-1].granted_at, page[-1].subject)
-    return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
+    return GrantsListOutput(
+        rows=entries,
+        next_cursor=next_cursor,
+        truncated=truncated,
+        defined_field_classes=sorted(defined()),
+    )
 
 
 async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutput:

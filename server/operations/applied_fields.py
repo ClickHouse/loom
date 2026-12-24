@@ -89,6 +89,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind writes the grant without the field classes and names
+    # `field_classes` in `ignored_args`, so a caller never believes a grant lists classes
+    # an older replica dropped.
+    "grants.create": {"field_classes": ""},
     # A server a release behind runs the statement without the document sets, so a
     # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
     # one answers `doc_sets`.

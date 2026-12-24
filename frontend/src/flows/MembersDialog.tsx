@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { IconButton as ClickIconButton } from "@clickhouse/click-ui/IconButton";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -14,6 +15,8 @@ import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { IconButton } from "../components/IconButton";
+import { MenuChoice } from "../components/MenuChoice";
+import { MenuTrigger } from "../components/ui/Menu";
 import { SubjectHelp } from "../components/SubjectHelp";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { fieldError, ListTime, Loading, Unavailable } from "../components/ui";
@@ -30,6 +33,46 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
+
+/** The field classes a member reads unmasked, one choice each, for a manager to change; an
+ *  admin reads every class, so an admin's row has none. A class the member holds that the
+ *  deployment no longer defines is listed too, so it can be cleared. */
+function FieldClassesMenu({
+  who,
+  held,
+  defined,
+  disabled,
+  onChange,
+}: {
+  who: string;
+  held: readonly string[];
+  defined: readonly string[];
+  disabled: boolean;
+  onChange: (classes: string[]) => void;
+}) {
+  const label = `Field classes ${who} reads unmasked`;
+  return (
+    <Dropdown modal={false}>
+      <MenuTrigger disabled={disabled}>
+        <IconButton icon="eye" size="sm" label={label} tooltip={label} disabled={disabled} />
+      </MenuTrigger>
+      <Dropdown.Content align="end" aria-label={label}>
+        {[...new Set([...defined, ...held])].map((c) => {
+          const on = held.includes(c);
+          return (
+            <MenuChoice
+              key={c}
+              checked={on}
+              onSelect={() => onChange(on ? held.filter((x) => x !== c) : [...held, c].sort())}
+            >
+              {c}
+            </MenuChoice>
+          );
+        })}
+      </Dropdown.Content>
+    </Dropdown>
+  );
+}
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
  *  every request, so it says only that the grant is revoked. */
@@ -85,6 +128,43 @@ function removeConfirm(o: {
     return { title, message: `${revoked} They can still see it through ${andList(o.through)}.${stops}` };
   if (o.unknownAbove) return { title, message: `${revoked} A collection it sits in may still let them in.${stops}` };
   return { title, message: revoked + stops };
+}
+
+/** The classes the person of row `r` still reads unmasked in `rows`, the grants read back
+ *  after a write that listed `classes`, beyond those. */
+function keptClasses(rows: readonly GrantEntry[], r: GrantEntry, classes: readonly string[]): string[] {
+  const theirs = grantSpellings(r);
+  const now = rows.find((x) => grantSpellings(x).some((s) => theirs.includes(s)));
+  return (now?.field_classes ?? []).filter((c) => !classes.includes(c));
+}
+
+/** What a class change says: `who` reads `what` unmasked, and `kept`, the classes their
+ *  grant under another spelling (`also`) still lists; null when those are not known. */
+function sayClasses(who: string, what: string, also: string, kept: readonly string[] | null) {
+  if (kept === null) {
+    toast(`${who}'s grant lists ${what}; their grant as ${also} may list more`, "info");
+  } else if (kept.length) {
+    const them = kept.length > 1 ? "them" : "it";
+    toast(
+      `${who} still reads ${andList(kept)} unmasked: their grant as ${also} lists ${them}. Remove ${who} and add them again to clear ${them}.`,
+      "info",
+      { stays: true },
+    );
+  } else {
+    toast(`${who} reads ${what} unmasked`, "ok");
+  }
+}
+
+/** A change that says what the next read of the grants shows, made on namespace `key`. */
+interface ReadBack {
+  key: string;
+  say: (rows: GrantEntry[] | null) => void;
+}
+
+/** Answers each change waiting in `waiting` with `rows`, the grants read on `key`; one made
+ *  on another namespace with null. */
+function answerReadBacks(waiting: ReadBack[], key: string, rows: GrantEntry[] | null): void {
+  for (const w of waiting.splice(0)) w.say(w.key === key ? rows : null);
 }
 
 /** A row's Remove: the grant to everyone is no member, so removing it stops sharing. */
@@ -236,6 +316,8 @@ export function MembersDialog({
       : ROLES;
   const roleValues = roles.map((r) => r.value);
   const [rows, setRows] = useState<GrantEntry[] | null>(null);
+  // The field classes a grant may list, which the grant list names.
+  const [defined, setDefined] = useState<string[]>([]);
   // More members followed than the pages read.
   const [cut, setCut] = useState(false);
   const [adding, setAdding] = useState(startAdding);
@@ -259,6 +341,9 @@ export function MembersDialog({
   // response for a namespace the dialog has left is dropped instead of shown.
   const [reloadSeq, setReloadSeq] = useState(0);
   const load = () => setReloadSeq((n) => n + 1);
+  // The changes waiting on the next read of the grants to say what it shows. A read that
+  // fails, or none as the dialog closes, answers them null.
+  const readBacks = useRef<ReadBack[]>([]);
   // The re-read after a change keeps the members on screen, marked busy, and so does a
   // failed one; a failed first read is said as one, with Retry, never as "no members".
   // Another namespace resets during render, so its members (and their actions) never
@@ -275,7 +360,10 @@ export function MembersDialog({
   }
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      answerReadBacks(readBacks.current, "", null);
+      return;
+    }
     let live = true;
     // A read of many pages stops when the dialog closes, moves or reads again.
     const ctl = new AbortController();
@@ -286,9 +374,13 @@ export function MembersDialog({
         if (!live) return;
         setRows(r.rows);
         setCut(!!r.cut);
+        setDefined(r.defined ?? []);
+        answerReadBacks(readBacks.current, `${org}/${namespace}`, r.rows);
       })
       .catch((e) => {
-        if (live) setLoadError(e);
+        if (!live) return;
+        setLoadError(e);
+        answerReadBacks(readBacks.current, "", null);
       })
       .finally(() => {
         if (live) setRefreshing(false);
@@ -371,6 +463,34 @@ export function MembersDialog({
       // it says so to the server. onAdd never does.
       await createGrant({ org, namespace }, subject, role, { replace: true });
       toast(`${subjectLabel(subject, org)} → ${roleWord(role)}`, "ok");
+      load();
+      onChanged?.();
+    } catch (e) {
+      toastError("Update failed", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onSetClasses = async (r: GrantEntry, classes: string[]) => {
+    setBusy(r.subject);
+    try {
+      // The same role again: only the classes change, on the grant under `r.subject`.
+      await createGrant({ org, namespace }, r.subject, r.role, { fieldClasses: classes });
+      const who = subjectLabel(r.subject, org);
+      const what = classes.length ? andList(classes) : "no classed field";
+      const also = andList(r.also ?? []);
+      // The row lists the classes of each spelling's grant, and the write changes one: a
+      // class that a grant under another spelling lists stays, which the grants read back
+      // next show.
+      if (r.also?.length) {
+        readBacks.current.push({
+          key: rowsKey,
+          say: (back) => sayClasses(who, what, also, back && keptClasses(back, r, classes)),
+        });
+      } else {
+        sayClasses(who, what, also, []);
+      }
       load();
       onChanged?.();
     } catch (e) {
@@ -677,6 +797,9 @@ export function MembersDialog({
                       ) : (
                         <>
                           Granted <ListTime time={r.granted_at} quiet /> by {r.granted_by}
+                          {r.role !== "admin" && !!r.field_classes?.length && (
+                            <> · reads {andList(r.field_classes)} unmasked</>
+                          )}
                           {r.pending_role && (
                             <>
                               {" "}
@@ -690,6 +813,15 @@ export function MembersDialog({
                   </div>
                   {canManage && !namesMe(r, me) ? (
                     <>
+                      {r.role !== "admin" && defined.length > 0 && (
+                        <FieldClassesMenu
+                          who={subjectLabel(r.subject, org)}
+                          held={r.field_classes ?? []}
+                          defined={defined}
+                          disabled={busy === r.subject}
+                          onChange={(classes) => onSetClasses(r, classes)}
+                        />
+                      )}
                       <div className="w-36 shrink-0">
                         <Select
                           triggerProps={{ "aria-label": `Role for ${subjectLabel(r.subject, org)}` }}

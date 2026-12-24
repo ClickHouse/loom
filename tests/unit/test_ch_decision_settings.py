@@ -147,6 +147,7 @@ from server.knowledge.store import (
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
+from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -1228,6 +1229,24 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == ([row], set())
 
 
+async def _mirror_owner_of_a_classed_read(client: _SettingsRecorder) -> None:
+    """The owner of a mirror a classed read touches, whose declarations mask its copies,
+    under the ClickHouse authority."""
+    from server.knowledge.app import field_masking
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(field_masking.mirrors.pg, "enabled", lambda: False)
+        await field_masking._declaring("acme", {"acl-" + "d" * 24})
+
+
+async def _grant_class_carry(client: _SettingsRecorder) -> None:
+    """The read of a grant's field classes that a write omitting them carries over, under
+    the ClickHouse authority."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(grants_store.pg, "enabled", lambda: False)
+        await grants_store._live_classes("acme", [("docs", "ada")], ch=client)  # type: ignore[arg-type]
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision purge reads": _decision_purge_reads,
@@ -1889,6 +1908,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         to=5,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The field class declarations decide which values a read masks.
+    "field class declarations": lambda c: field_class_store.declarations(
+        "acme",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "values an item holds under a hidden field": lambda c: field_class_store.item_values(
+        "acme",
+        [("docs", "kb://acme/notes.md")],
+        [("docs", "customer")],
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "grant field classes carried over": _grant_class_carry,
+    "the owner of a mirror a classed read touches": _mirror_owner_of_a_classed_read,
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(
         "acme",

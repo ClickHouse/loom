@@ -1913,6 +1913,8 @@ jobs:
           tests/integration/test_namespace_register_owner.py
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
+          tests/integration/test_grant_field_classes.py
+          tests/integration/test_field_class_masking.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py

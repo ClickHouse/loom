@@ -13,11 +13,13 @@ from typing import Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.core.field_classes import CLASS_PATTERN, MAX_GRANT_CLASSES
 from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
 GrantStatusStr = Literal["active", "pending"]
+FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
 
 # not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
 RESOLVE_MAX_SUBJECTS: Final = 500
@@ -41,6 +43,12 @@ class GrantsCreateInput(BaseModel):
     # the explicit "yes, lower it". Same-role re-creates and upgrades never
     # need it.
     replace: bool = False
+    # The field classes this grant lets its subject read unmasked: contact, customer_id,
+    # security_posture or a class the deployment defines. Unset keeps the grant's
+    # classes (none for a new grant); [] clears them. A namespace admin reads every class.
+    field_classes: list[FieldClassName] | None = Field(
+        default=None, max_length=MAX_GRANT_CLASSES, fail_fast=True
+    )
 
 
 class GrantsCreateOutput(BaseModel):
@@ -53,6 +61,8 @@ class GrantsCreateOutput(BaseModel):
     role: GrantRoleStr
     # When the grant row was written (UTC).
     granted_at: datetime
+    # The field classes the grant now lists.
+    field_classes: list[str] = Field(default_factory=list)
 
 
 class GrantsListInput(ReplyResume):
@@ -83,6 +93,8 @@ class _GrantEntry(ProjectedRow):
     # The person's other spellings whose rows folded onto
     # this one (a login handle's verified email, or the reverse).
     also: list[str] = Field(default_factory=list)
+    # The field classes the person's active grants list; an admin reads every class.
+    field_classes: list[str] = Field(default_factory=list)
 
 
 class GrantsListOutput(BaseModel):
@@ -93,6 +105,8 @@ class GrantsListOutput(BaseModel):
     next_cursor: str | None = None
     # True when more people follow this page (`next_cursor` is set).
     truncated: bool = False
+    # Every field class this deployment defines, which a grant may list.
+    defined_field_classes: list[str] = Field(default_factory=list)
 
 
 class GrantsResolveInput(BaseModel):

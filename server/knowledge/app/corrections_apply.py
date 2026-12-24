@@ -694,7 +694,7 @@ async def handle_knowledge_corrections_apply(
             "the accept ran out of its time; send it again to go on", retry_after_s=1
         ) from e
     return KnowledgeCorrectionsApplyOutput(
-        correction=await corrections.served_to(row, caller, checks),
+        correction=await corrections.served_to(row, caller, checks, written=True),
         outcomes=corrections.served_outcomes(row),
         reports=corrections.served_reports(row),
     )

@@ -396,6 +396,165 @@ before. A build before it serves the field unread and names it in `ignored_args`
 answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
 narrowed request its op answered or its audience cut, alike over HTTP and MCP.
 
+## Field classes
+
+A facet field can carry a class, and its values then read as `masked` to a reader whose
+access does not include the class (`server/core/field_classes.py`,
+`server/auth/field_access.py`, `server/knowledge/app/field_masking.py`).
+
+A source profile's facet rule names the class in `field_class`
+([source profiles](../guides/source-profiles.md)). The classes are the built-in
+`contact`, `customer_id` and `security_posture`, and the custom ones
+`field_classes_custom` defines; a profile rule or grant naming any other anew is refused
+422 `field_class_undefined`, so a class removed from the setting keeps the uses it has. A
+field declared with a class on any source of a namespace is
+classed in the whole namespace, and a field carries one class there: a rule that gives it
+another is refused 422 `field_class_conflict`, naming the rule that holds the first. A
+removed source's rules keep their classes, as its documents can stay: the refusal names
+such a rule's source as removed, and the first profile a source added again under its name
+applies replaces them. An entity kind's spec declares no class: no read serves an entity
+record's names or attributes, so a class there would mask nothing.
+
+| Reader                                               | Reads unmasked                                                 |
+| ---------------------------------------------------- | -------------------------------------------------------------- |
+| An admin of the namespace by the gate                | Every class                                                    |
+| Anyone else                                          | The classes its live grant on the namespace lists              |
+| A token on a collection                              | The classes the grants of every principal it holds list there  |
+| A delegated token                                    | Its creator's classes, as the gate reads its creator's role    |
+| A read run through a bot, or narrowed to an audience | Only the classes both the caller and that bot or audience read |
+
+A person audience reads as that person, every class when the person is an admin of the
+namespace by grants. A group, everyone or the public reads the classes the grants of its
+principals list and never every class, as the gate reads such an audience as a viewer at
+most. A bot reads the classes its own grants list, an agent of a bot no more than its bot.
+
+A grant lists its classes in `grants.create`'s `field_classes`; a write that leaves the
+field out keeps the classes of the subject's live grant, `[]` clears them, and a
+revocation lists none. `grants.list` answers each person's classes and every class the
+deployment defines. A token's claims never add a class: the grant rows are the one
+authority, so a service that signs end-user tokens cannot widen what a reader sees.
+
+What a hidden class masks, before the answer is built, so nothing recorded from it holds a
+hidden value:
+
+- the field's cells: its `facets` values and `facet_explain` entries, and a `metadata` or
+  `properties` key of its name;
+- every content field of the answer (`server.operations.content`: title, description,
+  content, tags, sections, spans, marks, drafts, passages, discussion names, link
+  attributes) and the few id fields that spell the item's text (a speaker, a
+  participant's address, a glossary term): every whole-word spelling of a value the item
+  holds under the field at any revision, in any case. A text cut out of a longer one (a
+  hit's chunk and span, a passage, an excerpt, a list's preview, a synthesis's chunk, a
+  grep line cut around its match) also masks the part of a value it begins or ends with
+  on each cut side, at least three characters, as the cut can split a value in two; a
+  whole value such as a title or a tag masks only whole spellings. A person
+  value also matches its handle, an address its key. When the item's values are more
+  than one read takes, its texts read `masked` whole;
+- a model nested in the answer that names another item (a link's node, a replacing or
+  replaced document, a mark's source) by that item's own values, under the namespace that
+  stores it, and one that names the answer's own address by the values of the item the
+  answer serves, a mirrored copy's for a copy;
+- a draft by the values its own address holds, as a fetch of that address serves it, in
+  a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
+  mirrored copy serves no draft;
+- in a live leg's rows, every cell under a column or JSON key of the field's name, and
+  each other string by the row's own hidden values.
+
+Offsets and hashes follow the masked text. A span, a turn and a hidden passage point into
+it; a hit whose item may be masked answers no `text_range`, as where its chunk sits in the
+masked document depends on the text before it, and a facet span that indexes no text the
+answer masks is dropped. A fetch whose title or text changed answers no `content_sha256`,
+and every draft of an item that holds a value under a hidden field an empty one, whether
+or not it is served with its text, since a hash would confirm a guessed value: such an
+answer cannot be sent as `expected_sha256` or `approved_sha256`.
+
+Search (every path that renders a page, at another time too), fetch, list, grep, outline,
+the repository docs a context pack lists, an ingestion's status, a document's datasets and
+their approval, `knowledge.covering` and the documents part of a file read
+(`memory.for_file` with `include_documents`: its rows, the section text it prints, the
+marks of a repository document read and the sections that describe a symbol, masked
+before its budget counts them), a citation check's discussion, the passage around
+each quote a correction's citations are served with (cut on both sides), the title,
+description and tags `knowledge.update_metadata` answers with, a draft decision's answer
+and the live broker mask. A stored live result is masked again on each page read, under
+the namespace each row is filed under, so a class revoked since the call that stored it is
+honoured. A synthesis masks each chunk, and the line a demoting mark leads a section with,
+before a model reads them, so no note or answer quotes a hidden value, and the chunks it
+cites. A download serves a document's text masked, and refuses an original file whose item
+holds a value of a class the caller does not read, 403 `field_class_not_granted`, as its
+bytes cannot be masked. The reads that serve many items' text and mask none of it refuse
+the same way: `knowledge.inspect`, `knowledge.source.inspect` (whose profile's facet rules
+spell the values they derive) and the profile preview of `knowledge.source.update` in a
+namespace where a class is hidden from the caller, and `knowledge.query`, and a
+synthesis's calculation, which runs it, over a dataset whose item holds a value of such a
+class, since a row can join several items. Those two refuse only over the documents the
+caller reads: a deleted one, or one the label condition hides, answers 404 as an absent
+one does. `insights.query` refuses a call that names `doc_sets`, or whose statement may
+read the documents table, in a namespace where a class is hidden from the caller: a
+statement's rows serve the documents' titles and tags, and no row is masked by the
+document it came from. A statement may read the table when its text, literals and
+comments included, holds `documents` in any case or a backslash: the analyst user reads no
+table by a computed name (a table function or a dictionary), so a statement reads the table
+only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
+The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
+scan (a Unicode quote, a `$` inside a name) hides nothing.
+A mirrored copy is masked by its namespace's declarations, a derived shadow by its
+target's. Each process keeps an org's declarations as it keeps a grant map, until a
+profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
+owner once read; the classes a grant lists come with the grant map. A read whose
+declarations, mirror owners, grants or item values cannot be read answers 503
+`field_classes_unavailable` (retry 5 s) and serves nothing. The answer of a write that is
+stored (a metadata update, a dataset approval, a draft decision, each corrections op but
+`knowledge.corrections.get`) is served instead with each text it would mask reading
+`masked` whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
+failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. No
+class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
+rule 757). `loom.read.masked_values` counts what was masked, by class and surface.
+
+Limits, each served as it stands:
+
+- a value the text words otherwise than the stored value, a value shorter than three
+  characters (its cell is masked, its spellings in text are not), and a live leg's item
+  hit, which names no field;
+- an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
+  spells a value;
+- the item a query names a value of: a class hides the value, not that the item
+  matches, so restrict the namespace for a reader who must not learn that;
+- the item a quote holds a value of: a citation check compares the caller's own words with
+  the stored text, so its verdict and `text_sha256` confirm a quoted value as a search for
+  it does;
+- the same value in another record whose own facets do not hold it: another document, a
+  derived summary, a memory, a report's words (`knowledge.reports.get`,
+  `knowledge.reports.list`), a correction's reasons and the memory rows it proposes and
+  changes, and what admins and writers wrote about a source, its card, rules and item
+  descriptions and a pushed set's tag (`knowledge.catalog`, `knowledge.source.list`);
+- what a write answers of its own call: the text, properties, anchors and links it sent,
+  the section addresses and anchors of the marks it settled, and the note a person left
+  on its writer's last draft (`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`,
+  `knowledge.delete`);
+- what a source's upstream answers when the source is added, updated or checked, and the
+  resources an account holds: a probe's sample, read by a namespace admin, through the
+  caller's own account or from a public site a crawl reads (`knowledge.source.add`,
+  `knowledge.source.update`, `knowledge.source.check`,
+  `knowledge.source.worker_resources`);
+- a section's hash, a hidden passage's hash and the live revision's hash a write's
+  conflict answers with (`current`), which name a stretch of the stored text or all of
+  it;
+- a reduction of a stored live result, which groups its rows as the call that stored them
+  masked them: a class revoked since that call is honoured on the result's pages, not in
+  its reductions.
+
+### Alternatives not taken for field classes
+
+- Leaving classed items out of reads: a reader would not learn the item exists, and
+  counts and searches would differ between readers. Masking keeps the item and hides the
+  value.
+- Storing a masked copy at write time: granted readers and admins need the values, and
+  every grant change would rewrite the copies.
+- Classes from token claims: a signing service could grant itself every class.
+- A class per source: a field name means one thing in a namespace, so one class per field
+  per namespace keeps a reader's view the same across its sources.
+
 ## Invitations
 
 `grants.invite` gives a person a role by what an admin knows of them. An email verified

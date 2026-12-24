@@ -13659,6 +13659,11 @@ fn grants_create() {
     let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\",\"granted_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["field_classes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.create:field_classes"
+    );
 }
 #[test]
 fn grants_list() {
@@ -13678,6 +13683,11 @@ fn grants_list() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "grants.list:truncated"
+    );
+    assert_eq!(
+        encoded["defined_field_classes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "grants.list:defined_field_classes"
     );
 }
 #[test]

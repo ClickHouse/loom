@@ -1,0 +1,222 @@
+"""A facet rule's field class against a ClickHouse server, through the profile, sync write,
+grant and fetch calls in this process: once a source's profile gives a facet field a
+class, `knowledge.get` serves a namespace viewer the field's value masked in its facets
+and its explanation and in the item's text, without the text's digest, and
+`insights.query` refuses the viewer an analysis of a document set; a viewer whose grant
+lists the class, a person's or a bot's, and a namespace admin read them as stored.
+
+A defect these fail on: a declaration the profile apply does not store or the read does
+not find, a hidden field's value read from another item or not at all, a text served
+with its value or with the digest of the unmasked text, and a grant's class the read
+does not honour. The masking of each answer shape is the unit tests'
+(`test_field_masking.py`). Skips without LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterator
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from server.auth import field_access, reach
+from server.auth.context import current_auth_var
+from server.auth.jwt import AuthInfo
+from server.core.errors import AuthInsufficientError
+from server.core.field_classes import MASKED
+from server.identity.api.models_grants import GrantsCreateInput
+from server.identity.app import grants
+from server.insights.api.models_analysis import InsightsQueryInput
+from server.insights.app import analysis
+from server.knowledge.api.models_docset import DocSetSpec
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.app import (
+    document_reads,
+    item_links_read,
+    item_links_write,
+    links_expand,
+    source_profile,
+    source_sync,
+)
+from server.knowledge.domain.source_profile import SourceProfile
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import sources as sources_store
+from server.memory.domain.provenance import pipeline_actor
+from server.operations.base import Role
+from tests.integration._in_process import drain, stores
+from tests.integration._resources import unique_org
+from tests.integration._sources import seed_source
+
+pytestmark = pytest.mark.usefixtures("ch_target_required")
+
+NS = "support"
+NAME = "tickets"
+ADMIN = "owner@example.com"
+JANE = "jane@example.com"
+BOT = "sa:helper"
+PROFILE = SourceProfile.model_validate(
+    {
+        "facets": [
+            {
+                "id": "customer",
+                "field": "customer",
+                "type": "keyword",
+                "field_class": "customer_id",
+                "rule": {
+                    "kind": "label_map",
+                    "entries": [{"match": ["cust-acme"], "value": "ACME-7"}],
+                },
+            },
+            {
+                "id": "component",
+                "field": "component",
+                "type": "keyword",
+                "rule": {
+                    "kind": "label_map",
+                    "entries": [{"match": ["comp-a"], "value": "A"}],
+                },
+            },
+        ]
+    }
+)
+URI = "https://tracker.example.com/acme/51"
+TEXT = "Checkout fails for ACME-7 since the last deploy.\n"
+
+
+@pytest.fixture
+def gates_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Every live replica runs the link writers, reads the link tables and runs the
+    migration that adds the grant column."""
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    async def ready() -> None:
+        return None
+
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
+    monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
+    monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
+    monkeypatch.setattr(field_access, "require_rollout", ready)
+    yield
+
+
+async def _as[T](org: str, subject: str, role: Role, call: Callable[[], Awaitable[T]]) -> T:
+    """`call()` awaited as `subject` of `org` with `role` in NS, its reach bound from the
+    token as the op endpoint binds it."""
+    caller = AuthInfo(
+        subject=subject,
+        org=org,
+        namespaces=(NS,),
+        roles=(role,),
+        is_service_account=subject.startswith("sa:"),
+    )
+    token = current_auth_var.set(caller)
+    try:
+        with reach.bound(reach.for_token(caller, org)):
+            return await call()
+    finally:
+        current_auth_var.reset(token)
+
+
+async def _classed_item(ch_client: Any, org: str) -> None:
+    """A source whose profile classes `customer`, and one item that holds a value of it."""
+    seed_source(ch_client, org, NS, NAME)
+    src = await sources_store.get_source(org, NS, NAME)
+    assert src is not None
+    await _as(org, ADMIN, Role.ADMIN, lambda: source_profile.apply(src, PROFILE))
+    await _synced(src)
+
+
+async def _synced(src: KnowledgeSource) -> None:
+    now = datetime.now(UTC).replace(microsecond=0).isoformat()
+    item = {"id": "51", "name": "Ticket", "modifiedTime": now}
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        assert await source_sync.write_document(
+            src,
+            item,
+            URI,
+            TEXT,
+            ingested_format="",
+            extra_metadata={"labels": ["cust-acme", "comp-a"]},
+        )
+    await drain()
+
+
+async def _get(org: str, subject: str, role: Role) -> dict[str, Any]:
+    out = await _as(
+        org,
+        subject,
+        role,
+        lambda: document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=org, namespace=NS, source_uri=URI, explain="facets")
+        ),
+    )
+    return out.model_dump()
+
+
+async def test_a_viewer_reads_a_classed_value_masked(ch_client: Any, gates_open: None) -> None:
+    org = unique_org("field-classes-viewer")
+    async with stores():
+        await _classed_item(ch_client, org)
+        got = await _get(org, JANE, Role.VIEWER)
+    assert got["found"]
+    assert got["facets"] == {"component": ["A"], "customer": [MASKED]}
+    by_field = {e["field"]: e for e in got["facet_explain"]}
+    assert by_field["customer"]["value"] == MASKED
+    assert by_field["component"]["value"] == "A"
+    assert "ACME-7" not in got["content"] and MASKED in got["content"]
+    assert got["content"].startswith(f"Checkout fails for {MASKED} since")
+    assert got["content_sha256"] is None
+
+
+async def test_a_viewer_is_refused_an_analysis_of_a_document_set(
+    ch_client: Any, gates_open: None
+) -> None:
+    """Fails when a viewer whose grant leaves out the class reads a document set, whose
+    rows serve its members' titles and tags unmasked."""
+    org = unique_org("field-classes-analysis")
+    query = InsightsQueryInput(
+        org=org, namespace=NS, sql="SELECT title FROM docs_x", doc_sets={"x": DocSetSpec()}
+    )
+    async with stores():
+        await _classed_item(ch_client, org)
+        with pytest.raises(AuthInsufficientError) as refused:
+            await _as(org, JANE, Role.VIEWER, lambda: analysis.handle_insights_query(query))
+    assert refused.value.extra["reason"] == "field_class_not_granted"
+
+
+async def _grant_class(org: str, subject: str) -> None:
+    """A viewer grant on NS to `subject` that lists `customer_id`."""
+    await _as(
+        org,
+        ADMIN,
+        Role.ADMIN,
+        lambda: grants.handle_grants_create(
+            GrantsCreateInput(
+                org=org,
+                namespace=NS,
+                subject=subject,
+                role="viewer",
+                field_classes=["customer_id"],
+            )
+        ),
+    )
+
+
+async def test_a_grant_listing_the_class_and_an_admin_read_the_value(
+    ch_client: Any, gates_open: None
+) -> None:
+    org = unique_org("field-classes-granted")
+    async with stores():
+        await _classed_item(ch_client, org)
+        await _grant_class(org, JANE)
+        await _grant_class(org, BOT)
+        granted = await _get(org, JANE, Role.VIEWER)
+        bot = await _get(org, BOT, Role.VIEWER)
+        admin = await _get(org, ADMIN, Role.ADMIN)
+    for got in (granted, bot, admin):
+        assert got["facets"] == {"component": ["A"], "customer": ["ACME-7"]}
+        assert "ACME-7" in got["content"]
+        assert got["content_sha256"]

@@ -76,6 +76,7 @@ from server.knowledge.app import (
     document_gate,
     document_rules,
     drafts,
+    field_masking,
     hidden_reads,
     hidden_visible,
     key_outputs,
@@ -2998,8 +2999,17 @@ async def handle_knowledge_update_metadata(
     the old context until `reindex=True` or a re-upload (`knowledge.upsert`).
     The row is written under the source's claim, over the document read there; with
     `expected_revision`, only when that is the live revision. A live source's schema card
-    is refused (`LIVE_CARD_LOCKED`).
+    is refused (`LIVE_CARD_LOCKED`). The answer's echo of the document's title,
+    description and tags is masked for the caller's field classes, as a fetch's is, and
+    whole where they cannot be read: the write is stored (`field_masking.mask_written`).
     """
+    out = await _update_metadata(input)
+    stored = (input.namespace, input.source_uri)
+    await field_masking.mask_written(input.org, [(stored, out)], "metadata")
+    return out
+
+
+async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpdateMetadataOutput:
     # not served: a write's prior row; the write serves no text
     require_live_card_writer(input.source_uri, writer_actor())
     if input.hidden_visible is not None:

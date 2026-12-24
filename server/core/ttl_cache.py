@@ -234,6 +234,7 @@ CACHE_NAMES = frozenset(
         "knowledge.ivf_routers",
         "knowledge.link_audit_arms",
         "knowledge.link_audit_starts",
+        "knowledge.mirror_owners",
         "knowledge.owner_screen_policy",
         "knowledge.query_history_breakers",
         "knowledge.repo_docs",

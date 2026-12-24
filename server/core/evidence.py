@@ -164,7 +164,8 @@ class Evidence(BaseModel):
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
     # when the chunk records no place (an ingested file's chunk, placed by its locator),
-    # or when a passage that read leaves out comes before the chunk's end.
+    # when a passage that read leaves out comes before the chunk's end, or when the item
+    # holds a value of a field class the caller does not read, which that read masks.
     text_range: TextRange | None = None
     # The score the reranker gave the hit; null when no reranker ordered it, or the
     # reranker gives no score (`builtin:openai` orders without one).

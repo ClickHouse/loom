@@ -821,6 +821,31 @@ class AuthSettings(BaseModel):
     def trusted_callers_set(self) -> set[str]:
         return {s.strip() for s in self.trusted_callers.split(",") if s.strip()}
 
+    # Comma-separated custom field classes, beside the built-in contact, customer_id and
+    # security_posture: lowercase letters, digits and _, starting with a letter, at most 64
+    # characters and 64 names. A facet or grant naming a class defined in neither is refused
+    # (422). Removing a name refuses new uses only: stored ones still mask and unmask.
+    field_classes_custom: Annotated[str, LIVE] = ""
+
+    @field_validator("field_classes_custom")
+    @classmethod
+    def _check_field_classes(cls, value: str) -> str:
+        """The custom names, sorted and without the built-in ones; a bad name fails the boot,
+        so a typo never leaves a class undefined unnoticed."""
+        from server.core.field_classes import BUILTIN, CLASS_RE, CUSTOM_MAX
+
+        names = {s.strip() for s in value.split(",") if s.strip()}
+        if bad := sorted(n for n in names if not CLASS_RE.fullmatch(n)):
+            raise ValueError(
+                f"field_classes_custom: {bad[0]!r} is not a class name (lowercase letters, "
+                "digits and _, starting with a letter, at most 64 characters)"
+            )
+        if len(names) > CUSTOM_MAX:
+            raise ValueError(
+                f"field_classes_custom lists {len(names)} classes, more than {CUSTOM_MAX}"
+            )
+        return ",".join(sorted(names - BUILTIN))
+
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
     # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`

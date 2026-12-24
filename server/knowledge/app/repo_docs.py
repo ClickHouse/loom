@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, TypedDict
 
@@ -30,7 +31,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import hit_copies, lexical_leg, source_publication
+from server.knowledge.app import field_masking, hit_copies, lexical_leg, source_publication
 from server.knowledge.app.facet_reads import FacetAsk
 from server.knowledge.domain.search_order import relevance_key
 from server.observability import degradations
@@ -550,27 +551,43 @@ async def list_repo_docs(
             if shared:
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
-                    return RepoListing(ns, list(hit))
+                    return RepoListing(ns, await _masked(org, ns, hit))
             checked = await run_checked_list(request, plan, living=False)
             await settle([checked])
         # Check retained deadlines after the timeout context has finished its cleanup.
         if checked.proofs is not None and not checked.proofs.fresh():
             await checked.ordinary()
+        if plan.marked:  # kept by no one: masked as a list's rows, a copy by its mirror
+            await field_masking.mask_list_rows(org, checked.output.rows)
+        docs = [
+            RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
+            for r in checked.output.rows
+        ]
+        if shared:  # kept unmasked, as every caller shares it; masked per serve
+            _LIST_CACHE.put((org, ns, limit), docs)
+        if not plan.marked:
+            docs = await _masked(org, ns, docs)
     except Exception as e:  # noqa: BLE001 — a failed additive listing cannot expose private details
         _note_dropped("repo_docs_unlisted", e, marked=marked)
         log.info("repo docs listing did not answer")
         return RepoListing(ns, [])
-    docs = [
-        RepoDoc(source_uri=r.source_uri, title=r.title, description=r.description)
-        for r in checked.output.rows
-    ]
-    if shared:
-        _LIST_CACHE.put((org, ns, limit), docs)
     proof = checked.proofs
     if proof is not None:
         # The docs section uses page rows/counts, never knowledge.list's cursor.
         proof = proof.selected({(ns, row.source_uri) for row in checked.output.rows})
     return RepoListing(ns, list(docs), proof)
+
+
+async def _masked(org: str, ns: str, docs: Sequence[RepoDoc]) -> list[RepoDoc]:
+    """`docs`, the namespace's own documents, with the values of each one's classed fields
+    the caller may not read masked in its title and description (`field_masking`)."""
+    texts = await field_masking.mask_texts(
+        org, [((ns, d["source_uri"]), (d["title"], d["description"])) for d in docs], "list"
+    )
+    return [
+        RepoDoc(source_uri=d["source_uri"], title=title, description=description)
+        for d, (title, description) in zip(docs, texts, strict=True)
+    ]
 
 
 def reset_cache_for_tests() -> None:

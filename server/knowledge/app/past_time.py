@@ -59,6 +59,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     copy_freshness,
     discussion_hits,
+    field_masking,
     lexical_leg,
     search,
     vector_index_read,
@@ -633,6 +634,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 org, ns, asked.k_s, besides=undone
             )
             await _left_out(input, asked, query, restores, found)
+            await field_masking.mask_search_hits(org, top)
             return KnowledgeSearchOutput(
                 results=top,
                 embedding_model=embedder.model_name,

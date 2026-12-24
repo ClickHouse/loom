@@ -336,6 +336,15 @@ const withRules = (draft: SourceProfile, kind: ProfileRuleKind, rules: ProfileRu
   [kind.key]: kind.single ? (rules[0] ?? null) : rules,
 });
 
+/** The field classes a facet rule's dialog offers: every class the deployment defines and
+ *  every class the stored or edited profile names, which a deployment may have stopped
+ *  defining; none (no picker) while the defined ones are not known. */
+function fieldClassChoices(defined: readonly string[] | null | undefined, ...profiles: SourceProfile[]) {
+  if (!defined) return undefined;
+  const named = profiles.flatMap((p) => (p.facets ?? []).map((r) => r.field_class));
+  return [...new Set([...defined, ...named.filter((c): c is string => typeof c === "string" && !!c)])];
+}
+
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
  * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
@@ -349,6 +358,7 @@ export function SourceProfileSection({
   detail,
   extractorDefaults,
   onApplied,
+  fieldClasses,
 }: {
   org: string;
   namespace: string;
@@ -358,6 +368,9 @@ export function SourceProfileSection({
   extractorDefaults?: readonly ExtractorDefault[] | null;
   /** The server stored a change: what the source runs may differ. */
   onApplied?: () => void;
+  /** The field classes the deployment defines (`grants.list`'s `defined_field_classes`);
+   *  absent before that answer, and from an older server. */
+  fieldClasses?: readonly string[] | null;
 }) {
   const { name } = detail;
   const headingId = useId();
@@ -489,6 +502,7 @@ export function SourceProfileSection({
             refusals={refusals.get(kind.key)}
             disabled={busy !== null}
             presets={kind.presets?.(rules, extractorDefaults ?? undefined)}
+            fieldClasses={kind.key === "facets" ? fieldClassChoices(fieldClasses, loaded, draft) : undefined}
           />
         );
       })}

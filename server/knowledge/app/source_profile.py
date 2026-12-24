@@ -34,10 +34,13 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import machines
+from server.auth import field_access
+from server.core import grant_cache
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.field_classes import Declaration, check_defined, facet_origin
 from server.core.listed_names import quoted_name
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.namespace_ontology import load_relations
@@ -55,7 +58,13 @@ from server.knowledge.api.models_sources import (
     ProfileAnswer,
     ProfilePreview,
 )
-from server.knowledge.app import anchoring, copy_freshness, facet_dictionaries, source_publication
+from server.knowledge.app import (
+    anchoring,
+    copy_freshness,
+    facet_dictionaries,
+    field_masking,
+    source_publication,
+)
 from server.knowledge.domain import (
     extraction,
     facets,
@@ -444,23 +453,24 @@ async def validate_all(
     sent: Set[str] | None = None,
     *,
     unread: Collection[str] = (),
+    before: SourceProfile | None = None,
 ) -> None:
     """The one check of a merged profile, which an apply, a preview and an add run: its
     field rules, then its extractors and container rule, then its facet rules beside the
-    stored ones of a kind this build does not read (`unread`, by rule id), then its block
-    and strip rules, then what its block and dictionary facet rules read, then its
-    unresolvable schemes, which it leaves in their stored form (`parse_schemes`). `sent`
-    holds the keys a change sends (None on an add, which sends them all): the extractors'
-    own checks run only for a change that sends one of EXTRACTOR_KEYS
-    (`validate_extractors`). The relation registry is read at most once, when a rule
-    checked names a relation (`_names_relations`)."""
+    stored ones of a kind this build does not read (`unread`, by rule id), against the
+    stored profile `before` (None for a new source), then its block and strip rules, then
+    what its block and dictionary facet rules read, then its unresolvable schemes, which
+    it leaves in their stored form (`parse_schemes`). `sent` holds the keys a change sends
+    (None on an add, which sends them all): the extractors' own checks run only for a
+    change that sends one of EXTRACTOR_KEYS (`validate_extractors`). The relation registry
+    is read at most once, when a rule checked names a relation (`_names_relations`)."""
     own = sent is None or not sent.isdisjoint(EXTRACTOR_KEYS)
     specs = profiles.extractor_specs(p.extractors, reference_rules.default_rules())
     index = await load_relations(org, namespace) if _names_relations(p, specs, own=own) else None
     if index is not None and p.links:
         validate(p, index)
     await validate_extractors(p, specs, index, own=own)
-    validate_facets(p, unread=unread)
+    validate_facets(p, unread=unread, before=before)
     validate_blocks(p, index)
     validate_boilerplate(p)
     await validate_facet_sources(org, namespace, p)
@@ -640,7 +650,9 @@ async def validate_facet_sources(org: str, namespace: str, p: SourceProfile) -> 
                 )
 
 
-def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
+def validate_facets(
+    p: SourceProfile, *, unread: Collection[str] = (), before: SourceProfile | None = None
+) -> None:
     """Refuse a profile's facet rules this build would not run as written, or that would
     overwrite the stored rules of a kind it does not read (`unread`, by rule id, which an
     apply keeps): more than `knowledge_facet_rules_per_source_max` of them with the
@@ -648,10 +660,22 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
     without its values (`facet_enum_values`), a derived rule whose input no rule before it
     sets, or only a dictionary rule sets (the names are added after every other rule
     ran), or whose duration does not read two datetime fields (`facet_derived_input`), a
-    pattern RE2 refuses (`facet_pattern`), and a field two rules set with two types
-    (`facet_field_type`). Each a ValidationError with its reason and the field at
-    fault."""
+    pattern RE2 refuses (`facet_pattern`), a field two rules set with two types
+    (`facet_field_type`), a field class the deployment does not define on a rule that
+    names it anew against the stored profile `before` (`field_class_undefined`: a class
+    removed from `field_classes_custom` refuses new uses only) and a field two rules give
+    two classes (`field_class_conflict`). Each a ValidationError with its reason and the
+    field at fault."""
     rules = p.facets
+    stored = {r.id: r.field_class for r in before.facets} if before is not None else {}
+    check_defined(
+        (
+            r.field_class
+            for r in rules
+            if r.field_class is not None and stored.get(r.id) != r.field_class
+        ),
+        field="profile.facets",
+    )
     if (held := len(rules) + len(unread)) > (cap := settings.knowledge_facet_rules_per_source_max):
         beside = f" ({len(unread)} stored of a kind this build does not read)" if unread else ""
         raise ValidationError(
@@ -662,6 +686,7 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
             limit=cap,
         )
     types: dict[str, str] = {}
+    classed: dict[str, str] = {}  # field -> class
     # field -> type, of the rules so far that a derived rule reads after: neither a
     # derived rule nor a dictionary rule, whose names are added once every rule ran
     set_before: dict[str, str] = {}
@@ -684,6 +709,17 @@ def validate_facets(p: SourceProfile, *, unread: Collection[str] = ()) -> None:
                 f"{where}.type",
                 "facet_field_type",
                 f'facet field "{r.field}" is declared as {was} and {r.type}',
+            )
+        if (
+            r.field_class is not None
+            and (other := classed.setdefault(r.field, r.field_class)) != r.field_class
+        ):
+            raise ValidationError(
+                f'{where}.field_class: facet field "{r.field}" is given the classes {other} '
+                f"and {r.field_class}; a field carries one class",
+                reason="field_class_conflict",
+                field=f"{where}.field_class",
+                classes=sorted({other, r.field_class}),
             )
         rule = r.rule
         if isinstance(rule, facets.DerivedRule):
@@ -1262,6 +1298,29 @@ async def require_open() -> None:
         raise item_links_write.not_ready()
 
 
+async def check_classes(
+    org: str, namespace: str, name: str, p: SourceProfile, *, before: SourceProfile | None = None
+) -> bool:
+    """Whether source `name`'s profile `p` declares other field classes than `before`.
+    One that declares a class `before` does not waits until every live replica serves
+    classes (`field_access.require_rollout`), and is refused when another source of the
+    namespace gives the field another class (`field_class_conflict`)."""
+    classes = _declared(namespace, name, p)
+    was = _declared(namespace, name, before) if before is not None else set()
+    if added := sorted(classes - was, key=lambda d: (d.origin, d.cls)):
+        await field_access.require_rollout()
+        await field_masking.check_declarations(org, added, replacing=facet_origin(name))
+    return classes != was
+
+
+def _declared(namespace: str, name: str, p: SourceProfile) -> set[Declaration]:
+    return {
+        Declaration(namespace, r.field, r.field_class, facet_origin(name, r.id))
+        for r in p.facets
+        if r.field_class is not None
+    }
+
+
 async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     """Store `sent` merged over the source's profile, for a namespace admin, once every
     live replica runs the link writers: under the sources lease, the source read again
@@ -1295,11 +1354,15 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
                 p,
                 sent.model_fields_set,
                 unread=before.unread_facet_rules(),
+                before=before.profile,
             )
             stopped = await check_versions(src, before.profile, p)
             digest = profiles.digest(p)
             if digest == profiles.digest(before.profile):
                 return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
+            reclassed = await check_classes(
+                src.org, src.namespace, src.name, p, before=before.profile
+            )
             # Only a change asks: a declaration an older build kept through a rollback
             # does not hold back the source's other edits.
             if p.unresolvable_schemes != before.profile.unresolvable_schemes:
@@ -1328,6 +1391,8 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             # against the profile these rows replace, and is retired here; a later one
             # finds them when it checks (`link_audits._holds_labels`).
             await link_audit_store.retire_versions(src.org, src.namespace, src.name, stopped)
+            if reclassed:  # every process reads the declarations again
+                await grant_cache.changed(src.org, kind=grant_cache.FIELD_CLASSES)
     key_outputs.forget_declared(src.org)
     log.info(
         "source profile applied: source=%s version=%d digest=%s",
@@ -1419,6 +1484,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
             candidate,
             sent.model_fields_set,
             unread=before.unread_facet_rules(),
+            before=before.profile,
         )
         await check_versions(src, before.profile, candidate)
         rules = profiles.rule_changes(before.profile, candidate)

@@ -1935,7 +1935,8 @@ class DocumentAnswer(FetchEvidence):
     # The hash the document's row stores for its title and text, unchanged by an edit
     # to spacing or line breaks alone; the whole text's, also with `lines`. Opaque: send it
     # back as `if_match_sha256` of stewardship.review and compare it with no other hash.
-    # None on a row stored without one.
+    # None on a row stored without one, and when a field class the caller does not read
+    # masked the title or text this answer serves.
     content_sha256: str | None = None
     # The https link to where the document came from, as its `metadata` holds it under
     # `source_link`; None when it holds none, or one that is not such a link.

@@ -139,6 +139,12 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- a grant N-1 writes lists no field class on N, and N-1 lists N's grants; while N-1
+  serves, N refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry and writes one that lists `[]`, and N-1
+  names `field_classes` in `ignored_args`; once N-1 stops, N writes the class, and a role
+  change N writes that leaves the classes out keeps it (skipped where N-1 carries the
+  grant column's migration);
 - a content read sent with `audience`, in the field or the `X-Loom-Audience` header, is
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
@@ -1124,6 +1130,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.grant_field_classes_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
@@ -2895,6 +2902,87 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def grant_field_classes_across(self) -> None:
+        """A grant N-1 writes lists no field class on N, and N-1 lists the grants N
+        writes. While N-1 serves, N refuses a `grants.create` that lists `field_classes`
+        503 `OVERLOADED` `rollout_incomplete` with a 30-second retry: N-1 would serve the
+        class's values in clear and drop the classes of the grants it writes. Clearing
+        needs no fleet, so N writes `field_classes: []`, and N-1 names the field it drops
+        in `ignored_args`. Once N-1 stops, N writes the class, and a role change N writes
+        without `field_classes` keeps it, as a grant row is written whole. Once N-1 serves
+        again, a grant it revokes and writes again lists no class on N: on ClickHouse,
+        where this gate runs, each is a new row without the column (skipped where N-1
+        carries the grant column's migration)."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for label in self.builds:
+            body = {**scope, "subject": f"gate-{label.lower()}", "role": "viewer"}
+            self.call(label, "grants.create", body)
+        rows = {r.get("subject"): r for r in self.call("N", "grants.list", scope)["rows"]}
+        self.check(
+            rows.get("gate-n-1", {}).get("field_classes") == [],
+            "N lists the grant N-1 wrote with no field class",
+        )
+        self.check(
+            self.refusal("N-1", "grants.list", scope)[0] == 200, "N-1 lists the grants N wrote"
+        )
+        if any(
+            (self.builds["N-1"].tree / "schemas" / "migrations").glob("*_grant_field_classes.sql")
+        ):
+            print("  skip  field classes: N-1 carries the grant column")
+            return
+        classed = {
+            **scope,
+            "subject": "gate-classed",
+            "role": "viewer",
+            "field_classes": ["contact"],
+        }
+        status, detail = self.answer("N", "grants.create", classed)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses a grant that lists a field class with a 503 OVERLOADED "
+            "rollout_incomplete and a 30-second retry while N-1 serves",
+        )
+        cleared = self.call("N", "grants.create", {**classed, "field_classes": []})
+        self.check(
+            cleared.get("field_classes") == [],
+            "N writes a grant that lists no field class while N-1 serves",
+        )
+        old = self.call("N-1", "grants.create", {**classed, "subject": "gate-classed-n-1"})
+        self.check(
+            "field_classes" in (old.get("ignored_args") or []),
+            "N-1 names field_classes in ignored_args",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, _ = self.answer("N", "grants.create", classed)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                status, _ = self.answer("N", "grants.create", classed)
+            self.check(status == 200, f"N writes a field class once N-1 stops ({status})")
+            changed = {**scope, "subject": "gate-classed", "role": "writer"}
+            self.check(
+                self.call("N", "grants.create", changed).get("field_classes") == ["contact"],
+                "a role change N writes without field_classes keeps the grant's class",
+            )
+            rows = {r.get("subject"): r for r in self.call("N", "grants.list", scope)["rows"]}
+            self.check(
+                rows.get("gate-classed", {}).get("field_classes") == ["contact"],
+                "N lists the class of the grant whose role changed",
+            )
+        finally:
+            base.start()
+        regrant = {**scope, "subject": "gate-classed"}
+        self.call("N-1", "grants.revoke", regrant)
+        self.call("N-1", "grants.create", {**regrant, "role": "viewer"})
+        rows = {r.get("subject"): r for r in self.call("N", "grants.list", scope)["rows"]}
+        self.check(
+            rows.get("gate-classed", {}).get("field_classes") == [],
+            "a grant N-1 revokes and writes again lists no field class on N",
+        )
 
     def delegation_waits_for_the_fleet(self) -> None:
         """While N-1 serves, N answers a bot's delegation code redemption and token

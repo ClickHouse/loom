@@ -532,12 +532,14 @@ def class_digests(p: SourceProfile, classes: Iterable[str]) -> dict[str, str]:
 
 
 def _facets_split(rules: list[dict[str, Any]]) -> tuple[list[Any], list[Any]]:
-    """A profile's facet rules as dumped, in order: those the `facets` class digests, and
-    those of BLOCKS_FACET_KINDS, which the `blocks` class digests."""
+    """A profile's facet rules as dumped, in order and without their field class, which
+    changes how a value is served and not the values stored: those the `facets` class
+    digests, and those of BLOCKS_FACET_KINDS, which the `blocks` class digests."""
     facets: list[Any] = []
     blocks_facets: list[Any] = []
     for r in rules:
-        (blocks_facets if r["rule"]["kind"] in BLOCKS_FACET_KINDS else facets).append(r)
+        rule = {k: v for k, v in r.items() if k != "field_class"}
+        (blocks_facets if r["rule"]["kind"] in BLOCKS_FACET_KINDS else facets).append(rule)
     return facets, blocks_facets
 
 

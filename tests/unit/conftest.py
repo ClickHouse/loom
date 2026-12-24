@@ -362,6 +362,25 @@ def _no_lifecycle_read() -> Iterator[None]:
     lifecycle.read = real  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_field_classes() -> Iterator[Any]:
+    """No org declares a field class, so no read masks anything and none reads the
+    declarations; a test of masking replaces them with
+    `monkeypatch.setattr(field_masking, "org_classes", ...)`, and a test of the
+    declarations cache asks for this fixture, whose value is the real lookup. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def none(org: str) -> OrgClasses:
+        return OrgClasses()
+
+    real = field_masking.org_classes
+    field_masking.org_classes = none  # type: ignore[assignment]
+    yield real
+    field_masking.org_classes = real  # type: ignore[assignment]
+
+
 @pytest.fixture
 def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace's relation registry is the seed vocabulary, with no read: for a

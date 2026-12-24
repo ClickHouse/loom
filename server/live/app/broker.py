@@ -87,12 +87,14 @@ from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
+from server.core.error_summary import error_summary
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.secrets_at_rest import SealingUnavailable
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
+from server.knowledge.app import field_masking
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, hop_grant, outcomes
@@ -511,10 +513,11 @@ def reaches_upstream(deadline: float) -> bool:
 
 async def run(legs: Sequence[Leg], deadline: float, reach: LiveReach) -> list[LegResult]:
     """Run `legs` for the caller `reach` names, until the monotonic instant `deadline`.
-    The results follow the order of `legs`, and the request's record of live legs
-    (`request_legs`) gains them. Raises nothing but the caller's own cancellation, which
-    cancels every leg first. Their rows are held under the caller's result lease, or one
-    of their own given back on return."""
+    The results follow the order of `legs`, with each table masked for the caller's field
+    classes (`_masked`), and the request's record of live legs (`request_legs`) gains
+    them. Raises nothing but the caller's own cancellation, which cancels every leg first.
+    Their rows are held under the caller's result lease, or one of their own given back on
+    return."""
     with result_lease():
         return await _run(legs, deadline, reach, event="live.leg")
 
@@ -646,7 +649,11 @@ async def _run(
             task = tasks[i]
             r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
         finished.append(r)
+    # Before the masking, whose reads a caller's cancel may end: every leg that ran is
+    # audited, as its upstream answered.
+    audited = _TASKS.spawn(audit_rows(finished), name=f"{event}.audit")
     if not service:
+        finished = await _masked(legs, finished)
         # Loom's own legs (a probe) stay out of the callers' shares the leg alerts read.
         request_work.note_live_legs(finished)
         for leg, r in zip(legs, finished, strict=True):
@@ -656,8 +663,40 @@ async def _run(
                 reason=outcomes.metric_reason(r.reason),
                 seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
             )
-    await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
+    await asyncio.shield(audited)
     return finished
+
+
+async def _masked(legs: Sequence[Leg], finished: list[LegResult]) -> list[LegResult]:
+    """`finished` with the cells of each table a field class hides from the caller masked
+    (`field_masking.mask_live_results`), on every serve: a result shared from the cache
+    is kept unmasked. When the masking cannot be decided, each leg that holds rows reads
+    `unavailable: reach_unverified`, as when the caller's access cannot be read, with no
+    rows, and keeps its digests and timings for the metrics. The audit has the legs as
+    their upstreams answered them, from before this."""
+    found = [(leg.registration.org, r) for leg, r in zip(legs, finished, strict=True)]
+    try:
+        return await field_masking.mask_live_results(found)
+    except Exception as e:  # noqa: BLE001 — undecided masking refuses the rows, never fails the run
+        log.warning(
+            "live rows not served: their field-class masking could not be read: %s",
+            error_summary(e),
+        )
+        return [
+            replace(
+                r,
+                state="unavailable",
+                reason="reach_unverified",
+                retry_after_s=r.retry_after_s or 5.0,
+                table=None,
+                items=(),
+                rows=0,
+                bytes=0,
+            )
+            if r.table is not None and r.table.rows
+            else r
+            for r in finished
+        ]
 
 
 async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | LegIdentity:

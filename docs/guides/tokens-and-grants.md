@@ -482,6 +482,42 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   would replace the creator's.
 - **Pending grants do nothing** until approved.
 
+### Field classes on a grant
+
+A facet field a source profile declares with a class reads as `masked` to a reader whose
+grant does not list the class ([field classes](../architecture/sharing.md#field-classes)).
+`grants.create` takes `field_classes`: the classes the subject reads unmasked on the
+namespace, among `contact`, `customer_id`, `security_posture` and those
+`LOOM_FIELD_CLASSES_CUSTOM` defines (others are refused 422 `field_class_undefined`,
+except one the grant already lists, so a class removed from the setting can still be
+kept or cleared). Leaving the field out keeps the classes of the subject's live grant,
+so a role change keeps them; `[]` clears them, and a revocation ends them. An admin of
+the namespace reads every class, and a token's claims never add one. `grants.list`
+answers each person's `field_classes` and every class the deployment defines in
+`defined_field_classes`; the dashboard's members dialog lists a member's classes and
+changes them from the eye button on the member's row.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"org":"acme","namespace":"support","subject":"jane@example.com","role":"viewer","field_classes":["contact"]}'
+```
+
+The same grant from the Python SDK, on an agent bound to the namespace, and from the CLI:
+
+```python
+await agent.grants.create("jane@example.com", "viewer", field_classes=["contact"])
+```
+
+```bash
+loom call grants.create --org acme --namespace support subject=jane@example.com role=viewer \
+  field_classes:='["contact"]'
+```
+
+Until every live server runs the build that masks, a grant that lists a class is refused
+503 `OVERLOADED` `rollout_incomplete`; send it again after the retry. A grant that names
+an undefined class is refused 422 first, so it is never asked to retry.
+
 ### List every grant
 
 `grants.list` answers one row per person, newest grant first: a login handle, the verified

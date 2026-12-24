@@ -301,6 +301,26 @@ every standard namespace without either ([the gate](../architecture/security.md#
 | `namespace.list`                                                     | org admin          | Every namespace in the org but the collections and the restricted namespaces the caller cannot read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `insights.sql_access`                                                | viewer             | The SQL users whose `loom sql-access` grant covers the namespace, each with the views it holds and how the grant covers the namespace; their names only for an admin of the namespace ([who can see a grant](../reference/sql-surface.md#who-can-see-a-grant)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
+A grant can also list field classes: a facet field a source profile declares with a
+class reads as `masked` to a member whose grant does not list it, while an admin of the
+namespace reads every class ([field classes on a
+grant](../guides/tokens-and-grants.md#field-classes-on-a-grant)).
+
+Masking hides a value where an answer serves it, not that the item exists. Search,
+fetch, list, grep, outline, synthesis, downloads, live sources, the passages a
+correction's citations show and the other reads of an item's text mask, as do the
+answers of a metadata update and a draft decision; an original file whose item holds a
+classed value is refused instead, as are the reads that mask nothing, such as
+`knowledge.inspect`, `knowledge.query` and a source profile's preview. Its limits: a
+value shorter than three characters is masked in its own cell but not in text; a query or
+a quote that names a value still finds the item; an address, a link or an entity key that
+spells a value shows it; the same value in another record, such as another document, a
+summary, a memory, a report or a source's card, is not masked; a write's answer shows
+what its writer sent, and a source's probe what its upstream answers; and a section's or
+a hidden passage's hash is served as stored ([field
+classes](../architecture/sharing.md#field-classes) lists them). Restrict the namespace for
+a reader who must not see the values at all.
+
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
 `grants.list` does not show it and `insights.sql_access` does.

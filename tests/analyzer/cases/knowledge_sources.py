@@ -1,5 +1,5 @@
-"""Checked source metadata, discovery and exact-identity read statements, and the
-item link reads."""
+"""Checked source metadata, discovery and exact-identity read statements, the item
+link reads, and the reads of field-class masking."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    field_classes,
     item_links,
     slack_removals,
     source_access,
@@ -57,6 +58,11 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
             with_principals=with_principals,
             ch=ch,
         )
+
+
+async def _field_classes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await field_classes.declarations(ORG, ch=ch)
+    await field_classes.item_values(ORG, [(NS, _URI)], [(NS, "customer")], limit=1001, ch=ch)
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -206,6 +212,7 @@ def cases() -> list[Case]:
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
+        Case("field_class_reads", field_classes.__name__, _field_classes, {}),
         Case(
             "mirror_chunk_reads",
             source_candidates.__name__,

@@ -61,7 +61,7 @@ LOCKED: dict[str, Callable[..., Any]] = {
     "knowledge.add": writes._plan,
     "knowledge.bulk_add": writes._plan,
     "knowledge.ingest": ingest.handle_knowledge_ingest,
-    "knowledge.update_metadata": writes.handle_knowledge_update_metadata,
+    "knowledge.update_metadata": writes._update_metadata,
     "knowledge.delete": writes.handle_knowledge_delete,
     "knowledge.bulk_delete": writes.handle_knowledge_bulk_delete,
     "knowledge.move": move.handle_knowledge_move,

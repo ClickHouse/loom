@@ -79,10 +79,12 @@ function extractorPresets(
     .map((d) => ({ label: `Default ${d.id} v${d.version}`, rule: { default: d.id } }));
 }
 
-/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it. */
+/** `component (keyword) from label_map`: the field, its type and the rule kind that reads it,
+ *  with `, class contact` for a field whose values a field class masks. */
 function facetSummary(rule: ProfileRule): string {
   const inner = (rule.rule ?? {}) as Record<string, unknown>;
-  return `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  const line = `${text(rule.field)} (${text(rule.type)}) from ${text(inner.kind)}`;
+  return text(rule.field_class) ? `${line}, class ${text(rule.field_class)}` : line;
 }
 
 /** One whole rule per facet rule kind, in the order the server lists the kinds. */

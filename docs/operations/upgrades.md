@@ -540,6 +540,25 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Field classes
+
+Migration 384 adds the field classes a grant lists, and Postgres migration 157 adds them
+to the Postgres grants ([field classes](../architecture/sharing.md#field-classes)). A
+build without them serves a classed value in clear and drops the classes of a grant it
+writes, so a `grants.create` that lists `field_classes`, and a source profile whose facet
+rule gains a `field_class`, answer 503 `rollout_incomplete` with `retry_after_s: 30`
+until every live replica runs migration 384. Finish the rollout, then declare classes.
+
+Before a rollback below migration 384, remove `field_class` from every source profile's
+facet rules (`knowledge.source.update`): the older build refuses a profile whose stored
+rule names one, so it derives nothing for that source. The older build also masks
+nothing, so first restrict each namespace whose readers must not see the values. The
+grant column stays, and the older build ignores it. Under the Postgres authority, also
+clear each grant's classes (`grants.create` with `field_classes: []`; `grants.list`
+names them): the older build's write of a grant keeps the classes stored on it, so a
+grant it revokes and writes again would list them once this build serves again. Grant
+the classes again after the upgrade.
+
 ## Access lists on a worker's uploads
 
 Migration 306 marks the first release that stores the access list a source worker sends

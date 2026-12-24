@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, ge
 
 from pydantic import Field, model_validator
 
+from server.core.field_classes import CLASS_PATTERN
 from server.core.hashing import canonical_json, sha256_text
 from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.addresses import (
@@ -336,6 +337,10 @@ class FacetRule(ClosedModel):
     # False: the first value only; the rest are dropped (`multi`).
     multi: bool = True
     rule: Rule
+    # The field class whose values read `masked` to a reader of the source's namespace
+    # whose access does not include it (docs/architecture/sharing.md, Field classes).
+    # Left out of the rule's JSON when unset, so a rule without one digests as before.
+    field_class: str | None = Field(None, pattern=CLASS_PATTERN, exclude_if=lambda v: v is None)
 
 
 def parse_rule(value: Mapping[str, Any]) -> FacetRule | None:

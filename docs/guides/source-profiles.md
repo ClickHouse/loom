@@ -310,6 +310,19 @@ first value and counts each other one it reads as `multi`.
   (`dictionary_input_unknown`), whose dataset has no served snapshot in the source's
   namespace (`dictionary_dataset_missing`), or whose key or value column is not a text
   or number column of it (`dictionary_column_unknown`).
+- **Field class.** `field_class` (`contact`, `customer_id`, `security_posture` or a class
+  `LOOM_FIELD_CLASSES_CUSTOM` defines) makes the field's values read as `masked`, in its
+  cells and wherever the item's text spells them, to a reader of the namespace whose
+  grant does not list the class; a namespace admin reads every class. The class applies
+  to the field across every source of the namespace, which may give it one class
+  (`field_class_conflict`), and an undefined class is refused (`field_class_undefined`).
+  A removed source's rules keep their classes while its documents can stay; a source added
+  again under its name replaces them with the first profile it applies.
+  A change of class is served at once and derives no item again
+  ([field classes](../architecture/sharing.md#field-classes)). A class the deployment
+  stops defining keeps masking the rules that name it, and refuses only a rule that
+  newly names it. Before a rollback to a build without classes, remove every rule's
+  `field_class` ([upgrades](../operations/upgrades.md#field-classes)).
 - **Kind defaults.** A `github` source's pull requests get the facets `github-state`,
   `github-merged_at`, `github-base_ref`, `github-head_ref` and `github-merge_commit`
   from their metadata without a profile, and a search filters and counts those fields as

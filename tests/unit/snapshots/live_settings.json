@@ -143,6 +143,7 @@
  "extraction_queue_max_batches_per_pass",
  "extraction_queue_namespace_concurrency",
  "extraction_queue_prompt_cache_ttl",
+ "field_classes_custom",
  "identity_members_in_per_minute",
  "identity_provider_keys_stale_s",
  "identity_provider_timeout_s",

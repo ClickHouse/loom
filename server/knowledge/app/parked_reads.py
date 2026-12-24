@@ -14,7 +14,8 @@ reads run at once. Under `lifecycle: exclude_archived` a hit archived since the 
 out, as a search leaves one out; when the archives cannot be read the hits are served as
 `include` would serve them, and the page names it in `applied`, as a search does. The
 survivors get their document's fields as a search serves them (`dressed_hits`), each in its
-parked place, and what the first answer set on each beside its chunk (`_as_served`). A ref
+parked place, and what the first answer set on each beside its chunk (`_as_served`), then
+masked for the caller's field classes as a search's page is (`field_masking`). A ref
 that any step leaves out fails: a document changed, removed or archived since, an excluded
 one, a copy whose access list no longer admits the reader, a read that failed. A page of a
 search with `include_hidden` is refused, before any read, to whom the search would refuse
@@ -48,6 +49,7 @@ from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
 from server.knowledge.app import (
     document_rules,
+    field_masking,
     hit_copies,
     hit_documents,
     hit_marks,
@@ -162,6 +164,8 @@ async def serve_parked_chunks(
         )
         served = [(index_of[id(hit)], hit) for hit in hits]
         await _with_alternates(input, served, refs, chunks)
+    # Last, as a search masks the page it serves (`field_masking.mask_search_hits`).
+    await field_masking.mask_search_hits(input.org, [hit for _, hit in served])
     return served, len(refs) - len(served), applied
 
 

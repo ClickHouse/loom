@@ -51,6 +51,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     extractors,
+    field_masking,
     hidden_visible,
     ingest_jobs,
     legal_holds,
@@ -426,7 +427,11 @@ async def handle_knowledge_ingest_status(
         cancelled = await ingest_jobs.cancel_requested(
             input.org, input.namespace, job["ingestion_id"]
         )
-    return _status(job, cancelled)
+    out = _status(job, cancelled)
+    if out.source_uri:  # the file's name may spell a value its item holds
+        stored = (input.namespace, out.source_uri)
+        await field_masking.mask_answers(input.org, [(stored, out)], "ingest_status")
+    return out
 
 
 async def handle_knowledge_ingest_cancel(

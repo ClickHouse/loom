@@ -9509,12 +9509,13 @@ type FacetRange struct {
 
 // FacetRule is a model used by Loom operations.
 type FacetRule struct {
-	ID     string             `json:"id"`
-	Field  string             `json:"field"`
-	Type   string             `json:"type"`
-	Values Optional[[]string] `json:"values,omitempty"`
-	Multi  *bool              `json:"multi,omitempty"`
-	Rule   json.RawMessage    `json:"rule"`
+	ID         string             `json:"id"`
+	Field      string             `json:"field"`
+	Type       string             `json:"type"`
+	Values     Optional[[]string] `json:"values,omitempty"`
+	Multi      *bool              `json:"multi,omitempty"`
+	Rule       json.RawMessage    `json:"rule"`
+	FieldClass Optional[string]   `json:"field_class,omitempty"`
 }
 
 // FacetValueCount is a model used by Loom operations.
@@ -9890,6 +9891,7 @@ type GrantEntry struct {
 	GrantedAt    *string          `json:"granted_at,omitempty"`
 	GrantedBy    *string          `json:"granted_by,omitempty"`
 	Also         *[]string        `json:"also,omitempty"`
+	FieldClasses *[]string        `json:"field_classes,omitempty"`
 }
 
 // GrantsAcceptInviteInput is the request to grants.accept_invite.
@@ -9950,25 +9952,27 @@ type GrantsCancelInviteOutput struct {
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Subject   string  `json:"subject"`
-	Role      string  `json:"role"`
-	GrantedBy *string `json:"granted_by,omitempty"`
-	Replace   *bool   `json:"replace,omitempty"`
+	Org          string             `json:"org"`
+	Namespace    string             `json:"namespace"`
+	Subject      string             `json:"subject"`
+	Role         string             `json:"role"`
+	GrantedBy    *string            `json:"granted_by,omitempty"`
+	Replace      *bool              `json:"replace,omitempty"`
+	FieldClasses Optional[[]string] `json:"field_classes,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
 type GrantsCreateOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Subject     string             `json:"subject"`
-	Role        string             `json:"role"`
-	GrantedAt   string             `json:"granted_at"`
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Org          string             `json:"org"`
+	Namespace    string             `json:"namespace"`
+	Subject      string             `json:"subject"`
+	Role         string             `json:"role"`
+	GrantedAt    string             `json:"granted_at"`
+	FieldClasses *[]string          `json:"field_classes,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
@@ -10029,13 +10033,14 @@ type GrantsListInvitesOutput struct {
 
 // GrantsListOutput is the response from grants.list.
 type GrantsListOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Rows        []GrantEntry       `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
-	Truncated   *bool              `json:"truncated,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	Rows                []GrantEntry       `json:"rows"`
+	NextCursor          Optional[string]   `json:"next_cursor,omitempty"`
+	Truncated           *bool              `json:"truncated,omitempty"`
+	DefinedFieldClasses *[]string          `json:"defined_field_classes,omitempty"`
 }
 
 // GrantsPendingForMeInput is the request to grants.pending_for_me.
@@ -27050,9 +27055,10 @@ type SnapshotAuditRow struct {
 
 // SnapshotGrantRow is a model used by Loom operations.
 type SnapshotGrantRow struct {
-	Subject   string `json:"subject"`
-	Role      string `json:"role"`
-	GrantedBy string `json:"granted_by"`
+	Subject      string    `json:"subject"`
+	Role         string    `json:"role"`
+	GrantedBy    string    `json:"granted_by"`
+	FieldClasses *[]string `json:"field_classes,omitempty"`
 }
 
 // SnapshotMemoryRow is a model used by Loom operations.
