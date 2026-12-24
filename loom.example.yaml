@@ -4765,6 +4765,10 @@ settings:
   # A lead-serving version stays on the admins' worklist until it passes. [live]
   # knowledge_extractor_audit_min_labels: 50
 
+  # The distinct sample addresses each group of a source's unresolved-reference report
+  # lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. [live]
+  # knowledge_unresolved_samples_max: 20
+
   # ===== The live broker: legs read from upstreams at request time =====
 
   # Live legs one org may run at once across the deployment. Each process takes its
@@ -8264,7 +8268,8 @@ settings:
   # tracker_live_serve: true
 
   # Budget of the tracker scans that ask for it, the bisect candidate, link and
-  # duplicate reads among them, ms: triage steps, not interactive ones. [restart]
+  # duplicate reads among them, and of the bisect's read of an issue's `caused_by`
+  # links, ms: triage steps, not interactive ones. [restart]
   # tracker_live_bisect_budget_ms: 6000
 
   # Budget of the tracker reads that ask for it, the text-index and graph reads among

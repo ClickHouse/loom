@@ -888,6 +888,7 @@
  "knowledge_transcribe_idle_interval_seconds": 30,
  "knowledge_transcribe_interval_seconds": 5,
  "knowledge_transcript_low_confidence": 0.6,
+ "knowledge_unresolved_samples_max": 20,
  "knowledge_upload_max_bytes": 67108864,
  "knowledge_upload_ttl_seconds": 86400,
  "knowledge_vector_index_min_chunks": 200000,

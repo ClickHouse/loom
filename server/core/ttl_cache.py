@@ -242,6 +242,8 @@ CACHE_NAMES = frozenset(
         "knowledge.slack_member_identities",
         "knowledge.slack_people",
         "knowledge.unread_source_options",
+        "knowledge.unresolved_holders",
+        "knowledge.unresolved_reports",
         "knowledge.withholding_sources",
         "knowledge.withholding_sources_last_good",
         "knowledge.worker_screen_policy",

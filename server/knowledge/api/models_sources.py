@@ -21,7 +21,7 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.principals import READS_AS_MAX_LABELS
-from server.core.read_envelope import AudienceEcho, AudienceInput, SourceState
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, SourceState
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     ArchivedOnField,
@@ -52,6 +52,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.link_checks import REPORT_GROUPS
 from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
@@ -86,6 +87,7 @@ from server.knowledge.domain.sources import (
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
 from server.operations.reply_shape import ReplyResume
+from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
 # A pasted link is short; anything longer is no link to a folder or a page.
 MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
@@ -349,6 +351,9 @@ _ADMIN_FIELDS = (
     "rate",
     "rate_budget",
 )
+# Left out of a list entry when None: the admin fields, and the unresolved-reference report
+# a list adds only with `unresolved`.
+_ENTRY_ADMIN_FIELDS = (*_ADMIN_FIELDS, "unresolved")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -2164,6 +2169,50 @@ class ExtractorDefault(BaseModel):
     version: int
 
 
+class UnresolvedGroup(BaseModel):
+    """The checked links of one source to one container of one scheme, by relation."""
+
+    relation: str
+    # The target's scheme: `issue`, `entity`, `https://<host>` for a web address, or ''
+    # for an address without one.
+    scheme: str
+    # The target address up to its last `/`.
+    container: str
+    # The links of the group the check worker has checked.
+    links: int = Field(ge=0)
+    # Those whose target no document or entity the caller can read holds.
+    unresolved: int = Field(ge=0)
+    # Those in a scheme the source declares unresolvable, never looked up.
+    unresolvable: int = Field(ge=0)
+    # Distinct target addresses of unresolved links, sorted, up to the setting
+    # knowledge_unresolved_samples_max; each is an address a link of the caller's own
+    # namespace names. A group with more than 200 of them lists some, which can change from
+    # one read to the next.
+    samples: list[str] = Field(default_factory=list, max_length=UNRESOLVED_SAMPLES_CEILING)
+
+
+class KnowledgeSourceUnresolved(BaseModel):
+    """A source's report of the links its items assert whose target the caller cannot read.
+
+    See docs/architecture/links.md#coverage-unresolved-references.
+    """
+
+    links: int = Field(ge=0)
+    unresolved: int = Field(ge=0)
+    unresolvable: int = Field(ge=0)
+    # The groups with the most unresolved links first, REPORT_GROUPS at most.
+    groups: list[UnresolvedGroup] = Field(default_factory=list, max_length=REPORT_GROUPS)
+    # Whether the source has more groups than `groups` lists; the totals count them all.
+    truncated: bool = False
+    # When the check worker last ended a lap of looking up again the namespace's links no
+    # namespace held; the same for every source of the namespace. Null for a source with no
+    # checked link, or before the worker's first recheck lap of the namespace ends.
+    checked_at: AwareDatetime | None = None
+    # False while the check worker's first walk of the namespace's links runs: links not
+    # checked yet are in no count, so an empty report does not mean every link resolves.
+    complete: bool = False
+
+
 _DERIVATION = (
     "The re-derivation of the source's stored items after a profile change: its state "
     "and profile version, and where the source's other sync counts are shown its done, "
@@ -2372,10 +2421,13 @@ class KnowledgeSourceEntry(BaseModel):
         "the source's other sync counts are not shown, as for a mirrored source.",
     )
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
+    # The source's unresolved-reference report, on a list with `unresolved` by a namespace
+    # admin; left out otherwise, and for a mirrored source, whose links are not checked.
+    unresolved: KnowledgeSourceUnresolved | None = None
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _ADMIN_FIELDS)
+        return omit_none(handler(self), _ENTRY_ADMIN_FIELDS)
 
 
 class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -2384,6 +2436,14 @@ class KnowledgeSourceListInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
+    unresolved: bool = Field(
+        default=False,
+        description="Add each source's unresolved-reference report (`unresolved`): links "
+        "whose target no document or entity you can read holds, by relation, scheme and "
+        "container, with sample addresses, and links to schemes the source declares "
+        "unresolvable counted apart. Namespace admins only; for other callers no entry "
+        "carries it and `applied` names the field.",
+    )
 
 
 class KnowledgeSourceCopyCounts(BaseModel):
@@ -2408,6 +2468,8 @@ class KnowledgeSourceCopyCounts(BaseModel):
 class KnowledgeSourceListOutput(AudienceEcho):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    # Request fields this answer did not apply, each with why.
+    applied: list[Applied] = Field(default_factory=list)
     copy_counts: KnowledgeSourceCopyCounts = Field(
         default_factory=KnowledgeSourceCopyCounts,
         description="How many of the listed assigned sources are silent, how many lost "

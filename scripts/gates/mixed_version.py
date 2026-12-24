@@ -388,6 +388,10 @@ Then it writes from each build and reads from the other, and checks:
   with a 422 naming `profile.unresolvable_schemes`; once N-1 stops N stores it, and N-1,
   started again, reads the source (skipped where N-1 has the link target checks or
   applies no profile);
+- `knowledge.source.list` with `unresolved` is applied by N: a report for the namespace
+  admin, and `applied` naming the field for a writer; a base build that does not know
+  the field answers the plain list and names it in `ignored_args`, so makes the Python
+  SDK raise `NotAppliedError` (a base build that knows it answers as N);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -1129,6 +1133,7 @@ class Scenario:
         self.profile_extractors_across()
         self.lifecycle_across()
         self.link_target_checks_across()
+        self.unresolved_report_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -4451,6 +4456,70 @@ class Scenario:
             base.start()
         status, _ = self.answer("N-1", "knowledge.source.inspect", named)
         self.check(status == 200, f"N-1 reads the source whose profile N stored ({status})")
+
+    def unresolved_report_across(self) -> None:
+        """`knowledge.source.list` with `unresolved` over a source every build lists. N
+        answers its admin each source read in its own namespace with an unresolved-reference
+        report and an empty `applied`, and a writer no report with the field named in
+        `applied`. A base build that does not know the field answers the plain list and names
+        `unresolved` in `ignored_args`, which the Python SDK raises as `NotAppliedError`. A
+        base build that knows it answers as N does."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_sources.py"
+        base_knows = "\n    unresolved: bool" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-unresolved",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-unresolved-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        body = {**scope, "unresolved": True}
+        writer = mint(self.org, scope["namespace"], role="writer", subject="sa:mixed-writer")
+
+        def entry(out: dict[str, Any]) -> dict[str, Any]:
+            return next((e for e in out.get("sources") or [] if e["name"] == source.name), {})
+
+        for label in self.builds:
+            out = self.call(label, "knowledge.source.list", body)
+            ignored = out.get("ignored_args") or []
+            if label == "N" or base_knows:
+                report = entry(out).get("unresolved") or {}
+                self.check(
+                    out.get("applied") == []
+                    and "unresolved" not in ignored
+                    and report.get("links") == 0
+                    and report.get("complete") is False,
+                    f"{label} answers its admin the source's unresolved-reference report",
+                )
+                plain = self.call(label, "knowledge.source.list", body, writer)
+                named = [a.get("field") for a in plain.get("applied") or []]
+                self.check(
+                    named == ["unresolved"] and "unresolved" not in entry(plain),
+                    f"{label} answers a writer no report and names the field in applied",
+                )
+                continue
+            self.check(
+                "unresolved" in ignored and entry(out) and "unresolved" not in entry(out),
+                "N-1 answers the plain list and names unresolved in ignored_args",
+            )
+        if not base_knows:
+            self.check(
+                asyncio.run(
+                    self.not_applied(
+                        "unresolved",
+                        lambda a: a.client.knowledge.source_list({"unresolved": True}),
+                    )
+                ),
+                "the Python SDK raises NotAppliedError for the report N-1 did not apply",
+            )
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N

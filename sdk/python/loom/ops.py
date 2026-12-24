@@ -8660,6 +8660,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "profile": "",
         "audience": "audience",
     },
+    "knowledge.source.list": {"unresolved": "", "reply_offset": "", "audience": "audience"},
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
         "repo": "",
@@ -9045,7 +9046,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.check": {"audience": "audience"},
     "knowledge.source.held": {"audience": "audience"},
     "knowledge.source.inspect": {"reply_offset": "", "audience": "audience"},
-    "knowledge.source.list": {"reply_offset": "", "audience": "audience"},
     "knowledge.source.live": {"reply_offset": "", "audience": "audience"},
     "knowledge.source.parse_links": {"reply_offset": ""},
     "knowledge.source.rotate": {"audience": "audience"},
@@ -27861,6 +27861,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
+    unresolved: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -27874,12 +27875,14 @@ class KnowledgeSourceListBody(TypedDict, total=False):
     reply_set: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
+    unresolved: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     sources: NotRequired[list["KnowledgeSourceEntry"]]
+    applied: NotRequired[list["Applied"]]
     copy_counts: NotRequired["KnowledgeSourceCopyCounts"]
     enabled: NotRequired[bool]
     accepts_sources: NotRequired[bool]
@@ -27960,6 +27963,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     withheld_n1: NotRequired[Optional[int]]
     extractors: NotRequired[list["SourceExtractor"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
+    unresolved: NotRequired[Optional["KnowledgeSourceUnresolved"]]
 
 
 class SourceExtractor(TypedDict, total=False):
@@ -27976,6 +27980,30 @@ class SourceExtractor(TypedDict, total=False):
     labels: NotRequired[Optional[int]]
     lower_bound: NotRequired[Optional[float]]
     labels_to_pass: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceUnresolved(TypedDict, total=False):
+    "A source's report of the links its items assert whose target the caller cannot read."
+
+    links: Required[int]
+    unresolved: Required[int]
+    unresolvable: Required[int]
+    groups: NotRequired[list["UnresolvedGroup"]]
+    truncated: NotRequired[bool]
+    checked_at: NotRequired[Optional[str]]
+    complete: NotRequired[bool]
+
+
+class UnresolvedGroup(TypedDict, total=False):
+    "The checked links of one source to one container of one scheme, by relation."
+
+    relation: Required[str]
+    scheme: Required[str]
+    container: Required[str]
+    links: Required[int]
+    unresolved: Required[int]
+    unresolvable: Required[int]
+    samples: NotRequired[list[str]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
