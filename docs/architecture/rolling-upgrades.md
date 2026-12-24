@@ -18282,7 +18282,7 @@ in ClickHouse as before.
      ClickHouse authority a key it removes this way has no audit row. A window is
      extracted by the build of the replica that takes it, so a removal has its row only
      where a replica on N extracted the window, which is every window once every replica
-     runs N. The insert fails open, as every audit row's does: a row whose insert failed
+     runs N. The insert fails open, as an op's audit row does: a row whose insert failed
      is counted (`audit_writes_dropped`), and a process that stops before the insert
      writes none. The audit rows are ordinary ones: a rollback needs no step. The
      dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that

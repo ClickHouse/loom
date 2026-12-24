@@ -448,7 +448,6 @@ async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_de
 ) -> None:
     """Fails when the audit row of a declared request's delete is missing, or names
     another identity than the exact one the delete was sent under."""
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     store: dict[str, Any] = {}
     await _write(
         monkeypatch,
@@ -514,7 +513,6 @@ async def test_a_delete_that_raises_is_audited_as_unconfirmed(
     _audit_rows(monkeypatch, audited)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
     monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     where = {"agent": "a", "session_id": "s1"} if declared else {}
     state = pipeline_state.WorkflowState(
         org="dev", namespace="ns", **where, source_class="imported" if declared else None
@@ -584,7 +582,6 @@ async def test_a_delete_refused_before_its_write_leaves_no_audit_row(
     _audit_rows(monkeypatch, audited)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
     monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     where = {"agent": "a", "session_id": "s1"} if declared else {}
     state = pipeline_state.WorkflowState(
         org="dev", namespace="ns", **where, source_class="imported" if declared else None
@@ -661,7 +658,6 @@ async def test_a_protected_key_leaves_no_audit_row_and_the_window_goes_on(
     _audit_rows(monkeypatch, audited)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
     monkeypatch.setattr(memory_store, "get_by_key", get_by_key)
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     where = {"agent": "a", "session_id": "s1"} if declared else {}
     state = pipeline_state.WorkflowState(
         org="dev", namespace="ns", **where, source_class="imported" if declared else None
@@ -730,6 +726,8 @@ async def test_a_token_outranks_the_stage_on_the_row_of_a_request_to_forget(
         # A request with no token: the single user, else the transport's `anonymous`.
         ("", False, "r-1", "you", "you"),
         ("", False, "r-1", "", "anonymous"),
+        # A stage's principal outranks the single user inside a request too.
+        ("human:alice", False, "r-1", "you", "alice"),
     ],
 )
 async def test_a_request_to_forget_with_no_token_names_who_stands_behind_the_window(
@@ -785,7 +783,6 @@ async def test_a_cancel_during_the_audit_insert_keeps_the_rows(monkeypatch) -> N
 
     monkeypatch.setattr(audit, "emit_many", emit_many)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", delete)
-    monkeypatch.setattr(single_user, "single_user_subject", lambda: "")  # a server with sign-in
     state = pipeline_state.WorkflowState(org="dev", namespace="ns", agent="a")
     window = asyncio.create_task(mp._retire_forgotten(state, {"user_salary"}))
     async with asyncio.timeout(5):  # a window that audits nothing fails here

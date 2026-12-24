@@ -616,15 +616,12 @@ def _forget_actor() -> str:
     `audit.list` finds a principal's calls, the requests in their windows and those in
     the windows they queued. The token's subject; with no token the principal of the
     stage the window runs as, which for a queued window is its enqueuer; then, inside a
-    request, the one user of a single-user server. With no principal: the transport's
-    `anonymous` inside a request, and outside one the stage (the queue's worker, for an
-    item with no enqueuer), else `process:loom`, as the store names a write of Loom's own
-    jobs (`pg_publish.audit_row_for`).
-
-    The one user of a single-user server is named inside a request alone, where the
-    address the call arrived on is known (`single_user_subject`). A queued window with no
-    enqueuer keeps none of its request, and no call of that user stands behind a worker's
-    own replay of a session (`observe_extract`): both name the stage, else `process:loom`.
+    request, where the address the call arrived on is known (`single_user_subject`), the
+    one user of a single-user server. With no principal: the transport's `anonymous`
+    inside a request, and outside one the stage (the queue's worker, for an item with no
+    enqueuer), else `process:loom`, as the store names a write of Loom's own jobs
+    (`pg_publish.audit_row_for`) and as a worker's own replay of a session
+    (`observe_extract`) is named.
 
     Two rows name another actor than their principal's own `memory.delete` row. A queued
     window the one user of a single-user server sent names the queue's worker. An
