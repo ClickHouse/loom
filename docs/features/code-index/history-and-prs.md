@@ -1485,12 +1485,12 @@ the verdict `graph_named`, with no scan. A lead, a link no trusted asserter wrot
 tracker `caused_by` edge, names no culprit: the scan runs, and the pull request the lead
 names carries `named_by: caused_by_lead`, keeps its scan score and ranks below every
 candidate the ranking ties it with. One the scan did not reach is listed last at 0.0
-when it was merged inside the scan's release range or time window and no later than the
-report, and counts as no hit for the verdict. With `rescan: true` the scan runs past a
-strong link too, and the pull request it names carries `named_by: caused_by_edge` where
-the scan ranks it, or last at 0.0, as no hit, when the scan does not reach it. A link
-counts only when the caller reads the item that asserts it and the tracker answers its
-pull request in the link's repository
+when it was merged no later than the report and, when the scan has a release range or a
+time window, inside it, and counts as no hit for the verdict. With `rescan: true` the
+scan runs past a strong link too, and the pull request it names carries
+`named_by: caused_by_edge` where the scan ranks it, or last at 0.0, as no hit, when the
+scan does not reach it. A link counts only when the caller reads the item that asserts
+it and the tracker answers its pull request in the link's repository
 ([authority in cause ranking](../../architecture/links.md#authority-in-cause-ranking)).
 
 Each candidate carries marks (backport, revert, reverted, re-land, whitespace- or

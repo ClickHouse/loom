@@ -806,7 +806,7 @@ async def test_a_rescan_past_a_strong_link_marks_its_culprit_where_the_scan_rank
     culprit, nine = out.candidates[:2]
     assert (culprit["pr_number"], nine["pr_number"]) == (77, 9)
     assert culprit["named_by"] == "caused_by_edge" and "named_by" not in nine
-    assert culprit["score"] == nine["score"] != 3.0
+    assert culprit["why"][0] == "caused_by_edge" and culprit["score"] == nine["score"] != 3.0
     # One the scan did not reach is listed last at 0.0, and is no hit
     src.prs = []
     use(src)

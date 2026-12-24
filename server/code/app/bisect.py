@@ -175,10 +175,10 @@ def _edge_prs(edges: list[dict[str, Any]], rel: str, direction: str) -> list[int
 async def _issue_range(
     source: Any, org: str, tracker_ns: str, number: int
 ) -> tuple[IssueFacts, dict[str, Any], list[dict[str, Any]]]:
-    """The issue's facts from its QA row and its edges, read before any scan (a `fixes`
-    edge names the fix whose files may seed a frameless scan), with the row and its own
-    edges, which `_issue_inputs` reads the issue's causes from. ({}, []) beside them when
-    the tracker holds no such issue."""
+    """The issue's facts from its QA row and its own edges, read before any scan (a
+    `fixes` edge names the fix whose files may seed a frameless scan), with the row and
+    those edges, which `_issue_inputs` reads the issue's causes from. ({}, []) beside them
+    when the tracker holds no such issue."""
     from server.tracker.app.facts import fact_of
     from server.tracker.domain.namespaces import ref_of
 
@@ -189,6 +189,10 @@ async def _issue_range(
     row = rows.get(number)
     if not row:
         return IssueFacts(), {}, []
+    # The edge read takes the item of this number in every repository of the tracker; the
+    # fix and the causes are those of the issue the row names.
+    own = ref_of(str(row.get("repo") or ""), number)
+    edges = [e for e in edges if e.get("src_ref") == own]
     fact = fact_of(row, edges)
     fact["title"] = str(row.get("title") or "")[:160]
     repro = [str(v) for v in (row.get("reproduces_on") or [])]
@@ -206,10 +210,7 @@ async def _issue_range(
         introduced=str(row.get("introduced_commit") or ""),
         fixes=_edge_prs(edges, "fixes", "in"),
     )
-    # The edge read takes the item of this number in every repository of the tracker; the
-    # causes are those of the issue the row names.
-    own = ref_of(str(row.get("repo") or ""), number)
-    return facts, row, [e for e in edges if e.get("src_ref") == own]
+    return facts, row, edges
 
 
 async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> list[dict[str, Any]]:

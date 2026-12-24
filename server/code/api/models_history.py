@@ -206,8 +206,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by?: caused_by_edge|caused_by_lead, why?[] (what ranked it: caused_by_lead,
-    #  llm_rerank, the fusion's signals)}; with `marks`:
+    #  named_by?: caused_by_edge|caused_by_lead, why?[] (what ranked it: the cause that
+    #  names it first, caused_by_edge|caused_by_lead, then llm_rerank and the fusion's
+    #  signals; none on a `graph_named` answer)}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?

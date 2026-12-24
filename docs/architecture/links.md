@@ -1635,10 +1635,11 @@ taken for it.
   the same demotion tier and the same fused score or, unfused, the same score with the
   symbol bonus. A place a later stage gave on other evidence (a later pull request's
   cause statement, the fix's blame, the rerank) is kept. A lead the scan did not reach
-  is appended at 0.0 only when the tracker holds it as merged at a known time inside
-  the bounds the scan holds its own candidates to: a release of the scanned range or,
-  with none, a merge inside the scan's time window, and no later than the report. As no
-  scan hit, it never turns `no_candidates` into `candidates`.
+  is appended at 0.0 only when the tracker holds it as merged at a known time no later
+  than the report and inside the bounds the scan holds its own candidates to: a release
+  of the scanned range or, with none, a merge inside the scan's time window. With
+  neither, as when no failing version is known and no scan runs, the report alone
+  bounds it. As no scan hit, it never turns `no_candidates` into `candidates`.
 
 A machine block's `caused_by` link is strong only when its author is listed and a trust
 entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any

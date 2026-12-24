@@ -154,7 +154,7 @@ def test_a_fused_pool_ranks_by_the_fused_score_alone() -> None:
 def test_a_rescanned_pool_marks_the_strong_causes_in_place_and_appends_the_rest() -> None:
     """A re-scan checks the record's culprit: one the scan ranks is marked in its place,
     one it did not reach is listed last at 0.0, open or not, and is no hit."""
-    pool = [_hit(8, 1.5), _hit(77, 1.0), _hit(9, 1.0)]
+    pool = [_hit(8, 1.5), _hit(77, 1.0, why=["vector"]), _hit(9, 1.0)]
     rows = {77: _row(77), 99: _row(99, merged=None), 98: _row(98, url="")}
 
     out = bi.mark_strong_causes(pool, [77, 99, 98, 97], rows)
@@ -165,7 +165,9 @@ def test_a_rescanned_pool_marks_the_strong_causes_in_place_and_appends_the_rest(
         (9, 1.0, ""),
         (99, 0.0, "caused_by_edge"),
     ]
-    assert out[-1].unscanned and out[-1].why == ["caused_by_edge"] and not out[1].unscanned
+    # each strong cause carries it first in `why`, as a lead carries its own
+    assert out[1].why == ["caused_by_edge", "vector"] and not out[1].unscanned
+    assert out[-1].unscanned and out[-1].why == ["caused_by_edge"]
 
 
 def test_a_cause_marks_only_its_own_repositorys_pull_request() -> None:
