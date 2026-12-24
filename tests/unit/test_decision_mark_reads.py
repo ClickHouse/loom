@@ -482,7 +482,8 @@ async def test_a_cut_frontmatter_takes_its_hints_by_the_entries_it_serves(
 ) -> None:
     """The record names one unknown bare key more than a hint is read for, and only text
     an answer cuts declares the first: the hints are read again for the keys the answer
-    serves, so the cut key takes none of them. A cut of the last key keeps the record's."""
+    serves, so the cut key takes none of them. A cut of the last key keeps the record's,
+    and so does a record whose hint read failed."""
     keys = [f"decision:{c * 16}" for c in "0abcde"]
     assert len(keys) == decision_mark_reads.HINTED_KEYS_MAX + 1
     read = RestsOnRead([], [], [warn("unknown", k) for k in keys])
@@ -502,6 +503,11 @@ async def test_a_cut_frontmatter_takes_its_hints_by_the_entries_it_serves(
         "acme", read, keys[:-1], record, doc_namespace=DOC_NS
     )
     assert kept is record and len(asked) == 1
+    # A hint read that failed was noted: it is not read again, and serves the generic hint.
+    unread = await decision_mark_reads.served_hints(
+        "acme", read, keys[1:], None, doc_namespace=DOC_NS
+    )
+    assert unread is None and len(asked) == 1
 
 
 def test_rests_on_entries_are_the_records_decisions_pairs_and_warnings() -> None:

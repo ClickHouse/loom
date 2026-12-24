@@ -1735,11 +1735,14 @@ async def _cut_hints(
     org: str, output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
 ) -> PageMarks | None:
     """`page` with the namespace hints of the Rests on list the answer serves when it cuts
-    the frontmatter (`_cut_frontmatter`): the marks read looked them up by the record,
-    before the cut was known, and an entry the answer leaves out takes no hinted key
-    (`decision_mark_reads.served_hints`)."""
+    the frontmatter (`_cut_frontmatter`, either cut): the marks read looked them up by the
+    record, before the cut was known (`decision_mark_reads.served_hints`). Only for a
+    list `_living` serves, from a record of this text."""
     fm = output._cut_frontmatter
     if page is None or page.rests_on is None or fm is None:
+        return page
+    doc = page.docs.get((row.namespace, row.source_uri))
+    if doc is None or marks_read.trusted_index(doc.index, row.content_sha256, row.version) is None:
         return page
     hints = await decision_mark_reads.served_hints(
         org, page.rests_on, fm.decisions, page.hints, doc_namespace=row.namespace

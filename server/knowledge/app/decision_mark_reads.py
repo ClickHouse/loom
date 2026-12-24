@@ -345,10 +345,11 @@ async def served_hints(
 ) -> Hints | None:
     """The namespace hints of `read` as far as `entries` declare it (`RestsOnRead.served`),
     given `hints`, those read for the whole record's warnings: read again for the keys the
-    list serves when an entry it leaves out took one of the HINTED_KEYS_MAX keys `hints`
-    were read for, else `hints`."""
+    list serves when one of them is not among the keys `hints` were read for, as when an
+    entry it leaves out took one of the HINTED_KEYS_MAX; else `hints`, and None when that
+    read failed, which noted it."""
     served = read.served(entries, doc_namespace).warnings
-    if set(_hinted(served)) <= set(_hinted(read.warnings)):
+    if hints is None or set(_hinted(served)) <= set(_hinted(read.warnings)):
         return hints
     return await namespace_hints(org, served, doc_namespace=doc_namespace)
 

@@ -209,12 +209,18 @@ class ServedDocumentMarks:
 
     def trusted(self, live_sha256: str, live_version: int) -> SectionIndex | None:
         """`index` when it is current for the live row, else None."""
-        idx = self.index
-        if idx is None or not document_parses.is_current(
-            idx.stamp, content_sha256=live_sha256, version=live_version
-        ):
-            return None
-        return idx
+        return trusted_index(self.index, live_sha256, live_version)
+
+
+def trusted_index(
+    index: SectionIndex | None, live_sha256: str, live_version: int
+) -> SectionIndex | None:
+    """`index` when it is current for the live row, else None."""
+    if index is None or not document_parses.is_current(
+        index.stamp, content_sha256=live_sha256, version=live_version
+    ):
+        return None
+    return index
 
 
 async def marks_for(
