@@ -1420,6 +1420,7 @@ def apply_saved_configuration(monkeypatch: pytest.MonkeyPatch) -> Iterator[Calla
     for name, value in (
         ("_environment_settings", None),
         ("_refused", None),
+        ("_refusal_logged", ""),
         ("_applied_version", ""),
         ("_maintenance_config_id", None),
         ("_sealed_held", False),

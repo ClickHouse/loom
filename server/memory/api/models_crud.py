@@ -629,12 +629,17 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
         description="Keep a one-off ('for now', 'on this branch') to this `session` or "
         "`branch`; if refused, do not save it without. Default everywhere.",
     )
-    # Save it as the person's private note about `namespace`, the team's: the memory is
-    # stored in the person's own namespace, which the answer names, and never in the team's.
-    # A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE), and so is every
-    # call while a server that would save it in the team's namespace may still answer
-    # (503 OVERLOADED). Not in the MCP listing.
-    private: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The memory is stored in the person's own namespace, which the answer names, and never
+    # in the team's. A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE),
+    # and so is every call while a server that would save it in the team's namespace may
+    # still answer (503 OVERLOADED), when the MCP listing leaves the field out.
+    private: bool = Field(
+        default=False,
+        description="Save this for the person only: their own namespace, shown beside this "
+        "one. For working guesses, local quirks and scratch notes, not for what the team "
+        "should follow. The answer must say `private: true`; if it does not, tell the user "
+        "the note was not kept private.",
+    )
     # Explicit entities for a point write. Stored (lowercased) on the embedding
     # row so memory.timeline / entity_filter can find it without waiting on LLM
     # extraction — which never tags a point write under a fake/keyless provider.

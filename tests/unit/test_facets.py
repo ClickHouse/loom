@@ -375,10 +375,36 @@ def test_derived_rules_read_the_values_other_rules_set() -> None:
     by = dict(values(res))
     assert by["time_to_close"] == "86400" and by["owner"] == "2026-12-01T00:00:00.000Z"
     took_v = next(v for v in res.values if v.field == "time_to_close")
-    assert took_v.explain == {"input": "derived", "inputs": ["opened", "closed"]}
+    assert took_v.explain == {
+        "input": "derived",
+        "inputs": ["opened", "closed"],
+        "sources": [{"input": "metadata.opened"}, {"input": "metadata.closed"}],
+    }
     assert values(run(item(opened="2026-12-01"), took, opened)) == [
         ("opened", "2026-12-01T00:00:00.000Z")
     ]
+
+
+def test_a_derived_value_names_each_value_it_was_computed_from_as_read() -> None:
+    """`first` copies each severity and `copy` copies `first`. Fails when a copy names no
+    source, the field's other values, or a derived source in place of what was read: a
+    read that leaves text out judges the copy by its sources alone."""
+    sev = rule(
+        "sev", "severity", "keyword", {"kind": "capture", "pattern": r"SEV-\d", "first": False}
+    )
+    first = rule(
+        "first", "first", "keyword", {"kind": "derived", "op": "first_of", "inputs": ["severity"]}
+    )
+    copy = rule(
+        "copy", "copy", "keyword", {"kind": "derived", "op": "first_of", "inputs": ["first"]}
+    )
+    text = "SEV-1 then SEV-2"
+    res = run(item(text=text), sev, first, copy)
+    sources = {(v.field, v.value): v.explain.get("sources") for v in res.values}
+    for field in ("first", "copy"):
+        assert sources[(field, "SEV-1")] == [{"input": "text", "span": [0, 5]}]
+        assert sources[(field, "SEV-2")] == [{"input": "text", "span": [11, 16]}]
+    assert sources[("severity", "SEV-1")] is None  # a value read from the item names none
 
 
 # ---- the field, the drops and the bound ----
@@ -588,6 +614,7 @@ def _declared() -> set[str]:
         facets.INPUT_TEXT,
         facets.INPUT_DERIVED,
         facets.METADATA_INPUT,
+        facets.EXPLAIN_SOURCES,
         facets.COUNT_PREFIX,
     }
     words |= {f":{reason}" for reason in facets.DROP_REASONS}

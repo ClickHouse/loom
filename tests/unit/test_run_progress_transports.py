@@ -33,7 +33,8 @@ def _runs(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     return ch.install(monkeypatch, "server.tasks.app.run_resolve", "server.tasks.app.run_progress")
 
 
-def _http(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def _http(monkeypatch: pytest.MonkeyPatch, *ops: str) -> TestClient:
+    """A writer's HTTP client of a server that serves `ops`, `run.progress` when none."""
     from server.transport import http as http_mod
 
     token = AuthInfo(
@@ -54,7 +55,8 @@ def _http(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "identity_provider", "", raising=False)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=token))
-    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["run.progress"]])
+    served = [OPERATIONS_BY_NAME[name] for name in ops or ("run.progress",)]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", served)
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(http_mod.build_router())

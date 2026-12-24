@@ -77,6 +77,7 @@ def exposed(monkeypatch: pytest.MonkeyPatch) -> str:
     gated.anthropic_base_url = "https://gateway.example"
     monkeypatch.setattr(provider_runtime, "settings", gated)
     monkeypatch.setattr(provider_runtime, "_refused", None)
+    monkeypatch.setattr(provider_runtime, "_refusal_logged", "")
     setup = ProviderSetupInput.model_validate(
         {
             "llm": {"provider": "openai", "model": "gpt-6-luna"},

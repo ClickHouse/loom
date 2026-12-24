@@ -26,6 +26,8 @@ from server.knowledge.domain.sources import (
     KIND_OPTIONS_MIGRATION,
     LINEAR_APP_CREDENTIAL_MIGRATION,
     LINEAR_ISSUES_MIGRATION,
+    NOTION_EXCLUSIONS,
+    NOTION_WORKSPACE_MIGRATION,
     SLACK_BACKFILL_MIGRATION,
     SLACK_FOLLOW_MIGRATION,
     SLACK_NAME_RULES_MIGRATION,
@@ -63,6 +65,8 @@ def gate_of(
         i.get("type") in ("team", "workspace") or "include" in i for i in items
     ):
         gates.append(LINEAR_ISSUES_MIGRATION)
+    if kind == "notion" and any(i.get("type") in ("workspace", *NOTION_EXCLUSIONS) for i in items):
+        gates.append(NOTION_WORKSPACE_MIGRATION)
     if kind == "slack":
         gates.append(SLACK_SOURCE_MIGRATION)
         days = config.get("backfill_days")

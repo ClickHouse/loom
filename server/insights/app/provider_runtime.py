@@ -35,6 +35,9 @@ _environment_settings: dict[str, Any] | None = None
 # The stored configuration the gateway check refused (None when it was applied), worded
 # when read (`refused_configuration`): /v1/health names its hosts to a platform admin alone.
 _refused: ProviderSetupInput | None = None
+# The refusal this process last logged, so a pass logs a refusal only when its reason
+# changes, as a live setting can change it. The log's alone: no answer reads it.
+_refusal_logged = ""
 _maintenance_config_id: str | None = None
 # Whether the committed configuration is held unopened, sealed under a sealing root this
 # process does not hold: `sealed_configuration_held`.
@@ -105,8 +108,9 @@ def _follow_llm_configuration(environment_provider: str) -> None:
 
 def apply_environment_configuration() -> None:
     """Clear dashboard overrides; embedding transitions must already be rebuilt."""
-    global _refused
+    global _refused, _refusal_logged
     _refused = None  # the environment's settings passed the gateway check at load
+    _refusal_logged = ""
     environment = environment_settings()
     for name, value in environment.items():
         setattr(settings, name, value)
@@ -494,10 +498,11 @@ def _refuse(setup: ProviderSetupInput, hold: bool, config_id: str) -> bool:
     included. A refused setup never takes effect: the index may use its space.
     Unless a queued row holds requests already (`hold` false), model work
     stays held until a configuration the check accepts replaces it."""
-    global _refused
+    global _refused, _refusal_logged
     refusal = gateway_refusal(setup, hosts=True)
-    if refusal and refusal != refused_configuration(hosts=True):
+    if refusal and refusal != _refusal_logged:
         log.error("saved model configuration not applied: %s", refusal)
+    _refusal_logged = refusal
     # The routes alone: the gateway check reads no key, so none is kept past this pass.
     _refused = setup.model_copy(update={"keys": {}}) if refusal else None
     if refusal and hold:

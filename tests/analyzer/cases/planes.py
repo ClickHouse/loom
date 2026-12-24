@@ -859,6 +859,21 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
+    # page of a folder under the filters a list takes.
+    await D.directory_entries(
+        ORG,
+        [NS, "n2"],
+        prefix="doc://" if f else "",
+        limit=50,
+        after=(NS, "doc://a0", True) if f else None,
+        include_superseded=f,
+        tag_filter=TagFilter(("t",), "folded_any") if f else None,
+        dated=DateRange(_DT.replace(tzinfo=None), _DT.replace(tzinfo=None)) if f else None,
+        exclude_replaced=f,
+        exclude=_WITHHELD.sql if f else None,
+        ch=ch,
+    )
     # `loom rechunk`'s pages: one source's documents by its tag or its address prefix.
     await D.live_addresses(
         ORG,
@@ -1235,6 +1250,37 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflicts as C
 
     await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
+async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of `session.receipt` and `session.list`, with and without background work
+    that names an MCP connection's run alone."""
+    from server.core.session_sql import SessionRows
+    from server.insights.store import session_cost
+    from server.memory.store import reads, receipt_reads, usage
+    from server.tasks.store import run_state, runs
+
+    rows = SessionRows(ORG, "s1", ("r1",), (NS, "n2"), (NS,), ("ana@x",), _DT, _DT)
+    connections = ["c1"] if c["connections"] else []
+    window: dict[str, Any] = {"since": _DT, "until": _DT}
+    await runs.session_runs(ch, ORG, "s1")
+    await runs.still_in_session(ch, ORG, "s1", [(NS, "r1")])
+    await session_cost.ledger_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await receipt_reads.receipt_namespaces(ORG, "s1", ["r1"], **window, ch=ch)
+    await session_cost.shared_connections(rows, ["c1"], ch=ch)
+    await session_cost.ledger_cost(rows, connections, [], ch=ch)
+    await session_cost.turn_cost(rows, ch=ch)
+    await session_cost.call_facts(rows, ["q1"], ch=ch)
+    await receipt_reads.session_servings(rows, ch=ch)
+    await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
+    await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
+    await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
+    await run_state.recent_sessions(
+        ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
+    )
+    await receipt_reads.served_counts(
+        ORG, ["s1"], admin=[NS], own_subjects=["ana@x"], since=_DT, ch=ch
+    )
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4563,6 +4609,12 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case(
+            "session_receipt",
+            "server.insights.store.session_cost",
+            _session_receipt,
+            {"connections": (False, True)},
+        ),
         Case(
             "document_check",
             "server.insights.store.audit",

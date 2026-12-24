@@ -1603,7 +1603,10 @@ module holds no label, heading or taxonomy. A value is never read from a passage
 stored text hides, nor by a `capture` rule from a fenced block or an inline code span of
 the text, and a heading inside a hidden passage opens no section. A derive reads the
 text, its sections and its code only for the rules that read them, so a profile of
-metadata and title rules makes no pass over the text.
+metadata and title rules makes no pass over the text. A derived value's explain names
+the explain of each value it was computed from (`sources`): the one value `first_of`
+copied, or the two a `duration` spans, and for a derived input the sources it names, so
+each source is a title, a metadata path or a text span.
 
 **Drops.** A raw value that is not stored is counted under its rule and reason:
 `empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
@@ -1658,15 +1661,36 @@ so a mirrored copy's facets are served exactly when its text is. With
 or derived inputs, and, when the value was read from the revision served, its span and
 up to 160 characters of the served text there. A value was read from the revision
 served when it was written at it, or written before it and given again unchanged by a
-derive of it whose record read every stored rule. The item's derivation record is read
-first, then the values, each with sequential consistency: a derive writes its facet
-rows before its record, so the values hold every row of the derive the record names. A
-value of a later revision than the one served, which a derive may write after the
-item's read, has neither span nor excerpt. A text span is an offset into the text the
-answer serves, so it counts no passage the answer leaves out, and a value such a
-passage overlaps has neither span nor excerpt. A failed read leaves
-`facets` and `facet_explain` out and names `facets_unread` in `degraded`. The dashboard
-shows them beside an item's properties.
+derive of it whose record read every stored rule. A value of a later revision than the
+one served, which a derive may write after the item's read, has neither span nor
+excerpt. A text span is an offset into the text the answer serves, so it counts no
+passage the answer leaves out.
+
+Facet values follow the text cut. An answer that leaves part of the stored text out (a
+hidden passage, and with `machine_authored: "exclude"` a bot's or agent's turn, or the
+whole text of a document a machine wrote) serves no value read from that part, in
+`facets` or in `facet_explain`. A value read from the text is served only when it was
+read from the revision served at a span that no left-out passage overlaps, so a value
+of an earlier revision that no derive of the served one gave is left out, as after a
+failed derive that waits for the sync's catch-up. A value read from the title or the
+metadata is served, as the title and the metadata are, and an input this build does not
+know is left out. A derived value is served only when each of its `sources` would be,
+judged at the derived value's revision: a derive reads both from one text and writes
+the derived value again when a source's explain changes. So a copy is judged by the
+value it copied, whether or not the read holds that value's row (the read's limit, or
+the cap applied after the derive copied it, can leave it out). A derived value that
+names no sources, written by an earlier build, is left out. A read that leaves nothing
+out serves every live value, one of an earlier revision too until the derive of the
+served one replaces it.
+
+An explaining read reads the item's derivation record first, then the values, each with
+sequential consistency: a derive writes its facet rows before its record, so the values
+hold every row of the derive the record names. So does a read whose answer may leave
+text out, as known before the values are read: one that leaves a hidden passage out,
+and with `exclude` one of a meeting or chat or of a document a machine wrote. Any other
+read, `exclude` of a document a person wrote among them, is one plain read of the
+values. A failed read leaves `facets` and `facet_explain` out and names `facets_unread`
+in `degraded`. The dashboard shows them beside an item's properties.
 
 **Dry run.** A profile dry run lists each sampled item's facet values under the change,
 added and removed first, at most 50 an item, with the totals `facets_added`,

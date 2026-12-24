@@ -292,10 +292,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the memory drawer's Copy to… (memory.copy_to) makes the same copy with its lineage "
             "link; this by-id form needs admin on both namespaces"
         ),
-        "memory.move_to_team": (
-            "the person asks their agent, which saved the note; no dashboard page shows private "
-            "notes yet"
-        ),
         "memory.delete_version": (
             "the Memories page deletes the rows ticked on it with memory.apply, which "
             "tombstones each row at the version its preview showed"
@@ -396,6 +392,14 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "identity.members_in": (
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+    },
+    # ---- one coding session: its cost and the memories it was served
+    {
+        "session.receipt": f"{NOT_YET_IN_DASHBOARD}: the session timeline of the Code page",
+        "session.list": (
+            f"{CLIENT_CALL}; the dashboard opens a session from its run or from the Code page's "
+            "list (code.agent_sessions)"
         ),
     },
 )
