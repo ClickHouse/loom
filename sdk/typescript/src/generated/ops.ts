@@ -1219,6 +1219,7 @@ export interface CodeLesson {
   memory_key?: string;
   namespace?: string;
   excerpt?: string;
+  source_class?: string;
   code_state?: string;
   path?: string;
   changed_since?: string;
@@ -10441,6 +10442,7 @@ export interface Graph {
   edges: GraphEdge[];
   truncated?: boolean;
   cut?: GraphCut | null;
+  derived_warnings?: DerivedWarning[] | null;
 }
 
 export interface GraphNode {
@@ -10477,6 +10479,9 @@ export interface GraphEdge {
   validity?: Validity;
   hop: number;
   entity?: EntityResolution | null;
+  derived?: boolean | null;
+  via?: string[] | null;
+  projected?: Record<string, string[]> | null;
 }
 
 export interface Validity {
@@ -10487,6 +10492,12 @@ export interface Validity {
 export interface GraphCut {
   reason: "nodes" | "reply_budget" | "transport_ceiling";
   next: NextCall;
+}
+
+export interface DerivedWarning {
+  rule: string;
+  reason: "relation_retired" | "nodes" | "seeds" | "hub" | "rules_capped" | "rule_unreadable" | "rule_too_long";
+  relation?: string;
 }
 
 export interface KnowledgeGetOutput {
@@ -13365,7 +13376,7 @@ export interface KnowledgeSourceSync {
   links_invalid?: number;
   /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
   links_capped?: number;
-  /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, endpoint_type  */
+  /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, derived_relati */
   links_refused?: Record<string, number>;
   /** The facet rows the last sync pass's writes stored: new values and values whose type, rule or source span changed. */
   facets_written?: number;
@@ -22395,6 +22406,7 @@ export interface OntologyEntry {
   rejected?: boolean;
   delivered?: boolean;
   entity?: EntitySpec | null;
+  derived?: OntologyDerivedRule | null;
   sha256?: string;
 }
 
@@ -22426,6 +22438,17 @@ export interface TieRule {
   window_s?: number;
 }
 
+export interface OntologyDerivedRule {
+  path: OntologyDerivedStep[];
+  project?: string;
+}
+
+export interface OntologyDerivedStep {
+  relation: string;
+  direction: "out" | "in";
+  optional?: boolean;
+}
+
 export interface VocabularyDelivery {
   enabled: boolean;
   deliverable: number;
@@ -22437,6 +22460,7 @@ export interface NamespaceListOntologyOutput {
   entries: OntologyEntry[];
   org: string;
   namespace: string;
+  derived_max_path?: number | null;
   delivery?: VocabularyDelivery | null;
 }
 
@@ -22577,6 +22601,17 @@ export interface RelationAttributeIn {
   required?: boolean;
 }
 
+export interface DerivedIn {
+  path: DerivedStepIn[];
+  project?: string;
+}
+
+export interface DerivedStepIn {
+  relation: string;
+  direction?: "out" | "in";
+  optional?: boolean;
+}
+
 export interface NamespaceRegisterOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -22599,6 +22634,7 @@ export interface NamespaceRegisterOntologyInput {
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
   entity?: EntitySpec | null;
+  derived?: DerivedIn | null;
   if_match_sha256?: string | null;
   include_per_item?: boolean | "own" | null;
 }

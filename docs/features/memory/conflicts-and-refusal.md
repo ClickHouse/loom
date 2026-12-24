@@ -156,7 +156,9 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
-- `dry_run=true` runs the whole check and writes nothing.
+- `dry_run=true` runs the whole check and writes nothing. A text the
+  [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
+  422 in place of a verdict.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 
@@ -1005,7 +1007,8 @@ bulk and extraction paths skip the entry and count it.
 A value its writer deleted is refused without a pattern
 ([delete is not erase](./retention-and-erasure.md#delete-is-not-erase)). `memory.set` and
 `memory.bulk_set` answer 422 `VALIDATION_FAILED` with `reason: "forgotten"` for a value
-that is, or contains, the deleted one. An extraction skips such a fact:
+that is, or contains, the deleted one, and a `memory.set` with `dry_run=true` and a
+`memory.import` dry run answer the same. An extraction skips such a fact:
 `memory.set_from_messages` lists it in `refused` with the verdict `forgotten` and writes
 the other facts.
 

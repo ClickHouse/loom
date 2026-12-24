@@ -918,16 +918,18 @@ async def end_rows(
     per_end: int,
     at: datetime | None = None,
     valid_at: datetime | None = None,
+    skip: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[EndRow]:
     """The live rows at each of `keys`, at most `per_end` per key in the key's order past
     its position in `after` (a key absent from it reads from its start), of links that
     owner namespaces in `owners` assert: the stored `(relation, direction)` `pairs`, or
-    every relation in `direction` with no pairs; under `terms`, the one authority rule.
-    With `at`, the rows live then instead: asserted by then and not retracted by then,
-    each assertion's newest version tested; with `valid_at`, only links that hold then.
-    One `UNION ALL` arm per key, so each key's read stops at its own `LIMIT`, and
-    END_ARMS_MAX arms a statement, END_STATEMENTS_AT_ONCE statements at once."""
+    every relation in `direction` with no pairs, none under a relation `skip` names;
+    under `terms`, the one authority rule. With `at`, the rows live then instead:
+    asserted by then and not retracted by then, each assertion's newest version tested;
+    with `valid_at`, only links that hold then. One `UNION ALL` arm per key, so each
+    key's read stops at its own `LIMIT`, and END_ARMS_MAX arms a statement,
+    END_STATEMENTS_AT_ONCE statements at once."""
     if not keys or not owners:
         return []
     params: dict[str, Any] = {
@@ -951,6 +953,9 @@ async def end_rows(
     elif direction != "both":
         params["direction"] = direction
         filters += " AND direction = {direction:String}"
+    if skip:
+        params["skip"] = list(skip)
+        filters += " AND relation NOT IN {skip:Array(String)}"
     if terms.where:
         filters += f" AND {terms.where}"
     columns = _END_COLUMNS.format(served=terms.served)

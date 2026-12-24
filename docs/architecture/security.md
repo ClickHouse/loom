@@ -5069,14 +5069,18 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `grants.resolve` call, the person and the address of `person.alias_add` and
   `person.alias_remove`, the requester of `knowledge.source.remove` and
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
-  `knowledge.suites.publish` and `knowledge.suites.add_draft`, and the `crawl_options` of
-  `knowledge.source.add` and `knowledge.source.update`. The op's audit row holds an
-  address or a text of such a field only as a hash keyed by the root secret (a principal
-  requester, `user:<id>`, it names in clear, as it names its actor), and the ledger row
-  has other readers and a longer life than the records that hold the value: a namespace
-  admin reads the row through `erasure.export` but cannot read a crawl source's selectors,
-  and an erasure keeps the row's `_sha256` after a suite's cases are gone. A reader of the
-  row tests no guess of such a value against it. A field an op marks `LedgerWithheld`
+  `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
+  `knowledge.source.add` and `knowledge.source.update`, and the `alias_id` of
+  `person.alias_confirm`. The op's audit row holds an address or a text of such a field
+  only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
+  clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
+  and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
+  hold that address only keyed, so the ledger leaves the id out as it does the address,
+  and the proof's audit row holds nothing of either. The ledger row has other readers and
+  a longer life than the records that hold the value: a namespace admin reads the row
+  through `erasure.export` but cannot read a crawl source's selectors, and an erasure
+  keeps the row's `_sha256` after a suite's cases are gone. A reader of the row tests no
+  guess of such a value against it. A field an op marks `LedgerWithheld`
   holds text that a secret's screen stores masked or the `high` tier keeps from a reader
   ([Sensitivity](#sensitivity)). Where its mark withholds the text sent there, the map and
   the digest leave the field out and keep only its length, under `_withheld`, and the row
