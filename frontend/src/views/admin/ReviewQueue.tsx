@@ -1167,10 +1167,12 @@ async function resolverHistory(scope: { org: string; namespace: string }, ids: s
   return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
 }
 
+type Comparison = Pick<ConflictRow, "memory_id" | "memory_key" | "value" | "sensitivity">;
+
 /** A key can identify more than one writer's memory. */
-function comparisonLabel(row: ConflictRow, other?: ConflictRow): string {
+function comparisonLabel(row: Comparison, other?: Comparison): string {
   if (row.memory_key !== other?.memory_key) return row.memory_key;
-  const preview = (r: ConflictRow) =>
+  const preview = (r: Comparison) =>
     r.sensitivity === "high" || r.value == null ? "" : truncate(formatValue(r.value), 54);
   const text = preview(row);
   return text && text !== preview(other) ? `${row.memory_key} “${text}”` : `${row.memory_key} (ID ${row.memory_id})`;
@@ -1271,6 +1273,7 @@ function ConflictsPanel() {
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
   // a namespace switch is dropped.
   const [reload, setReload] = useState(0);
+  const [lastDecision, setLastDecision] = useState<"single" | "batch" | null>(null);
   // The rows flagged for restating a value another row replaced: read with the queue.
   const restates = useRestates(identity.org, identity.namespace, reload);
   const rowsOnlyReload = useRef<number | null>(null);
@@ -1293,6 +1296,7 @@ function ConflictsPanel() {
     rowsOnlyReload.current = null;
     visit.current += 1;
     setQueueFor(queueKey);
+    setLastDecision(null);
     setRows(null);
     setTotal(null);
     setBacklog(null);
@@ -1387,16 +1391,19 @@ function ConflictsPanel() {
     [identity.org, identity.namespace, reload],
   );
 
-  // A conflict can arrive after the last page loaded and before the resolve counted it.
-  const decided = useRef(false);
+  // A new conflict can arrive after the last page loaded. A batch returns no count,
+  // so read an emptied page even while its count is on the way.
+  const refilling =
+    rows?.length === 0 && lastDecision !== null && (lastDecision === "batch" || next !== null || (total ?? 0) > 0);
   useEffect(() => {
-    if (!decided.current || rows === null) return;
-    decided.current = false;
-    if (rows.length === 0 && (next !== null || (total ?? 0) > 0)) {
+    if (!lastDecision || rows === null) return;
+    setLastDecision(null);
+    if (refilling) {
       rowsOnlyReload.current = reload + 1;
+      setRows(null);
       setReload(reload + 1);
     }
-  }, [rows, next, total, reload]);
+  }, [rows, lastDecision, refilling, reload]);
 
   const bulkOutcome = bulkResults && (
     <div role="status" className="mt-3 text-sm">
@@ -1451,7 +1458,11 @@ function ConflictsPanel() {
     fresh
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
-        if (refreshTotal && !countHere.stale) setTotal(Math.max((openConflicts(r) ?? 0) - countHere.taken, 0));
+        if (refreshTotal && !countHere.stale) {
+          const remaining = Math.max((openConflicts(r) ?? 0) - countHere.taken, 0);
+          setTotal(remaining);
+          if (remaining > 0 && rowsNow.current?.length === 0) setLastDecision("batch");
+        }
         if (!countHere.stale && countHere.taken === 0) setBacklog(r.backlog ?? null);
       })
       .catch(() => {
@@ -1530,7 +1541,7 @@ function ConflictsPanel() {
     );
   }
   // Emptied with more past it: the reload is reading them, so the queue is loading, not empty.
-  if (rows === null || (rows.length === 0 && next !== null))
+  if (rows === null || refilling)
     return (
       <>
         <BacklogSummary backlog={backlog} />
@@ -1721,7 +1732,7 @@ function ConflictsPanel() {
               return peers ? { ...row, conflict_with: row.conflict_with.filter((peer) => !peers.has(peer)) } : row;
             }) ?? null,
         );
-        if (dropped > 0) decided.current = true;
+        if (dropped > 0) setLastDecision("batch");
         setTotal((total) => (total === null ? total : Math.max(total - dropped, 0)));
         // A count already in flight may have observed either side of this write. Discard
         // every older answer and let the fresh read below become authoritative.
@@ -1778,8 +1789,13 @@ function ConflictsPanel() {
   // by id. None for a peer the card could not read.
   const peerKey =
     restate?.successorKey ??
-    rows.find((r) => r.memory_id === peerId)?.memory_key ??
+    (peerId ? byId.get(peerId)?.memory_key : undefined) ??
     (peerRead !== null && peerRead.id === peerId ? peerRead.key : undefined);
+  const displayed =
+    peerId && peerKey !== undefined
+      ? (byId.get(peerId) ?? { memory_id: peerId, memory_key: peerKey, value: null })
+      : undefined;
+  const targetLabel = comparisonLabel(current, displayed);
 
   const decide = async (decision: ResolveDecision) => {
     if (decideReason) return;
@@ -1788,13 +1804,13 @@ function ConflictsPanel() {
     // A contract deletes side A: it asks first, as every delete of a memory does.
     if (decision === "contract") {
       const resting = restingNow(identity, [current.memory_key]);
-      const scope = !multiple && peerKey ? `${peerKey} stays. ` : "";
+      const scope = !multiple && displayed ? `${comparisonLabel(displayed, current)} stays. ` : "";
       const settles = pair ? "" : " This settles all open conflicts involving A. The other memories stay.";
       const yes = await confirmAction({
-        title: `Delete ${current.memory_key}?`,
+        title: `Delete ${targetLabel}?`,
         // A peer keeps A in its conflict list: a restore brings A back conflicted while a
         // peer then in conflict names it, else active (`_standing` in memory.restore).
-        message: `${scope}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${settles}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
+        message: `${scope}Memories → Recently deleted can restore ${targetLabel} for 14 days. It comes back active, unless a memory then in conflict still names it.${settles}${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
       });
@@ -1804,8 +1820,8 @@ function ConflictsPanel() {
       const yes = await confirmAction({
         title: keep ? "Keep A in all its open conflicts?" : "Allow all related memories?",
         message: keep
-          ? `Keeping ${current.memory_key} retires every memory still flagged against it, including any outside this comparison.`
-          : `This settles all open conflicts involving A and keeps ${current.memory_key} and the other memories. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
+          ? `Keeping ${targetLabel} retires every memory still flagged against it, including any outside this comparison.`
+          : `This settles all open conflicts involving A and keeps ${targetLabel} and the other memories. Loom can save exceptions for pairs with two different, nonempty keys. This includes earlier conflicts that are already settled and proposals still on trial. The proposals stay on trial.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -1832,16 +1848,16 @@ function ConflictsPanel() {
       }
       // The first reference can be settled already. Name only the peer the server wrote.
       const peers = res.affected_memory_ids.filter((id) => id !== current.memory_id);
-      const affectedKey = peers.length === 1 && peers[0] !== peerId ? byId.get(peers[0])?.memory_key : peerKey;
-      toast(decidedLine(decision, current.memory_key, affectedKey, peers.length), "ok");
+      const affected = peers.length === 1 && peers[0] !== peerId ? byId.get(peers[0]) : displayed;
+      const affectedLabel = affected ? comparisonLabel(affected, current) : undefined;
+      toast(decidedLine(decision, comparisonLabel(current, affected), affectedLabel, peers.length), "ok");
       // The decided row and the peers the resolve wrote (affected_memory_ids: superseded,
       // tombstoned or made active) leave every list, on any visit; ids are org-wide, so no
       // other queue loses a row. Each is remembered at the version on screen, so a later
       // re-flag shows.
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
       decidedAt.current.set(current.memory_id, current.version);
-      // An emptied page with more past it reads the queue again (the decided flag).
-      decided.current = true;
+      setLastDecision("single");
       const dropped = removeResolvedRows(gone);
       const counted = openConflicts(res);
       if (counted !== null && queueNow.current === myQueue) {
@@ -1857,8 +1873,7 @@ function ConflictsPanel() {
         setTotal((t) => (t === null ? t : Math.max(t - taken, 0)));
         for (const out of countsOut.current) out.taken += taken;
       }
-      // Another visit: the reason is not this decision's. An emptied page with more past
-      // it reads the queue again (the decided flag).
+      // Another visit keeps its own reason and count request.
       if (!sameVisit) return;
       refreshCounts(myVisit, myQueue, false);
     } catch (e) {
