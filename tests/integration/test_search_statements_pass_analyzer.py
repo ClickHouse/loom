@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -829,6 +830,7 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     evidence by id, each `LIMIT 1 BY` the table key with the tombstone filter
     outside, no FINAL. The second read is issued with the first read's ids
     typed as UUIDs."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     ch = StubCH()
@@ -845,9 +847,17 @@ async def test_deep_evidence_keyed_reads_pass_the_analyzer(ch_client) -> None:
     )
     ch.query_all_returns.append([])
     await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(
+            org="o", namespace="n", query="q", agent="a", user_id="u", session_id="s"
+        ),
+        hits=[
+            SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-")),
+            SimpleNamespace(
+                memory_key="k2",
+                _record_parent=("00000000-0000-0000-0000-000000000002", "a", "u", "s"),
+            ),
+            SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "s")),
+        ],
         max_chars_per_memory=500,
         max_chars_total=2000,
         ch=ch,

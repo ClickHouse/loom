@@ -446,6 +446,18 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   change through them, so below 4 GiB an erasure takes several times as long.
   [Loom Lite](../architecture/loom-lite.md#the-engine-directory) sets its engine's merge
   pool to a server's 16 and needs a machine with 4 GiB as well.
+  For a server, the 4 GiB is the memory it sees: its container's limit, or what its
+  machine's kernel reports, which is less than the size the machine is sold with.
+  `loom doctor` warns on its `clickhouse_memory` line while the memory limit of the
+  ClickHouse server that answers it is below 3686 MiB, the nine tenths of 4 GiB that a
+  server seeing 4 GiB sets itself. The limit is `max_server_memory_usage` as the server
+  applies it: by default nine tenths of the memory it sees. A configuration changes it
+  with another share (`max_server_memory_usage_to_ram_ratio`) or a lower limit, and a
+  higher share passes the line on less memory. A server that recomputes the limit while
+  it runs (`memory_worker_dynamic_hard_limit`) lowers it while other processes on its
+  machine hold that memory. A server alone in a container of 4 GiB reads 3686 MiB, idle
+  and under load, and passes.
+  For Loom Lite the line reads nothing and passes as skipped.
 - **Newer servers.** Features a server may hold off are probed where they are used:
   `enable_quantized_codec`, `aiEmbed`, lightweight `UPDATE` (Loom falls back to a mutation
   where it is off). Before 26.12 a read can return too few rows after another statement
@@ -1871,11 +1883,11 @@ loaded, configuration drift, warm-up) or draining. In production, put the replic
 behind a balancer that probes `/v1/health/ready`: a Kubernetes readiness probe, HAProxy,
 Envoy, a cloud load balancer's target group or nginx Plus.
 
-| Probe     | Path               | Configure                                                                                                                                                               |
-| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                            |
-| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                       |
-| Readiness | `/v1/health/ready` | Every 5 s. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. It checks ClickHouse and the migrations ledger only until they first pass. |
+| Probe     | Path               | Configure                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Startup   | `/v1/health/ready` | Allow 900 s: a boot can wait that long on another replica's migration lease.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Liveness  | `/v1/health/live`  | After startup only. No ClickHouse call, so a ClickHouse outage does not restart healthy replicas.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Readiness | `/v1/health/ready` | Every 5 s, with a probe timeout above `LOOM_READINESS_CHECK_TIMEOUT_S` (2 s): a probe waits up to that bound for a required check whose read does not answer, and a prober that gives up sooner counts a failure, on every replica when the store they share is what does not answer. 503 lists the failing checks; `/v1/health` shows the same list under `readiness`. The ClickHouse ping and the migrations ledger are checked only until they first pass; a check that is reported, not required (`keeper`, which keeps reading ClickHouse, `governance_journal` and `restore_recovery_target`), answers a probe from its last answer while one read replaces it. The probe waits for that read only as the first probe of a web process or when that process's last answer is more than 60 s past the check's cache time. Each web process takes its share of the probes, so the gap one process sees is on average the probe period times the web processes; where that exceeds the check's cache time plus that minute, many probes wait, within the same bound. |
 
 A replica that passed its startup checks stays in rotation through a ClickHouse outage,
 and its requests answer the retryable 503 `BACKEND_UNAVAILABLE` with `Retry-After`. With
@@ -1893,14 +1905,17 @@ Kubernetes (the container's probes; the [Helm chart](./kubernetes.md) sets them)
 startupProbe:
   httpGet: { path: /v1/health/ready, port: 7777 }
   periodSeconds: 10
+  timeoutSeconds: 3
   failureThreshold: 90 # 900 s
 livenessProbe:
   httpGet: { path: /v1/health/live, port: 7777 }
   periodSeconds: 10
+  timeoutSeconds: 3
   failureThreshold: 3
 readinessProbe:
   httpGet: { path: /v1/health/ready, port: 7777 }
   periodSeconds: 5
+  timeoutSeconds: 3
   failureThreshold: 2
 ```
 
