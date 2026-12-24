@@ -12,6 +12,7 @@ commits: the write replaces it, or rolls back with it.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -207,17 +208,18 @@ async def session_blocks(
     return await _newest(where, args, scope, limit, org=org, namespace=namespace)
 
 
-# The copy's insert. Each block's label lists ride as one jsonb array per block: an array of
-# arrays must be rectangular.
+# The copy's insert. Each block's label lists ride as the text of a JSON array each, cast in
+# SQL: asyncpg binds a list of lists as a two-dimensional array, which must be rectangular
+# and which `unnest` flattens, and the pool's jsonb codec would encode a str a second time.
 _COPY = (
     f"INSERT INTO loom.working_memory ({', '.join(COPIED)}) "
     "SELECT org, namespace, agent, user_id, session_id, run_id, block_key, content, "
     "char_limit, created_at, updated_at, version, "
-    "ARRAY(SELECT jsonb_array_elements_text(inputs)), label_set_id, "
-    "ARRAY(SELECT jsonb_array_elements_text(removed)), derived_from_run "
+    "ARRAY(SELECT jsonb_array_elements_text(inputs::jsonb)), label_set_id, "
+    "ARRAY(SELECT jsonb_array_elements_text(removed::jsonb)), derived_from_run "
     "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], "
     "$7::text[], $8::text[], $9::int[], $10::timestamptz[], $11::timestamptz[], "
-    "$12::bigint[], $13::jsonb[], $14::bigint[], $15::jsonb[], $16::text[]) "
+    "$12::bigint[], $13::text[], $14::bigint[], $15::text[], $16::text[]) "
     "AS c(org, namespace, agent, user_id, session_id, run_id, block_key, content, "
     "char_limit, created_at, updated_at, version, inputs, label_set_id, removed, "
     "derived_from_run) ON CONFLICT DO NOTHING"
@@ -238,9 +240,9 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [as_aware_utc(r["created_at"]) for r in rows],
         [as_aware_utc(r["updated_at"]) for r in rows],
         [int(r["version"]) for r in rows],
-        [label["input_namespaces"] for label in labels],
+        [json.dumps(label["input_namespaces"]) for label in labels],
         [label_scope.as_bigint(label["label_set_id"]) for label in labels],
-        [label["reach_removed"] for label in labels],
+        [json.dumps(label["reach_removed"]) for label in labels],
         [label["derived_from_run"] for label in labels],
     )
     return int(status.split()[-1])

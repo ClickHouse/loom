@@ -2,21 +2,27 @@
 (`server.memory.store.label_sets_pg`): `labels.record_write` stores the set under the
 target's shadow and each removal entry once, the loader reads the set back, an id past the
 signed range included, and an entry a count cleared is made live again by the next write
-that relies on it. Runs in a database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for
-the namespace label state the write reads."""
+that relies on it. The first boot's copy (`label_state_boot`) stores each set ClickHouse
+holds as it is, whatever its entry count, and a run again keeps each set already stored.
+Runs in a database of its own; needs LOOM_PG_DSN, and LOOM_CH_HOST for the namespace label
+state a write reads."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.auth import namespace_labels
-from server.core import grant_cache, pg, set_ids
-from server.memory.app import labels
+from server.core import boot_copies, grant_cache, label_scope, mode_steps, pg, set_ids
+from server.erasure.domain.scopes import unfinished
+from server.memory.app import label_state_boot, labels
 from server.memory.domain.labels import LabelSet
+from server.memory.store import label_sets_pg
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._pg_database import own_database
@@ -117,3 +123,98 @@ async def test_an_entry_a_count_cleared_is_live_again_after_the_next_write(
         assert await admin.fetchval(cleared, org) is False
         live = await namespace_labels.live_removals(org, "c")
         assert live == frozenset({("e1", 0, "everyone")})
+
+
+AT = datetime(2026, 1, 2, 3, 4, 5)  # a ClickHouse DateTime reads back naive, in UTC
+PERSON = f"{label_scope.PERSON_ENTRY_PREFIX}alice"
+
+
+def _ch_set(namespace: str, *entries: str, **fields: Any) -> dict[str, Any]:
+    """A loom.label_sets row as the copy's walk reads it from ClickHouse."""
+    return {
+        "org": "acme",
+        "namespace": namespace,
+        "label_set_id": set_ids.set_id(entries),
+        "input_namespaces": list(entries),
+        "first_at": AT,
+        "actor": "bot",
+        "removed": 0,
+        **fields,
+    }
+
+
+# A page of one set of one entry, and a page of every shape a set takes: entry counts that
+# differ, no entry, a person entry, removed, an id past the signed range.
+ONE_ENTRY = [_ch_set("c~derived", "r1#0")]
+MIXED = [
+    _ch_set("a~derived", "r1#0", "r2#0"),
+    _ch_set("b~derived", "r3#0", removed=1, label_set_id=2**63 + 5),
+    _ch_set("c~derived"),
+    _ch_set("d~derived", "r1#0", PERSON),
+]
+
+
+@contextlib.asynccontextmanager
+async def _copy_target(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The Postgres authority on a database of the test's own, needing no ClickHouse: the
+    copy's walk is given the rows ClickHouse holds."""
+    import asyncpg
+
+    async with own_database() as dsn:
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        await pg.close_pool()
+        monkeypatch.setattr(settings, "pg_dsn", dsn)
+        monkeypatch.setattr(pg, "_expected", None)
+        admin = await asyncpg.connect(dsn)
+        try:
+            yield admin
+        finally:
+            await admin.close()
+            await pg.close_pool()
+
+
+async def _copy(monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]) -> int:
+    """Run `heads_copied:label_sets` over one page holding `held`; the rows it inserted."""
+
+    async def walk(
+        _ch: Any, table: str, _key: Any, _columns: Any, after: Any
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        assert table == "loom.label_sets"
+        return (held, json.dumps(["last"])) if after is None else ([], None)
+
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    step = label_state_boot.sets_step(None, unfinished([]))
+    return await mode_steps.run_once(label_state_boot.SETS, step)
+
+
+async def _stored(admin: Any) -> list[dict[str, Any]]:
+    rows = await admin.fetch("SELECT * FROM loom.label_sets ORDER BY org, namespace")
+    return [
+        {
+            **dict(r),
+            "label_set_id": set_ids.u64(r["label_set_id"]),
+            "input_namespaces": list(r["input_namespaces"]),
+        }
+        for r in rows
+    ]
+
+
+def _as_copied(held: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**r, "first_at": AT.replace(tzinfo=UTC), "removed": bool(r["removed"])} for r in held]
+
+
+@pytest.mark.parametrize("held", [ONE_ENTRY, MIXED], ids=["one-entry", "mixed"])
+async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
+    monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]
+) -> None:
+    """Each set reads back field by field as ClickHouse held it. A run again, as after a
+    Postgres restore to before the step passed, inserts nothing and changes no stored set,
+    though ClickHouse's rows differ now."""
+    async with _copy_target(monkeypatch) as admin:
+        assert await _copy(monkeypatch, held) == len(held)
+        assert await _stored(admin) == _as_copied(held)
+
+        changed = [{**r, "actor": "other", "removed": 1 - r["removed"]} for r in held]
+        async with pg.migration_session() as conn:
+            assert await label_sets_pg.copy_sets(conn, changed) == 0
+        assert await _stored(admin) == _as_copied(held)
