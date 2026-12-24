@@ -199,16 +199,16 @@ off) has no reader to hide a row from and reads the plain filter; so does a proc
 no loader, such as the CLI. A serving replica reports not ready until the loader is
 installed.
 
-The condition applies after version resolution: in the `WHERE` of a `FINAL` read or, in the
-fact leg, beside its head test (`fact_sql.head_test_sql`), at the outer level of an `argMax`
-read, or on the rows a keyed read returns. `chunks` is append-only and filtered on its
-liveness predicate, so its condition goes in the `WHERE`. `chunk_terms` and `chunk_vectors`
-hold no label columns. When the condition leaves rows of the request's namespaces out, the
-postings ranking takes it through a key set of `chunks` before it ranks, and a vector index
-namespace whose rows it leaves out is scanned rather than read through its graph. The search
-reports that namespace under the `filtered` reason a withheld copy takes, so a reader cannot
-tell hidden rows from one. Every other candidate is re-read on `chunks` under the condition,
-and so is each chunk a page of a search parked: one hidden since the first call counts as
+The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
+fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
+on the rows a keyed read returns. `chunks` is append-only and filtered on its liveness
+predicate, so its condition goes in the `WHERE`. `chunk_terms` and `chunk_vectors` hold no
+label columns. When the condition leaves rows of the request's namespaces out, the postings
+ranking takes it through a key set of `chunks` before it ranks, and a vector index namespace
+whose rows it leaves out is scanned rather than read through its graph. The search reports
+that namespace under the `filtered` reason a withheld copy takes, so a reader cannot tell
+hidden rows from one. Every other candidate is re-read on `chunks` under the condition, and
+so is each chunk a page of a search parked: one hidden since the first call counts as
 `changed_since_page`. A keyed read of a document head applies `admits` to the row it
 returns, and a read of heads without text (`documents.revision_heads`, `admitted_heads`,
 `document_reads.document_heads`) leaves out a head the condition hides, so a hidden document

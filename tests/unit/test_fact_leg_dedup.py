@@ -9,12 +9,10 @@ from typing import Any
 import pytest
 
 from server.memory.app.retrieval import fact_sql, vector_search
+from server.memory.domain.search_sql import AGENT_TEST, MODEL_TEST, identity_bounds
 from server.memory.domain.search_types import SearchQuery
-from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH, ddl
 
-# The fact read's LIMIT. The gap leg binds it too, under an overlay, which these searches do
-# not carry.
-_FACT = "{internal_limit:UInt32}"
 # The columns of a row's identity, without the alias.
 _IDENTITY = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
 
@@ -29,19 +27,6 @@ class _CH:
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         return None
-
-
-class _Recorded(LocalCH):
-    """What each statement answered, beside the answer."""
-
-    def __init__(self, *setup: str) -> None:
-        super().__init__(*EMBEDDINGS, *setup)
-        self.answers: list[tuple[str, list[dict[str, Any]]]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        rows = await super().query_all(sql, params, **kw)
-        self.answers.append((sql, rows))
-        return rows
 
 
 def _q(**kw: Any) -> SearchQuery:
@@ -61,7 +46,7 @@ def _q(**kw: Any) -> SearchQuery:
 
 
 def _fact_leg(ch: _CH) -> str:
-    legs = [s for s in ch.calls if _FACT in s]
+    legs = [s for s in ch.calls if FACT_READ in s]
     assert legs, ch.calls
     return legs[0]
 
@@ -86,49 +71,63 @@ def _head_set_prewhere(sql: str) -> str:
     return sql[sql.index("PREWHERE", start) : sql.index("GROUP BY", start)]
 
 
-_NARROWED: tuple[tuple[dict[str, Any], tuple[str, ...]], ...] = (
-    (
+_NARROWED = [
+    pytest.param(
         {"user_id": "u", "session_id": "s"},
         (
             "e.agent = {agent:String}",
             "e.user_id = {user_id:String}",
             "e.session_id = {session_id:String}",
         ),
+        id="agent, user and session",
     ),
-    ({"session_id": "s"}, ("e.session_id = {session_id:String}",)),
-    ({"session_ids": ["s1", "s2"]}, ("e.session_id IN {session_ids:Array(String)}",)),
-)
+    pytest.param({"session_id": "s"}, ("e.session_id = {session_id:String}",), id="session"),
+    pytest.param(
+        {"session_ids": ["s1", "s2"]},
+        ("e.session_id IN {session_ids:Array(String)}",),
+        id="session set",
+    ),
+]
+_WHOLE = pytest.param({"agent": "*"}, (), id="whole namespace")
 
 
 @pytest.mark.asyncio
-async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows() -> None:
+@pytest.mark.parametrize(("narrowed", "tests"), _NARROWED)
+async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows(
+    narrowed: dict[str, Any], tests: tuple[str, ...]
+) -> None:
     """The set tests the read's agent, user, session and model, the same for every version
     of a row, so a read narrowed to them groups its own rows, not the namespace's."""
-    for narrowed, tests in _NARROWED:
-        ch = _CH()
-        await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
-        head_set = _head_set_prewhere(_fact_leg(ch))
-        for test in (*tests, "e.embedding_model = {model:String}"):
-            assert test in head_set, (narrowed, test)
+    ch = _CH()
+    await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
+    head_set = _head_set_prewhere(_fact_leg(ch))
+    for test in (*tests, "e.embedding_model = {model:String}"):
+        assert test in head_set
 
 
 @pytest.mark.asyncio
-async def test_the_head_set_tests_identity_columns_alone() -> None:
+@pytest.mark.parametrize(("narrowed", "tests"), [_WHOLE, *_NARROWED])
+async def test_the_head_set_tests_identity_columns_alone(
+    narrowed: dict[str, Any], tests: tuple[str, ...]
+) -> None:
     """A test of a row's state in the set would make an older version the head. The org is
     not in the row identity, so the set's own org test keeps it to one tenant."""
-    for narrowed in ({}, *(n for n, _ in _NARROWED)):
-        ch = _CH()
-        await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
-        head_set = _head_set_prewhere(_fact_leg(ch))
-        assert "e.org = {org:String}" in head_set, narrowed
-        columns = set(re.findall(r"\be\.(\w+)", head_set))
-        assert columns <= {"org", *_IDENTITY}, (narrowed, columns - {"org", *_IDENTITY})
+    ch = _CH()
+    await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
+    head_set = _head_set_prewhere(_fact_leg(ch))
+    assert "e.org = {org:String}" in head_set
+    columns = set(re.findall(r"\be\.(\w+)", head_set))
+    assert columns <= {"org", *_IDENTITY}, columns - {"org", *_IDENTITY}
+    if not tests:
+        assert "agent" not in columns
 
 
-def test_every_narrowing_test_is_of_an_identity_column() -> None:
+def test_every_test_the_head_set_takes_is_of_an_identity_column() -> None:
     """A read's filter the set took that is not of an identity column (a run, a memory type,
     a tag) would make an older version the head of the rows it leaves in the set."""
-    columns = {test.split()[0].removeprefix("e.") for test in fact_sql._NARROWING}
+    q = _q(user_id="u", session_id="s", session_ids=["s1"], run_id="r")
+    tests = {AGENT_TEST, MODEL_TEST, *identity_bounds(q, {})}
+    columns = {test.split()[0].removeprefix("e.") for test in tests}
     assert columns <= _IDENTITY, columns - _IDENTITY
 
 
@@ -164,10 +163,11 @@ def _version(
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions() -> None:
-    """A revised row serves its newest version alone, whichever month's partition holds the
-    older one, a row whose newest version is a tombstone serves nothing, and a version
-    written twice is read twice and served once."""
-    ch = _Recorded(
+    """A search serves the rows FINAL keeps: a revised row's newest version alone, whichever
+    month's partition holds the older one, and nothing of a row whose newest version is a
+    tombstone. A version written twice is read twice and served once."""
+    ch = RecordedCH(
+        *EMBEDDINGS,
         # no merge collapses the versions before the read
         "SYSTEM STOP MERGES loom.memory_embeddings",
         # a month later than the others
@@ -183,18 +183,16 @@ async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions(
     hits = await vector_search(_q(query_vec=[0.1] * 3072), ch=ch)
 
     parts = await ch.query_all(
-        "SELECT count() AS n, uniqExact(partition) AS months FROM system.parts WHERE active"
+        "SELECT count() AS n, uniqExact(partition) AS months FROM system.parts"
+        " WHERE active AND database = 'loom' AND table = 'memory_embeddings'"
     )
     assert parts == [{"n": 7, "months": 2}]
-    read = next(rows for sql, rows in ch.answers if _FACT in sql)
-    assert sorted((r["memory_key"], r["version"]) for r in read) == [
-        ("kept", 1),
-        ("revised", 2),
-        ("twice", 1),
-        ("twice", 1),
-    ]
-    assert sorted((h.memory_key, h.version, h.content_excerpt) for h in hits) == [
-        ("kept", 1, "t"),
-        ("revised", 2, "new"),
-        ("twice", 1, "t"),
-    ]
+    final = await ch.query_all(
+        "SELECT memory_key, version FROM loom.memory_embeddings FINAL WHERE tombstoned_at IS NULL"
+    )
+    heads = sorted((r["memory_key"], r["version"]) for r in final)
+    assert heads == [("kept", 1), ("revised", 2), ("twice", 1)]
+    read = next(rows for sql, _, rows in ch.answers if FACT_READ in sql)
+    assert sorted((r["memory_key"], r["version"]) for r in read) == sorted([*heads, ("twice", 1)])
+    assert sorted((h.memory_key, h.version) for h in hits) == heads
+    assert {h.memory_key: h.content_excerpt for h in hits}["revised"] == "new"

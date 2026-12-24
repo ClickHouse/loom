@@ -88,6 +88,20 @@ async def test_shapes_file_matches_builders() -> None:
         pytest.fail("\n".join(lines))
 
 
+async def test_every_head_set_reads_the_parts_its_read_reads() -> None:
+    """A statement with the fact leg's head test (`fact_sql.head_test_sql`) reads the set
+    and the rows from one snapshot of the parts: without it, a revision between the two
+    drops the row or serves its replaced version."""
+    _, shapes = await _render()
+    unpinned = [
+        s
+        for s, shape in shapes.items()
+        if "AS identity_hash" in shape.sql
+        and "enable_shared_storage_snapshot_in_query = 1" not in shape.sql
+    ]
+    assert not unpinned, unpinned
+
+
 async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and_each_grouping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

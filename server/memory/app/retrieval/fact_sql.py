@@ -13,7 +13,13 @@ from server.memory.app.retrieval.fact_rank import (
     _FactRankTerms,
     token_or_neighbour,
 )
-from server.memory.domain.search_sql import names_key_sql, reads_whole_namespace
+from server.memory.domain.search_sql import (
+    AGENT_TEST,
+    MODEL_TEST,
+    identity_bounds,
+    names_key_sql,
+    reads_whole_namespace,
+)
 from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
@@ -67,18 +73,6 @@ def _neighbours_from_codes(q: SearchQuery, codes: bool, settings_obj: Any) -> bo
 # keeps the highest version.
 _ROW_IDENTITY = (
     "e.namespace, e.agent, e.user_id, e.session_id, e.scope, e.embedding_model, e.memory_key"
-)
-# The read's tests of its identity columns past the org, the names and the scope
-# (`search_sql._build_where`). They are the same for every version, so the head set tests
-# them too, and a read narrowed to an agent, a user or a session groups only its own rows.
-_NARROWING = frozenset(
-    {
-        "e.agent = {agent:String}",
-        "e.user_id = {user_id:String}",
-        "e.session_id = {session_id:String}",
-        "e.session_id IN {session_ids:Array(String)}",
-        "e.embedding_model = {model:String}",
-    }
 )
 
 
@@ -210,14 +204,16 @@ async def _fact_leg_sql(
 
     order_clause = fact_order(q)
 
-    # The PREWHERE also filters the head test's set, with the read's other identity tests
-    # (`_NARROWING`), so it holds identity columns alone. A test of the row's state
-    # (tombstoned_at, status, the label scope's removals) there would leave a head out of
-    # the set and let an older version of the row pass.
+    # The PREWHERE also filters the head test's set, with the read's other tests of identity
+    # columns, the same for every version of a row: a read narrowed to an agent, a user or a
+    # session groups only its own rows. A test of the row's state (tombstoned_at, status,
+    # the label scope's removals) there would leave a head out of the set and let an older
+    # version of the row pass.
     prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
     prewhere_clauses.insert(1, names_key_sql(q, params))
-    rest_clauses = [head_test_sql(prewhere_clauses + [w for w in where if w in _NARROWING])]
+    narrowing = {AGENT_TEST, MODEL_TEST, *identity_bounds(q, {})}
+    rest_clauses = [head_test_sql(prewhere_clauses + [w for w in where if w in narrowing])]
     rest_clauses += [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings

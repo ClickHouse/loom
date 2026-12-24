@@ -97,8 +97,8 @@ def reads_whole_namespace(q: Any) -> bool:
     sort-key predicates (agent, user_id, session_id, session_ids) applies. `q` is a
     memory.search or memory.search_trace input after `pin_read_filters`, which drops a `-`
     or empty user or session. A blank agent counts as whole, as memory.search reads every
-    agent for it. A new sort-key predicate in `_build_where` or `read_bounds` is added here
-    too, and to the fact leg's head set (`fact_sql._NARROWING`)."""
+    agent for it. A new sort-key predicate goes in `identity_bounds`, which the fact leg's
+    head set takes too, and is added here."""
     if q.scope != "private" or agent_filter(q.agent):
         return False
     return q.user_id is None and q.session_id is None and not q.session_ids
@@ -136,11 +136,11 @@ def names_key_sql(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> s
     return label_scope.key_sql(label_of(q), params, alias=alias)
 
 
-def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
-    """The read's user, session and run bounds over a table of memory rows (`alias.` on
-    each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
-    `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
-    them, bound a read with these, so a row outside the read decides nothing."""
+def identity_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The read's user and session bounds over a table of memory rows (`alias.` on each
+    column; "" for none), binding `user_id`, `session_id` and `session_ids`. They test
+    columns of a row's identity, the same for every version of it, so the fact leg's head
+    set takes them too (`fact_sql.head_test_sql`)."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []
     if q.user_id is not None:
@@ -156,10 +156,26 @@ def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> lis
         # The caller's session set; same sort-key prune.
         bounds.append(f"{col}session_id IN {{session_ids:Array(String)}}")
         params["session_ids"] = [str(s) for s in q.session_ids]
+    return bounds
+
+
+def read_bounds(q: SearchQuery, params: dict[str, Any], alias: str = "e") -> list[str]:
+    """The read's user, session and run bounds over a table of memory rows (`alias.` on
+    each column; "" for none), binding `user_id`, `session_id`, `session_ids` and
+    `run_id`. The fact leg and the chunk leg, its chunks and the parent rows that decide
+    them, bound a read with these, so a row outside the read decides nothing."""
+    bounds = identity_bounds(q, params, alias)
     if q.run_id is not None:
+        col = f"{alias}." if alias else ""
         bounds.append(f"{col}run_id = {{run_id:String}}")
         params["run_id"] = q.run_id
     return bounds
+
+
+# The fact leg's tests of a row's agent and vector model, columns of its identity that the
+# head set takes too, with `identity_bounds`.
+AGENT_TEST = "e.agent = {agent:String}"
+MODEL_TEST = "e.embedding_model = {model:String}"
 
 
 def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dict[str, Any]]:
@@ -167,7 +183,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     False leaves out what only ranking a vector needs (its model and dimension, the query
     vector): the rows the leg would serve, whatever their vectors. With `q.as_of_set` the
     WHERE is the identity, the vector's model and the semi-join on that set."""
-    vector = ("e.embedding_model = {model:String}", "e.embedding_dim > 0") if ranked else ()
+    vector = (MODEL_TEST, "e.embedding_dim > 0") if ranked else ()
     # `ns` stays bound for the tables the legs read beside the rows (categories, digests).
     params: dict[str, Any] = {"org": q.org, "ns": q.namespace, "scope": q.scope}
     identity = ["e.org = {org:String}", names_sql(q, params), "e.scope = {scope:String}"]
@@ -220,7 +236,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # value, so filtering on it returns zero real rows (same convention as
     # memory.list).
     if q.scope == "private" and q.agent not in ("*", "-"):
-        where.append("e.agent = {agent:String}")
+        where.append(AGENT_TEST)
         params["agent"] = q.agent
     if q.memory_type:
         where.append("e.memory_type = {type:String}")

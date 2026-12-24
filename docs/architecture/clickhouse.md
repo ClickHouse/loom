@@ -973,7 +973,8 @@ leaves the cache right: a lightweight `DELETE` runs as a mutation that renames e
 cache. On 26.12, the head test with a warm cache served the older version after the newest
 was deleted, either way. Retention is the limit: a TTL merge drops expired rows and renames
 only the parts it merges. Where it drops a newest version, a warm cache can leave out an
-older version of the row in a part it did not merge, which `FINAL` serves.
+older version of the row in a part it did not merge, which `FINAL` serves. Each version's
+`created_at` is its own write time, so that older version is past the retention window too.
 
 Two cases differ from `FINAL`:
 
