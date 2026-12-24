@@ -122,10 +122,11 @@ text from outside Loom. The Python and TypeScript `session.note` take both; the 
 
 A label that names one person, from a bot's read for that person, makes the block that
 person's, so a user erasure of the person removes it. A block is read by its exact
-identity, so such a write must send the person's login handle, lower-cased as the label
-holds it, as its `user_id`, and is read back under it. Any other `user_id`, `-` and an
-address included, is refused 422 `person_entry_user`, whose message names the handle, and
-nothing is stored.
+identity, so such a write must send the person's login handle, spelled as the directory
+stores it, as its `user_id`, and is read back under it; a user erasure under that handle
+removes the block. Any other `user_id`, `-`, an address and the handle in another case
+included, is refused 422 `person_entry_user`, whose message names the handle, and nothing
+is stored.
 
 ## Profiles
 

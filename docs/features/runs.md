@@ -1355,8 +1355,8 @@ write declares ([labels](../architecture/labels.md#computing-a-writes-label)):
 - **One person.** A bot's write for the audience `user:<person>`, or from reads made for
   it, is that person's: its label carries the person's entry, it stores the person as its
   `user_id` (another named user is refused 422 `person_entry_user`, as is a working-memory
-  write that does not name the person's login handle, lower-cased as the label holds it,
-  since a block is read by its exact identity), and it is served to the person and to that
+  write that does not name the person's login handle as the directory spells it, since a
+  block is read by its exact identity), and it is served to the person and to that
   bot reading for the person alone.
   A label names one person at most (422 `label_too_wide`, `cause: persons`): write for one
   person per run.

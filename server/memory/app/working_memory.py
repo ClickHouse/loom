@@ -61,18 +61,12 @@ WORKING_MEMORY_SET: Final = "working_memory.set"
 WORKING_MEMORY_APPEND: Final = "working_memory.append"
 WORKING_MEMORY_REPLACE: Final = "working_memory.replace"
 
-# The migration of the first build that reads a block under its namespace and the
-# namespace's derived shadow (schemas/migrations/405_working_memory_labels_gate.sql). A
-# build below it reads and writes a block under its namespace alone, so its append over a
-# block stored in the shadow would keep only its own text: a labelled block is written
-# only once every live build runs it.
-LABELLED_BLOCKS_MIGRATION: Final = 405
-
 # A block is read by its exact identity, so a write whose label names a person names that
-# person's user_id itself: under another, the writer would not read back what it wrote.
+# person's login handle as its user_id itself: under another, the writer would not read back
+# what it wrote.
 _PERSON_BLOCK_TEXT: Final = (
-    "this block's label names the person {person!r}, and a block is read by its exact "
-    "identity: write it with user_id {person!r}"
+    "this block's label names a person whose login handle is {user!r}, and a block is read "
+    "by its exact identity: write it with user_id {user!r}"
 )
 
 log = logging.getLogger(__name__)
@@ -252,8 +246,12 @@ _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block bef
 def _stored_label(head: dict[str, Any] | None, label: LabelSet, *, keeps_text: bool) -> LabelSet:
     """The label a write over the served `head` stores: `label` alone for a write that
     replaces the text (`set`); for one that keeps it (`append`, `replace`), the head's label
-    added (`labels.union`), so the block reaches no reader its earlier text did not."""
-    return label_rules.union(label_rules.row_label(head or {}), label) if keeps_text else label
+    added (`labels.union`), so the block reaches no reader its earlier text did not, refused
+    422 `label_too_wide` where the union widens past the limit (`labels.held_to_width`)."""
+    if not keeps_text:
+        return label
+    replaced = label_rules.row_label(head or {})
+    return labels.held_to_width(label_rules.union(replaced, label), replaced)
 
 
 def _new_set(stored: LabelSet, label: LabelSet, head: dict[str, Any] | None) -> bool:
@@ -499,20 +497,20 @@ def _char_limit(head: dict[str, Any]) -> int:
 async def _label(input: Any, op: str) -> LabelSet:
     """The label of a working-memory write (`labels.label_for_write`), computed once before
     the block's lease. A label that holds a person's entry is refused 422
-    `person_entry_user` unless `user_id` is that person: a block is read by its exact
-    identity, so the person's block is the one the write names. A label that names a
-    namespace waits for every live build to read a block under both its names
-    (`LABELLED_BLOCKS_MIGRATION`): 503 `rollout_incomplete` until then. Only then are the
-    label's set and removal entries stored (`labels.record_write`); a write refused after
-    that (its size, a missing block or substring) leaves them stored with no row, as
-    `record_write` allows."""
+    `person_entry_user` unless `user_id` is the person's login handle as the directory
+    spells it (`labels.person_user`), which a user erasure under that handle matches: a
+    block is read by its exact identity, so the person's block is the one the write names.
+    A label that names a namespace waits for every live build to read a block under both
+    its names (`label_scope.LABELLED_BLOCKS_MIGRATION`): 503 `rollout_incomplete` until
+    then. Only then are the label's set and removal entries stored (`labels.record_write`);
+    a write refused after that (its size, its width, a missing block or substring) leaves
+    them stored with no row, as `record_write` allows."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
-    if label.person and input.user_id != label.person:
-        raise ValidationError(
-            _PERSON_BLOCK_TEXT.format(person=label.person), reason="person_entry_user"
-        )
-    if label.entries and not await machines.fleet_at_cached(LABELLED_BLOCKS_MIGRATION):
+    # Asked for no user, `person_user` answers the handle rather than refusing another.
+    if (user := await labels.person_user(ctx, label, "")) and input.user_id != user:
+        raise ValidationError(_PERSON_BLOCK_TEXT.format(user=user), reason="person_entry_user")
+    if label.entries and not await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION):
         raise machines.rollout_refusal()
     await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     return label
@@ -529,11 +527,14 @@ async def handle_working_memory_set_op(
     """working_memory.set over the wire: the content is first cut of what repeats a private
     note of the caller's, since the team reads the block, and what is left is checked for
     size, as it does not depend on the head, so a refused set stores no label set; then the
-    block's label is computed once, before its lease, and stored with it."""
+    block's label is computed once, before its lease, and stored with it. A stored write is
+    counted by what its label rests on (`labels.count_stored`), as a memory write is."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.content)
     _trim_to_limit(kept, _set_limit(input))
     label = await _label(input, WORKING_MEMORY_SET)
-    return await handle_working_memory_set(input.model_copy(update={"content": kept}), label=label)
+    out = await handle_working_memory_set(input.model_copy(update={"content": kept}), label=label)
+    labels.count_stored(WORKING_MEMORY_SET, label)
+    return out
 
 
 async def handle_working_memory_set(
@@ -552,9 +553,12 @@ async def handle_working_memory_append_op(
     input: WorkingMemoryAppendInput,
 ) -> WorkingMemoryMutationOutput:
     """working_memory.append over the wire: the evidence part of the label is computed once,
-    before the lease; the served head's label joins it under the lease."""
+    before the lease; the served head's label joins it under the lease. A stored write is
+    counted as `set`'s is."""
     label = await _label(input, WORKING_MEMORY_APPEND)
-    return await handle_working_memory_append(input, label=label)
+    out = await handle_working_memory_append(input, label=label)
+    labels.count_stored(WORKING_MEMORY_APPEND, label)
+    return out
 
 
 async def handle_working_memory_append(
@@ -583,9 +587,11 @@ async def handle_working_memory_append(
 async def handle_working_memory_replace_op(
     input: WorkingMemoryReplaceInput,
 ) -> WorkingMemoryMutationOutput:
-    """working_memory.replace over the wire, labelled as `append` is."""
+    """working_memory.replace over the wire, labelled and counted as `append` is."""
     label = await _label(input, WORKING_MEMORY_REPLACE)
-    return await handle_working_memory_replace(input, label=label)
+    out = await handle_working_memory_replace(input, label=label)
+    labels.count_stored(WORKING_MEMORY_REPLACE, label)
+    return out
 
 
 async def handle_working_memory_replace(

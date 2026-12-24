@@ -340,7 +340,7 @@ async def copy(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [as_aware_utc(r["updated_at"]) for r in rows],
         [int(r["version"]) for r in rows],
         [json.dumps(label["input_namespaces"]) for label in labels],
-        [label_scope.as_bigint(label["label_set_id"]) for label in labels],
+        [pg_int64(label["label_set_id"]) for label in labels],
         [json.dumps(label["reach_removed"]) for label in labels],
         [label["derived_from_run"] for label in labels],
     )

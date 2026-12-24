@@ -787,10 +787,11 @@ bot's writes from them. For a bot:
   person, and to the bot reading for that person alone. A companion writer that cites
   such a run in `derived_from_run` carries the person's plain entry, `user:<person>`: its
   row is served to the person alone. A working-memory write names the person's login
-  handle, lower-cased as the label holds it, as its `user_id` itself, since a block is
-  read by its exact identity; any other `user_id` is refused 422 `person_entry_user`. Do
-  not mix two people's reads in one run: such a write is refused 422 `label_too_wide` with
-  `cause: persons`.
+  handle, spelled as the directory stores it, as its `user_id` itself, since a block is
+  read by its exact identity; any other `user_id`, the handle in another case included, is
+  refused 422 `person_entry_user`, whose message names the handle. Do not mix two
+  people's reads in one run: such a write is refused 422 `label_too_wide` with `cause:
+  persons`.
 - A namespace whose `working_for` names the bot and that has a default label is read as the
   namespaces its default label names, so a bot's scratch namespace adds nothing of its own
   to a label.

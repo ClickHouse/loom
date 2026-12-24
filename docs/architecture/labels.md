@@ -974,7 +974,9 @@ so a hook's note written after a restricted read reaches only readers of that re
   whose key a run block holds, and a block past its cut.
 - **Write.** Under the block's lease a write reads both rows and builds on the served
   head alone. `set` stores its own label; `append` and `replace` keep the head's text, so
-  they store the head's label with theirs (`labels.union`), and a label set that union
+  they store the head's label with theirs (`labels.union`), refused 422 `label_too_wide`
+  where the union names more namespaces than `write_label_max_namespaces` and than the
+  head (`labels.held_to_width`), as a revision of a memory is; a label set that union
   makes is stored before the row. The row lands under the name its label selects,
   and once it is stored a live row under the other name is tombstoned at the row's
   version in a second insert; a reader admitted to one name alone then reads the block
@@ -1000,11 +1002,13 @@ so a hook's note written after a restricted read reaches only readers of that re
 
 A label that holds a person's entry makes the block that person's, as for a memory write,
 so a user erasure of the person removes it. A block is read by its exact identity, so the
-write must name the person's login handle as its `user_id`, as the label holds it: any
-other `user_id`, `-` and an address included, is refused 422 `person_entry_user` before
-anything is stored. A memory write sent with `user_id` `-` is stored under the person
-instead; a block stored that way would be missing to its writer's next read, and an
-`append` resent after that read would add a second copy to the person's block.
+write must name as its `user_id` the person's login handle as the directory spells it
+(`labels.person_user`), the user a user erasure under that handle matches: any other
+`user_id`, `-`, an address and the handle in another case included, is refused 422
+`person_entry_user`, whose message names the handle, before anything is stored. A memory
+write sent with `user_id` `-` is stored under the person instead; a block stored that way
+would be missing to its writer's next read, and an `append` resent after that read would
+add a second copy to the person's block.
 
 ## Erasure
 
@@ -1066,7 +1070,7 @@ count it: run a user erasure that ran during the rollout again once every replic
 this build.
 
 A working-memory write whose label names a namespace also waits until every live build
-reads a block under both names (`working_memory.LABELLED_BLOCKS_MIGRATION`, a marker
+reads a block under both names (`label_scope.LABELLED_BLOCKS_MIGRATION`, a marker
 migration): until then it is refused 503 `OVERLOADED` with reason `rollout_incomplete`,
 and nothing is stored. A build below that migration, after a rollback to it, reads a
 block by its key (`working_memory.get`) and writes it under its target alone. Over a block
@@ -1078,22 +1082,24 @@ row, so the shadow's earlier text is lost. On ClickHouse, such a build that runs
 `label_scope.LABEL_MIGRATION` takes the label condition in its render and scratchpad
 reads: they also serve a shadow row the reader may read, beside any live target row of
 the same key, so after such a write its render can serve two blocks under one key. Do not
-roll back below that migration once a working-memory block is stored in a shadow. No row
+roll back below that migration once a working-memory block is stored in a shadow:
+`loom doctor --rollback-to` names each such block (`rollback_labelled_blocks`). No row
 reaches a reader its label leaves out.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
-live build stores labelled writes, that is once each runs the label-write migration
-(`label_scope.WRITE_LABELS_MIGRATION`), and `"pending"` before. A client built with
-`require_write_labels` sends an op the registry marks `stores_content` only once it reads
-`enforced`, from the `STORES_CONTENT` table each SDK generates; before, the call fails with
-the SDK's not-applied error, naming `write_labels` with nothing stored
+live build labels each write that computes a label, that is once each runs the
+working-memory gate (`label_scope.LABELLED_BLOCKS_MIGRATION`), and `"pending"` before. A
+client built with `require_write_labels` sends an op the registry marks `stores_content`
+only once it reads `enforced`, from the `STORES_CONTENT` table each SDK generates; before,
+the call fails with the SDK's not-applied error, naming `write_labels` with nothing stored
 ([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin`,
 `knowledge.upsert` and the working-memory writes, are the writes that compute a label:
 every other write of content, such as `knowledge.add`, `memory.bulk_set`, `memory.update`
 and `memory.update_by_id`, is stored unlabelled whatever the option. A build at the
-label-write migration and below `working_memory.LABELLED_BLOCKS_MIGRATION` names the label
-fields of a working-memory write in `ignored_args` and stores the block unlabelled, so
-while such a build serves, `enforced` holds for the other writes alone.
+label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
+names the label fields of a working-memory write in `ignored_args` and stores the block
+unlabelled, a block sent with no label field included, so while such a build serves the
+capability reads `"pending"`.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

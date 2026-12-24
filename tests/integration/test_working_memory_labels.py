@@ -11,8 +11,10 @@ that renders it records `r1` in its run, and its next write into `c` is labelled
 bot whose run read nothing has its `set` stored unlabelled with `label_checked` false and
 counted, and its `append` and `replace` refused until it declares `labels: []`; a personal
 agent's write with no run into a namespace that labels people's writes is refused. A
-namespace erasure of `c` removes the block under both names. These cases read the stored
-rows from ClickHouse, so they skip under the Postgres authority.
+namespace erasure of `c` removes the block under both names. A bot's block for a person
+is stored under the person's login handle as the directory spells it, and a user erasure
+under that handle removes it. These cases read the stored rows from ClickHouse, so they
+skip under the Postgres authority.
 
 Under the Postgres authority, on a database of the test's own (LOOM_PG_DSN): a labelled
 write moves the block's one row to the shadow, a reader without the label reads it as
@@ -84,8 +86,11 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
-    monkeypatch.setattr(run_reads, "_gate_was_open", run_reads._gate_was_open)
+    # Whether the gate ever opened is put back after, so a later case does not read it as
+    # lost.
+    monkeypatch.setattr(run_reads._gate_state, "opened", run_reads._gate_state.opened)
     # The loader boot installs, with the memory plane's writer rules; put back after.
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
@@ -356,6 +361,31 @@ async def test_a_namespace_erasure_removes_the_block_under_both_names(world: Wor
     async with saga_steps.erased_scope(w.org, "namespace", C, ch=w.store) as scope:
         assert SHADOW in scope
         await steps_memory.delete_working_memory_by_namespace(w.org, scope, ch=w.store)
+    assert await w.rows() == []
+
+
+async def test_a_block_for_a_person_is_stored_under_their_handle_and_erased_with_them(
+    world: World,
+) -> None:
+    """A bot's block labelled for a person whose login handle has capitals (`Pat`) is
+    refused under the label's lower-cased spelling, naming the handle, and stored under the
+    handle, where a user erasure under that handle removes it."""
+    w, now = world, naive_utc_now()
+    account = {"org": w.org, "password_hash": "", "description": "", "tags": [], "active": True}
+    account |= {"visibility": "private", "created_at": now, "updated_at": now}
+    pat = {"namespace": "col-me-pat", "owner_email": "Pat", "contact_email": ""}
+    await register_rows(w.store, [{**account, **pat}])
+    note = {**NOTE, "content": "Pat asked to ship on Friday.", "labels": ["user:pat"]}
+
+    detail = await w.refused(w.bot, "working_memory.set", {**note, "user_id": "pat"})
+    assert detail["reason"] == "person_entry_user" and "'Pat'" in detail["message"], detail
+    assert await w.rows() == []
+    await w.ok(w.bot, "working_memory.set", {**note, "user_id": "Pat"})
+    [row] = await w.rows()
+    assert (row["namespace"], row["user_id"], row["tombstoned_at"]) == (SHADOW, "Pat", None)
+    assert any(e.startswith("user:pat") for e in row["input_namespaces"]), row
+
+    await steps_memory.delete_working_memory_by_user(w.org, "Pat", ch=w.store)
     assert await w.rows() == []
 
 

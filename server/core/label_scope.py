@@ -48,6 +48,12 @@ LABEL_MIGRATION: Final = 373
 # no statement). The build before it runs `LABEL_MIGRATION` too, but stores such a write
 # unlabelled in its target, so the write-labels capability is enforced only from here.
 WRITE_LABELS_MIGRATION: Final = 394
+# The first build that reads a working-memory block under its namespace and the namespace's
+# derived shadow (schemas/migrations/405_working_memory_labels_gate.sql, no statement). The
+# builds before it store a working-memory write unlabelled in its target and keep only their
+# own text when they append to a block stored in the shadow, so a labelled block is stored,
+# and the write-labels capability is enforced, only once every live build runs it.
+LABELLED_BLOCKS_MIGRATION: Final = 405
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -161,11 +167,6 @@ NEWEST_LABEL: Final = newest_label()
 def head_defaults() -> dict[str, Any]:
     """`HEAD_COLUMNS` as a new row stores them: fresh lists, never shared."""
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
-
-
-def as_bigint(label_set_id: int) -> int:
-    """A `label_set_id` as a Postgres `bigint` holds it: the same 64 bits, signed."""
-    return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
 
 
 def _getter(row: object) -> Callable[[str, Any], Any]:

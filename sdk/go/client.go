@@ -67,9 +67,9 @@ type Config struct {
 	DeclareSessionProtection bool
 	// RequireWriteLabels sends an operation that stores content (memory.set, memory.pin,
 	// knowledge.upsert and the working_memory writes) only once ops.capabilities reads
-	// write_labels "enforced". Until then such a call returns a CodeNotApplied Error whose Fields is ["write_labels"] and
-	// whose Stored is false, and sends nothing. "enforced" is kept for the client's life
-	// and "pending" for WriteLabelsPendingFor.
+	// write_labels "enforced". Until then such a call returns a CodeNotApplied Error whose
+	// Fields is ["write_labels"] and whose Stored is false, and sends nothing. "enforced"
+	// is kept for the client's life and "pending" for WriteLabelsPendingFor.
 	RequireWriteLabels bool
 }
 

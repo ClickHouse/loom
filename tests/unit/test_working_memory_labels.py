@@ -13,11 +13,10 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import machines
+from server.auth import aliases, machines
 from server.core import label_scope, lease_writes, request_work
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.label_scope import LabelScope
-from server.core.paths import MIGRATIONS_DIR
 from server.core.set_ids import set_id
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_working_memory import (
@@ -25,11 +24,13 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryDeleteInput,
     WorkingMemoryGetInput,
     WorkingMemoryRenderInput,
+    WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
 from server.memory.app import labels, scratchpad
 from server.memory.app import working_memory as wm
 from server.memory.domain.labels import LabelSet
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.asyncio
@@ -121,7 +122,7 @@ def _env(
     *,
     admitted: bool,
     sets: tuple[int, ...] = (R1_SET,),
-    fleet_at: int = wm.LABELLED_BLOCKS_MIGRATION,
+    fleet_at: int = label_scope.LABELLED_BLOCKS_MIGRATION,
 ) -> None:
     """The client, a lease that records nothing, a label scope of `c` that admits the
     shadow's `sets` (`[r1#0]`'s) when `admitted`, and a fleet whose every build runs
@@ -180,7 +181,7 @@ async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
     and writes a block under its namespace alone still serves, or an unlabelled one waits
     for it."""
     ch = _CH([_row("c", 10, "plain")])
-    _env(monkeypatch, ch, admitted=True, fleet_at=wm.LABELLED_BLOCKS_MIGRATION - 1)
+    _env(monkeypatch, ch, admitted=True, fleet_at=label_scope.LABELLED_BLOCKS_MIGRATION - 1)
     monkeypatch.setattr(labels, "label_for_write", _labelled_r1)
 
     with pytest.raises(OverloadedError) as refused:
@@ -202,10 +203,27 @@ async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
     assert [(r["namespace"], r["content"]) for r in ch.inserted] == [("c", "x")]
 
 
-async def test_the_labelled_blocks_gate_names_its_migration() -> None:
-    """A renumber that misses the constant would gate labelled blocks on another file."""
-    names = [p.name for p in MIGRATIONS_DIR.glob("*_working_memory_labels_gate.sql")]
-    assert names == [f"{wm.LABELLED_BLOCKS_MIGRATION:03d}_working_memory_labels_gate.sql"]
+async def test_a_stored_write_is_counted_by_what_its_label_rests_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a block stored without a label for want of a declared derivation is not
+    counted as a memory write is, or a write refused before its row is."""
+    ch = _CH([])
+    _env(monkeypatch, ch, admitted=True)
+    counted: list[str] = []
+    monkeypatch.setattr(labels.metrics, "count_write_derivation_missing", counted.append)
+
+    async def unchecked(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return dataclasses.replace(_label(), checked=False, unchecked_reason="derivation_required")
+
+    monkeypatch.setattr(labels, "label_for_write", unchecked)
+    await wm.handle_working_memory_set_op(WorkingMemorySetInput(**IDENTITY, content="x"))
+    with pytest.raises(HTTPException):  # the fake holds no block to replace in
+        await wm.handle_working_memory_replace_op(
+            WorkingMemoryReplaceInput(**IDENTITY, old="x", new="y")
+        )
+
+    assert counted == ["working_memory.set"]
 
 
 async def test_a_write_whose_tombstone_is_lost_leaves_its_row_served(
@@ -287,6 +305,27 @@ async def test_an_append_that_widens_the_label_stores_the_union_set_first(
     (row,) = ch.inserted
     assert row["label_set_id"] == set_id(("r1#0", "r2#0"))
     assert out.input_namespaces == ["r1", "r2"]
+
+
+async def test_an_append_that_widens_the_label_past_the_limit_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an append over a block at the width limit stores a label wider than the
+    limit, or stores its union set or its row before the refusal."""
+    ch = _CH([_row(SHADOW, 5, "secret", entries=R1)])
+    _env(monkeypatch, ch, admitted=True)
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 1)
+
+    with pytest.raises(ValidationError) as refused:
+        await wm.handle_working_memory_append(
+            WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label("r2#0")
+        )
+
+    assert (refused.value.extra["reason"], refused.value.extra["cause"]) == (
+        "label_too_wide",
+        "width",
+    )
+    assert ch.events == []
 
 
 async def test_an_unlabelled_set_over_a_labelled_head_moves_it_to_the_namespace(
@@ -468,16 +507,18 @@ async def test_the_run_scratchpad_serves_a_labelled_block_to_its_readers_alone(
         assert text == "## plan\nship friday" and served == [("c", 0)]
 
 
-async def test_a_block_labelled_for_one_person_is_written_under_that_persons_user(
+async def test_a_block_labelled_for_one_person_is_written_under_that_persons_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a block whose label names a person is stored under another user, where a
-    user erasure of the person would not find it, or under the person while the write
-    named another user: read by its exact identity, the block would be missing to its
-    writer, and an append resent after that read would store a second copy."""
+    """Fails when a block whose label names a person is stored under another user than
+    the person's login handle as the directory spells it (`P`, the entry's `p`), where a
+    user erasure under that handle would not find it, or under the handle while the write
+    named another user, the entry's spelling included: read by its exact identity, the
+    block would be missing to its writer, and an append resent after that read would
+    store a second copy."""
     ch = _CH(
         [
-            {**_row(SHADOW, 5, "for p", entries=FOR_P), "user_id": "p"},
+            {**_row(SHADOW, 5, "for p", entries=FOR_P), "user_id": "P"},
             {**_row("c", 6, "mine"), "user_id": "-"},
         ]
     )
@@ -486,21 +527,27 @@ async def test_a_block_labelled_for_one_person_is_written_under_that_persons_use
     async def label_for_write(ctx: Any, declared: Any, **_: Any) -> LabelSet:
         return _label(*FOR_P)
 
+    async def account_handle(org: str, name: str) -> str | None:
+        return "P" if name == "p" else None
+
     monkeypatch.setattr(labels, "label_for_write", label_for_write)
-    with pytest.raises(ValidationError) as refused:
-        await wm.handle_working_memory_append_op(
-            WorkingMemoryAppendInput(**{**IDENTITY, "user_id": "-"}, addition="more")
-        )
-    assert refused.value.extra["reason"] == "person_entry_user"
+    monkeypatch.setattr(aliases, "account_handle", account_handle)
+    for user in ("-", "p"):
+        with pytest.raises(ValidationError) as refused:
+            await wm.handle_working_memory_append_op(
+                WorkingMemoryAppendInput(**{**IDENTITY, "user_id": user}, addition="more")
+            )
+        assert refused.value.extra["reason"] == "person_entry_user"
+        assert "user_id 'P'" in str(refused.value), user
     assert ch.events == []  # neither the block nor its label set
 
-    as_p = {**IDENTITY, "user_id": "p"}
+    as_p = {**IDENTITY, "user_id": "P"}
     out = await wm.handle_working_memory_append_op(
         WorkingMemoryAppendInput(**as_p, addition="more")
     )
 
     (row,) = ch.inserted
-    assert (row["user_id"], row["namespace"], row["content"]) == ("p", SHADOW, "for p\nmore")
+    assert (row["user_id"], row["namespace"], row["content"]) == ("P", SHADOW, "for p\nmore")
     assert out.input_namespaces == list(FOR_P)
 
 

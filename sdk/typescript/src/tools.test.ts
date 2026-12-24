@@ -178,6 +178,7 @@ describe("AgentTools argument checks", () => {
       ["loom_read_parked", { blob_key: "b", limit: 2.5 }, /limit must be an integer/],
       ["loom_remember", { memory_key: "k", value: "v", memory_type: "gossip" }, /memory_type must be one of semantic/],
       ["loom_remember", { memory_key: 7, value: "v" }, /memory_key must be a string, got 7/],
+      ["loom_note", { addition: "a", labels: ["r1", 2] }, /labels must be an array of strings/],
     ] as const) {
       await expect(tools.execute(name, args), JSON.stringify(args)).rejects.toThrow(message);
     }
