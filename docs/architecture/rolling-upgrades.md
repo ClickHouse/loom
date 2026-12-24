@@ -17783,7 +17783,7 @@ in ClickHouse as before.
      (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
      side of the rest.
 
-756. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
+757. **A page store source holds an unshare bound** (`384_notion_unshare_gate.sql`, no
      statement; `sources.NOTION_UNSHARE_MIGRATION`). N runs an id pass in each turn of a
      `notion` source that holds its own token and keeps it in the sync state's `unshare`
      key and `unshare_seen` map; N-1 runs none, so a source N-1 turns holds no bound. An
