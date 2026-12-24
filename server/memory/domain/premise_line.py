@@ -40,8 +40,9 @@ _PREMISE_EXPLICIT_RE = re.compile(
     re.IGNORECASE,
 )
 # The verdict with a note in parentheses, and what follows it: `… — supported (as of March)`.
+# A hyphen separates only after a space: `not-supported (…)` is neither verdict.
 _PREMISE_NOTED_RE = re.compile(
-    r"^\s*\**\s*premise\s*\**\s*:(?:.*?[—:\-–])?\s*\**\s*(supported|unsupported)\s*\**\s*"
+    r"^\s*\**\s*premise\s*\**\s*:(?:.*?(?:[—:–]|\s-+))?\s*\**\s*(supported|unsupported)\s*\**\s*"
     r"\([^()]*\)[\s*.,;—:\-–]*(.*)$",
     re.IGNORECASE,
 )
@@ -84,15 +85,16 @@ def instruction(infer_ok: bool = False) -> str:
 def split_premise(text: str) -> tuple[str, str | None, str]:
     """Strip a leading ``Premise:`` line. Returns (answer, verdict, sentence):
     verdict is "supported" / "unsupported" or None when no line is present;
-    sentence is the text after the dash on an unsupported line, or "". A line
-    that qualifies a noted ``supported`` in more words stays, with no verdict."""
+    sentence is the text after the verdict, or after its note, on an unsupported
+    line, or "". A ``supported`` with a note in parentheses stays in the answer,
+    with no verdict, when more words follow the note or no answer is below."""
     first, _, below = text.partition("\n")
     rest = below.strip()
     m = _PREMISE_LINE_RE.match(first) or _PREMISE_EXPLICIT_RE.match(first)
     if not m:
         m = _PREMISE_NOTED_RE.match(first)
-        # Words after the note may say what the answer below does not, and with nothing
-        # below the note is all there is to read.
+        # Words after the note may say what the answer below does not; without an answer
+        # below, the note is all there is to read.
         if not m or (m[1].lower() == "supported" and (m[2] or not rest)):
             return text, None, ""
     return rest, m[1].lower(), (m[2] or "").strip().strip("*").strip()

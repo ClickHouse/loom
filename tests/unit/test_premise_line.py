@@ -90,6 +90,7 @@ def test_explicit_line_carries_no_speaker_rule() -> None:
         "Premise: the user sleeps in on Sundays — supported (as of March)",
         "Premise: the user wants a morning routine — supported (they have an early start).",
         "**Premise:** the user sleeps in on Sundays - **supported** (as of March)",
+        "Premise: the user sleeps in on Sundays -- supported (as of March)",
         "**Premise: the user sleeps in on Sundays — supported (as of March).**",
         "Premise: supported (as of March)",
     ],
@@ -110,6 +111,8 @@ def test_a_note_after_supported_goes_with_the_line(line: str) -> None:
         # neither verdict
         "Premise: the user is going away — partly supported (a spare key is recorded).\n\nAsk. [k]",
         "Premise: the user is going away — not supported (no trip is recorded).\n\nAsk. [k]",
+        "Premise: the user is going away — not-supported (no trip is recorded).\n\nAsk. [k]",
+        "Premise: the user is going away — not-**supported** (no trip is recorded).\n\nAsk. [k]",
         "Premise: a friend visits — supported only partially; no friend is recorded.\n\nCook. [k]",
         # an answer that opens with the word
         "Premise: a detective is hired (by his own suspect).\n\nIt is a short story. [k]",
