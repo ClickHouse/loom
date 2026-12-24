@@ -1274,15 +1274,3 @@ def repo_members(
         trunk = members[remotes.index(named if named in origins else origins[0])]
         members.sort(key=lambda c: c is not trunk)  # stable: the others keep their order
     return members
-
-
-def repository_tag(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> str:
-    """The `repo:<id>` of `cfg`'s repository: the one of its first member (`repo_members`),
-    whose namespace holds its documents, so the id a branch fetched from another remote
-    carries is the one the documents' addresses carry. The id of the entry's own remote
-    still finds the repository (`repo_scope.repositories_by_id`,
-    `memory_links.trunk_entries`)."""
-    from server.code.domain.index.remote import entry_tag
-
-    trunk = next(iter(repo_members(cfg.org, cfg.repo, entries)), cfg)
-    return entry_tag(trunk.git_remote, trunk.repo)

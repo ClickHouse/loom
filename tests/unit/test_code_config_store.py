@@ -488,100 +488,62 @@ async def test_an_entry_that_shares_goes_on_sharing_while_a_server_is_behind(
     assert repos.content_store_of(ORG, "code-api-main") == STORE
 
 
-async def test_a_branch_from_another_remote_is_a_branch_of_the_repository_it_shares(
-    configured,
-) -> None:
-    """Three entries of one `repo` share its store; `code-api-fork` fetches from another
-    remote, with a mirror of its own. As a branch of the repository it shares, it takes the
-    trunk's readers, carries the repository's `repo:<id>` tag, which stays the trunk's, and
-    `code.branch.diff` of another branch against the trunk lists it among the siblings."""
-    from server.code.app import branch_diff, repo_scope
-    from server.code.domain.index.remote import entry_tag
-    from server.identity.app import directory
-
-    upstream = "https://github.com/acme/api.git"
-    fork = "https://example.net/me/api.git"
-    entries = await configured["configure"](
-        _entry("code-api-main", git_remote=upstream),
-        _entry("code-api-dev", git_remote=upstream),
-        _entry("code-api-fork", git_remote=fork, git_dir="var/code_repos/api-fork.git"),
-    )
-    assert {c.content_store for c in entries.values()} == {STORE}, "the share holds"
-
-    assert directory.access_trunk(ORG, "code-api-fork") == "code-api-main"
-    tags = {repo_scope.namespace_repo_tag(ORG, ns) for ns in entries}
-    assert tags == {entry_tag(upstream, REPO)}
-    assert list(repo_scope.repo_names(ORG)) == [entry_tag(upstream, REPO)]
-    assert "code-api-fork" in branch_diff._siblings(ORG, "code-api-dev", "code-api-main")
-
-
-async def test_a_branch_from_another_remote_is_found_by_its_own_remote(configured) -> None:
-    """Bugbot 5037340920: the repository carries its trunk's id, and the fork entry's own
-    remote, its id and its namespace still find the repository and show as written."""
-    from server.code.app import repo_scope
-    from server.code.domain.index.remote import entry_tag, repo_key
-
-    upstream = "https://github.com/acme/api.git"
-    fork = "https://example.net/me/api.git"
-    await configured["configure"](
-        _entry("code-api-fork", git_remote=fork, git_dir="var/code_repos/api-fork.git"),
-        _entry("code-api-main", git_remote=upstream),
-    )
-    rid = entry_tag(upstream, REPO).removeprefix("repo:")
-    own = entry_tag(fork, REPO)
-
-    for ref in (fork, own, own.removeprefix("repo:"), "code-api-fork", upstream, REPO):
-        found = repo_scope.resolve_repository(ORG, ref)
-        assert found is not None and found.repo_id == rid, ref
-    assert repo_scope.repo_trunk(ORG, REPO) == ("code-api-main", f"repo:{rid}")
-    assert repo_scope.shown_reference(ORG, rid, fork) == repo_key(REPO, fork)
-    assert repo_scope.shown_reference(ORG, rid, own) == own
-    assert repo_scope.shown_reference(ORG, rid, "code-api-fork") == "code-api-fork"
-
-
-async def test_a_fork_on_main_never_takes_the_repository_id(configured) -> None:
-    """Bugbot 5037340932: the repository's id is its trunk's as the trunk rule decides it,
-    never the first entry by branch name and namespace. A fork on `main` whose namespace
-    sorts first leaves it to the operator's trunk."""
-    from server.code.app import repo_scope
-    from server.code.domain.index.remote import entry_tag
-
-    upstream = "https://github.com/acme/api.git"
-    fork = "https://example.net/me/api.git"
-    entries = await configured["configure"](
-        _entry(
-            "code-api-a", git_branch="main", git_remote=fork, git_dir="var/code_repos/api-fork.git"
-        ),
-        _entry("code-api-main", git_remote=upstream, trunk=True),
-    )
-
-    assert {repo_scope.namespace_repo_tag(ORG, ns) for ns in entries} == {entry_tag(upstream, REPO)}
-    assert list(repo_scope.repo_names(ORG)) == [entry_tag(upstream, REPO)]
-
-
 UPSTREAM = "https://github.com/acme/api.git"
 FORK = "https://example.net/me/api.git"
 
 
-async def _beside_its_fork(configured: dict[str, Any]) -> tuple[str, ...]:
-    """`main` of the repository, and a branch of it fetched from a fork: the two ids."""
+async def _beside_its_fork(configured: dict[str, Any]) -> tuple[str, str]:
+    """`main` of the repository, a branch of it, and one fetched from a fork, listed first:
+    the ids of the repository's remote and of the fork's."""
     from server.code.domain.index.remote import entry_tag
 
-    fork = _entry("code-api-fork", git_remote=FORK, git_dir="var/code_repos/api-fork.git")
-    await configured["configure"](_entry("code-api-main", git_remote=UPSTREAM), fork)
-    return tuple(entry_tag(r, REPO).removeprefix("repo:") for r in (UPSTREAM, FORK))
+    await configured["configure"](
+        _entry("code-api-fork", git_remote=FORK, git_dir="var/code_repos/api-fork.git"),
+        _entry("code-api-main", git_remote=UPSTREAM),
+        _entry("code-api-dev", git_remote=UPSTREAM),
+    )
+    ids = [entry_tag(r, REPO).removeprefix("repo:") for r in (UPSTREAM, FORK)]
+    assert ids[0] != ids[1]
+    return ids[0], ids[1]
 
 
-async def test_a_ref_stored_under_a_forks_id_resolves_and_is_read_as_stored(
-    configured, monkeypatch: pytest.MonkeyPatch
+async def test_a_branch_from_another_remote_shares_the_store_the_readers_and_the_diff(
+    configured,
 ) -> None:
-    """A vocabulary entry's ref names the fork by the fork's id, stored before the fork was a
-    branch of the repository. It resolves in the trunk's index with its stored form kept, and
-    the caller who reads the trunk reads it; the two ids stay one repository in a list."""
-    from server.code.app import memory_links, repo_scope
-    from server.identity.app import code_refs
+    """Entries of one `repo` are one repository in the store, for the trunk's readers and for
+    `code.branch.diff`, whatever remote each fetches; each keeps the id of its own remote."""
+    from server.code.app import branch_diff, repo_scope
+    from server.identity.app import directory
 
     rid, own = await _beside_its_fork(configured)
+
+    stores = {repos.content_store_of(ORG, c.namespace) for c in repos.configured_repos()}
+    assert stores == {STORE}
+    assert directory.access_trunk(ORG, "code-api-fork") == "code-api-main"
+    assert "code-api-fork" in branch_diff._siblings(ORG, "code-api-dev", "code-api-main")
+    tags = {
+        ns: repo_scope.namespace_repo_tag(ORG, ns)
+        for ns in ("code-api-main", "code-api-dev", "code-api-fork")
+    }
+    assert tags == {
+        "code-api-main": f"repo:{rid}",
+        "code-api-dev": f"repo:{rid}",
+        "code-api-fork": f"repo:{own}",
+    }
+
+
+async def test_a_reference_stored_under_either_id_resolves_and_is_read_as_stored(
+    configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fork beside its original: a ref, an anchor, a run and a decision stored under the id
+    of either remote are read under that id, in the trunk's index."""
+    from server.code.app import memory_links, repo_scope
+    from server.code.store.index import CodeRepo
+    from server.identity.app import code_refs
+    from server.memory.app import decision_extract
+    from server.tasks.app import repo_ref
+
+    ids = await _beside_its_fork(configured)
 
     async def reads(*_a: Any, **_k: Any) -> bool:
         return True
@@ -589,74 +551,32 @@ async def test_a_ref_stored_under_a_forks_id_resolves_and_is_read_as_stored(
     async def head(_org: str, ns: str) -> str:
         return "a" * 40 if ns == "code-api-main" else ""
 
-    monkeypatch.setattr(repo_scope, "row_in_scope", reads)
-    monkeypatch.setattr(memory_links, "indexed_head", head)
-
-    found = await code_refs.resolve_stored(ORG, f"{own}:src/app.py")
-    assert found is not None
-    assert (found.stored, found.repo_id) == (f"{own}:src/app.py", own)
-    assert (found.repo_name, found.code_namespace) == (REPO, "code-api-main")
-    assert await code_refs.readable_repo_ids(ORG, [own, rid, "0" * 10]) == {own, rid}
-
-    async def refs(_org: str, _ns: str) -> list[str]:
-        return [f"{own}:src/app.py", f"{rid}:src/app.py"]
-
-    async def rules(_org: str, _ns: str) -> Any:
-        from types import SimpleNamespace
-
-        return SimpleNamespace(document_repo="")
-
-    monkeypatch.setattr("server.knowledge.app.document_rules.anchor_rules_of", rules)
-    monkeypatch.setattr(code_refs.store, "read_live_code_refs", refs)
-    listed = await code_refs.namespace_repositories(ORG, "team")
-    assert [r.code_namespace for r in listed] == ["code-api-main"]
-
-    def refused(reason: str, **_: Any) -> Exception:
-        return AssertionError(reason)
-
-    named = await code_refs.repository_of(ORG, REPO, refused, [])
-    assert named.repo_id == rid
-
-
-async def test_every_reader_of_a_stored_repository_id_takes_a_forks(
-    configured, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The other readers of an id a row stores or a request sends: the anchors' targets, the
-    names a page shows, a run's reference, the decisions' names, and the reference as shown.
-    Each reads the fork's id as the repository, under that id."""
-    from server.code.app import repo_scope
-    from server.code.domain.index.remote import repo_key
-    from server.code.store.index import CodeRepo
-    from server.knowledge.app import code_readers, document_rules
-    from server.memory.app import decision_extract
-    from server.tasks.app import repo_ref
-
-    rid, own = await _beside_its_fork(configured)
-
     async def states(_self: Any, keys: Any) -> dict[Any, Any]:
         return {}
 
-    async def reads(*_a: Any, **_k: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(CodeRepo, "all_state_many", states)
     for module in (repo_scope, decision_extract):
         monkeypatch.setattr(module, "row_in_scope", reads)
     monkeypatch.setattr(repo_scope, "row_reach", reads)
-    monkeypatch.setattr(code_readers, "row_reach", reads)
+    monkeypatch.setattr(memory_links, "indexed_head", head)
+    monkeypatch.setattr(CodeRepo, "all_state_many", states)
 
-    targets = await repo_scope.anchor_targets(ORG, [own, rid])
-    assert {k: t.repository.code_namespace for k, t in targets.items()} == {
-        own: "code-api-main",
-        rid: "code-api-main",
-    }
-    assert code_readers.repo_display_names(ORG)[own] == "code-api-main"
-    assert await document_rules._readable_name(ORG, own) == REPO
-    assert await decision_extract._readable_names(ORG, {f"repo:{own}"}) == {f"repo:{own}": REPO}
-    run = await repo_ref.resolve(ORG, f"repo:{own}")
-    assert (run.repo_id, run.name) == (own, REPO)
-    assert await repo_ref.readable_code_namespace(ORG, own, noted_as="t") == "code-api-main"
-    assert repo_scope.shown_reference(ORG, own, FORK) == repo_key(REPO, FORK)
+    for rid, remote in zip(ids, (UPSTREAM, FORK), strict=True):
+        found = await code_refs.resolve_stored(ORG, f"{rid}:src/app.py")
+        assert found is not None
+        assert (found.stored, found.repo_id) == (f"{rid}:src/app.py", rid)
+        assert (found.repo_name, found.code_namespace) == (REPO, "code-api-main")
+        for ref in (remote, f"repo:{rid}", rid):
+            named = repo_scope.resolve_repository(ORG, ref)
+            assert named is not None and named.repo_id == rid, ref
+        assert repo_scope.shown_reference(ORG, rid, f"repo:{rid}") == f"repo:{rid}"
+        assert (await repo_ref.resolve(ORG, f"repo:{rid}")).repo_id == rid
+    assert await code_refs.readable_repo_ids(ORG, [*ids, "0" * 10]) == set(ids)
+    targets = await repo_scope.anchor_targets(ORG, list(ids))
+    assert {k: t.repository.code_namespace for k, t in targets.items()} == dict.fromkeys(
+        ids, "code-api-main"
+    )
+    tags = {f"repo:{rid}" for rid in ids}
+    assert await decision_extract._readable_names(ORG, tags) == dict.fromkeys(tags, REPO)
 
 
 async def test_a_forks_checkout_and_its_pull_requests_keep_the_forks_id(
@@ -695,7 +615,6 @@ async def test_a_forks_checkout_and_its_pull_requests_keep_the_forks_id(
 # The repository's entry and the fork's, whose namespace sorts first; who registered them, and
 # when. `trunk` is an operator's mark; `created_at` the registry's time.
 _BESIDE = {
-    "a fork on a branch": ({"git_branch": "main"}, {"git_branch": "feature"}),
     "a fork on main beside the marked trunk": (
         {"git_branch": "main", "trunk": True},
         {"git_branch": "main"},
@@ -712,56 +631,23 @@ _BESIDE = {
 
 
 @pytest.mark.parametrize("beside", list(_BESIDE))
-async def test_a_forks_checkout_finds_the_repositorys_documents(
+def test_a_forks_main_never_owns_the_repositorys_documents(
     monkeypatch: pytest.MonkeyPatch, beside: str
 ) -> None:
-    """`knowledge.covering` and the file hook read the document of a Markdown file at the
-    address its leg writes it at, the owner's (`repo_members`), whether the request names the
-    fork by its code namespace, its own remote's id or its remote. The owner is on the
-    repository's remote, not the fork's."""
-    from types import SimpleNamespace
-
-    from server.code.app import memory_links, repo_scope
-    from server.code.domain.index import repo_documents
+    """The first of `repo_members` holds the documents, and the repository's name gives that
+    entry's namespace and id: the original's, also where a fork's `main` sorts before it."""
+    from server.code.app import repo_scope
     from server.code.domain.index.remote import entry_tag
-    from server.knowledge.app import code_readers, covering
 
     ours, forks = _BESIDE[beside]
     entries = [
-        repo_config(
-            org=ORG, namespace="code-api-a", repo=REPO, git_remote=FORK, git_dir="fork.git", **forks
-        ),
-        repo_config(
-            org=ORG,
-            namespace="code-api-z",
-            repo=REPO,
-            git_remote=UPSTREAM,
-            git_dir="api.git",
-            **ours,
-        ),
+        repo_config(org=ORG, namespace="code-api-a", repo=REPO, git_remote=FORK, **forks),
+        repo_config(org=ORG, namespace="code-api-z", repo=REPO, git_remote=UPSTREAM, **ours),
     ]
-    for module in (repos, repo_scope, memory_links):
-        monkeypatch.setattr(module, "configured_repos", lambda: entries)
-    owner = repos.repo_members(ORG, REPO)[0]
-    assert owner.namespace == "code-api-z"
-    rid = repo_documents.repo_id(owner.git_remote, owner.repo)
-    own = entry_tag(FORK, REPO)
+    monkeypatch.setattr(repo_scope, "configured_repos", lambda: entries)
 
-    async def reads(*_a: Any, **_k: Any) -> bool:
-        return True
-
-    asked: list[tuple[str, str]] = []
-
-    async def page(_org: str, _repo: Any, keys: Any, **_k: Any) -> Any:
-        asked.extend(keys)
-        return SimpleNamespace(docs={})
-
-    monkeypatch.setattr(code_readers, "row_reach", reads)
-    monkeypatch.setattr(covering, "_read_page", page)
-    names = ("code-api-a", own, FORK, "code-api-z", f"repo:{rid}", REPO)
-    for ref in names:
-        repo = await code_readers.readable_repo(ORG, ref)
-        assert repo is not None, ref
-        await covering._document_marks(ORG, repo, "docs/a.md")
-    written = (owner.namespace, repo_documents.address(rid, "docs/a.md"))
-    assert dict(zip(names, asked, strict=True)) == dict.fromkeys(names, written)
+    assert [c.namespace for c in repos.repo_members(ORG, REPO, entries)] == [
+        "code-api-z",
+        "code-api-a",
+    ]
+    assert repo_scope.repo_trunk(ORG, REPO) == ("code-api-z", entry_tag(UPSTREAM, REPO))

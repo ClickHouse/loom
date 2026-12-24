@@ -25,7 +25,7 @@ from typing import Any, NamedTuple
 from server.auth.authz import row_reach
 from server.code.api.models_common import CodeDecisionRef
 from server.code.app.repo_scope import (
-    namespace_remote_tag,
+    namespace_repo_tag,
     readable_repo_namespace,
     repositories_by_id,
     trunk_namespace_of,
@@ -570,9 +570,9 @@ async def linked_runs_in(
         return LinkedViews({}, 0, ())
     with code_span(f"{op.removeprefix('code.')}.runs", seeds=len(prs)) as sp:
         try:
-            # `namespace_remote_tag` answers '' while the registry is unread, as for none
+            # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
             require_registry_read()
-            repo_id = namespace_remote_tag(org, ns).removeprefix("repo:")
+            repo_id = namespace_repo_tag(org, ns).removeprefix("repo:")
             views = await linked_runs(org, repo_id, prs=prs, **view)
         except Exception as e:  # noqa: BLE001 — the code answer serves without its runs
             degradations.partial(op, "runs_unread", e)

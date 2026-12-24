@@ -75,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(hs, "require_code_intel", lambda: None)
     monkeypatch.setattr(hs, "resolve_code_identity", lambda o, n: (ORG, NS))
     monkeypatch.setattr(hs, "schedule_code_trace", lambda **kw: None)
-    monkeypatch.setattr(run_links, "namespace_remote_tag", lambda o, n: f"repo:{REPO_ID}")
+    monkeypatch.setattr(run_links, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
     degradations.begin()
     return monkeypatch
 
@@ -150,7 +150,7 @@ async def test_a_failed_link_read_serves_the_rows_without_runs(wired: pytest.Mon
 
 @pytest.mark.asyncio
 async def test_an_unread_repository_registry_is_a_failed_read(wired: pytest.MonkeyPatch) -> None:
-    # `namespace_remote_tag` answers '' while the registry is unread, as for no repository
+    # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
     wired.setattr(repos, "_registry_loaded", False)
     links = _links(wired, _link(20, "team", "r1"))
     rows = await _history(path=PATH)
@@ -161,7 +161,7 @@ async def test_an_unread_repository_registry_is_a_failed_read(wired: pytest.Monk
 
 @pytest.mark.asyncio
 async def test_a_namespace_with_no_repository_reads_no_link(wired: pytest.MonkeyPatch) -> None:
-    wired.setattr(run_links, "namespace_remote_tag", lambda o, n: "")
+    wired.setattr(run_links, "namespace_repo_tag", lambda o, n: "")
     links = _links(wired, _link(20, "team", "r1"))
     rows = await _history(path=PATH)
     assert all(r["runs"] == [] for r in rows) and links.calls == []

@@ -110,7 +110,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(h, "schedule_code_trace", lambda **kw: None)
     monkeypatch.setattr(h, "set_code_span_attributes", lambda **kw: None)
     monkeypatch.setattr(h, "CodeRepo", lambda: state["repo"])
-    monkeypatch.setattr(run_links, "namespace_remote_tag", lambda o, n: f"repo:{REPO_ID}")
+    monkeypatch.setattr(run_links, "namespace_repo_tag", lambda o, n: f"repo:{REPO_ID}")
     monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: NS)
 
     async def _no_conventions(op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -482,7 +482,7 @@ async def test_a_failed_link_read_serves_the_brief_without_runs(wired: dict[str,
 async def test_an_unread_repository_registry_is_a_failed_read(
     wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `namespace_remote_tag` answers '' while the registry is unread, as for no repository
+    # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
     monkeypatch.setattr(repos, "_registry_loaded", False)
     out, body = await _brief()
     assert body["runs"] == [] and wired["link_reads"] == []

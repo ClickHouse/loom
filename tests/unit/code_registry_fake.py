@@ -20,14 +20,7 @@ def entry(
     """One configured entry: the code namespace of `branch` of `repo`, fetched from
     `git_remote`. The entry on `main` is the repository's trunk."""
     return SimpleNamespace(
-        org=org,
-        namespace=namespace,
-        repo=repo,
-        git_remote=git_remote,
-        git_branch=branch,
-        trunk=False,
-        source="config",
-        created_at=None,
+        org=org, namespace=namespace, repo=repo, git_remote=git_remote, git_branch=branch
     )
 
 
