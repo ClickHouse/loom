@@ -279,6 +279,10 @@ def test_a_www_github_remote_parses_as_before() -> None:
         # Port 0 on a remote that reads as the name of an entry added by path: the
         # refusal of the port stands before the one of that name.
         ("https://local:0/0123456789/api.git", "git", "local"),
+        # On such a remote a login that starts with `-` and a character that does not
+        # print in a login are refused before that name too.
+        ("-git@local:0123456789/api.git", "git", "local"),
+        ("ssh://g\x01it@local/0123456789/api.git", "git", "local"),
     ],
 )
 def test_a_refusal_after_the_host_carries_the_host_and_its_provider(

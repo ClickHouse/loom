@@ -15317,8 +15317,11 @@ in ClickHouse as before.
      port 0, such a login, such a path and a remote that holds a character that does
      not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
      remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
-     Forgejo API and no pull request or issue link of a Forgejo entry for such a
-     remote; N-1 takes a URL sent with port 0, or with a tab inside it, and stores it
+     Forgejo API and no pull request or issue link of a Forgejo entry whose remote
+     the parser refuses for one of them; the parser, through which `code.repo.add`,
+     `code.repo.remote_branches` and those URLs read a remote, drops the white
+     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
+     inside it, and stores it
      without the port or the tab, a row both builds read alike. The token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
