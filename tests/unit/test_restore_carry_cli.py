@@ -1931,6 +1931,13 @@ def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
     out = applied(during | {"person_hashes": tied}, rc=3)
     assert copy.census_keys == [keyed_hash.contact_keys(tied)]
     assert "not carried" in out and "does not tie" not in out
+    # The line compares person hashes, which need no entity key: one not carried for an
+    # earlier run's completed row, which no census reads, says it in a process that
+    # loaded none.
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    copy.verified["u1"] = []
+    assert again in asyncio.run(restore_carry._repinned(during | {"person_hashes": pinned}))
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
     # Completed after the backup: the rerun's ledger row pins them for its steps.
     after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
     for pin in (pinned, []):

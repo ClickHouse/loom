@@ -725,7 +725,7 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     Each run writes the pin there again. Raises when the directory cannot be read."""
     hashes = pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
         row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
@@ -770,14 +770,14 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     row = _PIN_ROW.get()
     hashes = None if row is None else pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
     if not hashes:
         return []
     await entity_key.ensure()
     return keyed_hash.contact_keys(hashes)
 
 
-async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
+async def verified_person_hashes(org: str, user_id: str) -> list[str]:
     """The person hashes of the emails the directory ties to the user as verified."""
     from server.auth.aliases import verified_spellings
 

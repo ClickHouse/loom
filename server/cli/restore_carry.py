@@ -4878,14 +4878,13 @@ async def _repinned(e: dict[str, Any]) -> str:
     record's `person_hashes`), as one verified after the backup: a run in the copy, an
     `erasure.request` sent again or the recovery worker's of a row that pins none, keys
     them by those the copy ties, and misses the others' records. '' when it ties them
-    all, or the record pins none."""
-    from server.core import keyed_hash
-    from server.erasure.app.saga_steps import verified_contact_keys
+    all, or the record pins none. Person hashes are compared, which need no entity key."""
+    from server.erasure.app.saga_steps import verified_person_hashes
 
     if e["scope_type"] != "user_id" or not (pinned := e.get("person_hashes")):
         return ""
-    held = await verified_contact_keys(str(e["org"]), str(e["scope_value"]))
-    if not (missing := len(set(keyed_hash.contact_keys(pinned)) - set(held))):
+    held = await verified_person_hashes(str(e["org"]), str(e["scope_value"]))
+    if not (missing := len(set(pinned) - set(held))):
         return ""
     return (
         f"; its saga keyed the user's person records by {missing} verified emails the "
