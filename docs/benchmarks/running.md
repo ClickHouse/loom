@@ -1381,7 +1381,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
 echo $! >> "$pids"
 serve() {   # serve <checkout> <port>
     (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git rev-parse --short HEAD) \
-        LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off \
+        LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
+        LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake \
         exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
         --loop asyncio) &
     echo $! >> "$pids"

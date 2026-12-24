@@ -256,6 +256,16 @@ def test_report_lists_the_stages_of_every_server_in_the_first_server_s_order() -
     ]
 
 
+def test_report_lists_stages_whose_first_server_medians_tie_by_name() -> None:
+    base = Timings(build="aaa", walls=[1.0], stages={"b": [1.0], "a": [1.0]})
+    change = Timings(build="bbb", walls=[1.0], stages={"a": [5.0], "b": [2.0]})
+
+    lines = report("memory.search", {"http://a": base, "http://b": change}).splitlines()
+
+    stages = [line.split(" ms")[0] for line in lines if line.startswith("| stage ")]
+    assert stages == ["| stage a", "| stage b", "| stage a", "| stage b"]
+
+
 def test_report_names_a_query_log_that_holds_none_of_the_requests() -> None:
     t = Timings(build="aaa", walls=[10.0], unlogged="localhost:8123")
 

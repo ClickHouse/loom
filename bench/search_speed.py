@@ -37,9 +37,10 @@ another:
 Export `LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072` before migrating the
 harness ClickHouse, so the schema and the servers take the loaded vectors' width. Run each
 server from its own checkout with its `LOOM_CH_PORT` on the proxy, `LOOM_BUILD_COMMIT` set
-to its commit and `LOOM_AUTH_REQUIRED=false LOOM_BACKGROUND_WORKERS=off`, so the clocks
-measure Loom's own time. Each value is shown at p50 and at p99, or at its maximum when fewer
-than 563 requests leave the p99's 95% interval unbounded above
+to its commit, a `LOOM_INSTANCE_LABEL` of its own and `LOOM_AUTH_REQUIRED=false
+LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake`, so the clocks measure Loom's own time
+and no request calls a model. Each value is shown at p50 and at p99, or at its maximum when
+fewer than 563 requests leave the p99's 95% interval unbounded above
 (`scale_load.bounded_samples`).
 """
 
@@ -110,8 +111,8 @@ def keys_sql(namespace: str, start: int, count: int) -> str:
     )
 
 
-# Each row's key vector is drawn apart from its content vector (`RANDOM_VECTOR`), as a
-# written memory's key embedding differs from its content's.
+# Each row's key vector is drawn apart from its content vector (`scale_load.RANDOM_VECTOR`),
+# as a written memory's key embedding differs from its content's.
 KEY_VECTOR = random_vector("key")
 
 
@@ -310,8 +311,8 @@ def report(op: str, results: dict[str, Timings]) -> str:
     answers report names how many."""
     lines: list[str] = []
     first = next(iter(results.values()))
-    # Every table lists the stages by the first server's medians, so a stage is on the same
-    # line in each; a stage the first server did not report comes last.
+    # Every table lists the stages by the first server's medians, then by name, so a stage
+    # is on the same line in each; a stage the first server did not report comes last.
     rank = {name: -_pct(values, 0.5) for name, values in first.stages.items()}
     for url, t in results.items():
         rows = [("wall ms", t.walls)]
@@ -324,7 +325,7 @@ def report(op: str, results: dict[str, Timings]) -> str:
             rows += [("serial depth", [float(x) for x in t.depths])]
         ordered = sorted(
             t.stages.items(),
-            key=lambda kv: (kv[0] not in rank, rank.get(kv[0], -_pct(kv[1], 0.5))),
+            key=lambda kv: (kv[0] not in rank, rank.get(kv[0], -_pct(kv[1], 0.5)), kv[0]),
         )
         for name, values in ordered:
             counted = "" if len(values) == len(t.walls) else f", {len(values)} requests"
