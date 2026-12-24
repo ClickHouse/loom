@@ -10,10 +10,10 @@ can re-read. `verify` reads it:
   `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
   under the owner's own account: a connected source whose owner no longer has standing,
-  or one read other than in its owner's own sign-in session, reads `not_permitted`; a
-  source neither shared nor connected, a kind with no reader, an address its reader does
-  not bind, a copy of an earlier source of the same name and a shared source's mirrored
-  copy of a kind whose reader reads no access list read `no_binding`;
+  or one read other than in its owner's own sign-in session, reads `not_permitted`;
+- a source neither shared nor connected, a kind with no reader, an address its reader
+  does not bind, a copy of an earlier source of the same name and a shared source's
+  mirrored copy of a kind whose reader reads no access list read `no_binding`;
 - a mirrored copy and a copy of a connected source read as one person, so a read for an
   audience other than the caller or the person it reads as (`LiveReach.narrowed`)
   answers them `not_permitted`;
@@ -314,7 +314,7 @@ async def _reread(
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
         return _done(item, _unavailable(res))
-    return _done(item, _fresh(item, box[0]), src=src)
+    return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
 def _failure(got: ReadUnavailable) -> LegFailure:
@@ -362,6 +362,7 @@ async def _admitted(
         src.source_id,
         access,
         reader=reach.reader,
+        bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
     )
@@ -380,9 +381,13 @@ def _unavailable(res: LegResult) -> FreshUnavailable:
     return FreshUnavailable(reason="unavailable")
 
 
-def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
+async def _fresh(item: FreshItem, src: KnowledgeSource, read: ItemRead) -> Fresh | FreshUnavailable:
     """The answer of a reader that read `read`, a mirrored copy's as the caller may see
-    it (`_admitted`)."""
+    it (`_admitted`). With no revision to compare, the text is compared as the sync
+    stores it: without the boilerplate the source's profile strips
+    (`source_profile.strip_text`, its rules held a minute)."""
+    from server.knowledge.app import source_profile
+
     if read.state == "unknown":
         return FreshUnavailable(reason="unavailable")
     if read.state == "no_access":
@@ -392,7 +397,8 @@ def _fresh(item: FreshItem, read: ItemRead) -> Fresh | FreshUnavailable:
     elif read.revision and item.stored_revision:
         changed = read.revision != item.stored_revision
     elif read.text is not None and item.stored_sha256:
-        changed = sha256_text(read.text) != item.stored_sha256
+        stored = await source_profile.strip_text(src, read.text, cached=True)
+        changed = sha256_text(stored) != item.stored_sha256
     else:
         changed = False
     return Fresh(

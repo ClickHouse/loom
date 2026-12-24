@@ -52,7 +52,7 @@ from typing import Any, Literal
 
 from server.core import label_scope
 from server.core.background import gather_or_cancel
-from server.core.ch import set_query_tag, stops_when_cut
+from server.core.ch import query_step_tag, stops_when_cut
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, coverage_tally, search
@@ -663,9 +663,12 @@ async def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) 
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
     whichever `search._filters` renders, the documents a read withholds (`held`): a
     source's copies, or a native source's documents past its deletion bound, or the rows
-    the label scope leaves out (`LabelScope.narrows`)."""
+    the label scope leaves out (`LabelScope.narrows`). `held.audience` is left out:
+    `_postings_reads` builds it empty, leaving the cut namespaces to `_cut_rows`; a `held`
+    whose audience the ranking reads (`search._held_where` with `audience_withheld`) would
+    need the key set."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
-    if filters or held:
+    if filters or dataclasses.replace(held, audience=frozenset()):
         return True
     return (await label_scope.scope(q.org, q.namespaces)).narrows
 
@@ -835,15 +838,16 @@ async def _cut_rows(reads: _Postings) -> list[dict[str, Any]]:
     """The chunks of the namespaces the request's audience cut, which a postings ranking
     does not read, ranked from their text over the ranking's first window under the
     request's scope over those namespaces alone, whatever the state of their copies, and
-    selecting `aud_held`, under a query tag of its own. It raises when it fails, and its
-    statement stops when its task is cancelled (`stops_when_cut`)."""
-    set_query_tag("knowledge.search.audience_count")
+    selecting `aud_held`, under the request's query tag with a step of its own
+    (`query_step_tag`). It raises when it fails, and its statement stops when its task is
+    cancelled (`stops_when_cut`)."""
     cut = reads.q.audience_withheld
     held = copy_freshness.Withheld(audience=frozenset(cut))
-    scope, common = await search.cut_where(
-        dataclasses.replace(reads.q, namespaces=cut, audience_withheld=())
-    )
-    return await _held_ranked(reads, held, scope, common)
+    with query_step_tag("audience_count"):
+        scope, common = await search.cut_where(
+            dataclasses.replace(reads.q, namespaces=cut, audience_withheld=())
+        )
+        return await _held_ranked(reads, held, scope, common)
 
 
 async def _held_ranked(

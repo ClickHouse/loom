@@ -282,6 +282,11 @@ def test_erase_on_exit_sync_erases_after_an_error() -> None:
         raise KeyboardInterrupt
     assert json.loads(calls[0]["scope_value"])["namespaces"] == ["qabench-sync"]
 
+    # The scope that a token which is admin on this namespace alone may ask for.
+    with erase_on_exit_sync(_post, org="dev", scope="namespace"):
+        remember_bench_namespace("dev", "qabench-own")
+    assert (calls[1]["scope_type"], calls[1]["scope_value"]) == ("namespace", "qabench-own")
+
 
 def test_register_sync_posts_the_bench_body_and_never_raises() -> None:
     from bench.bench_namespaces import register_bench_namespace_sync

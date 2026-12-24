@@ -487,6 +487,22 @@ def test_a_citation_of_an_edited_line_is_judged_on_the_sent_text(
     ]
 
 
+def test_a_line_after_a_function_of_a_sent_notebook_is_a_line_of_its_cells(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The JSON sent has more than 9 lines, its one code cell has two."""
+    source = ["def cleanRows(rows):\n", "    return rows"]
+    sent = json.dumps({"cells": [{"cell_type": "code", "source": source}]}, indent=1)
+    book = "pkg/clean.ipynb"
+    text = "`cleanRows` at line 2 and at line 9"
+    out = _cited(monkeypatch, text, working_files={book: sent})
+    assert _verdicts(out) == {
+        "cleanRows": "resolved",
+        f"{book}:2": "resolved",
+        f"{book}:9": "stale",
+    }
+
+
 def test_a_deleted_file_the_base_namespace_still_has_does_not_resolve(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

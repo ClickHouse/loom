@@ -53,6 +53,13 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a write derived from other namespaces that would be held for review: it
+# is stored apart from the namespace, where none of its reviewers may read it.
+HELD_APART = (
+    "This write is derived from namespaces the reviewers of this namespace may not read, so "
+    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
@@ -472,6 +479,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "credentials.list",
             "curator.status",
             "delegation.admin_consent.list",
+            "entity.suggestions",
             "erasure.speaker_preview",
             "erasure.suppressions_list",
             "grants.list_invites",
@@ -521,6 +529,9 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "memory_schema.approve",
             "memory_schema.propose",
             "memory_schema.register",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+            "knowledge.composite.set",
             "knowledge.draft_decide",
             "skill.decide",
             "skill.delete",
@@ -627,6 +638,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.legal_hold.place",
             "knowledge.legal_hold.release",
             "knowledge.legal_hold.update",
+            "knowledge.links.audit",
+            "knowledge.links.confirm",
             "knowledge.move",
             "knowledge.query_history.add",
             "knowledge.query_history.remove",

@@ -1057,6 +1057,9 @@ async def _resolve_tool(
     if name == _LOOM_ACTIVATE_TOOL_NAME:
         if audience_bound(auth):
             return _ok(req_id, refusal_result(audience_refusal()))
+        # Its primer's rows are filed before the call's own consumer is bound
+        # (`_bind_caller_identity`): they name the token's, as the `loom` prompt's do.
+        bind_current_consumer(None, auth)
         op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
         primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
         return _ok(

@@ -39,6 +39,7 @@ RECALLED_SECTIONS = frozenset(
         "memory_stack",
         "memories",
         "taken_up_memories",
+        "private_notes",
         "procedures",
         "decisions",
         "knowledge",
@@ -388,8 +389,8 @@ def _section_budget(input: Any, name: str, fallback_tokens: int) -> int:
 # provider prompt-cache prefix); the query-shaped sections follow.
 # `skills` and `other_namespaces` are first: the pack's budget grows by their
 # length (`added_chars`), so the cut falls where it falls without them.
-# `taken_up_memories` follows `memories`, whose search answers it: the budget grows
-# by its length too, so no other section is shorter with it than without.
+# `taken_up_memories` and `private_notes` follow `memories`, whose search answers them: the
+# budget grows by their length too, so no other section is shorter with them than without.
 _DEFAULT_SECTION_ORDER = [
     "skills",
     "other_namespaces",
@@ -402,6 +403,7 @@ _DEFAULT_SECTION_ORDER = [
     "memory_stack",
     "memories",
     "taken_up_memories",
+    "private_notes",
     "procedures",
     "decisions",
     "knowledge",
@@ -413,8 +415,9 @@ _DEFAULT_SECTION_ORDER = [
 # `namespace_health` is a 400-char block and `mentor` a 480-char block; a
 # `section_token_budgets` override raises either like any other.
 # `skills`, `other_namespaces` and `taken_up_memories` have one budget each in every
-# mode: together, with the guides `other_namespaces` serves beside its budget, they are the
-# most a pack exceeds `token_budget` by (`added_chars`).
+# mode: together with `private_notes`, whose budget at session start is of a listing, with
+# the guides `other_namespaces` serves beside its budget and the head line of
+# `private_notes`, they are the most a pack exceeds `token_budget` by (`added_chars`).
 _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
     "startup": {
         "skills": 200,
@@ -428,6 +431,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "profile": 700,
         "memories": 500,
         "taken_up_memories": 300,
+        "private_notes": 250,
         "procedures": 350,
         "decisions": 200,
         "knowledge": 250,
@@ -446,6 +450,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "profile": 450,
         "memories": 750,
         "taken_up_memories": 300,
+        "private_notes": 150,
         "procedures": 450,
         "decisions": 300,
         "knowledge": 500,
@@ -464,6 +469,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "profile": 350,
         "memories": 900,
         "taken_up_memories": 300,
+        "private_notes": 150,
         "procedures": 500,
         "decisions": 350,
         "knowledge": 700,
@@ -482,6 +488,7 @@ _DEFAULT_SECTION_TOKENS: dict[str, dict[str, int]] = {
         "profile": 400,
         "memories": 700,
         "taken_up_memories": 300,
+        "private_notes": 150,
         "procedures": 600,
         "decisions": 400,
         "knowledge": 350,
@@ -501,6 +508,7 @@ _BLOCK_LABELS = {
     "vocabulary": "core.vocabulary",
     "memories": "recall.memories",
     "taken_up_memories": "recall.taken_up_memories",
+    "private_notes": "recall.private_notes",
     "procedures": "skill.procedures",
     "decisions": "governance.decisions",
     "knowledge": "archive.knowledge",
@@ -542,7 +550,8 @@ def _stable_sections(input: Any) -> set[str]:
     query, so it is stable only when neither is given. The memories section is
     stable only for the zero-query startup recall (pins + recency); a query makes
     it a search.
-    taken_up_memories, procedures, knowledge and conversations always need a query."""
+    taken_up_memories, procedures, knowledge and conversations always need a query.
+    private_notes are one person's, so they follow what every reader's pack holds."""
     stable = {
         "skills",
         "other_namespaces",
@@ -564,10 +573,12 @@ def _stable_sections(input: Any) -> set[str]:
 
 
 # The sections served on top of the caller's `token_budget`: the listing of
-# published skills, the content of other namespaces (their guides and pins, and
-# the hits a `taken_up` pack asks for) and the team vocabulary, which spend none of the
-# home sections' budget.
-ADDED_SECTIONS = frozenset({"skills", "other_namespaces", "taken_up_memories", "vocabulary"})
+# published skills, the content of other namespaces (their guides and pins, the hits a
+# `taken_up` pack asks for and the caller's own private notes) and the team vocabulary,
+# which spend none of the home sections' budget.
+ADDED_SECTIONS = frozenset(
+    {"skills", "other_namespaces", "taken_up_memories", "private_notes", "vocabulary"}
+)
 
 
 def added_chars(
@@ -581,8 +592,8 @@ def added_chars(
     trimmed to: its body, fenced when it is `copied` (`fence_room`), its two tags and the
     blank line that separates it from the next part. The body counts up to the section's
     default budget and what it holds past its budget (`extra_chars`: the other
-    namespaces' guides), so a `section_token_budgets` value above the default is spent
-    from `token_budget`."""
+    namespaces' guides, the private notes' head line), so a `section_token_budgets` value
+    above the default is spent from `token_budget`."""
     return {
         name: min(
             len(body) + (fence_room(name) if name in copied else 0),
@@ -595,13 +606,15 @@ def added_chars(
     }
 
 
-def home_tokens(rendered: str, present: list[tuple[str, str]], added: dict[str, int]) -> int:
+def home_tokens(
+    rendered: str, present: list[tuple[str, str]], added: dict[str, int], beyond: int
+) -> int:
     """The tokens of `rendered` that count against `token_budget`: every character but
-    the ones the `added` sections brought. 0 when no other section rendered, as for an
-    empty pack."""
+    the `beyond` ones the pack may hold past it. 0 when no section but the `added` ones
+    rendered, as for an empty pack."""
     if all(name in added for name, _body in present):
         return 0
-    return max(1, (len(rendered) - sum(added.values())) // 4)
+    return max(1, (len(rendered) - beyond) // 4)
 
 
 def _render_pack(

@@ -1,19 +1,23 @@
 """`loom parity run`: replay a baseline search system's recorded queries, and the documents
 it ranked for each, against a loaded Loom deployment under read-only tokens, and report
 coverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and
-principal, judged against fixed thresholds.
+principal, judged against fixed thresholds. A recording's check rows compare one figure
+of a read (links, facet counts, persons, exposure, named-read rows) with the baseline's,
+reported and never judged.
 
   loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com
   loom parity run --recording queries.jsonl --map idmap.csv \\
       --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN
 
 With only the SDK installed, `python -m loom parity run` runs the same. It sends GET
-/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it
-writes nothing to the server and calls no model. With --op search.query it sends
-search.query in place of knowledge.search, which reranks with the server's default
-reranker, a model call for each query and namespace when that reranker is a model, and
-both phases read at the present time, with no known_as_of. The server is --server, else
-LOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token
+/v1/whoami for each token, then knowledge.get and knowledge.search, then for the check
+rows ops.capabilities and each check's read (knowledge.get, knowledge.search,
+knowledge.query, entity.history or live.query), and nothing else: it writes nothing to
+the server and calls no model. With --op search.query it sends search.query in place of
+knowledge.search, which reranks with the server's default reranker, a model call for
+each query and namespace when that reranker is a model, and both phases read at the
+present time, with no known_as_of. The server is --server, else LOOM_BASE_URL, never the
+one a sign-in stored. Unlabelled queries replay under the token
 `--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file
 LOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with
 LOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's
@@ -24,9 +28,9 @@ Progress goes to standard error. The report is written to --out as parity-report
 and parity-report.md, each readable by its owner alone; --json prints the JSON report
 on standard output in place of the summary. Exit 0 when every threshold passes and 1
 when one fails; 1 too when the run was refused, not answered, or answered without
-applying a field every search sends (known_as_of, which --op search.query does not
-send), which writes no report; 2 on bad flags or input; 130 when interrupted, with the
-report so far written and marked incomplete.
+applying known_as_of or another field a search or check sent (a search under --op
+search.query sends no known_as_of), which writes no report; 2 on bad flags or input; 130
+when interrupted, with the report so far written and marked incomplete.
 """
 
 from __future__ import annotations

@@ -167,8 +167,8 @@ test("each turn sends the whole conversation", async ({ page }) => {
   expect(bodies[1]).toEqual({
     stream: true,
     messages: [
-      { role: "user", content: `${ON_MEMORIES}Who owns billing?` },
-      { role: "assistant", content: "Answer 1." },
+      { role: "user", content: `${ON_MEMORIES}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Answer 1.", speaker: "assistant" },
       { role: "user", content: `${ON_MEMORIES}Since when?` },
     ],
   });

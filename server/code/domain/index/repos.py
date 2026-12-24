@@ -333,7 +333,8 @@ def _default_checkout_dir(base: RepoConfig, ns: str) -> str:
 # (server/observability/metrics_gauges.py).
 _config_errors: dict[str, str] = {}
 _config_errors_logged: set[str] = set()
-# The keys of the errors that leave an entry served with no audience grants.
+# The keys of the errors of an entry whose `audience_grants` cannot be used: the entry is
+# served with no audience grants, unless a later check or the registry skips it.
 _AUDIENCE_ERRORS = ("audience_grants:", "audience_public_restricted:")
 # The keys of the errors that skip no entry: the loader narrowed what the entry asked
 # for, and reads it unless another check skips it.
@@ -378,8 +379,10 @@ def config_errors_for(namespace: str) -> list[str]:
 
 
 def audience_error_count() -> int:
-    """Operator entries served with no audience grants because their `audience_grants`
-    could not be used, as of the last `configured_repos()` call."""
+    """Operator entries whose `audience_grants` cannot be used, as of the last
+    `configured_repos()` call. Such an entry is served with no audience grants where it
+    is served: one a later check of the loader or the registry skips is counted too,
+    since its error is recorded before them."""
     return sum(k.startswith(_AUDIENCE_ERRORS) for k in _config_errors)
 
 
@@ -473,10 +476,10 @@ def reset_for_tests() -> None:
 # an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
 # as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
 CODE_REPO_NAME_STEM_MIGRATION: Final = 333
-# The ClickHouse migration (`376_code_repo_entry_settings.sql`) that adds a row's own settings:
+# The ClickHouse migration (`396_code_repo_entry_settings.sql`) that adds a row's own settings:
 # a value other than the default waits until every live process runs it, as an older one
 # leaves what a removed entry held there (`repo_admin._require_settings_fleet`).
-CODE_REPO_SETTINGS_MIGRATION: Final = 376
+CODE_REPO_SETTINGS_MIGRATION: Final = 396
 
 
 class RegistryUnread(BackendUnavailableError):
@@ -1042,8 +1045,9 @@ def _clone_taken(
 ) -> bool:
     """Whether an earlier entry holds `git_dir` with another `git_remote` (both after
     `_entry_clone_fields` applies the defaults); records the entry's config error when
-    one does. The first entry claims a clone; branches share it by spelling the remote
-    the same way. This check, an add that names a directory
+    one does, which names the two entries and neither the directory nor a remote: the
+    error is logged. The first entry claims a clone; branches share it by spelling the
+    remote the same way. This check, an add that names a directory
     (`repo_admin._require_directories_free`) and the removal of a retired entry's mirror
     (`retire.mirror_still_used`) treat two spellings of a directory as one (the same
     canonical path, or the same directory by identity once it exists); the mirror
@@ -1055,7 +1059,7 @@ def _clone_taken(
             holders.setdefault(k, (held_remote, held_ns))
         return False
     errors[f"git_dir:{ns}"] = (
-        f"code repo {ns} skipped: its clone {git_dir} is held by {held_ns} with another "
+        f"code repo {ns} skipped: its clone directory is held by {held_ns} with another "
         "git_remote; use one spelling of the remote, or set a separate git_dir"
     )
     return True
@@ -1177,13 +1181,14 @@ def _entry_reach(
 ) -> tuple[str, bool]:
     """An entry's `(classification, org_readable)`. An unknown classification reads as
     restricted, and a restricted entry is never org-readable; `errors` gets the reason
-    when either overrides a value the entry itself gave. `public` is narrowed at the
-    call site."""
+    when either overrides a value the entry itself gave. The reason names the field and
+    what it takes, never the value read: the error is logged. `public` is narrowed at
+    the call site."""
     classification = str(e.get("classification") or "standard").strip().lower()
     if classification not in ("standard", "restricted"):
         errors[f"classification:{ns}"] = (
-            f"code repo {ns}: classification {classification!r} is not "
-            "standard|restricted — treated as restricted (fail closed)"
+            f"code repo {ns}: classification is not standard|restricted — treated as "
+            "restricted (fail closed)"
         )
         classification = "restricted"
     org_readable = bool(e["org_readable"]) if "org_readable" in e else base.org_readable
@@ -1219,11 +1224,12 @@ INDEXER_VALUES: tuple[str, ...] = ("local", "external")
 def _entry_indexer(e: dict[str, Any], ns: str, errors: dict[str, str]) -> str | None:
     """An entry's `indexer` (`local` when it names none), or None with the reason in
     `errors` for a value that is neither: the entry is skipped, since indexing it here
-    would clone a repository the operator meant another instance to index."""
+    would clone a repository the operator meant another instance to index. The reason
+    names the field and what it takes, never the value read: the error is logged."""
     indexer = str(e.get("indexer") or "local").strip().lower()
     if indexer in INDEXER_VALUES:
         return indexer
-    errors[f"indexer:{ns}"] = f"code repo {ns} skipped: indexer {indexer!r} is not local|external"
+    errors[f"indexer:{ns}"] = f"code repo {ns} skipped: indexer is not local|external"
     return None
 
 
@@ -1256,13 +1262,13 @@ def _entry_audience(
         grants = parse_audience_grants(raw)
     except AudienceGrantsError as err:
         errors[f"audience_grants:{ns}"] = (
-            f"code repo {ns}: audience_grants {err.reason}: served with no audience grants"
+            f"code repo {ns}: audience_grants {err.reason}: its audience_grants are not used"
         )
         return ()
     if PUBLIC in grants and classification == "restricted":
         errors[f"audience_public_restricted:{ns}"] = (
-            f"code repo {ns}: audience_grants names public on a restricted entry: served "
-            "with no audience grants"
+            f"code repo {ns}: audience_grants names public on a restricted entry: its "
+            "audience_grants are not used"
         )
         return ()
     return grants

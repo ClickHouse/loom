@@ -21,7 +21,7 @@ import type { Agent, Scope } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { CODE_TOOL_SPEC, type CodeOp, codeRequest, fitCodeResult } from "./code-tools.js";
 import { LoomError } from "./errors.js";
-import type { MemorySearchOutput } from "./generated/ops.js";
+import type { MemorySearchHit, MemorySearchOutput } from "./generated/ops.js";
 import { hasIdentityWhitespace } from "./whitespace.js";
 
 const MEMORY_INSUFFICIENT = JSON.stringify({
@@ -69,6 +69,18 @@ const RECALL_HIT_FIELDS = [
   "derived_from",
   "event",
 ] as const;
+// How far a memory holds. Kept only when set, as most memories have none of them.
+const RECALL_MARK_FIELDS = [
+  "code_changed_since",
+  "upstream_changed",
+  "names_replaced",
+  "contradicted_by_user",
+  "protected",
+  "fact_scope_label",
+  "fact_branch",
+  "fact_scope_ended",
+  "private",
+] as const;
 // Who said a memory and its stage ride only on an undecided one, the one that asks something
 // of the reader, as on MCP.
 const UNDECIDED_HIT_FIELDS = ["said_by", "stage"] as const;
@@ -79,15 +91,43 @@ function present(source: object, fields: readonly string[]): Record<string, unkn
   );
 }
 
+/** The `fields` of `source` that hold something: not null, false or empty. */
+function filled(source: object, fields: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(present(source, fields)).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : Boolean(v))),
+  );
+}
+
+/**
+ * The hits of a search in the server's order, with the caller's own private notes among
+ * them by similarity: each before the first hit less similar than it. A governed definition
+ * keeps its place: the query names its term, whatever its similarity.
+ */
+function withPrivateNotes(r: MemorySearchOutput): MemorySearchHit[] {
+  const hits = [...(r.results ?? [])];
+  const row = (h: MemorySearchHit) => JSON.stringify([h.namespace, h.memory_key]);
+  const rank = (h: MemorySearchHit) => h.similarity ?? Number.NEGATIVE_INFINITY;
+  const listed = new Set(hits.map(row));
+  for (const note of r.private_results ?? []) {
+    if (listed.has(row(note))) continue;
+    listed.add(row(note));
+    const at = hits.findIndex((h) => !h.governed && rank(h) < rank(note));
+    hits.splice(at < 0 ? hits.length : at, 0, { ...note, private: true });
+  }
+  return hits;
+}
+
 function recallResult(r: MemorySearchOutput) {
   return {
     ...present(r, RECALL_FIELDS),
-    memories: (r.results ?? []).map((h) => ({
+    ...filled(r, ["searched"]),
+    memories: withPrivateNotes(r).map((h) => ({
       ...present(h, RECALL_HIT_FIELDS),
+      ...filled(h, RECALL_MARK_FIELDS),
       ...(h.stage === "undecided" ? present(h, UNDECIDED_HIT_FIELDS) : {}),
       memory_key: h.memory_key,
       content: h.content_excerpt,
-      similarity: Number(h.similarity.toFixed(3)),
+      similarity: Number((h.similarity ?? 0).toFixed(3)),
     })),
   };
 }
@@ -155,7 +195,7 @@ const SPECS = [
   {
     name: "loom_recall",
     description:
-      "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set.",
+      "Search stored memories by meaning. Returns the closest facts with a similarity score; call before answering anything the user may have told you earlier. A result too long to return leaves out its lowest-ranked memories and counts them in omitted. Respect abstention, below_threshold, code_state and provenance; verified requires attestation. retrieval_risk and retrieval_confidence apply only to non-governed hits. A memory with stage undecided was put forward and never decided: ask the user before acting on it. A memory with an event names as unfinished a PR or issue that has since merged or closed: ask the user before relying on it, and never change one whose event.writer is set. A memory with `fact_scope_label` holds only there, and a `private` one is this person's own: do not copy it into a team note.",
     parameters: {
       type: "object",
       properties: {

@@ -1,5 +1,5 @@
 """The restore report `loom reconcile --report <file>` writes: the points and replay starts
-it ran from, the governance journal's verification, the outbox rows it found the journal
+it ran from, the governance journal's verification, the outbox records it found the journal
 lacking and whether it appended them, the evidence records it read, every restrictive record
 it selected with what became of it, every widening change the restored store lacks with the
 audit event that lists it or as made again by the deployment's configuration, the windows no
@@ -27,10 +27,10 @@ Status = Literal["would apply", "applied", "held", "skipped", "re-issue", "faile
 # Where a record was read: the journal's store, the store it followed before a change of
 # store, or an outbox row the journal lacked.
 Source = Literal["journal", "previous journal", "outbox"]
-# What became of the outbox rows the journal lacked: appended to it; append interrupted, the
-# journal store failing during the append, which may have left some of them in it; to
+# What became of the outbox records the journal lacked: appended to it; append interrupted,
+# the journal store failing during the append, which may have left some of them in it; to
 # append, in a dry run; or not appended (`--journal-read-only`, or a journal with no
-# genesis yet), and made again from the rows alone.
+# genesis yet), and made again from the outbox alone.
 Drain = Literal["appended", "append interrupted", "to append", "not appended"]
 
 
@@ -98,6 +98,8 @@ class NotReapplied(_Out):
     entry: int  # the row's place in its record
     seq: int  # in the store that holds the record; 0 for an outbox row the journal lacked
     kind: str
+    # The request id the change was made under, as its record's column names it: a caller
+    # may send one on every call, so it names no one change (that is the body's write id).
     change_id: str
     committed_at: datetime
     fields: list[str]  # the fields the change widened
@@ -198,7 +200,7 @@ class RestoreReport(_Out):
     previous_chain: ChainOut | None = None  # of the store the journal followed, when read
     recovery_target_met: bool = True
     recovery_target_reasons: list[str] = []
-    drained: dict[str, int] = {}  # kind -> outbox rows the journal lacked
+    drained: dict[str, int] = {}  # kind -> outbox records the journal lacked, one per id
     drain: Drain = "not appended"
     # kind -> the evidence records read after the anchor, from the journal and those
     # rows; they change nothing
@@ -267,7 +269,7 @@ def render_text(report: RestoreReport) -> str:
             f"{verdict}"
         )
     for kind, n in sorted(report.drained.items()):
-        lines.append(f"  outbox rows the journal lacked, {report.drain}: {kind} {n}")
+        lines.append(f"  outbox records the journal lacked, {report.drain}: {kind} {n}")
     for kind, n in sorted(report.evidence.items()):
         lines.append(f"  evidence records read: {kind} {n}")
     if report.restrictive:

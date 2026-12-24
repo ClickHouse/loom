@@ -342,12 +342,14 @@ class SymbolsMixin(CodeRepoBase):
         return out
 
     async def ids_defined_outside(
-        self, org: str, ns: str, keys: list[tuple[str, str]], paths: Collection[str]
+        self, org: str, ns: str, keys: list[tuple[str, str]], excluded: Collection[str]
     ) -> set[str]:
         """The symbol ids of `keys` ((qualified_name, symbol_id)) that either tier defines in
-        a file not in `paths`. The key is the table's sort key under the tier, so the primary
-        index serves the read; it holds one path a tier for a key, so `paths`, which can be
-        thousands of deleted files, is compared here and never bound."""
+        a file not in `excluded`. The key is the table's sort key under the tier, so the
+        primary index serves the read; it holds one path a tier for a key, so `excluded`,
+        which can be thousands of deleted files, is compared here and never bound. Named
+        `excluded`, not `paths`: `RoundReads` trusts a `paths` parameter to bound the files a
+        read returns."""
         out: set[str] = set()
         for batch in _batched(keys, 500):
             key_match, key_params = _reconcile_key_match(batch)
@@ -361,7 +363,7 @@ class SymbolsMixin(CodeRepoBase):
                 """,
                 {"org": org, "ns": ns, **key_params},
             )
-            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in paths)
+            out.update(str(r["symbol_id"]) for r in rows if str(r["path"]) not in excluded)
         return out
 
     async def name_candidates(self, org: str, ns: str, names: list[str]) -> NameCandidates:
@@ -1390,7 +1392,11 @@ class SymbolsMixin(CodeRepoBase):
         """(path, qualified name) -> every symbol id either tier ever stored of the
         definitions at `places`; with `members`, of those declared inside them in the same
         file too. The pairs are matched whole, never a name of one in the path of another,
-        so the answer does not depend on which pairs share a statement. No liveness filter:
+        and a pair read by two statements (one asked for and declared inside another) lists
+        each id once, so the answer does not depend on which pairs share a statement. Two
+        files' definitions under one id have one row once their parts merge, which names
+        one of the files (the sort key holds no path), so the other file's pair has no id
+        here; the read has no FINAL, so until then both rows come back. No liveness filter:
         an id holds the signature, and an unchanged caller's edge names the id its callee
         had before a change of signature. Read a page at a time: a class has an id for each
         signature its members ever had."""
@@ -1405,7 +1411,8 @@ class SymbolsMixin(CodeRepoBase):
                               AND (startsWith(qualified_name, concat(p.2, '::'))
                                    OR startsWith(qualified_name, concat(p.2, '.'))),
                          {{places:Array(Tuple(String, String))}}))"""
-        out: dict[tuple[str, str], list[str]] = {}
+        # (path, qualified name) -> its ids in the order read, each once
+        out: dict[tuple[str, str], dict[str, None]] = {}
         # a pair renders wider than its path: the paths of a part that fits a field fit one
         for part in (p for some in batched(places, IDS_PLACES) for p in chunks(some)):
             after = "", "", ""
@@ -1431,10 +1438,10 @@ class SymbolsMixin(CodeRepoBase):
                 )
                 for r in rows:
                     after = str(r["path"]), str(r["qualified_name"]), str(r["symbol_id"])
-                    out.setdefault(after[:2], []).append(after[2])
+                    out.setdefault(after[:2], {})[after[2]] = None
                 if len(rows) < IDS_PAGE:
                     break
-        return out
+        return {place: list(ids) for place, ids in out.items()}
 
     async def symbols_by_signatures(
         self,

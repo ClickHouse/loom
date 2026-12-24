@@ -10,8 +10,9 @@ issue that a served knowledge hit and a general tracker row both name is served
 once, as the hit (`drop_documented_issues`). A failed section returns
 `{"error": ..., "results": []}` and one the deadline cut returns
 `{"results": [], "cut_off": "deadline"}`; the others still answer. A section that
-cannot apply a literal filter the request sets (`contains`, `match: "all"`,
-`uri_prefix`) reports itself skipped, so no section serves a hit lacking the literal.
+cannot apply a literal or facet filter the request sets (`contains`, `match: "all"`,
+`uri_prefix`, `facets`, which only knowledge applies) reports itself skipped, so no
+section serves a hit the filter would leave out.
 Typed input refusals propagate instead of producing partial results. The MCP
 `loom_search` tool renders this payload as its text and lean result; the `search`
 operation returns it as is.
@@ -116,7 +117,9 @@ from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
+from server.memory.domain.fact_scope import rank_reasons
 from server.memory.domain.memory_kinds import kind_tags, serve_kinds_first
+from server.memory.domain.search_types import Looked
 from server.observability import degradations, metrics
 from server.observability.assistant_call import assistant_call
 
@@ -352,8 +355,11 @@ class _Knowledge(NamedTuple):
     coverage leg names (`knowledge_leg`), and the coverage notes, the options served
     otherwise than sent and the archived hits left out of the search whose hits it
     serves, with those that held no creation date under `date: "created"`, why the
-    reranker did not run and the passages `collapse_documents` folded into each of its
-    hits, by ref; the section carries none of them."""
+    reranker did not run, the passages `collapse_documents` folded into each of its
+    hits, by ref, the namespaces the search ended before (`_unreached`) and whether the
+    repository's documents were dropped from it (`_repo_dropped`), and the first search's
+    facet counts leg and whether they lost the mirrored copies; the section carries none
+    of them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -365,6 +371,10 @@ class _Knowledge(NamedTuple):
     rerank: RerankLeg | None = None
     documents_folded: Mapping[str, int] = MappingProxyType({})
     tier: str | None = None
+    unreached: tuple[str, ...] = ()
+    repo_dropped: bool = False
+    facet_leg: LegCoverage | None = None
+    facet_mirrors_unread: bool = False
 
 
 async def _filtered_knowledge(
@@ -414,6 +424,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know, floor, literal=plan.input.literal, copies=copies)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
+    # The facet counts are the first search's: a wider one counts none.
     documents = {h.ref: h._documents_folded for h in served.results if h._documents_folded}
     return _Knowledge(
         section,
@@ -426,6 +437,10 @@ async def _filtered_knowledge(
         rerank,
         documents,
         tier,
+        served._unreached,
+        served._repo_dropped,
+        first._facet_leg,
+        first._facet_mirrors_unread,
     )
 
 
@@ -636,7 +651,8 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
-    asked._private_notes = True
+    asked._private_notes = asked._names_replaced = True
+    asked._ranks_settled = rank_reasons(plan.input.tags, include_scoped=plan.input.include_scoped)
     asked._parked = plan.parked
     return asked
 
@@ -786,9 +802,10 @@ class _MemorySection:
         unread = list(dict.fromkeys([*fanned, *found.namespaces_skipped]))
         result = _searched(self.name, found, unread, "fanout_limit" if fanned else "scope_ceiling")
         result.withheld = tally.counts()
+        result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
         if plan.namespace_scope == "all_mine" and not page:
-            result.audience_lost = tally.audience_uncounted
+            result.audience_lost = coverage_tally.uncounted(tally)
         return result
 
 
@@ -844,13 +861,27 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal, uncreated, rerank, documents, tier = (
-        knowledge
-    )
+    (
+        section,
+        lexical,
+        notes,
+        applied,
+        archived,
+        literal,
+        uncreated,
+        rerank,
+        documents,
+        tier,
+        unreached,
+        repo_dropped,
+        facet_leg,
+        mirrors_unread,
+    ) = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
-        sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
+        # A mirror check the facet counts lost drops the hits' mirrored copies too.
+        sources_unread=isinstance(sources, coverage_sources.SourcesUnread) or mirrors_unread,
         tier=tier,
     )
     leg.rerank = rerank
@@ -861,7 +892,10 @@ async def _knowledge_result(
         applied=list(applied),
         literal=literal,
         documents_folded=documents,
+        looked=Looked(unreached, repo_dropped=repo_dropped),
     )
+    if facet_leg is not None:
+        result.legs.append(facet_leg)
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
     if archived:
@@ -1252,7 +1286,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # The copies the documents leg's reads left out for their state, and the chunks
             # they left out for the audience.
             knowledge.withheld = tally.counts()
-            knowledge.audience_lost = tally.audience_uncounted
+            knowledge.audience_lost = coverage_tally.uncounted(tally)
         if plan.repo_cut:
             # Neither leg counted the repository's documents or decisions it lost.
             for result in results.values():
@@ -1301,6 +1335,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         payload[SERVED_PAST] = [
             r.past for r in results.values() if r.leg.state in SERVED_STATES and r.past
         ]
+        payload[SERVED_LOOKED] = {r.name: r.looked for r in results.values()}
         if knowledge is not None:
             # The rechecks are named for the hits the answer serves, after every step
             # above that leaves hits out.
@@ -1522,6 +1557,9 @@ SERVED_APPLIED = "_applied"
 # The payload key of the past-time blocks of the sections served at the request's time,
 # which the answer's coverage merges (`past_time.merged_coverage`).
 SERVED_PAST = "_past"
+# The payload key of what each section did not read (`SectionResult.looked`), by its name,
+# for the sentence of an answer that found nothing.
+SERVED_LOOKED = "_looked"
 
 
 def _served_models(

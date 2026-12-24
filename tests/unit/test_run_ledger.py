@@ -255,6 +255,22 @@ def test_a_client_cannot_set_session_run(env) -> None:
     assert _stored_metadata(fake) == {"session_run": SESSION_RUN, "note": "x", "retain": "keep"}
 
 
+@pytest.mark.parametrize("sent", ["my-note-on-retries", {"key": "my-note-on-retries"}])
+def test_recalled_keys_that_are_no_list_are_left_out(env, sent: Any) -> None:
+    """Nothing reads a key from them, and their text may name a private note: neither the
+    run's row nor the input, which the audit row is made from, keeps them."""
+    fake, _, h = env
+    told = {"recalled_keys": sent, "pr": 7}
+    begin = RunBeginInput(org="o", namespace="n", agent="claude", goal="fix CI", metadata=told)
+    asyncio.run(h.handle_run_begin(begin))
+    assert begin.metadata == _stored_metadata(fake) == {"pr": 7}
+
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed", metadata=told)
+    asyncio.run(h.handle_run_complete(close))
+    assert close.metadata == {"pr": 7} and "recalled_keys" not in _stored_metadata(fake)
+
+
 def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """The metadata a `run.complete` of `row` with `fields` stores."""
     fake, _, h = env

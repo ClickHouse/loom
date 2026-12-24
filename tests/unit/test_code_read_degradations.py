@@ -528,6 +528,6 @@ async def test_a_fallback_the_ops_own_field_reports_is_in_degraded_too() -> None
         virtual=False,
         overlay=None,
     )
-    assert block.note == "candidate read failed; none listed"
+    assert block.note == "candidate read failed; no declined site listed"
     assert degradations.current() == ["code_index: candidate_sites_unread (ConnectionError)"]
     assert provider_health.status()["providers"] == {}

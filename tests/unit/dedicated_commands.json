@@ -343,7 +343,15 @@
   {
     "cli": "sdk",
     "words": ["parity", "run"],
-    "ops": ["/v1/whoami", "knowledge.get", "knowledge.search"],
+    "ops": [
+      "/v1/whoami",
+      "knowledge.get",
+      "knowledge.search",
+      "ops.capabilities",
+      "knowledge.query",
+      "entity.history",
+      "live.query"
+    ],
     "json": true,
     "refusal_exit": 1,
     "example": [

@@ -87,7 +87,11 @@ async def test_the_user_saga_has_no_graph_step_and_tombstones_first(monkeypatch)
         calls.append(step_name)
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
+    async def no_pin(*a, **kw):
+        return None
+
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr(h, "pin_person_hashes", no_pin)  # no directory to read
     await h._saga_user_id("o", "alice", completed=set(), row={})
     # graph_links.delete deletes the graph rows its links alone hold, then the links
     assert "entity_graph.delete" not in calls

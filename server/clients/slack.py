@@ -212,7 +212,7 @@ def parse_credential(credential: str) -> str:
     if text.startswith("{"):
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict) or set(data) != {"bot_token"}:
             raise _not_a_bot_token()

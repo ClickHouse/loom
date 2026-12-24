@@ -766,7 +766,7 @@ async def _confirm(args: argparse.Namespace, agent: Any) -> int:
             )
             await asyncio.sleep(wait)
         except NotFound as e:
-            if e.code == "UNKNOWN_OP":  # a server a release behind
+            if cli_output.op_not_served(e):  # a server a release behind
                 raise _Stop(1, _OLDER_SERVER_CONFIRM) from e
             raise
         except PreconditionFailed as e:
@@ -965,12 +965,12 @@ def _unchanged(name: str) -> str:
 async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:
     """The try answer for the term as `body` would leave it, with its refs checked as a
     register checks them (a refusal raises, as --apply would); None from a server without
-    the op, which answers its route's 404 with no code."""
+    the op (`cli_output.op_not_served`)."""
     entry = {key: body[key] for key in _TRY_FIELDS if key in body}
     try:
         answer: dict[str, Any] = await agent.call(TRY_OP, {"entry": entry})
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         return None
     return answer
@@ -1327,7 +1327,7 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     try:
         answer = await agent.call(TRY_OP, body)
     except NotFound as e:
-        if (e.detail or {}).get("code"):
+        if not cli_output.op_not_served(e):
             raise
         raise _Stop(1, _NO_TRY) from e
     session = cli_output.session_words(args)

@@ -3,9 +3,11 @@ path order.
 
 A folder holds the documents whose address starts with the one `uri_prefix`: those with
 no '/' after it are its rows, and the others are counted under the next segment of their
-address, its prefixes. The checked mirror leg is not run: a mirrored source's copies are
-listed only in a list by time, which pages them with each reader's proofs, so a folder
-never reads them and never marks the request as private work."""
+address, its prefixes. The slashes right after an address's scheme end no segment
+(`list_order.SCHEME_START`): `doc://kb/a.md` is counted under `doc://kb/` at the top.
+The checked mirror leg is not run: a mirrored source's copies are listed only in a list
+by time, which pages them with each reader's proofs, so a folder never reads them and
+never marks the request as private work."""
 
 from __future__ import annotations
 

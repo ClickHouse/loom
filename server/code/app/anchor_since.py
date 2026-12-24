@@ -219,17 +219,17 @@ async def told_commits[R: FollowRow](
     """The commits each move's reader is told of: for one that enters a stale state those
     the engine found, else (a move, a return, a further edit) for both the newest since its
     last check that changed its file, under its new path or its old one. None when git
-    cannot tell."""
+    cannot tell, or the code was not read at any commit before."""
     paths: dict[str, set[str]] = defaultdict(set)
     ends = []
     for m in moves:
         now, was = m.link.path if m.link else "", m.row["checked_path"] or m.row["path"]
         ends.append((now, was))
         paths[m.row["checked_commit"]] |= {now, was} - {""}
-    refs = {b: await files.path_commits(b, head, sorted(some)) for b, some in paths.items()}
+    refs = {b: await files.path_commits(b, head, sorted(some)) for b, some in paths.items() if b}
     out: list[Told | None] = []
     for m, (now, was) in zip(moves, ends, strict=True):
-        known = refs[m.row["checked_commit"]]
+        known = refs.get(m.row["checked_commit"], {})
         here, there = known.get(now, []), known.get(was, [])
         on_file = {c.sha: c for c in (*here, *there)}
         told = None

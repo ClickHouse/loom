@@ -15,6 +15,7 @@ pass (a request awaiting `run_pass`, a test) the call is a debug line.
 
 from __future__ import annotations
 
+import bisect
 import contextvars
 import json
 import logging
@@ -239,6 +240,16 @@ def resume_pair() -> tuple[str, str] | None:
     if not isinstance(cursor, list) or len(cursor) != 2:
         return None
     return str(cursor[0]), str(cursor[1])
+
+
+def walk_from(pairs: list[tuple[str, str]], after: tuple[str, str] | None) -> list[tuple[str, str]]:
+    """Sorted `pairs` past `after` to the end, or all of them when none is past it: a new
+    walk. A namespace no longer selected still places the start: the next one in order."""
+    if after is not None:
+        rest = pairs[bisect.bisect_right(pairs, after) :]
+        if rest:
+            return rest
+    return pairs
 
 
 def resume_key(key: str) -> Any:

@@ -7,10 +7,10 @@ cycle.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from server.core.label_scope import LabelScope
 
@@ -407,6 +407,34 @@ class PageFilters(NamedTuple):
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
+
+
+# What became of the read of the caller's private notes: '' when the read looks for none,
+# `cut` when the section that reads them gave no answer.
+NotesRead = Literal["", "read", "failed", "cut"]
+
+
+@dataclass(slots=True)
+class Looked:
+    """What of its scope a search did not read, and how its read of the caller's private
+    notes ended: what an answer that found nothing says (`server.memory.app.searched`)."""
+
+    # The namespaces it ended before, on a close hit of those it reads first.
+    unreached: tuple[str, ...] = ()
+    # The namespaces whose read failed or ran out of time.
+    failed: list[str] = field(default_factory=list)
+    notes: NotesRead = ""
+    # Whether the read of a code scope's repository, which joins the search, was dropped.
+    # Apart from `failed`: the search may read the repository's namespace itself.
+    repo_dropped: bool = False
+
+    def read(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end."""
+        return [ns for ns in self.whole(scope) if ns not in self.unreached]
+
+    def whole(self, scope: Iterable[str]) -> list[str]:
+        """The namespaces of `scope` it read to the end or ended before."""
+        return [ns for ns in scope if ns not in self.failed]
 
 
 class RowKey(NamedTuple):

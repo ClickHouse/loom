@@ -18,10 +18,12 @@ import pytest
 
 from server.auth import aliases, machines
 from server.code.app import person_rows
+from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import (
     speaker_code_rows,
     speaker_items,
@@ -32,6 +34,7 @@ from server.erasure.store import (
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
+    discussion_reads,
     document_removals,
     legal_holds,
     mirrors,
@@ -45,9 +48,10 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.speaker_text import remove_turns
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.store import decision_sources
 
 ORG = "o"
 NS = "eng"
@@ -267,6 +271,32 @@ def decision(key: str, uri: str, *, ns: str = NS, naming: bool = False) -> Found
     )
 
 
+def mined_edge(
+    f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int, text: str = SHIP
+) -> LineageEdge:
+    """The served edge of a decision mined from revision `revision` of `uri`, its one
+    quote, `text`, located in turn `turn` there."""
+    return LineageEdge(
+        org=ORG,
+        key=f.key,
+        doc_namespace=doc_ns,
+        source_uri=uri,
+        memory_id=f.memory_id,
+        section="",
+        doc_revision=revision,
+        origin="meeting",
+        item_type="meeting_transcript",
+        item_time=WHEN,
+        quotes=(Quote(text, turn, "", None, None, None, ""),),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+    )
+
+
 @dataclass
 class World:
     live: dict[tuple[str, str], LoadedDoc] = field(default_factory=dict)
@@ -274,6 +304,10 @@ class World:
     holds: dict[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
     # address -> what find_decisions answers for that document
     quoting: dict[str, list[FoundDecision]] = field(default_factory=dict)
+    # (namespace, address) -> the decisions mined from a revision of it, each with that
+    # revision and the turn its quote was said in there: find_decisions answers one when
+    # the person's turns it is given at that revision hold the turn.
+    mined: dict[tuple[str, str], list[tuple[FoundDecision, int, int]]] = field(default_factory=dict)
     # namespace -> the edges mined late there: (decision key, source_uri, doc_revision)
     late: dict[str, list[tuple[MemoryKey, str, int]]] = field(default_factory=dict)
     # the store's clock, which stamps an edge's changed_at, and the cut late_edges read
@@ -330,6 +364,10 @@ class World:
     code_counted: list[tuple[str, ...]] = field(default_factory=list)
     # The highest migration every live replica runs (`machines.fleet_at`).
     fleet_runs: int = 10**6
+    # The person's entity rows per table, and the (person keys, reach) each entity erase
+    # and count ran with.
+    entity_rows: dict[str, int] = field(default_factory=dict)
+    entity_scopes: list[tuple[list[str], list[str] | None]] = field(default_factory=list)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -372,13 +410,25 @@ class World:
         names: Sequence[str] = (),
         selected: Mapping[str, Sequence[str]] | None = None,
         age: timedelta = timedelta(),
+        identified: Sequence[str] = (),
+        identified_uids: Sequence[str] = (),
     ) -> None:
         """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
         ago: each of `docs` with every name matched selected, or the labels `selected`
-        names for it (a preview again with the admin's choices)."""
+        names for it (a preview again with the admin's choices), and the hash of each chat
+        member id `identified` and each other upstream id `identified_uids` (`<kind>:<id>`)
+        found by the person's stored identity, which keyed it."""
         marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
         rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
-        person = sm.ClearPerson.of([EMAIL], [], names)
+        rows += [
+            speaker_items.identified_item(ns, "slack_id", person_hash(ORG, "slack_id", m))
+            for m in identified
+        ]
+        rows += [
+            speaker_items.identified_item(ns, "uid", person_hash(ORG, "uid", u))
+            for u in identified_uids
+        ]
+        person = sm.ClearPerson.of([EMAIL], identified, names).with_uids(identified_uids)
         for d in docs:
             m_all = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
             m = m_all
@@ -481,6 +531,24 @@ class World:
             org: str, preview_id: str, kind: str, namespace: str, keys: Sequence[str], **kw: Any
         ) -> dict[str, str]:
             return await values(org, preview_id, kind, namespace, keys)
+
+        async def read_identified(
+            org: str, preview_id: str, namespaces: Sequence[str], *, limit: int, **kw: Any
+        ) -> scopes.IdentifiedHashes:
+            # Every row of a record carries its markers' stamp: one too old to confirm
+            # holds none.
+            age = speaker_items.PREVIEW_CONFIRMABLE
+            confirmable = {
+                n
+                for n in namespaces
+                if await speaker_items.preview_marker(org, preview_id, n, younger_than=age)
+            }
+            by_kind: dict[str, set[str]] = {"slack_id": set(), "uid": set()}
+            for (e, kd, n, k), kind in w.item_store.items():
+                if e == preview_id and kd == speaker_items.PREVIEW_IDENTIFIED and n in confirmable:
+                    by_kind[kind].add(k)
+            slack_ids, uids = (frozenset(sorted(by_kind[k])[:limit]) for k in ("slack_id", "uid"))
+            return scopes.IdentifiedHashes(slack_ids, uids)
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
@@ -723,9 +791,54 @@ class World:
             return {u: w.holds[(ns, u)] for u in uris if (ns, u) in w.holds}
 
         async def find_decisions(org: str, ns: str, runs: Mapping[str, Any], **kw: Any) -> Any:
+            """As the real one judges a quote by the person's turn at the revision its edge
+            cites, over the edges given, or read when none are."""
             w.calls.append("find_decisions")
             out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
+            turns = kw["person_turn_ids"]
+            edges = kw.get("edges")
+            if edges is None:
+                edges = await speaker_decisions.served_edges(org, ns, sorted(runs))
+            by_key = {f.key: f for at, mined in w.mined.items() for f, _r, _t in mined}
+            out += [
+                by_key[e.key]
+                for e in edges
+                if e.source_uri in runs
+                and any(
+                    q.turn_id in turns.get((e.source_uri, e.doc_revision), ()) for q in e.quotes
+                )
+            ]
             return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+
+        def said(ns: str, uri: str, revision: int, turn: int) -> str:
+            """The words of turn `turn` in the stored revision `revision` of `uri`."""
+            for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                if d is not None and d.row.revision == revision:
+                    for t in d.turn_map.turns:
+                        if t.turn_id == turn:
+                            return sm.turn_body(d.text, t)
+            return SHIP
+
+        async def edges_of_documents(
+            org: str, doc_namespace: str, uris: Sequence[str], **kw: Any
+        ) -> list[LineageEdge]:
+            w.calls.append(f"edges:{doc_namespace}:{','.join(sorted(set(uris)))}")
+            return [
+                mined_edge(f, doc_namespace, u, rev, turn, said(doc_namespace, u, rev, turn))
+                for u in sorted(set(uris))
+                for f, rev, turn in w.mined.get((doc_namespace, u), [])
+            ]
+
+        async def turn_maps(
+            org: str, ns: str, pairs: Sequence[tuple[str, int]]
+        ) -> dict[tuple[str, int], TurnMap]:
+            w.calls.append("turn_maps:" + ",".join(f"{u}@{r}" for u, r in pairs))
+            out: dict[tuple[str, int], TurnMap] = {}
+            for uri, rev in pairs:
+                for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                    if d is not None and d.row.revision == rev:
+                        out[(uri, rev)] = d.turn_map
+            return out
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
@@ -733,6 +846,8 @@ class World:
             # Every head goes, confirmed or not, so no later find_decisions finds one.
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in keys]
+            for at, mined in w.mined.items():
+                w.mined[at] = [m for m in mined if m[0].key not in keys]
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
@@ -820,7 +935,27 @@ class World:
         ) -> dict[str, int]:
             return {t: n for t, n in w.receipt_rows.items() if n and spellings}
 
+        async def erase_entity_person(org: str, contact_keys: Sequence[str], **kw: Any) -> int:
+            w.calls.append("entities")
+            reach = kw["namespaces"]
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return sum(w.entity_rows.pop(t) for t in list(w.entity_rows))
+
+        async def entity_person_residue(
+            org: str, contact_keys: Sequence[str], reach: Sequence[str] | None
+        ) -> dict[str, int]:
+            w.entity_scopes.append((list(contact_keys), None if reach is None else list(reach)))
+            return dict(w.entity_rows)
+
+        async def entity_key_loaded() -> None:
+            keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
+        monkeypatch.setattr(keyed_hash, "_label_keys", {})
+
         monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(saga_steps, "erase_entity_person", erase_entity_person)
+        monkeypatch.setattr(saga_steps, "entity_person_residue", entity_person_residue)
+        monkeypatch.setattr(entity_key, "ensure", entity_key_loaded)
         monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
         monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
         monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
@@ -831,6 +966,7 @@ class World:
         monkeypatch.setattr(speaker_items, "values", values)
         monkeypatch.setattr(speaker_items, "preview_page", preview_page)
         monkeypatch.setattr(speaker_items, "preview_values", preview_values)
+        monkeypatch.setattr(speaker_items, "read_identified", read_identified)
         monkeypatch.setattr(speaker_documents, "purge_headless", purge_headless)
         monkeypatch.setattr(speaker_documents, "retained_copies", retained_copies)
         monkeypatch.setattr(speaker_documents, "source_kinds", source_kinds)
@@ -870,6 +1006,8 @@ class World:
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+        monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
+        monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)

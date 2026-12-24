@@ -1169,11 +1169,20 @@ def test_confirm_at_a_commit_not_read_prints_each_change_not_read(
     )
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        _refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology"),
+        # FastAPI's own, from a server that does not answer a missed route itself.
+        httpx.Response(404, json={"detail": "Not Found"}),
+    ],
+    ids=["coded", "uncoded"],
+)
 def test_a_server_without_confirm_is_said_as_such(
-    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], refusal: httpx.Response
 ) -> None:
     server = wired(_stale_term())
-    server.confirms = [_refused(404, "UNKNOWN_OP", "unknown operation namespace.confirm_ontology")]
+    server.confirms = [refusal]
     code, out, err = _run(capsys, "confirm", "customer", "--seen", AT_SIG[:12])
     assert (code, out) == (1, "")
     assert err == (
@@ -1357,6 +1366,22 @@ def test_set_fails_on_a_ref_the_server_refuses_as_apply_would(
     assert code == 1 and APPLY_HINT not in out
     assert "names no symbol Customr" in err
     assert server.bodies(REGISTER) == []
+
+
+def test_a_server_that_names_the_op_it_lacks_is_said_to_have_no_try(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `UNKNOWN_OP`, unlike the 404 with no code the other tests answer, stops
+    `set`'s dry run or reaches `try` as a refusal."""
+    server = wired(_term("customer"))
+    unknown = {"code": "UNKNOWN_OP", "message": f"unknown operation {TRY}"}
+    server.tried = (404, {"detail": unknown})
+    code, out, _ = _run(capsys, "set", "customer", "--usage-notes", "x", "--json")
+    assert (code, json.loads(out)["preview"]) == (0, None)
+    assert _run(capsys, "try", "x")[0::2] == (
+        1,
+        "loom ontology try: this server cannot try a prompt yet\n",
+    )
 
 
 TRIED = {

@@ -147,7 +147,7 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
-from server.knowledge.domain.owed_originals import OWED_SHAS
+from server.knowledge.domain.owed_originals import JOB_SHAS, OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
@@ -1152,20 +1152,48 @@ async def covered_heads(
 async def unsettled_originals_at(
     org: str, addresses: Sequence[tuple[str, str]]
 ) -> list[dict[str, Any]]:
-    """(namespace, sha) of the originals and artifacts that the deliveries not yet
-    settled at `addresses` (namespace, source_uri) name, any writer's: versions Postgres
-    holds that ClickHouse does not store yet. Beside a legal hold an erasure keeps them
-    at the address of a held head not yet published (`steps_held._stored_at`)."""
+    """(namespace, source_uri, sha) of the originals and artifacts that the deliveries
+    not yet settled at `addresses` (namespace, source_uri) name, any writer's: versions
+    Postgres holds that ClickHouse does not store yet. Beside a legal hold an erasure
+    keeps them at the address of a held head not yet published (`steps_held._stored_at`),
+    and a release runner leaves a document with one at its address to a later pass
+    (`steps_held.release_keys`)."""
     # No delivery holds an org, a namespace or an address Postgres cannot store.
     pairs = _storable_pairs(addresses)
     if not pg.enabled() or pg.unstorable(org) or not pairs[0]:
         return []
     rows = await pg.fetch(
-        f"SELECT DISTINCT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "SELECT DISTINCT namespace, source_uri, sha "
+        f"FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         "WHERE org = $1 AND NOT settled AND (namespace, source_uri) IN "
         "(SELECT * FROM unnest($2::text[], $3::text[]))",
         org,
         *pairs,
+    )
+    return [dict(r) for r in rows]
+
+
+async def users_unstored_originals(org: str, user_id: str, namespace: str) -> list[dict[str, Any]]:
+    """(namespace, sha) of the originals that the writes of `user_id` in `namespace`
+    name while ClickHouse stores no document version of them: the originals and
+    artifacts of the user's deliveries not yet settled, at any address of the
+    namespace, what the user's open ingestion jobs name (the file each was uploaded
+    with, the transcript it reads and the artifact it stored) and the originals the
+    user's unexpired uploads hold. A user's release runner keeps them out of its filter
+    (`steps_held.release_keys`)."""
+    # No delivery, job or upload holds an org, a user or a namespace Postgres cannot store.
+    if not pg.enabled() or pg.unstorable([org, user_id, namespace]):
+        return []
+    rows = await pg.fetch(
+        f"SELECT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND user_id = $2 AND namespace = $3 AND NOT settled "
+        f"UNION SELECT namespace, sha FROM loom.knowledge_jobs, {JOB_SHAS} AS sha "
+        f"WHERE org = $1 AND user_id = $2 AND namespace = $3 AND {OPEN_JOB} "
+        "UNION SELECT namespace, sha256 FROM loom.knowledge_uploads "
+        "WHERE org = $1 AND user_id = $2 AND namespace = $3 AND expires_at > now()",
+        org,
+        user_id,
+        namespace,
     )
     return [dict(r) for r in rows]
 

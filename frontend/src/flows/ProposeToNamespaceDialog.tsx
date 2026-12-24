@@ -50,7 +50,7 @@ export function memoryTargets(
 }
 
 const waits = (namespace: string) =>
-  `Proposed to ${namespace}: it waits for an administrator of ${namespace} to accept it, and is not recalled until then.`;
+  `Proposed to ${namespace}: it waits for an administrator of ${namespace} to accept it, and is not served until then.`;
 
 /** The proposal's review, in its namespace, which the page switches to for the visit. */
 function openProposals(namespace: string, key: string): ToastAction {
@@ -134,8 +134,8 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
           <p className="text-sm text-text-muted leading-relaxed">
             Proposes <span className="font-mono text-text">{memoryKey}</span> from{" "}
             <span className="font-mono text-text">{source.namespace}</span> to another namespace, under the same key. An
-            administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, no agent
-            there recalls it. The original stays where it is.
+            administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, it is
+            served to no agent there. The original stays where it is.
           </p>
           <Select
             id="propose-target-namespace"

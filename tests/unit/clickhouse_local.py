@@ -37,6 +37,12 @@ def ddl(table: str, database: str = "loom") -> str:
     return f"CREATE TABLE {database}.{table}\n" + body.split(";", 1)[0]
 
 
+def ddl_less_vector_codec(table: str) -> str:
+    """`ddl(table)` less its vector column's codec, which refuses a row whose vector is
+    empty or shorter than the codec's width: for a test whose rows carry no real vector."""
+    return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(table))
+
+
 def migration(name: str) -> list[str]:
     """The statements of `schemas/migrations/<name>`, split as the runner splits them."""
     from server.core.schema.journal import split_statements

@@ -99,7 +99,7 @@ async def free_waiting_rows(
     org: str, namespace: str, limit: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The namespace's waiting rows no active hold covers, in key order: what a release
-    leg may finish. Read past every cache, as the holds are."""
+    leg may finish. Read at sequential consistency, as the holds are."""
     with sequential_reads():
         rows = await _ch(ch).query_all(
             f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "

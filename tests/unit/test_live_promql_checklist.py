@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -27,13 +28,13 @@ from server.live.api.models_sources import (
     Matcher,
     PromqlOptions,
 )
-from server.live.app import checklist, engines, registrations
+from server.live.app import broker, checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.app.engines import promql as engine
 from server.live.domain import checks, promql
-from server.live.domain.model import Limits
+from server.live.domain.model import Leg, LegContext, Limits, Operation, SourceRow, Spec
 from tests.fixtures.live.promql_api import FakePromql, series
-from tests.unit.test_live_sources import Store
+from tests.unit.test_live_sources import PUBLIC, Store
 from tests.unit.test_live_sources import store as store  # the fixture
 
 OPTIONS = PromqlOptions(
@@ -286,6 +287,67 @@ async def test_a_readd_of_limits_alone_keeps_the_options_byte_for_byte(store: St
     await handlers.handle_add(_add(limits={"max_series": 50}))
     assert store.rows[-1]["engine_json"] == stored
     assert json.loads(store.rows[-1]["limits_json"])["max_series"] == 50
+
+
+async def test_a_plain_source_sends_only_while_its_host_resolves_to_loopback(
+    fake: FakePromql, store: Store, monkeypatch: pytest.MonkeyPatch, draw_scope: Any
+) -> None:
+    """A source added with `secure: false` on a name that resolves to loopback sends its
+    requests there. Once the name resolves to another vetted address, a call, the golden
+    check and a re-check each refuse, and none sends a request."""
+    monkeypatch.setattr(engine, "_CLIENTS", engine._Clients())
+    store.addresses["metrics.example.com"] = "127.0.0.1"
+    await handlers.handle_add(_first(secure=False, port=9090))
+    row = registrations.engine_row(SourceRow.of(store.rows[-1]))
+    op = Operation(
+        id="current",
+        kind="query",
+        title="Current",
+        description="The current value.",
+        body={"promql": "up", "query": "instant"},
+        columns=promql.VECTOR,
+    )
+    leg = Leg(
+        id="p0",
+        registration=row.registration(),
+        kind="op",
+        runner=engine.run,
+        operation=op,
+        params={},
+        named=True,
+    )
+
+    async def call() -> Any:
+        now = time.monotonic()
+        ctx = LegContext(
+            org="acme",
+            request_id="req-1",
+            index=0,
+            deadline=now + 30,
+            request_deadline=now + 31,
+            principal="p-alice",
+            traceparent="",
+            nonce="0a1b2c3d",
+        )
+        with broker.result_lease():
+            return await engine.run(leg, ctx)
+
+    assert (await call()).state == "searched"
+    # The add's two requests, then the call's.
+    sent = [str(r.url) for r in fake.sent]
+    assert len(sent) == 3 and all(u.startswith("http://127.0.0.1:9090/") for u in sent)
+    store.addresses["metrics.example.com"] = PUBLIC
+    registrations._PINS.clear()  # as after the 5 s a pin is kept
+    refused = await call()
+    assert (refused.state, refused.reason) == ("unavailable", "registration_refused")
+    assert refused.stats is not None and refused.stats.upstream_calls == 0
+    spec = Spec(digest="d1", namespace="team", source_name="metrics", operations={op.id: op})
+    golden = await engine.check_spec(row, spec, deadline=time.monotonic() + 5, principal="p")
+    assert (golden.code, golden.ok, golden.item) == ("tls", False, 2)
+    rechecked = await handlers.recheck("acme", "team", "metrics", notify=False)
+    assert rechecked is not None and rechecked["check_state"] == "refused"
+    assert [c["code"] for c in json.loads(rechecked["check_items"]) if not c["ok"]] == ["tls"]
+    assert [str(r.url) for r in fake.sent] == sent
 
 
 TENANTED = {

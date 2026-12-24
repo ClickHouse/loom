@@ -21,7 +21,14 @@ from server.knowledge.domain.chunk_terms import (
     version_id_sql,
 )
 from server.knowledge.store import lexical
-from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, ddl, migration, run
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    ROOT,
+    ddl,
+    ddl_less_vector_codec,
+    migration,
+    run,
+)
 
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
@@ -85,7 +92,7 @@ def _chunk(
 def _chunks_table() -> str:
     """The production `loom.chunks`, less its vector codec, which refuses the empty
     vector these rows carry."""
-    return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl("chunks"))
+    return ddl_less_vector_codec("chunks")
 
 
 def _setup(*chunks: str) -> list[str]:

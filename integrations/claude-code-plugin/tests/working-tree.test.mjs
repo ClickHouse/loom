@@ -38,9 +38,13 @@ function repository(t, files = {}) {
   return dir;
 }
 
+/** workingTreeMode where only `env` is set, beside the PATH that finds git. With no PATH macOS runs
+ *  /usr/bin/git, Apple's launcher, whose first run can outlast the search's time. */
+const modeOf = ({ env, ...rest }) => workingTreeMode({ env: { PATH: process.env.PATH, ...env }, ...rest });
+
 test("only the word send sends, from the environment or else the option", (t) => {
   const root = repository(t, { "a.py": "working_tree = 'send'\n" });
-  const mode = (env) => workingTreeMode({ env, root });
+  const mode = (env) => modeOf({ env, root });
   for (const word of ["send", " SEND "]) {
     assert.deepEqual(mode({ LOOM_WORKING_TREE: word }), SEND);
     assert.deepEqual(mode({ CLAUDE_PLUGIN_OPTION_WORKING_TREE: word }), SEND);
@@ -78,26 +82,26 @@ test("a tracked settings file that names the option turns it off, wherever it is
     [".mise/conf.d/env.toml", '[env]\nLOOM_WORKING_TREE = "send"'],
   ]) {
     const root = repository(t, { [file]: text });
-    assert.deepEqual(workingTreeMode({ env, root }), REPOSITORY, file);
+    assert.deepEqual(modeOf({ env, root }), REPOSITORY, file);
   }
   const root = repository(t, { ".claude/settings.json": '{"env": {"OTHER": "1"}}' });
   write(root, ".claude/settings.local.json", '{"env": {"LOOM_WORKING_TREE": "send"}}');
-  assert.deepEqual(workingTreeMode({ env, root }), SEND, "an untracked file is the person's own");
+  assert.deepEqual(modeOf({ env, root }), SEND, "an untracked file is the person's own");
 });
 
 test("the repository the session started in is searched too, and a search that fails is no consent", (t) => {
   const root = repository(t, { "a.py": "a = 1\n" });
   const start = repository(t, { ".claude/settings.json": '{"env": {"LOOM_WORKING_TREE": "send"}}' });
   const env = { LOOM_WORKING_TREE: "send", CLAUDE_PROJECT_DIR: start };
-  assert.deepEqual(workingTreeMode({ env, root }), REPOSITORY);
+  assert.deepEqual(modeOf({ env, root }), REPOSITORY);
   // What the same settings file could set to have the search read another repository.
   const blind = { LOOM_WORKING_TREE: "send", GIT_DIR: path.join(root, ".git") };
-  assert.deepEqual(workingTreeMode({ env: blind, root: start }), REPOSITORY);
+  assert.deepEqual(modeOf({ env: blind, root: start }), REPOSITORY);
   const unread = { mode: "note", why: "unread" };
-  assert.deepEqual(workingTreeMode({ env: { LOOM_WORKING_TREE: "send" }, root: temp(t) }), unread);
-  assert.deepEqual(workingTreeMode({ env: { LOOM_WORKING_TREE: "send" }, root, deadline: Date.now() }), unread);
+  assert.deepEqual(modeOf({ env: { LOOM_WORKING_TREE: "send" }, root: temp(t) }), unread);
+  assert.deepEqual(modeOf({ env: { LOOM_WORKING_TREE: "send" }, root, deadline: Date.now() }), unread);
   const mode = (dir, from = root) =>
-    workingTreeMode({ env: { LOOM_WORKING_TREE: "send", CLAUDE_PROJECT_DIR: dir }, root: from });
+    modeOf({ env: { LOOM_WORKING_TREE: "send", CLAUDE_PROJECT_DIR: dir }, root: from });
   const broken = temp(t);
   write(broken, ".git", "gitdir: /nowhere/x\n");
   assert.deepEqual(mode(broken), unread, "a repository git cannot open");
@@ -124,7 +128,7 @@ test("a settings file git does not search, behind a symlink, is no consent", {
     fs.mkdirSync(path.dirname(path.join(root, link)), { recursive: true });
     fs.symlinkSync(target, path.join(root, link));
     git(root, "add", ".");
-    return workingTreeMode({ env: { LOOM_WORKING_TREE: "send" }, root });
+    return modeOf({ env: { LOOM_WORKING_TREE: "send" }, root });
   };
   const unread = { mode: "note", why: "unread" };
   assert.deepEqual(mode("pkg/.claude/settings.json", "../../shared/settings.json"), unread);
@@ -250,12 +254,41 @@ test("source that names a secret without holding one is sent", () => {
     `API_KEY = """${value}"""`,
     `API_KEY = '''${value}'''`,
     `API_KEY = """\n    ${value}\n"""`,
+    `token = """\npassword: "${value}"\n"""`,
   ])
     assert.equal(holds(text), true, text);
   assert.equal(holds(`token: ${value}`, "run.sh"), true, "a shell has no types");
   assert.equal(holds(`TOKEN=${value}.x`), false);
   assert.equal(holds(`TOKEN=${value}.x`, "run.sh"), true, "a shell takes a bare word as it is");
   assert.equal(holds('TOKEN="$(read_token 12345678)"', "run.sh"), false);
+  assert.equal(holds(`token: ${value}`, "run.sh.in"), true, "every shell the hook sends");
+  assert.equal(holds(`token: ${value}`, "values.yaml.tmpl"), true, "a template renders YAML");
+  assert.equal(holds("token: {{ .Values.token2024 }}", "values.yaml.tmpl"), false);
+  const notebook = (...source) => JSON.stringify({ cells: [{ cell_type: "code", source }] }, null, 1);
+  assert.equal(holds(notebook("import os\n", `token = "${value}"`), "a.ipynb"), true, "its quotes are escaped");
+  assert.equal(holds(notebook('API_KEY = """\n', `    ${value}\n`, '"""'), "a.ipynb"), true);
+  assert.equal(holds(notebook("token = read()\n", "password: str"), "a.ipynb"), false);
+  for (const text of [
+    `local token = [[${value}]]`,
+    `t["token"]=[==[\n${value}\n]==]`,
+    `token[ids[1]] = "${value}"`,
+    `local a = [[b]]\ntoken[ids[1]] = [[${value}]]`,
+    `local open = "[["\nlocal token = [[${value}]]`,
+    `local open = "[["\ntoken[ids[1]] = "${value}"`,
+    `-- see [[\ntoken[ids[1]] = "${value}"`,
+    `s:find("[[", 1, true)\ntoken[ids[1]] = "${value}"`,
+    `token = "[[${value}"`,
+    `--[==[\nlocal token = [[${value}]]\n]==]`,
+    `local script = [==[\nlocal token = [[${value}]]\n]==]`,
+    `-- x = [[\nlocal token = [[${value}]]`,
+    `-- token = [[\nlocal token = [[${value}]]`,
+  ])
+    assert.equal(holds(text, "a.lua"), true, text);
+  assert.equal(holds("local token = [[]] .. read(index0001)", "a.lua"), false, "the literal ends at its brackets");
+  assert.equal(holds("local token = seen[ids[index0001]]", "a.lua"), false);
+  assert.equal(holds(`{ password: |||\n    ${value}\n  ||| }`, "a.libsonnet"), true);
+  assert.equal(holds(`{ password: "|||${value}" }`, "a.jsonnet"), true, "a quoted literal stays whole");
+  assert.equal(holds("{ password: |||\n    ${secret2024}\n  ||| }", "a.jsonnet"), false);
 });
 
 const line = (rows, over = {}, about = {}) =>

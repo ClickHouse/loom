@@ -374,3 +374,75 @@ async def test_register_preserves_auth_fields(control_plane_url, admin_tok_for, 
         "password_hash silently dropped on namespace.register; "
         "a self-signed-up user would be locked out of login"
     )
+
+
+def test_a_name_that_holds_rows_takes_kind_bench_from_a_bench_prefix_only(
+    control_plane_url: str, admin_tok_for, ch_client
+) -> None:
+    """A name with no registry row that holds a memory row. Outside the bench prefixes
+    `kind: bench` answers 422 `VALIDATION_FAILED` (`reason` `bench_on_in_use`) and
+    registers nothing, and a `traffic_class` of `bench` sent with no kind registers a
+    memory namespace in the bench class. Under a bench prefix a call that sends no kind
+    registers a bench namespace. A name that holds nothing takes `kind: bench` as sent."""
+    org = unique_org("ns-held")
+    mark = uuid.uuid4().hex[:6]
+    held, bench_held, fresh = f"team-{mark}", f"bench-team-{mark}", f"api-{mark}"
+    ch_client.insert(
+        "loom.memory",
+        [
+            [org, name, "ci", "-", "-", "k", "semantic", "a stored fact", 1]
+            for name in (held, bench_held)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "user_id",
+            "session_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "version",
+        ],
+    )
+    token = admin_tok_for(org)
+
+    def call(op: str, namespace: str, **body: object) -> httpx.Response:
+        return httpx.post(
+            f"{control_plane_url}/v1/{op}",
+            json={"org": org, "namespace": namespace, **body},
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=30,
+        )
+
+    def register(namespace: str, **body: object) -> httpx.Response:
+        return call("namespace.register", namespace, owner_email="test-suite", **body)
+
+    def registered(namespace: str) -> dict[str, object]:
+        r = call("namespace.get", namespace)
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    r = register(held, kind="bench")
+    assert r.status_code == 422, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["field"], detail["reason"]) == (
+        "VALIDATION_FAILED",
+        "kind",
+        "bench_on_in_use",
+    ), detail
+    assert registered(held)["found"] is False
+
+    r = register(held, traffic_class="bench")
+    assert r.status_code == 200, r.text[:300]
+    got = registered(held)
+    assert (got["found"], got["kind"]) == (True, "memory"), got
+    assert "traffic_class:bench" in got["tags"]
+
+    r = register(fresh, kind="bench")
+    assert r.status_code == 200, r.text[:300]
+    assert registered(fresh)["kind"] == "bench"
+
+    r = register(bench_held)
+    assert r.status_code == 200, r.text[:300]
+    assert registered(bench_held)["kind"] == "bench"

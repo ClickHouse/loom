@@ -30,7 +30,14 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, leg_work, request_work, scan_slots, write_deadline
+from server.core import (
+    diagnostics,
+    leg_work,
+    remote_ch,
+    request_work,
+    scan_slots,
+    write_deadline,
+)
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -2033,7 +2040,7 @@ class CHClient:
                     log.warning(
                         "ch %s: replica-bound server error (%s), retry %d/%d on a new connection",
                         op_name,
-                        str(last)[:80],
+                        error_line(last, 80),  # the statement may set a password
                         attempt,
                         settings.ch_replica_bound_retries,
                     )
@@ -2741,7 +2748,7 @@ class ExternalCHClient(CHClient):
 
     async def connect(self) -> None:
         # A record database has no Loom schema or vector-capability probes.
-        client = await clickhouse_connect.get_async_client(
+        client = await remote_ch.driver_client(
             **self._connection,
             compress=True,
             tz_source="server",

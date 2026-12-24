@@ -47,6 +47,7 @@ from tests.fixtures.governance import (
     MemoryJournalStore,
     genesis_pending,
     journal_env,
+    outbox_lacks,
     outbox_row,
 )
 
@@ -94,6 +95,13 @@ def ring(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
 
 def _ns(at: datetime) -> int:
     return int(at.timestamp()) * 10**9
+
+
+def _unnamed(row: dict[str, Any]) -> dict[str, Any]:
+    """An outbox row whose body names no write (`write_id`)."""
+    body = json.loads(row["body"])
+    del body["write_id"]
+    return {**row, "body": json.dumps(body)}
 
 
 def _records(
@@ -869,6 +877,81 @@ def test_a_release_names_the_hold_it_reverses_and_a_revoked_grant_supersedes_its
     assert f"superseded by {revoked[0]['record_id']}, do not redo" in text
 
 
+@pytest.mark.parametrize("again", [False, True], ids=["public-private", "public-private-public"])
+def test_writes_under_one_caller_request_id_are_each_a_change_of_their_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """Fails when records are grouped by their request id: a caller that sends one
+    `X-Request-Id` on every call made a namespace public, then private, and a restore to a
+    point before both listed the first change as the widening part of the private one,
+    superseded by nothing, so an operator would make the namespace public again after its
+    owner made it private. Each write is a change of its own: the first is whole and
+    superseded by the restriction, and a later public one reverses that restriction."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    fixed = "client-fixed-id"
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id=fixed)
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=fixed)
+    [reopened] = _records(NS, old, public, T0 + timedelta(minutes=3), change_id=fixed)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [opened, closed, *([reopened] if again else [])]))
+    assert _reconciled(run) == 0
+    listed = [(w.record_id, w.part, w.reverses, w.superseded_by) for w in run.report.widening]
+    assert listed == [
+        (opened["record_id"], "whole", "", closed["record_id"]),
+        *([(reopened["record_id"], "whole", closed["record_id"], "")] if again else []),
+    ]
+    assert run.report.superseded == [opened["record_id"]]
+    assert run.report.reversals == ([(reopened["record_id"], closed["record_id"])] if again else [])
+    assert {w.change_id for w in run.report.widening} == {fixed}
+
+
+@pytest.mark.parametrize("later", ["r-1", "r-2"])
+def test_a_record_whose_body_names_no_write_is_a_change_of_its_own(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """A record whose body names no write (`write_id`) is a change of its own, whatever
+    request id it shares: a later restriction of the same field supersedes it, never
+    reads as its own restrictive part."""
+    old = _ns_head()
+    public = {**old, "visibility": "public"}
+    [opened] = _records(NS, old, public, T0 + timedelta(minutes=1), change_id="r-1")
+    [closed] = _records(NS, public, old, T0 + timedelta(minutes=2), change_id=later)
+    _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, [_unnamed(opened), _unnamed(closed)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        "",
+        closed["record_id"],
+    )
+    assert run.report.superseded == [opened["record_id"]]
+
+
+def test_a_write_whose_records_name_no_write_reverses_its_own_restriction(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write's restrictive records precede its widening ones, so when they name no
+    write its own restriction reads as the one its widening reverses, never as one that
+    supersedes it: a bot whose ceiling lost one namespace and gained another has its gain
+    listed whole."""
+    account = {**SA_KEY, "namespaces": ["a", "s"], "version": _ns(T0 - timedelta(hours=1))}
+    restricted, widened = _records(
+        SA, account, {**account, "namespaces": ["a", "e"]}, T0 + timedelta(minutes=1)
+    )
+    _Store(monkeypatch, (SA, account))
+    run = _run(_journal(ring, [_unnamed(restricted), _unnamed(widened)]))
+    assert _reconciled(run) == 0
+    [listed] = run.report.widening
+    assert (listed.part, listed.reverses, listed.superseded_by) == (
+        "whole",
+        restricted["record_id"],
+        "",
+    )
+    assert run.report.superseded == []
+
+
 @pytest.mark.parametrize("apply", [True, False])
 def test_a_legal_hold_written_back_before_the_replay_is_read_as_restored(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
@@ -1000,7 +1083,7 @@ def test_a_governed_write_inside_the_configuration_scope_carries_its_generation(
     )
     assert (inside.actor, inside.config_generation) == ("config:code_repos", "3")
     assert (outside.actor, outside.config_generation) == ("ada@example.com", "")
-    assert governance_journal._row(inside, 0)["config_generation"] == "3"
+    assert governance_journal._row(inside)["config_generation"] == "3"
 
 
 def test_a_change_the_configuration_made_is_reported_as_made_again_with_no_event(
@@ -1057,12 +1140,7 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     record does."""
     old = _ns_head()
     [row] = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
-
-    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
-        return [row]
-
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
-    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    outbox_lacks(monkeypatch, [row])
     _Store(monkeypatch, (NS, old))
     run = _run(_journal(ring, []), apply=False)
     assert asyncio.run(run.prepare("clickhouse")) == 0
@@ -1070,6 +1148,28 @@ def test_a_restored_outbox_row_of_a_widening_change_is_listed(
     asyncio.run(run.read_widening_heads("clickhouse", ch=None))
     assert asyncio.run(run.replay("clickhouse", apply=False, ch=None)) == 0
     assert [(w.record_id, w.seq) for w in run.report.widening] == [(row["record_id"], 0)]
+
+
+def test_a_widening_change_the_outbox_holds_two_rows_of_is_listed_with_one_event(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each outbox row is taken as a change of its own: a widening record whose
+    id the ClickHouse outbox holds two rows of was listed twice, and an apply wrote its
+    event twice under one request id. It is listed once, with one event."""
+    old = _ns_head()
+    [row] = _records(NS, old, {**old, "visibility": "public"}, T0 + timedelta(minutes=1))
+    outbox_lacks(monkeypatch, [row, {**row, "committed_at": T0 + timedelta(minutes=2)}])
+    store = _Store(monkeypatch, (NS, old))
+    run = _run(_journal(ring, []))
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {"namespaces": 1}
+    asyncio.run(run.read_widening_heads("clickhouse", ch=None))
+    assert asyncio.run(run.replay("clickhouse", apply=True, ch=None)) == 0
+    assert [(w.record_id, w.event) for w in run.report.widening] == [(row["record_id"], "written")]
+    assert run.report.widening_by_kind == {"namespaces": 1}
+    restore = journal_widening.restore_id("clickhouse", run.points)
+    assert [e["request_id"] for e in store.events] == [f"{restore}:{row['record_id']}:0"]
 
 
 @pytest.mark.parametrize(
@@ -1086,12 +1186,7 @@ def test_a_widening_record_of_a_kind_this_build_does_not_know_refuses(
     from the outbox, it refuses the run (exit 2) before anything is appended, read or
     written."""
     row = {**outbox_row(T0 + timedelta(minutes=1), kind="ledger.entry"), "effect": "widening"}
-
-    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[dict[str, Any]]:
-        return [row]
-
-    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
-    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    outbox_lacks(monkeypatch, [row])
     store = _Store(monkeypatch)
     st = _journal(ring, [row] if source == "journal" else [])
     run = _run(st)
@@ -1381,6 +1476,51 @@ def test_a_restore_to_before_a_change_of_store_reads_the_store_the_journal_follo
     ]
     assert len(store.events) == 2
     assert f"previous store: {previous}" in restore_report.render_text(run.report)
+
+
+@pytest.mark.parametrize("again_in", ["journal", "outbox"])
+def test_the_evidence_of_the_store_the_journal_followed_is_read_once(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, again_in: str
+) -> None:
+    """The evidence records of the store the journal followed, which a build that named no
+    store before its own wrote (its genesis names none), are read and counted, each kind
+    in the report and its text, and the receipt opened from there. A checkpoint the
+    drainer appended again to the new store is counted once, as is one the outbox still
+    holds, which the new store has not taken yet. Fails on the outbox when its row is
+    counted a second time and appended: the run read the checkpoint from that store."""
+    at = T0 + timedelta(minutes=2)
+    checkpoint = outbox_row(at, body={"window_start": 1, "note": ""}, kind="audit.checkpoint")
+    receipt = outbox_row(at, body={"erasure_id": "e-9"}, kind="erasure.receipt")
+    before = [
+        checkpoint,
+        outbox_row(at, body={"export_id": "x-1"}, kind="compliance.export"),
+        outbox_row(at, body={"run_id": "r-1", "points": []}, kind="restore.reconciled"),
+        receipt,
+    ]
+    outbox_lacks(monkeypatch, [checkpoint] if again_in == "outbox" else [])
+    after = [checkpoint] if again_in == "journal" else []
+    st, _ = _changed_store(ring, monkeypatch, before, after)
+    run = _run(st)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    head = asyncio.run(st.head())
+    assert asyncio.run(run.drain(apply=True, ch=None)) == 0
+    assert run.report.drained == {} and asyncio.run(st.head()) == head
+    assert run.report.evidence == {
+        "audit.checkpoint": 1,
+        "compliance.export": 1,
+        "erasure.receipt": 1,
+        "restore.reconciled": 1,
+    }
+    assert [(r.record_id, r.source) for r in run.records] == [
+        (receipt["record_id"], "previous journal")
+    ]
+    lines = restore_report.render_text(run.report).splitlines()
+    assert [line for line in lines if line.startswith("  evidence records read:")] == [
+        "  evidence records read: audit.checkpoint 1",
+        "  evidence records read: compliance.export 1",
+        "  evidence records read: erasure.receipt 1",
+        "  evidence records read: restore.reconciled 1",
+    ]
 
 
 @pytest.mark.parametrize("previous", ["postgres", "bucket"])

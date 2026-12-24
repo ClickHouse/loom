@@ -569,9 +569,11 @@ def attestation_agrees(row: RowFacts, records: Sequence[ReviewRecord], proj: Pro
     """The stored attestation says what `proj` says: both attest or neither, and when both,
     the same folded actor, by the same `via`, with `verified_at` at the projection's
     second or newer than every record (a standing actor's repeat). A person's own
-    attestation is compared with people's own confirmations and the withdraws of them: no
-    record an agent or a service account adds later takes back the time of a person's
-    repeat, and a withdraw does, since the columns do not say whose repeat it was."""
+    attestation is compared with people's own confirmations of the current content and the
+    withdraws of them: no record an agent or a service account adds later takes back the
+    time of a person's repeat, nor does the withdraw of a confirmation of other content,
+    whose actor had nothing to repeat here. The withdraw of one of the current content
+    does, since the columns do not say whose repeat it was."""
     stored = trust.attests(row.verified_by, row.verified_sha256, row.current_sha256)
     if stored != bool(proj.actor):
         return False
@@ -586,7 +588,11 @@ def attestation_agrees(row: RowFacts, records: Sequence[ReviewRecord], proj: Pro
         return True
     kind = _ordered(records)
     if proj.persons_own:
-        own = {r.review_id for r in _own_calls(kind) if r.action in PERSON_ACTIONS}
+        own = {
+            r.review_id
+            for r in _own_calls(kind)
+            if r.action in PERSON_ACTIONS and r.sha256_after == row.current_sha256
+        }
         kind = [r for r in kind if r.review_id in own or r.withdraws in own]
     return bool(kind) and at > max(_second(r.at) for r in kind)
 

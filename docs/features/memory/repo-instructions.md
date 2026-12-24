@@ -13,7 +13,7 @@ that already state a rule to mark. The op writes nothing. The client applies the
 own copy of the file, and a person reviews it like any other change.
 
 A rule in the file reaches every agent and every person who opens the repository, with or
-without Loom. A memory reaches only the sessions that recall it. Once the default branch
+without Loom. A memory reaches only the sessions it is served to. Once the default branch
 holds a rule, a request that names the repository and its client (`X-Loom-Repo`,
 `X-Loom-Client`) no longer receives that memory: the session already reads it from the file.
 The Claude Code and Codex plugins do both: [they edit the file and sync the default
@@ -145,7 +145,7 @@ the caller reads, is never touched.
 ## Out-of-date memories
 
 A memory that calls a PR or issue unfinished ("until #812 lands") is
-[out of date](../../concepts/memory.md#memories-made-stale-by-a-pr-or-issue) once the item
+[out of date](../../concepts/memory.md#memories-a-pr-or-issue-made-out-of-date) once the item
 merges or closes after the text was written. The plan never adds such a memory: a named one
 is refused `out_of_date` with the label as its `detail`, `out of date: PR #812 merged
 2026-12-09`. A line Loom wrote earlier for one is removed with the same label as its

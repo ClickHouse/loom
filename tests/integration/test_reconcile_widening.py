@@ -101,7 +101,7 @@ def _outbox_rows(
     changes: Sequence[governance_journal.Change], at: datetime
 ) -> list[dict[str, Any]]:
     """The changes' outbox rows as `governance_outbox.read_since` returns them."""
-    return [{**governance_journal._row(c, n), "committed_at": at} for n, c in enumerate(changes)]
+    return [{**governance_journal._row(c), "committed_at": at} for c in changes]
 
 
 async def _journal(
@@ -259,7 +259,7 @@ async def test_the_restored_table_decides_and_never_the_outbox(
     held = _grant(org, subject="ada@example.com")
     ch_client.insert(GRANTS, [list(held.values())], column_names=list(held))
     lost = _changes(GRANTS, [(None, _grant(org, subject="bob@example.com"))])
-    rows = [governance_journal._row(c, n) for n, c in enumerate(lost)]
+    rows = [governance_journal._row(c) for c in lost]
     with quorum_writes():
         await governance_outbox.insert_ch(rows, ch=ch)
     read = journal_replay._missing_rows

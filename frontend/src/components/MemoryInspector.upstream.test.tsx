@@ -195,7 +195,7 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
       vi.mocked(api.verifyMemory).mock.invocationCallOrder[0],
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith(U.stillTrueDone(1, { moved: ["assumption/x2"] }), "ok"));
-    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, Date.parse("2026-12-14T08:00:00Z"));
+    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, "attestation", Date.parse("2026-12-14T08:00:00Z"));
   });
 
   it("names the re-point in the question of Still true beside the code mark", async () => {
@@ -299,7 +299,7 @@ describe("MemoryInspector whole-row settles of upstream notes", () => {
     await open();
     await save("we moved to MySQL");
     await waitFor(() => expect(toast).toHaveBeenCalledWith(U.savedLine(["assumption/x2"]), "ok"));
-    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, 1_765_540_000);
+    expect(U.rememberRow).toHaveBeenCalledWith("m-1", hitRow, "edit", 1_765_540_000);
   });
 
   it("settles nothing on a change in whitespace only", async () => {

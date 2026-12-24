@@ -885,10 +885,96 @@ def test_the_duplicates_are_those_memory_dedup_list_lists(tenant: _Tenant) -> No
     tenant.row("deploy/unnamed", "duplicate")
     tenant.row("deploy/deleted", "duplicate", tombstoned=True, duplicate_of=canonical)
     clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert clusters[0]["canonical_key"] == "deploy/window"
+    assert clusters[0]["canonical_created_at"]
+    assert clusters[0]["bulk_revision"]
     out = tenant.worklist(kinds=[DUPLICATE])
     assert [d["memory_id"] for c in clusters for d in c["duplicates"]] == [duplicate]
     assert _totals(out)[DUPLICATE] == sum(c["dup_count"] for c in clusters) == 1
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [(DUPLICATE, duplicate)]
+
+
+def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:
+    expired = datetime.now(UTC) - timedelta(hours=1)
+    later = datetime.now(UTC) + timedelta(days=1)
+    for key, held in (
+        ("plain", {}),
+        ("expired", {"expires_at": expired}),
+        ("ended", {"valid_to": expired}),
+        ("expires-later", {"expires_at": later}),
+        ("ends-later", {"valid_to": later}),
+        ("locked", {"lock_mode": "no_delete"}),
+        ("unlocked", {"lock_mode": "no_delete", "lock_until": expired}),
+        ("sensitive", {"sensitivity": "high"}),
+        ("pinned", {"pinned": 1}),
+    ):
+        original = tenant.row(key, "active")
+        tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+        tenant.row(f"{key}/b", "duplicate", duplicate_of=original, **held)
+    for column in ("expires_at", "valid_to"):
+        for when, end in (("past", expired), ("future", later)):
+            key = f"{column}/{when}"
+            original = tenant.row(key, "active", **{column: end})
+            tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+            tenant.row(f"{key}/b", "duplicate", duplicate_of=original)
+    original = tenant.row("unlocked-original", "active", lock_mode="no_delete", lock_until=expired)
+    tenant.row("unlocked-original/a", "duplicate", duplicate_of=original)
+    tenant.row("unlocked-original/b", "duplicate", duplicate_of=original)
+    clusters = tenant.call("memory.dedup_list")["clusters"]
+    assert len(clusters) == 14
+    ids = [c["canonical_id"] for c in clusters]
+    assert ids == sorted(ids)
+    assert [
+        c["canonical_id"] for c in tenant.call("memory.dedup_list", {"limit": 2})["clusters"]
+    ] == ids[:2]
+    for group in clusters:
+        assert group["dup_count"] == len(group["duplicates"]) == 2
+        assert bool(group["bulk_revision"]) == (
+            group["canonical_key"] in {"plain", "unlocked", "unlocked-original"}
+        )
+
+
+def test_duplicate_group_bulk_review_leaves_human_verified_text_in_place(tenant: _Tenant) -> None:
+    verified = {"content_sha256": SHA_A, **_verified(SHA_A)}
+    first = tenant.row("verified-original", "active", **verified)
+    tenant.row("newer-copy", "duplicate", duplicate_of=first)
+    second = tenant.row("unverified-original", "active")
+    tenant.row("verified-copy", "duplicate", duplicate_of=second, **verified)
+    third = tenant.row("edited-original", "active", content_sha256=SHA_B, **_verified(SHA_A))
+    tenant.row("copy-of-edit", "duplicate", duplicate_of=third)
+    groups = tenant.call("memory.dedup_list")["clusters"]
+    assert {c["canonical_id"]: bool(c["bulk_revision"]) for c in groups} == {
+        first: False,
+        second: False,
+        third: True,
+    }
+
+
+def test_duplicate_group_bulk_review_preserves_a_redirect_outside_the_page(tenant: _Tenant) -> None:
+    current = tenant.row("current", "active")
+    middle = tenant.row("middle", "duplicate", duplicate_of=current)
+    tenant.row("copy", "duplicate", duplicate_of=current)
+    tenant.row("old", "duplicate", duplicate_of=middle)
+    # The larger group would delete the middle of old → middle → current.
+    (group,) = tenant.call("memory.dedup_list", {"limit": 1})["clusters"]
+    assert group["canonical_id"] == current
+    assert not group["bulk_revision"]
+
+
+def test_duplicate_group_bulk_revision_tracks_rewrites_on_either_side(tenant: _Tenant) -> None:
+    original = tenant.row("first", "active")
+    copy = tenant.row("copy", "duplicate", duplicate_of=original)
+
+    def revision() -> str:
+        return tenant.call("memory.dedup_list")["clusters"][0]["bulk_revision"]
+
+    first = revision()
+    assert first and revision() == first
+    tenant.row("first", "active", memory_id=original, version=2)
+    second = revision()
+    assert second and second != first
+    tenant.row("copy", "duplicate", memory_id=copy, duplicate_of=original, version=2)
+    assert revision() != second
 
 
 def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:

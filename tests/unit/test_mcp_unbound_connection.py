@@ -10,6 +10,8 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 import tests.unit.test_code_answers_mcp as answers
 from server.auth import authz, tenancy
@@ -32,6 +34,7 @@ from server.transport import code_answers, mcp, mcp_primer
 from tests.unit._mcp_request import handle_request
 from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.principals import acting_as
+from tests.unit.single_user import serve
 from tests.unit.test_code_answers_mcp import APP, MAIN, ORG, SEARCH, UNKNOWN_TAG
 from tests.unit.test_code_answers_mcp import ledger as ledger  # the fixture
 from tests.unit.test_code_answers_mcp import needles as needles  # the fixture
@@ -184,7 +187,22 @@ def test_nothing_is_said_without_a_token_or_where_each_answer_names_the_default(
 ) -> None:
     assert "acme/" not in _initialize()
     monkeypatch.setattr(settings, "code_namespace", MAIN)
-    assert "acme/" not in _initialize(APP) + _initialize(APP, MAIN)
+    assert "acme/" not in _initialize(APP, MAIN)
+    serve(monkeypatch)
+    assert "acme/" not in _initialize()
+
+
+def test_a_default_the_caller_cannot_read_is_never_named_to_it(
+    monkeypatch: pytest.MonkeyPatch, counted: list[dict[str, str]]
+) -> None:
+    """It is told what it reads, as on a server with no default."""
+    configure_repositories(monkeypatch, *answers.ENTRIES, answers._entry("code-api"))
+    without = [_initialize(APP), _initialize(APP, "code-api")]
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    assert [_initialize(APP), _initialize(APP, "code-api")] == without
+    assert "acme/main" not in str(without)
+    _initialize("personal")
+    assert [c["binding"] for c in counted] == ["defaulted", "refused"] * 2 + ["refused"]
 
 
 @pytest.mark.parametrize("fails", [True, False], ids=["failed", "never answered"])
@@ -300,6 +318,66 @@ def test_an_answer_from_the_deployments_default_starts_by_naming_it(
     assert body["source_note"] == FROM_MAIN and body["source_basis"] == "deployment_default"
 
 
+def test_the_one_readable_repository_answers_where_the_default_is_not_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    body = answers._body(answers._mcp("code.search", SEARCH, reads=(APP,)))
+    assert body["source_note"] == FROM_APP and body["source_basis"] == "only_readable"
+
+
+def _posted(arguments: dict[str, Any], bearer: str = "") -> Any:
+    """The endpoint's response to a `code.search` that sends no header but `bearer`."""
+    app = FastAPI()
+    mcp.attach(app)
+    params = {"name": OPERATIONS_BY_NAME["code.search"].mcp_tool_name, "arguments": arguments}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
+    return TestClient(app).post("/mcp", json=request, headers=headers)
+
+
+@pytest.mark.parametrize("code_org", ["", ORG], ids=["no code org", "a code org"])
+def test_a_single_user_server_answers_a_call_with_no_token_from_its_one_repository(
+    monkeypatch: pytest.MonkeyPatch, code_org: str
+) -> None:
+    serve(monkeypatch)
+    monkeypatch.setattr(settings, "code_org", code_org)
+    configure_repositories(monkeypatch, answers._entry(APP), NEXT)
+    body = answers._body(_posted(SEARCH).json()["result"])
+    assert body["source_note"] == FROM_APP and body["source_basis"] == "only_readable"
+
+
+def test_a_single_user_server_with_several_repositories_says_which_to_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that then names one is answered: no tool lists an `org` to send with it."""
+    serve(monkeypatch)
+    configure_repositories(monkeypatch, *map(answers._entry, (APP, MAIN)))
+    refused = _posted(SEARCH).json()["result"]
+    assert refused["isError"] is True
+    assert refused["structuredContent"]["namespaces"] == [APP, MAIN]
+    assert refused["structuredContent"]["message"].endswith(
+        f"; name one of the code namespaces you can read: code-app, code-main. {BIND}"
+    )
+    named = answers._body(_posted({**SEARCH, "namespace": MAIN}).json()["result"])
+    assert "source_basis" not in named
+
+
+@pytest.mark.parametrize("bearer", ["", "not-a-token"], ids=["no token", "an invalid one"])
+def test_a_server_that_signs_callers_in_answers_no_call_without_a_valid_token(
+    monkeypatch: pytest.MonkeyPatch, bearer: str
+) -> None:
+    """With the MCP endpoint open to such calls too, none gets a repository by default."""
+    configure_repositories(monkeypatch, answers._entry(APP))
+    refused = _posted(SEARCH, bearer)
+    assert refused.status_code == 401 and APP not in refused.text
+    monkeypatch.setattr(settings, "mcp_auth_mode", "open")
+    refused = _posted(SEARCH, bearer)
+    assert refused.json()["result"]["isError"] is True and APP not in refused.text
+    monkeypatch.setattr(settings, "code_org", ORG)
+    assert _posted(SEARCH, bearer).json()["result"]["isError"] is True
+
+
 def test_a_branch_that_answers_in_place_of_the_trunk_is_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -380,6 +458,74 @@ def test_the_refusal_names_three_namespaces_and_ends_with_how_to_bind(
         f"more; code.repos lists them. {BIND}"
     )
     assert lookups == [ORG]
+
+
+def test_the_refusal_names_repositories_and_lists_their_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else the branches of one repository take the three places."""
+    branches = [
+        dataclasses.replace(NEXT, namespace=f"code-app-{name}", git_branch=name)
+        for name in ("next", "stable")
+    ]
+    configure_repositories(monkeypatch, *answers.ENTRIES, *branches)
+    names = (APP, "code-app-next", "code-app-stable", MAIN)
+    body = answers._mcp("code.search", SEARCH, reads=names)["structuredContent"]
+    assert body["namespaces"] == list(names)
+    assert body["message"].endswith(
+        f"; name one of the code namespaces you can read: code-app, code-main. {BIND}"
+    )
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["flat", "scoped"])
+def test_a_default_the_caller_cannot_read_is_refused_naming_what_it_reads(
+    monkeypatch: pytest.MonkeyPatch, scoped: bool
+) -> None:
+    """The refusal of the default itself says that every code tool will refuse, which is
+    not so. A caller that reads none, and a plugin's, still get that one."""
+    configure_repositories(monkeypatch, *answers.ENTRIES, answers._entry("code-api"))
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    if scoped:
+        monkeypatch.setattr(answers, "_token", _scoped_token)
+    reads = (APP, "code-api")
+    refused = answers._mcp("code.search", SEARCH, reads=reads)
+    assert refused["isError"] is True and MAIN not in str(refused)
+    assert refused["structuredContent"]["namespaces"] == ["code-api", APP]
+    assert refused["structuredContent"]["message"] == (
+        "the call names no `namespace` and you cannot read this deployment's default; name one "
+        "of the code namespaces you can read: code-api, code-app. "
+        f"{BIND.replace(APP, 'code-api')}"
+    )
+    for sent in ({"reads": ("personal",)}, {"reads": reads, "client": "codex"}):
+        body = answers._mcp("code.search", SEARCH, **sent)["structuredContent"]
+        assert body["reason"] == "NO_REPO_ACCESS" and body["namespace"] == MAIN
+
+
+def test_a_refusal_of_the_default_whose_check_failed_is_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the caller reads is kept, and whether it reads the default is not known."""
+    configure_repositories(monkeypatch, *answers.ENTRIES, answers._entry("code-api"))
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    _one_token(monkeypatch, APP, "code-api")
+    known = answers._mcp("code.search", SEARCH)["structuredContent"]
+    assert known["code"] == "IDENTITY_INCOMPLETE"
+    monkeypatch.setattr(authz, "read_grant_role", AsyncMock(side_effect=OSError("down")))
+    unread = answers._mcp("code.search", SEARCH)["structuredContent"]
+    assert unread["code"] == "AUTH_INSUFFICIENT" and unread["namespace"] == MAIN
+
+
+def test_a_refusal_for_the_role_of_a_call_with_no_namespace_to_name_is_left_as_it_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.repos` reads no default, so naming a namespace would not lift it."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    token = mint_token("reader", ORG, ["personal"], [], ttl_seconds=300)
+    monkeypatch.setattr(answers, "_token", lambda *_: token)
+    monkeypatch.setattr(source, "known_readable_namespaces", AsyncMock(return_value=[APP]))
+    refused = answers._mcp("code.repos", {})
+    assert refused["isError"] is True and APP not in str(refused)
+    assert "role VIEWER required; principal has []" in refused["content"][0]["text"]
 
 
 def _one_token(monkeypatch: pytest.MonkeyPatch, *reads: str, **claims: Any) -> None:

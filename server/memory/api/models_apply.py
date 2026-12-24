@@ -5,7 +5,7 @@ server/memory/app/apply.py."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -17,6 +17,7 @@ from pydantic import (
 from server.core.input_bounds import ClosedModel
 from server.memory.api.models_common import _Identity, version_number
 from server.memory.domain.expire_reasons import caller_reason
+from server.operations.base import LEDGER_WITHHELD
 
 MAX_KEYS = 500
 MAX_ROWS = 1000  # not a setting: a wire bound the request schema publishes
@@ -233,7 +234,7 @@ class MemoryApplyInput(_Identity):
     action: Literal["delete", "expire", "lock", "label", "demote"]
     # Why (1..512 chars, and for `expire` not starting with `blacklist.sweep:`); stored as
     # lock_reason / expire_reason where the action has such a column.
-    reason: str = Field(..., min_length=1, max_length=512)
+    reason: Annotated[str, LEDGER_WITHHELD] = Field(..., min_length=1, max_length=512)
     # Row cap for a `filter` or `search` target, where it is required; unused for
     # `keys` and `rows`.
     limit: int | None = Field(default=None, ge=1, le=1000)

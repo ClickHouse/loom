@@ -82,6 +82,7 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory, protection_gate
@@ -215,23 +216,33 @@ async def _supersede_and_probe(
     await after_write.await_followups(jobs)
 
 
-async def handle_memory_update_by_id(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+async def handle_memory_update_by_id(
+    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
     with a bumped version so FINAL collapses to the updated content.
 
     Embedding row is also rewritten when the memory_type is searchable,
-    so memory.search picks up the new content. Returns updated=False
-    when memory_id doesn't resolve to a live row.
+    so memory.search picks up the new content. `in_namespace`: the namespace an
+    in-process caller read the row in, written there and in no other holder of the id.
+    Returns updated=False when memory_id doesn't resolve to a live row.
     """
     import server.memory.store as memory_repo
-    from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
+    from server.memory.app.id_namespace import (
+        namespace_for_id,
+        namespace_named,
+        refuse_wildcard_row,
+    )
     from server.operations.base import Role
 
     ch = get_client()
     # A write by org-wide id: WRITER on the row's namespace, which the transport had no
     # namespace to bind; a namespace the caller cannot write reads as not found.
-    namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    if in_namespace is None:
+        namespace = await namespace_for_id(input.org, input.memory_id, Role.WRITER, strong=True)
+    else:
+        namespace = await namespace_named(input.org, in_namespace, Role.WRITER)
     if namespace is None:
         return MemoryUpdateByIdOutput(updated=False)
     refuse_wildcard_row(namespace)
@@ -1097,11 +1108,12 @@ async def _record_revision(
         namespace=memory_row["namespace"],
         # The caller, as memory.set's row names it; never the earlier writer.
         actor=app_provenance.writer_actor() or "-",
-        # Hashes and ids, never the value; the verdict the write was checked with.
+        # Ids, the hash unless the row is `high`, never the value; the verdict the write
+        # was checked with.
         subject={
             "memory_key": memory_row["memory_key"],
             "memory_id": str(memory_row["memory_id"]),
-            "content_sha256": memory_row["content_sha256"],
+            **receipt_hash(memory_row),
             "source_class": memory_row["source_class"],
             "version": memory_row["version"],
             "verdict": verdict,

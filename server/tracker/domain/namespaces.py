@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from typing import Final
 
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.scope import scope_digest
@@ -32,6 +33,8 @@ from server.tracker.domain.scope import scope_digest
 log = logging.getLogger("loom.tracker.namespaces")
 
 CREDENTIAL = _sources.DEFAULT_SOURCE  # the default tracker source
+# The `repo#number` refs one keyed read of item rows answers (`items_by_ref`).
+REFS_READ: Final = 64
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ def ref_of(repo: str, number: int) -> str:
 
 __all__ = [
     "CREDENTIAL",
+    "REFS_READ",
     "TrackerNamespace",
     "configured_namespaces",
     "org_namespaces",

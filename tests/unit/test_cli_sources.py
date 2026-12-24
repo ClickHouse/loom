@@ -535,6 +535,7 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
         ),
         ("gdrive", "all", "30 days after each document's last change"),
         ("notion", "all", "30 days after each document's last change"),
+        ("github", "all", "30 days after the issue's last change"),
     ],
 )
 def test_the_retention_clause_counts_from_the_kinds_item_time(
@@ -598,6 +599,7 @@ def test_show_with_no_retention_or_an_unreadable_one(
         ("slack", "No retention: kept while Slack has them"),
         ("notion", "No retention: kept while Notion has them"),
         ("linear", "No retention: kept while Linear has them"),
+        ("github", "No retention: kept while GitHub has them"),
         ("mcp", "No retention"),
     ],
 )

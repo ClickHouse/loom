@@ -35,6 +35,12 @@ export function scopeBadge(row: ScopedRow): string {
   }
 }
 
+/** What a person row's badge does not say: where a memory applies is not who can read it.
+ *  "" for the other scopes, and for a private note, which the namespace does not read. */
+export function scopeTip(row: ScopedRow & { private?: boolean }): string {
+  return factScopeOf(row) === "person" && !row.private ? "Everyone in this namespace can read it." : "";
+}
+
 /** How an undo's toast names the scope a memory went back to. */
 export function scopeWords(scope: string, row: ScopedRow): string {
   if (scope === "session") return "session only";

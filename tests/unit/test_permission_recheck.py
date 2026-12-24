@@ -434,7 +434,7 @@ async def test_only_a_list_that_leaves_the_caller_out_revokes_a_hit(
     async def resolve_reader(org: str, reader: str) -> ReaderIdentity:
         return ReaderIdentity(reader, frozenset({"alice@example.com"}), frozenset())
 
-    async def group_members(org: str, groups: Any) -> list[dict[str, Any]]:
+    async def group_members(org: str, groups: Any, emails: Any) -> list[dict[str, Any]]:
         assert evidence is not None
         raise evidence
 

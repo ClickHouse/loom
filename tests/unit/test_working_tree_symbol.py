@@ -5,6 +5,7 @@ the answer says what the edits changed."""
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -172,6 +173,19 @@ def test_the_body_and_the_lines_come_from_the_sent_text(repo: _Repo) -> None:
     assert out["overlay"] is True and out["overlay_head_sha"].startswith("working:")
     assert _changes(out) == [("moved", UTIL, 5, 8, STORE)]
     assert out["overlay_changes_known"] is True
+
+
+def test_the_body_in_a_sent_notebook_is_that_of_its_code_cells(repo: _Repo) -> None:
+    """The lines of a notebook's definitions are those of its cells, not of the JSON sent."""
+    cell = ["%matplotlib inline\n", "def clean(rows):\n", '    return rows or "none"']
+    cells = [
+        {"cell_type": "markdown", "source": ["# Clean"]},
+        {"cell_type": "code", "source": cell},
+    ]
+    book = "pkg/clean.ipynb"
+    out = _symbol("clean", working_files={book: json.dumps({"cells": cells}, indent=1)})
+    assert _found(out) == [("pkg.clean.__notebook__::clean", book, 3, 4)]
+    assert out["definitions"][0]["body"] == 'def clean(rows):\n    return rows or "none"'
 
 
 def test_a_changed_signature_keeps_the_ids_of_the_index(
@@ -669,6 +683,34 @@ def test_a_lead_without_its_callers_leaves_the_changes_unknown(
 
 
 # ---- an outline ----------------------------------------------------------------
+
+
+def test_a_definition_hands_the_sent_files_whose_registrations_it_could_not_read_to_the_lookup(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when code.symbol stops handing the sent tree's unread files to the
+    registration lookup, which notes them (`overlay_registrations_unread`): the index's
+    registrations of such a file answer for a text the request replaced, and nothing in
+    `degraded` says so."""
+    from server.code.app.registrations import SeedRegistrations
+    from server.code.app.symbol import symbol
+
+    def fails(pf: Any, path: str) -> list[Any]:
+        raise RecursionError
+
+    handed: list[list[str]] = []
+
+    async def lookup(*a: Any, unread: Any = (), **kw: Any) -> SeedRegistrations:
+        handed.append(sorted(unread))
+        return SeedRegistrations()
+
+    monkeypatch.setattr(symbol, "seed_registrations", lookup)
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n"})
+    monkeypatch.setattr(po, "registrations", fails)
+    # another text: a sent file's parse is kept by its content
+    _symbol("store", working_files={UTIL: UTIL_WAS + "\n\n"})
+    _symbol("store")
+    assert handed == [[], [UTIL], []]
 
 
 def _outline(**kw: Any) -> dict[str, Any]:

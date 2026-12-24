@@ -381,6 +381,25 @@ async def test_the_answer_names_the_lexical_method_per_request(
 
 
 @pytest.mark.asyncio
+async def test_a_search_keeps_the_namespaces_it_ended_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace read that holds no hit is not one of them, nor is any when a source
+    filter selects nothing to read."""
+    _serve_search(monkeypatch, _LexicalStores([("near", "kb://a.md", 3.0, 0.2)]))
+    both = ["near", "wiki"]
+    assert (await _answer(both))._unreached == ()
+
+    async def first_pass(input: Any, namespaces: list[str], run: Any, **_: Any) -> Any:
+        return await run(namespaces[:1])
+
+    monkeypatch.setattr(knowledge_search, "_search_private_first", first_pass)
+    assert (await _answer(both))._unreached == ("wiki",)
+    monkeypatch.setattr(knowledge_search.SearchRequest, "selects_nothing", lambda _: True)
+    assert (await _answer(both))._unreached == ()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("posted", [(), ("n",)])
 async def test_a_shortlisted_tie_group_is_named_in_the_answer(
     monkeypatch: pytest.MonkeyPatch, posted: tuple[str, ...]

@@ -19,12 +19,18 @@ export function isLoomTool(toolName) {
   return /^loom_[a-z]/.test(n) || /^mcp__(?:[a-z0-9]+[_-])*loom(?:[_-][a-z0-9]+)*__/.test(n);
 }
 
+// The sentences the server puts before a text block's JSON, a line each: where an empty
+// read looked, what the data markers mean, what the answer covers. No line further down
+// is taken for JSON: in a search's text it can be one that somebody stored.
+const LEAD_LINES = /^(?:[^{\n].*\n){0,3}(?=\{)/;
+
 function parseMaybeJson(text) {
   if (typeof text !== "string") return null;
   const t = text.trim();
-  if (!t.startsWith("{")) return null;
+  const lead = LEAD_LINES.exec(t);
+  if (!lead) return null;
   try {
-    return JSON.parse(t);
+    return JSON.parse(t.slice(lead[0].length));
   } catch {
     return null;
   }

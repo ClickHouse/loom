@@ -71,9 +71,9 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # only touched the file; a rare one outranks a common one (IDF over the
     # issue corpus).
     patterns: list[str] = Field(default_factory=list, max_length=12)
-    # A tracker issue number: Loom reads but does not verify its previously recorded
-    # triage observations for the release range, its text for patterns, and its
-    # `caused_by` / `fixes` edges for the named culprit and fix. 0 = none.
+    # A tracker issue number: Loom reads but does not verify its recorded triage
+    # observations for the release range, its text for patterns, its `caused_by` links
+    # and edges for culprits and leads, and its `fixes` edges for the fix. 0 = none.
     issue_number: int = Field(default=0, ge=0)
     # The report's own words (title, body, error) when there is no tracker
     # issue to read them from — they feed the fusion's vector and lexical
@@ -84,9 +84,12 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
     # without asking
     rerank: bool = False
     # Answer within this many milliseconds with the best candidates found so far. The
-    # optional stages (fix blame, marks, the duplicate check's wait, the rerank) wait no
-    # longer than what is left and are skipped when too little is; the scan always runs.
-    # The answer names what was cut in `partial` / `partial_reason`. None or 0 = none.
+    # optional stages (the read of the issue's `caused_by` links, fix blame, marks, the
+    # duplicate check's wait, the rerank) wait no longer than what is left and are
+    # skipped when too little is; the scan always runs. A cut link read (`cause_links`)
+    # leaves the tracker's edges as leads, so the scan runs where a strong link would have
+    # named the culprit. The answer names what was cut in `partial` / `partial_reason`.
+    # None or 0 = none.
     deadline_ms: int | None = Field(default=None, ge=0, le=60000)
     # The PR that fixed the regression, when one exists — its rewritten lines, blamed at
     # its parent, name the change that broke them. With `issue_number` the
@@ -124,8 +127,10 @@ class CodeBisectCandidatesInput(_CodeIdentity, ReplyChars, PerItemInput, Audienc
         default_factory=lambda: ["patterns", "component", "fix_candidate"], max_length=3
     )
     # Run the scan even when the record already names the culprit (an introducing commit
-    # or a `caused_by` edge) — to check a pin; `introduced_commit` / `named_by_graph`
-    # still say what the record holds
+    # or a strong `caused_by` link) — to check a pin; `introduced_commit` still says what
+    # the record holds, and a PR a strong link names carries `named_by: caused_by_edge`
+    # where the scan ranks it, or last at score 0 when the scan does not reach it
+    # (`named_by_graph` stays empty: the scan ran)
     rescan: bool = False
     # At most this many candidates (1–25).
     limit: int = Field(default=10, ge=1, le=25)
@@ -201,7 +206,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # {pr_number, title, author, merged_at, minor_version, matched_paths,
     #  matched_symbols, matched_patterns, added_patterns, kind change|meta,
     #  has_test, url, score, merge_commit_sha, merge_sha_source stored|mirror|"",
-    #  named_by?}; with `marks`:
+    #  named_by?: caused_by_edge|caused_by_lead, why?[] (what ranked it: the cause that
+    #  names it first, caused_by_edge|caused_by_lead, then llm_rerank and the fusion's
+    #  signals; none on a `graph_named` answer)}; with `marks`:
     #  demoted? (backport|revert|reverted|whitespace_only|rename_only|meta_title),
     #  promoted?[] (touches_symbol|names_symbol|reland_inherits_symbol),
     #  touches_symbol? (true|named|false), reland_of?, reland_via?, relanded_by?
@@ -209,8 +216,9 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     # what the marks stage did: {status ok|skipped|ledger_failed,
     # git_calls, demoted, promoted, relands}
     marks: dict[str, Any] = Field(default_factory=dict)
-    # PR numbers the tracker graph's `caused_by` edges name for the issue;
-    # when set, the candidates are these and no scan ran
+    # PR numbers a strong `caused_by` link names when no scan ran: the candidates are
+    # then these (`named_by: caused_by_edge`). Empty when the scan ran, which ranks a PR
+    # a lead names below the hits it ties (`named_by: caused_by_lead`)
     named_by_graph: list[int] = Field(default_factory=list)
     # What blaming the fix's rewritten lines found — the fix, its parent, the ranges
     # blamed and the PRs they name; absent without a fix
@@ -266,7 +274,7 @@ class CodeBisectCandidatesOutput(AudienceEcho):
     issue: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The introducing commit the issue record holds; "" when none.
     introduced_commit: str = ""
-    # The issue's probable fix from the link pass when no `caused_by` edge and no
+    # The issue's probable fix from the link pass when no strong `caused_by` link and no
     # introducing commit exist (score above the floor) — or the record's own `fixes`
     # edge (`source: record`); `paths_used` on it when its source files became the
     # scan's paths because no frame resolved to a file; absent otherwise
@@ -852,7 +860,8 @@ class CodeCatchUpOutput(AudienceEcho):
     # Why it is not: `not_requested` (no `remember`), `receipts_off`, `replicas_behind`
     # (a replica one release behind cannot erase it yet; run again later),
     # `nothing_returned` (no pull request listed), `already_past` (your position here is
-    # past it and stays) or `write_failed` (the list is served all the same).
+    # past it and stays) or `write_failed` (the position could not be confirmed and may
+    # have been kept; the list is served all the same).
     remember_cause: Literal[
         "",
         "not_requested",

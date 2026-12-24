@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
 from .field_profile import FieldCounts
@@ -79,6 +80,34 @@ class SyncAccess:
     checked_at: str = ""
 
 
+# A link's relation and a facet's field: the server's syntax for both.
+NAME_SYNTAX: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
+MAX_LINKS: Final = 256  # not a setting: the links of one document the harness compares
+MAX_FACETS: Final = 64  # not a setting: likewise for facets
+FACET_VALUE_CHARS: Final = 256  # not a setting: a facet value is a label, not text
+
+
+@dataclass(frozen=True, slots=True)
+class LinkOut:
+    """A typed link the upstream states from a document: `relation` is a verb of the
+    namespace's relation registry, `to` an upstream id of the same source or an
+    absolute https link. The worker never builds an address: the server resolves `to`.
+    `basis` says how the upstream states it, `declared` by a field or `stated` in the
+    text."""
+
+    relation: str
+    to: str
+    basis: Literal["declared", "stated"] = "declared"
+
+
+@dataclass(frozen=True, slots=True)
+class FacetOut:
+    """A typed field value the upstream gives a document."""
+
+    field: str
+    value: str
+
+
 @dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
@@ -87,7 +116,9 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `links` and `facets` are what the upstream
+    states of the document, which the conformance harness judges (`relations`,
+    `facets`); a put carries neither."""
 
     id: str
     title: str
@@ -101,6 +132,8 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    links: tuple[LinkOut, ...] = ()
+    facets: tuple[FacetOut, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -157,6 +190,45 @@ class SourceReader(Protocol):
         """Whether the upstream still has the document `document_id`. A failure is
         `unknown`, but for the upstream's rate limit, which raises `rate_limited` and
         ends the turn as at any step."""
+        ...
+
+
+@dataclass(frozen=True, repr=False)
+class IdentityUser:
+    """One upstream user: its id, display name and email, and whether the upstream
+    verified that email."""
+
+    id: str
+    name: str = ""
+    email: str = ""
+    email_verified: bool = False
+
+
+@dataclass(frozen=True, repr=False)
+class IdentityGroup:
+    """One upstream group: its id, which is the name access lists use for it, and the
+    verified emails of its members. `complete` is false when not every member was read."""
+
+    id: str
+    members: tuple[str, ...] = ()
+    complete: bool = True
+
+
+@dataclass(frozen=True, repr=False)
+class IdentityPage:
+    """What one upstream call of an identity read answered."""
+
+    users: tuple[IdentityUser, ...] = ()
+    groups: tuple[IdentityGroup, ...] = ()
+
+
+class IdentityReader(Protocol):
+    """The users and groups of a source's upstream, read only in an identity turn."""
+
+    def identities(self, *, deadline: float) -> AsyncIterator[IdentityPage]:
+        """The source's users and groups, one page an upstream call. Every user comes
+        before any group. A member is a verified email of a user read in this pass; a
+        member without one is left out. A failure raises `ReaderError`."""
         ...
 
 

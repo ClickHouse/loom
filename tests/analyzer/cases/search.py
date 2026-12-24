@@ -130,8 +130,9 @@ async def _filters(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every one of the tags and the excluded tags, on the fact leg and the chunk leg's
-    parent semi-join and anti-join, with and without the read's bounds."""
+    """Every one of the tags and the excluded tags, with those a pack leaves out (another
+    repository's, a private note's), on the fact leg and the chunk leg's parent semi-join and
+    anti-joins, with and without the read's bounds."""
     await _vector_search(
         ch,
         _q(
@@ -143,6 +144,7 @@ async def _tag_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
             tags_every=c["tags_every"],
             exclude_tags=["wip", "draft"] if c["exclude_tags"] else [],
             repo_tags=("repo:0123456789",) if c["exclude_tags"] else (),
+            private_tag="" if c["exclude_tags"] else None,
         ),
     )
 

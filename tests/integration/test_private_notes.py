@@ -23,6 +23,7 @@ import server.memory.store as memory_repo
 from server.auth.jwt import mint_token
 from server.core import pg
 from server.core.ch import get_client
+from server.core.diagnostics import private_work
 from server.identity.app import policy_gate
 from server.memory.app import move_to_team, pg_admission, private_notes
 from server.memory.store import MemoryRow, build_memory_version_row, pg_memory
@@ -151,12 +152,16 @@ class _Team:
             default_conflict_policy="newest_wins",
         )
 
-    async def held(self, namespace: str = TEAM) -> dict[str, int]:
-        """How many rows each table holds for `namespace`, once every write has landed."""
-        ch = get_client()
+    async def landed(self, namespace: str) -> None:
+        """Wait until ClickHouse has every memory `namespace` committed in Postgres."""
         if pg.enabled():
             committed = await pg_memory.generation(self.org, namespace)
             await pg_admission.wait_searchable(self.org, namespace, committed)
+
+    async def held(self, namespace: str = TEAM) -> dict[str, int]:
+        """How many rows each table holds for `namespace`, once every write has landed."""
+        ch = get_client()
+        await self.landed(namespace)
         await _in_process.drain()
         await get_emitter().flush_now()
         await audit.drain()
@@ -173,7 +178,9 @@ class _Team:
             " WHERE org = {org:String} AND namespace = {ns:String}"
             for t in tables
         )
-        rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
+        # No server's statement (`_moved_tables`): it names the tables moved to Postgres too.
+        with private_work():
+            rows = await ch.query_all(counts, params={"org": self.org, "ns": namespace})
         held = {str(r["t"]): int(r["n"]) for r in rows}
         if pg.enabled():
             sql = "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2"
@@ -196,7 +203,6 @@ def _note(**more: Any) -> dict[str, Any]:
 async def team(
     monkeypatch: pytest.MonkeyPatch, mint_test_token: Callable[..., str]
 ) -> AsyncIterator[_Team]:
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", 1)
     async with _in_process.served(monkeypatch) as client:
         made = _Team(client, mint_test_token)
         await made.ok("bob", "namespace.register", owner_email="", conflict_threshold=0.5)
@@ -299,7 +305,7 @@ async def test_a_private_pin_is_a_pinned_note(team: _Team, monkeypatch: pytest.M
     out = await team.ok("ann", "memory.pin", **_note())
     assert (out["namespace"], out["private_to"], out["pinned"]) == (HOME, TEAM, True)
     assert (await team.head(HOME)).pinned
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", None)
+    an_older_server_answers(monkeypatch)
     refused = await team.refused("ann", "memory.pin", 503, "OVERLOADED", **_note())
     assert refused["reason"] == "rollout_incomplete"
     assert await team.held() == before
@@ -335,15 +341,23 @@ async def test_a_token_that_does_not_reach_the_home_saves_nothing(team: _Team) -
     assert await team.held() == before
 
 
+def an_older_server_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def behind(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(private_notes, "fleet_at_cached", behind)
+
+
 async def test_an_update_answers_before_the_gate(
     team: _Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While a server that keeps no private note may answer, the save is refused on both
-    transports, whoever asks, and nothing reads the team or the person."""
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", None)
+    transports, whoever asks and whatever they may read, and nothing is written."""
+    an_older_server_answers(monkeypatch)
     before = await team.held()
-    for who in ("ann", "bot"):
-        refused = await team.refused(who, "memory.set", 503, "OVERLOADED", **_note())
+    for who, named in (("ann", TEAM), ("bot", TEAM), ("tool", "audit")):
+        asked = _note(namespace=named)
+        refused = await team.refused(who, "memory.set", 503, "OVERLOADED", **asked)
         assert refused["reason"] == "rollout_incomplete"
         assert refused["message"].startswith("Not saved. ")
     (reply,) = await team.mcp(("memory.set", {**_note(), "namespace": TEAM}))

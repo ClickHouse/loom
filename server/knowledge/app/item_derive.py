@@ -5,12 +5,14 @@ A profile apply, or a build that applies a profile class the last lap did not, s
 lap over the source's live items in address order (`domain.item_derive.due`). A page's
 own reads take keys, revisions and derivation records, never text; each item whose
 record is behind is derived again from its stored row, read under its claim
-(`item_links_write.catch_up`): no upstream fetch. An item behind on its key outputs has
-its text read first: one whose chunks already hold the profile's keys is derived with
-that check, and any other is written again through the write path with its stored
-vectors reused (`_rewrite`), so its chunks take the keys. The lap's state, a cursor and
-its counts, is a `loom.code_index_state` row its turn lease holder writes; a namespace
-admin's cancel or resume is a row of its own beside it (`set_derivation`).
+(`item_links_write.catch_up`): no upstream fetch. An item behind on its key outputs
+whose strip rules changed too is stripped again first (`boilerplate.restrip`), a write
+that keys its chunks. Any other behind on its key outputs has its text read first: one
+whose chunks already hold the profile's keys is derived with that check, and any other
+is written again through the write path with its stored vectors reused (`_rewrite`), so
+its chunks take the keys. The lap's state, a cursor and its counts, is a
+`loom.code_index_state` row its turn lease holder writes; a namespace admin's cancel or
+resume is a row of its own beside it (`set_derivation`).
 
 A settled source reads no item text: a pass costs one state read and one profile read an
 org, and at most once per `REPAIR_EVERY_S` the source's turn lease, a read of its rows,
@@ -39,32 +41,32 @@ from datetime import UTC, datetime
 from itertools import batched, chain
 from typing import Any, Final, Literal
 
+from server.auth.machines import rollout_refusal
 from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry
 from server.core.ch import sequential_reads
-from server.core.ch_errors import is_passing_state, no_answer
+from server.core.ch_errors import store_wide
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, PreconditionFailedError
 from server.core.naming import is_mirror_name
-from server.core.pg_lease import PublicationPending
 from server.embedding.embedder import get_embedder
-from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_sources import KnowledgeSourceDerivation
 from server.knowledge.app import (
     anchoring,
+    boilerplate,
+    copy_rewrite,
     item_links_write,
     key_outputs,
     mirrors,
     private_sync,
     source_profile,
-    writes,
 )
 from server.knowledge.app.source_sync import SourceTally
-from server.knowledge.domain import access_list
-from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.item_derive import (
     BUSY,
+    REFETCH_PENDING,
     RETRY_KEPT,
+    TEXT_CHECK_ITEMS,
     AliasOrgRow,
     Control,
     DeriveState,
@@ -72,6 +74,8 @@ from server.knowledge.domain.item_derive import (
     behind,
     due,
     repair_due,
+    text_check_due,
+    text_check_from,
     wire_state,
 )
 from server.knowledge.domain.item_links import AliasReason, LiveAlias
@@ -80,8 +84,11 @@ from server.knowledge.domain.source_profile import (
     KEYS_CLASS,
     ProfileUnreadable,
     StoredProfile,
-    class_digests,
     digest_parts,
+    needs_refetch,
+    strip_entries,
+    stripped_by,
+    with_text,
 )
 from server.knowledge.domain.sources import (
     DERIVE_ALIAS_REPAIR_KEY,
@@ -109,7 +116,6 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_derive import KeyRow, NamespaceKey
 from server.knowledge.store.item_links import DerivationRecord
-from server.knowledge.store.pg_documents import HeadMoved
 from server.llm import customer
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
@@ -140,6 +146,7 @@ class Tally:
     derived: int = 0  # items derived again under their claims
     rewritten: int = 0  # items written again for their key outputs
     key_texts_read: int = 0  # stored rows read to compare their key outputs
+    strip_texts_read: int = 0  # stored rows read to strip them again
     unprocessed: int = 0  # items the laps gave up on
     busy: int = 0  # items left for the next pass: their claims held, or the time spent
     aliases_written: int = 0  # items no lap walks given their lookup alias
@@ -205,10 +212,20 @@ def _cursor_of(src: KnowledgeSource) -> str:
     return source_key(src.org, src.namespace, src.name)
 
 
-def _wanted(stored: StoredProfile) -> dict[str, str]:
-    """The class digests this build applies under `stored`: the derive's and the write
-    path's (`item_links_write.applied_classes`)."""
-    return class_digests(stored.profile, item_links_write.applied_classes())
+def _wanted(
+    stored: StoredProfile, kind: str, *, links: bool, served_text_open: bool
+) -> dict[str, str]:
+    """The class digests this build applies under `stored`, a source of `kind`'s
+    (`item_links_write.applied_digests`): the derive's with the kind's default rules under
+    its gate's answer `links` (`source_profile.applied_profile`), and the write path's
+    under `stored` alone, as a write keys its chunks, with the `text` part once every
+    replica derives from the text a read serves (`served_text_open`:
+    `item_links_write.served_open`). A lap that targets that part is foreign to a process
+    whose answer still reads closed (`domain.item_derive.due`), so only a process that
+    compares it walks the lap."""
+    applied = source_profile.applied_profile(stored, kind, links=links).profile
+    digests = item_links_write.applied_digests(stored.profile, applied)
+    return with_text(digests, served_text_open)
 
 
 async def run_pass(*, deadline_s: float) -> DerivePassResult:
@@ -250,8 +267,9 @@ async def run_pass(*, deadline_s: float) -> DerivePassResult:
 async def _with_work(
     found: Sequence[KnowledgeSource], rows: _Rows, result: DerivePassResult
 ) -> list[_Work]:
-    """The sources of `found` with page work or a repair due, from where the last pass
-    stopped: their profiles read in one statement an org, never one a source."""
+    """The sources of `found` with page work, a repair or a served-text check due, from
+    where the last pass stopped: their profiles read in one statement an org, never one a
+    source."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in found:
         by_org[s.org].append(s)
@@ -262,17 +280,20 @@ async def _with_work(
         except Exception as e:  # noqa: BLE001 — one org's profile read must not stop the others
             result.failed += len(srcs)
             result.errors.append(f"{org}: profiles: {type(e).__name__}")
+    # each kind's gate once: while one cannot be read, no derive of its sources runs
+    gates = await source_profile.kind_gates(s.kind for s in found)
     now = time.time()
+    served_text_open = await item_links_write.served_open()
     work = []
     for s in found:
-        if (stored := profiles.get(s.source_id)) is None:
+        if (stored := profiles.get(s.source_id)) is None or (links := gates[s.kind]) is None:
             continue
+        wanted = _wanted(stored, s.kind, links=links, served_text_open=served_text_open)
         key, control_key = item_derive_keys(s)
-        wanted = _wanted(stored)
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
-        if d.work or repair_due(d.state, now):
+        if d.work or repair_due(d.state, now) or text_check_due(d.state, wanted, now):
             work.append(_Work(s, stored, wanted))
     return rotate_to(work, pass_context.resume_cursor(), key=lambda w: _cursor_of(w.src))
 
@@ -367,7 +388,9 @@ async def _source_lease(src: KnowledgeSource) -> AsyncIterator[None]:
 async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) -> bool:
     """One page of the source's lap, or its repair check, with its state and control rows
     read again under the lease, whose holder alone writes the state; the state filed when
-    it changed. Whether the lap has more page work."""
+    it changed. An idle source's check for items a build that derives from the stored
+    text derived (`_Page.unstamped`) starts a catch-up lap when it finds one. Whether the
+    lap has more page work."""
     src = w.src
     namespace, tag = home(src)
     key, control_key = item_derive_keys(src)
@@ -377,9 +400,12 @@ async def _source_page(w: _Work, figures: Tally, exhausted: Callable[[], bool]) 
     control = Control.of(held.get((namespace, control_key), {}), src.source_id)
     now = time.time()
     st, work, started = due(was, control, w.profile.version, w.wanted, now)
+    page = _Page(namespace, tag, w, st, figures)
+    if not work and text_check_due(st, w.wanted, now) and await page.unstamped(now):
+        st.start(Phase.CATCH_UP, w.profile.version, w.wanted, now)
+        work = started = True
     if started:
         st.total = await store.live_count(src.org, namespace, tag)
-    page = _Page(namespace, tag, w, st, figures)
     lost = sum(st.unprocessed.values())
     more = False
     if work:
@@ -402,6 +428,12 @@ class _Page:
     work: _Work
     st: DeriveState
     figures: Tally
+    # the copies the page leaves to try again: a claim held, a wave failed, the time left,
+    # a write refused
+    unsettled: set[str] = field(default_factory=set)
+    # the copies the page derived or wrote that a changed strip rule left lacking text
+    # only a fetch restores
+    refetch: set[str] = field(default_factory=set)
 
     def _due(self, k: KeyRow, recs: Mapping[str, DerivationRecord]) -> bool:
         return behind(recs.get(k.source_uri), k.revision, self.work.wanted) and not (
@@ -454,8 +486,14 @@ class _Page:
                 keyed.append(k)
             else:
                 plain.append(k.source_uri)
-        checked = await self._keyed(keyed, exhausted)
-        await self._catch_up([*plain, *checked, *gone], revisions, checked, exhausted)
+        restrips = boilerplate.Restrips()
+        checked = await self._keyed(keyed, exhausted, restrips)
+        await self._catch_up([*plain, *checked, *gone], revisions, checked, exhausted, restrips)
+        self.figures.strip_texts_read += restrips.texts_read
+        self._note_later(restrips, revisions)
+        self._count_kept(restrips)
+        if self.refetch:
+            st.count(REFETCH_PENDING, len(self.refetch))
         await self._lap_end()
         untried = any(u not in tried for u in st.retry)
         keys_left = st.lap and not st.walked
@@ -494,17 +532,26 @@ class _Page:
         return found
 
     async def _keyed(
-        self, rows: Sequence[KeyRow], exhausted: Callable[[], bool]
+        self,
+        rows: Sequence[KeyRow],
+        exhausted: Callable[[], bool],
+        restrips: boilerplate.Restrips,
     ) -> dict[str, tuple[int, str]]:
-        """Read the text of the items behind on their key outputs: one whose live chunks
-        hold the keys a write under the profile gives them is checked, by revision and
-        `keys` digest, for its derive to stamp; any other is written again. Once
-        `exhausted()`, no text is read and nothing is written: the items not reached are
-        tried first next pass, so the page ends and files its state. The ones checked."""
+        """By TEXT_BATCH, strip again the items behind on their key outputs whose strip
+        rules changed too (`boilerplate.restrip`, into `restrips`): that write keys their
+        chunks and derives them, and one whose write a later try may pass is neither
+        checked nor written (`_note_later`). Then read the text of the others: one whose
+        live chunks hold the keys a write under the profile gives them is checked, by
+        revision and `keys` digest, for its derive to stamp; any other is written again,
+        and joins `refetch` once written when a changed strip rule left it lacking text
+        only a fetch restores. Once `exhausted()`, no text is read and nothing is
+        written: the items not reached are tried first next pass, so the page ends and
+        files its state. The ones checked."""
         if not rows:
             return {}
         src, ns = self.work.src, self.namespace
         stored = self.work.profile
+        strips = strip_entries(stored.profile)
         model = get_embedder().model_name
         # The extractors with a key output, compiled off the event loop as a write's are.
         loaded = await asyncio.to_thread(
@@ -517,7 +564,19 @@ class _Page:
             if exhausted():
                 unreached += [k.source_uri for k in batch]
                 continue
-            at = {k.source_uri: k.revision for k in batch}
+            await boilerplate.restrip(src, stored, ns, [k.source_uri for k in batch], restrips)
+            at: dict[str, int] = {}
+            for k in batch:
+                if k.source_uri in restrips.written:  # its write derived it
+                    self.st.settled(k.source_uri, k.revision)
+                    self.figures.rewritten += 1
+                elif k.source_uri not in restrips.later:
+                    at[k.source_uri] = k.revision
+            if not at:
+                continue
+            # not served: the text keys each item's chunks or is written again as stored;
+            # only revisions and digests leave
+
             # A copy written since the page's read was derived by that write.
             docs = [
                 r
@@ -545,48 +604,31 @@ class _Page:
                     checked[r.source_uri] = (r.revision, digest)
                 elif exhausted():
                     unreached.append(r.source_uri)
-                else:
-                    await self._rewrite(r)
+                elif await self._rewrite(r) and needs_refetch(
+                    stripped_by(json_object(r.metadata)), strips
+                ):
+                    self.refetch.add(r.source_uri)
         self._defer_busy(unreached)
         return checked
 
-    async def _rewrite(self, row: DocumentRow) -> None:
+    async def _rewrite(self, row: DocumentRow) -> bool:
         """Write the stored row again through the write path, for its chunks to take the
-        profile's keys: the same text as the sync's (its review route, its author kept,
-        the embedding path of a meeting or chat item's turns), over the version read,
-        with its stored vectors reused. A write that took the item since derived it. A
-        failure of the store (`_store_wide`) raises; any other (`too_large`, a required
-        suite's checks, a statement past its deadline) counts against the item's revision
-        alone, and the page goes on."""
-        metadata = json_object(row.metadata)  # its source link and date included
-        request = KnowledgeUpsertInput(
-            org=row.org,
-            namespace=row.namespace,
-            source_uri=row.source_uri,
-            content=row.content,
-            title=row.title,
-            description=row.description,
-            tags=list(row.tags),
-            metadata=metadata,
-            source_class="imported",  # as the sync's writes declare
-        )
+        profile's keys (`copy_rewrite.rewrite`): the same text as the sync's, its author
+        kept, over the version read, with its stored vectors reused. A write that took
+        the item since derived it. A failure of the store (`store_wide`) raises; any
+        other (`too_large`, a required suite's checks, a statement past its deadline)
+        counts against the item's revision alone, and the page goes on. Whether this
+        write landed."""
         try:
-            # committed when publication waits; the publication worker publishes it
-            with contextlib.suppress(PublicationPending):
-                await writes.handle_knowledge_upsert(
-                    request,
-                    read_version=row.version,
-                    permissions=access_list.from_json(row.access_json),
-                    duplicate_hints=False,
-                    review_route="internal:source-sync",
-                    # as the sync's: the write carries a discussion's turn map over
-                    embed_path="discussion" if discussion_kind(metadata) else "sync",
-                    rewrite=True,
-                )
-        except HeadMoved:
-            return
+            # its source link and date included
+            landed = await copy_rewrite.rewrite(
+                row,
+                content=row.content,
+                description=row.description,
+                metadata=json_object(row.metadata),
+            )
         except Exception as e:  # re-raised if the store failed; else it fails this item alone
-            if _store_wide(e):
+            if store_wide(e):
                 raise
             if not isinstance(e, LoomServerError) and not mirror_synced(self.work.src):
                 # The source, never the item's address.
@@ -596,10 +638,13 @@ class _Page:
                     _cursor_of(self.work.src),
                     error_summary(e),
                 )
-            self.st.note_failure(row.source_uri, row.revision, _refusal(e))
-            return
-        self.st.settled(row.source_uri, row.revision)
-        self.figures.rewritten += 1
+            self.st.note_failure(row.source_uri, row.revision, copy_rewrite.refusal(e))
+            self.unsettled.add(row.source_uri)
+            return False
+        if landed:
+            self.st.settled(row.source_uri, row.revision)
+            self.figures.rewritten += 1
+        return landed
 
     async def _catch_up(
         self,
@@ -607,19 +652,24 @@ class _Page:
         revisions: Mapping[str, int],
         checked: Mapping[str, tuple[int, str]],
         exhausted: Callable[[], bool],
+        restrips: boilerplate.Restrips,
     ) -> None:
-        """Derive `uris` again under their claims, with no read of the source's other
-        `pending` records: the lap's end check and the repair read those. The ones a claim
-        held, or the pass's time left, are tried first next pass, and so are those of a
-        wave a failure of the store stopped (`_store_wide`), with every wave still to run.
-        A wave that fails on one item's text, which no retry would pass, `catch_up` splits
-        down to the item that fails, which it answers as a wave of one. One that fails past
-        its statement deadline, which an item's own size can cause, does not say which of
-        its items failed: each runs again in a wave of its own. A wave of one that fails
-        counts a failed pass of its item at its revision in `revisions`, 0 for a deleted
-        one. An item that failed a pass before starts in a wave of its own, so it fails no
-        other item's wave again, and one a wave derived or retracted keeps no failed
-        pass."""
+        """Derive `uris` again under their claims, under the page's profile, each copy
+        `restrips` names not stripped again, with no read of the source's other `pending`
+        records: the lap's end check and the repair read those. The ones a claim held, or
+        the pass's time left, are tried first next pass, and so are those of a wave a
+        failure of the store stopped (`store_wide`), with every wave still to run. A wave
+        that fails on one item's text, which no retry would pass, `catch_up` splits down
+        to the item that fails, which it answers as a wave of one. One that fails past
+        its statement deadline, which an item's own size can cause, does not say which
+        of its items failed: each runs again in a wave of its own. A wave of one that
+        fails counts a failed pass of its item at its revision in `revisions`, 0 for a
+        deleted one. An item that failed a pass before starts in a wave of its own, so
+        it fails no other item's wave again, and one a wave derived or retracted keeps no
+        failed pass; one whose re-strip a later try may pass is not derived
+        (`_note_later`). A copy a changed strip rule left without text only a fetch
+        restores joins `refetch` once derived: the sync fetches it the next time a
+        listing names it."""
         st = self.st
         waves: deque[list[str]] = deque()
         rest: list[str] = []
@@ -631,28 +681,61 @@ class _Page:
         if rest:
             waves.appendleft(rest)
         busy: list[str] = []
+        refetch: list[str] = []
         while waves:
             asked = waves.popleft()
             done = await item_links_write.catch_up(
-                self.work.src, asked, exhausted, keys_checked=checked, pending=False
+                self.work.src,
+                asked,
+                exhausted,
+                keys_checked=checked,
+                pending=False,
+                refetch=refetch,
+                restrips=restrips,
+                profile=self.work.profile,
             )
             self.figures.derived += done.derived
             busy += done.left
-            for uri in set(asked).difference(done.left, *(wave for wave, _e in done.failed)):
+            failed = (wave for wave, _e in done.failed)
+            for uri in set(asked).difference(done.left, restrips.later, *failed):
                 st.settled(uri, revisions.get(uri, 0))
             for wave, error in done.failed:
-                if _store_wide(error):
+                if store_wide(error):
                     busy += [*wave, *chain.from_iterable(waves)]
                     waves.clear()
                 elif len(wave) > 1:
                     waves.extend([u] for u in wave)
                 else:
-                    st.note_failure(wave[0], revisions.get(wave[0], 0), _refusal(error))
+                    st.note_failure(wave[0], revisions.get(wave[0], 0), copy_rewrite.refusal(error))
+                    self.unsettled.add(wave[0])
         self._defer_busy(busy)
+        self.refetch.update(refetch)
+
+    def _note_later(self, restrips: boilerplate.Restrips, revisions: Mapping[str, int]) -> None:
+        """Count a failed pass of each copy whose re-strip a later try may pass, under its
+        reason, as a failed key rewrite counts one: the page neither wrote nor derived
+        it, so it is tried again first next pass until the lap gives it up. The re-strip
+        marked its record `pending`, so once given up the sync's catch-up of any source
+        kind strips it at a later turn."""
+        for uri, reason in restrips.later.items():
+            self.st.note_failure(uri, revisions.get(uri, 0), reason)
+            self.unsettled.add(uri)
+
+    def _count_kept(self, restrips: boilerplate.Restrips) -> None:
+        """Count each copy a re-strip kept at its stored text under its reason
+        (`copy_rewrite.refusal`: `checks_required`, the write path's refusal or a
+        program's own error's type, as a failed key rewrite counts) once the page
+        derived or wrote it: one the page leaves to try again counts at the page that
+        settles it, and one whose key rewrite was refused, or whose wave failed, counts
+        under that error alone, once given up."""
+        for uri, reason in restrips.kept.items():
+            if uri not in self.unsettled:
+                self.st.count(reason)
 
     def _defer_busy(self, uris: Sequence[str]) -> None:
         """Try `uris` first next pass: a claim held them, or the time or a failure of the
         store left them."""
+        self.unsettled.update(uris)
         for uri in uris:
             self.st.defer(uri, BUSY)
         self.figures.busy += len(uris)
@@ -693,6 +776,46 @@ class _Page:
         if st.swept and not st.retry:
             st.finish(time.time())
 
+    async def unstamped(self, now: float) -> bool:
+        """Whether a build that derives from the stored text derived an item of the
+        source, as one does after a rollback below the gate: no lap finds it, since the
+        lap's target holds the `text` part already. A read, with no FINAL, of up to
+        TEXT_CHECK_ITEMS record versions without the part past `text_check_from`, by
+        (version, address), then of the live keys and newest records of the items they
+        name, as a lap's page reads them: an item behind there that the last lap did not
+        give up on starts a catch-up lap. A full page with none, of versions a later
+        one replaced or of items given up on, leaves the next pass to read past it
+        (`DeriveState.text_checked`). A failed check waits its hour as one that ended, so
+        the repair still runs; it logs the source, never an address."""
+        st, src = self.st, self.work.src
+        try:
+            with sequential_reads():
+                found = await item_links_write.unstamped_since(
+                    src, self.namespace, text_check_from(st), limit=TEXT_CHECK_ITEMS
+                )
+                behind_any = bool(found) and await self._behind_among([u for u, _v in found])
+        except Exception as e:  # noqa: BLE001 — a failed check must not hold the repair
+            st.text_checked_at = now
+            if not mirror_synced(src):
+                log.warning(
+                    "%s: %s: the served-text check failed: %s",
+                    WORKER,
+                    _cursor_of(src),
+                    error_summary(e),
+                )
+            return False
+        full = len(found) >= TEXT_CHECK_ITEMS and not behind_any
+        st.text_checked(now, (found[-1][1], found[-1][0]) if full else None)
+        return behind_any
+
+    async def _behind_among(self, uris: Sequence[str]) -> bool:
+        """Whether one of `uris` is a live item behind at its newest record that the
+        last lap did not give up on (`_due`)."""
+        org, ns = self.work.src.org, self.namespace
+        live = await store.keys_at(org, ns, self.tag, sorted(set(uris)))
+        recs = await item_links_store.derivation_records(org, ns, [k.source_uri for k in live])
+        return any(self._due(k, recs) for k in live)
+
     async def repair(self, now: float) -> None:
         """An idle source's check for derives a failed wave left `pending`, a deleted
         item's included: a read of them all starts only when a document of the source
@@ -731,23 +854,6 @@ def _document_keys(
         r.source_uri: key_outputs.document_keys(stored, extractors, r, known_numbers=known)
         for r in docs
     }
-
-
-def _store_wide(e: BaseException) -> bool:
-    """Whether a failure is the store's, which no item causes: it does not answer
-    (`no_answer`), or is in a state of its own that clears by itself
-    (`is_passing_state`). Any other failure a retry may pass is a statement past its
-    deadline, which an item's own size can cause at every pass."""
-    return no_answer(e) or is_passing_state(e)
-
-
-def _refusal(e: Exception) -> str:
-    """The reason an item's failed rewrite or derive counts under: the write's own
-    (`too_large`), its error code (`checks_required`, `backend_timeout`), or the error's
-    type."""
-    if isinstance(e, LoomServerError):
-        return str(e.extra.get("reason") or e.code.lower())
-    return type(e).__name__
 
 
 # ---- the alias catch-up of items no lap walks ----
@@ -910,7 +1016,7 @@ async def catch_up_aliases(
     wrote is derived, which writes its alias, and one deleted since is retracted. The
     items reached, and the first address of the wave a claim held or the time stopped,
     None when every wave ran; the waves run in address order, so each address before it
-    was reached. A failure of the store (`_store_wide`) raises: the caller runs the wave
+    was reached. A failure of the store (`store_wide`) raises: the caller runs the wave
     again at a later pass. A wave that fails in any other way, such as past its
     statement deadline or on one item's text, does not say which item failed: its items
     run again in waves of one, and one that still fails is passed over, left to the
@@ -924,7 +1030,7 @@ async def catch_up_aliases(
         try:
             n = await item_links_write.catch_up_wave(org, namespace, wave)
         except Exception as e:  # re-raised if the store failed; else the wave's own
-            if _store_wide(e):
+            if store_wide(e):
                 raise
             if len(wave) > 1:
                 waves.extendleft([u] for u in reversed(wave))
@@ -1052,15 +1158,33 @@ def _iso(at: float) -> str:
 
 
 async def current_states(
-    org: str, sources: Sequence[KnowledgeSource], profiles: Mapping[str, StoredProfile]
+    org: str,
+    sources: Sequence[KnowledgeSource],
+    profiles: Mapping[str, StoredProfile],
+    *,
+    wanted: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, tuple[str, DeriveState]]:
     """Each source's home and state by name, with its control row and its profile
     (`profiles`, by name) applied as its next page would apply them (`due`, nothing
-    written): one keyed read for all of them. None before every live replica runs the
-    link writers, when no lap runs, and none for a source this build does not re-derive
-    or whose copies have no home."""
+    written): one keyed read for all of them. `wanted`: the class digests the caller took
+    of each source by name (`_wanted`); without them each kind's gate is read once here.
+    None before every live replica runs the link writers, when no lap runs, and none for
+    a source this build does not re-derive, whose copies have no home or whose kind's
+    gate cannot be read."""
     known = [s for s in sources if governed(s) and s.name in profiles]
     if not known or not await item_links_write.links_open():
+        return {}
+    if wanted is None:
+        gates = await source_profile.kind_gates(s.kind for s in known)
+        served_text_open = await item_links_write.served_open()
+        wanted = {
+            s.name: _wanted(
+                profiles[s.name], s.kind, links=links, served_text_open=served_text_open
+            )
+            for s in known
+            if (links := gates[s.kind]) is not None
+        }
+    if not (known := [s for s in known if s.name in wanted]):
         return {}
     homes = await _homes(org, known)
     keys = [(homes[s.name], k) for s in known if s.name in homes for k in item_derive_keys(s)]
@@ -1072,10 +1196,10 @@ async def current_states(
         if (at := homes.get(s.name)) is None:
             continue
         key, control_key = item_derive_keys(s)
-        stored = profiles[s.name]
         state = DeriveState.of(held.get((at, key), {}), s.source_id)
         control = Control.of(held.get((at, control_key), {}), s.source_id)
-        out[s.name] = (at, due(state, control, stored.version, _wanted(stored), now).state)
+        version = profiles[s.name].version
+        out[s.name] = (at, due(state, control, version, wanted[s.name], now).state)
     return out
 
 
@@ -1093,8 +1217,9 @@ async def set_derivation(
 ) -> KnowledgeSourceDerivation:
     """Cancel the source's running lap, or resume a cancelled one, by its control row,
     which the next page applies (`due`): the answer is the state with it applied, and
-    nothing else is written. Refused before every live replica runs the link writers
-    (503), with 409 when no lap runs to cancel or none is cancelled to resume, and with
+    nothing else is written. Refused before every live replica runs the link writers and
+    while the source kind's gate cannot be read (503), with 409 when no lap runs to
+    cancel or none is cancelled to resume, and with
     409 `profile_unreadable` over a stored profile row this build cannot decode, whose
     laps only the release that wrote it runs. The caller checked the namespace admin."""
     if not await item_links_write.links_open():
@@ -1103,8 +1228,13 @@ async def set_derivation(
         stored = await source_profile.read(src)
     except ProfileUnreadable as e:
         raise source_profile.unreadable_refusal(e) from e
-    found = (await current_states(src.org, [src], {src.name: stored})).get(src.name)
-    at, state = found if found is not None else ("", DeriveState(src.source_id))
+    if (links := await source_profile.kind_gate(src.kind)) is None:
+        raise rollout_refusal()
+    wanted = _wanted(
+        stored, src.kind, links=links, served_text_open=await item_links_write.served_open()
+    )
+    states = await current_states(src.org, [src], {src.name: stored}, wanted={src.name: wanted})
+    at, state = states.get(src.name) or ("", DeriveState(src.source_id))
     if action == "cancel" and not state.lap:
         raise PreconditionFailedError(
             "the source has no re-derivation to cancel", reason="derivation_not_running"
@@ -1117,6 +1247,6 @@ async def set_derivation(
     control = Control(src.source_id, action, state.profile_version, writer_actor(), time.time())
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
-    applied = due(state, control, stored.version, _wanted(stored), time.time()).state
+    applied = due(state, control, stored.version, wanted, time.time()).state
     # Counts only for a source every reader of its namespace is shown, as inspect answers.
     return shown(applied, counts=served(src))

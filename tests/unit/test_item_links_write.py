@@ -41,14 +41,17 @@ from server.knowledge.app.item_links_write import (
 )
 from server.knowledge.app.item_links_write import links_open as gate_of_the_build
 from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_build
+from server.knowledge.app.item_links_write import served_open as served_text_of_the_build
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.facets import LiveFacet
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
     LINK_STORE_MIGRATION,
     LINK_WRITE_MIGRATION,
+    SERVED_TEXT_MIGRATION,
     AliasAssertion,
     AliasReason,
     Authority,
@@ -64,6 +67,7 @@ from server.knowledge.domain.item_links import (
     asserter_kind,
     owns,
 )
+from server.knowledge.domain.source_profile import STRIPPED_BY_KEY
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     REMOVAL_MARK,
@@ -74,6 +78,7 @@ from server.knowledge.domain.sources import (
     removal_mark,
     turn_lease_name,
 )
+from server.knowledge.store import document_facets as facets_store
 from server.knowledge.store import item_links as store
 from server.knowledge.store import source_rules as source_rules_store
 from server.knowledge.store.documents import DocumentRow
@@ -95,6 +100,8 @@ class Store:
     def __init__(self) -> None:
         self.links: list[dict[str, Any]] = []
         self.aliases: list[dict[str, Any]] = []
+        self.facets: list[dict[str, Any]] = []
+        self.facet_reads = 0
         self.records: list[dict[str, Any]] = []
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
         self.fail: dict[str, int] = {}
@@ -123,6 +130,8 @@ class Store:
             "insert_derivations",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
+        for name in ("live_facets", "insert_facets"):
+            monkeypatch.setattr(facets_store, name, self._tagged(getattr(self, name)))
         monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
         monkeypatch.setattr(item_links_write.sources_store, "source_kinds", self.source_kinds)
         return self
@@ -168,6 +177,9 @@ class Store:
     async def insert_aliases(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("aliases", self.aliases, rows)
 
+    async def insert_facets(self, rows: list[dict[str, Any]], **_: Any) -> None:
+        self._insert("facets", self.facets, rows)
+
     async def insert_derivations(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("records", self.records, rows)
 
@@ -206,6 +218,12 @@ class Store:
             ),
         )
 
+    def newest_facets(self) -> dict[Any, dict[str, Any]]:
+        return self._newest(
+            self.facets,
+            lambda r: (r["org"], r["namespace"], r["source_uri"], r["field"], r["value"]),
+        )
+
     def newest_records(self) -> dict[Any, dict[str, Any]]:
         return self._newest(self.records, lambda r: (r["org"], r["namespace"], r["source_uri"]))
 
@@ -223,6 +241,16 @@ class Store:
             if (r["org"], r["namespace"]) == (org, namespace) and r["owner_uri"] in owners:
                 row = LiveAlias(**{f: r[f] for f in LiveAlias._fields})
                 out.setdefault(r["owner_uri"], {})[row.key] = row
+        return out
+
+    async def live_facets(self, org: str, namespace: str, owners: Sequence[str], **_: Any):
+        self.facet_reads += 1
+        out: dict[str, dict[Any, LiveFacet]] = {}
+        for r in self.newest_facets().values():
+            if (r["org"], r["namespace"]) == (org, namespace) and r["source_uri"] in owners:
+                fields = {f: r[f] for f in LiveFacet._fields}
+                row = LiveFacet(**{**fields, "value_version": tuple(r["value_version"])})
+                out.setdefault(r["source_uri"], {})[row.key] = row
         return out
 
     @staticmethod
@@ -304,6 +332,16 @@ class Store:
                 and not r["removed"]
             ]
 
+        def facets() -> list[dict[str, Any]]:
+            held = self._source_records(*scope, "pending", "current")
+            return [
+                gone(r)
+                for r in self.newest_facets().values()
+                if (r["org"], r["namespace"]) == (org, namespace)
+                and r["source_uri"] in held
+                and not r["removed"]
+            ]
+
         statements = (
             (
                 "records",
@@ -312,6 +350,7 @@ class Store:
             ),
             ("links", self.links, links),
             ("aliases", self.aliases, aliases),
+            ("facets", self.facets, facets),
             (
                 "records",
                 self.records,
@@ -364,6 +403,14 @@ class Store:
             for r in self.newest_links().values()
             if (r["namespace"], r["owner_uri"]) == (namespace, owner) and not r["removed"]
         }
+
+    def live_facet_values(self, owner: str, namespace: str = NS) -> dict[str, list[str]]:
+        """The owner's live facets: field -> its values, sorted."""
+        out: dict[str, list[str]] = {}
+        for r in sorted(self.newest_facets().values(), key=lambda r: (r["field"], r["value"])):
+            if (r["namespace"], r["source_uri"]) == (namespace, owner) and not r["removed"]:
+                out.setdefault(r["field"], []).append(r["value"])
+        return out
 
     def live_alias_reasons(self, owner: str, namespace: str = NS) -> dict[str, str]:
         """The owner's live aliases: alias address -> reason."""
@@ -495,6 +542,32 @@ async def test_unregistered_relation_is_refused_and_counted(links: Store) -> Non
     counts = await declare(A, assertion("kb://docs/b.md", relation="frobs"))
     assert (counts.refused, counts.written) == ({"relation_unknown": 1}, 0)
     assert links.links == []
+
+
+async def test_a_decision_relation_is_refused_to_a_declaration_and_a_derive(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counts = await declare(A, assertion("kb://docs/b.md", relation="Superseded by"))
+    assert (counts.refused, counts.written) == ({"relation_reserved": 1}, 0)
+
+    def supersedes(i: DeriveInput) -> Contribution:
+        return Contribution(
+            links=tuple(
+                LinkAssertion(
+                    "supersedes", i.owner_address, to, Basis.DECLARED, Authority.LEAD, "field:refs"
+                )
+                for to in i.metadata.get("refs", [])
+            )
+        )
+
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), supersedes),)
+    )
+    await on_wave([stored(doc("kb://docs/d.md", refs=["kb://docs/b.md"]))])
+    assert links.links == []
+    record = links.record("kb://docs/d.md")
+    assert record is not None
+    assert (record["links_refused"], record["counts"]) == (1, {"relation_reserved": 1})
 
 
 async def test_upstream_spelling_is_stored_under_its_name(links: Store) -> None:
@@ -717,6 +790,24 @@ async def test_gate_is_the_writer_marker(monkeypatch: pytest.MonkeyPatch) -> Non
         if line.strip() and not line.startswith("--")
     ]
     assert statements == []
+
+
+async def test_the_served_text_gate_is_its_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a renumbered migration leaves the re-derive waiting on another file, or
+    when the marker holds a statement."""
+    asked: list[int] = []
+
+    async def fleet(migration: int) -> bool:
+        asked.append(migration)
+        return False
+
+    monkeypatch.setattr(item_links_write, "fleet_at_cached", fleet)
+    assert await served_text_of_the_build() is False
+    assert asked == [SERVED_TEXT_MIGRATION]
+    [marker] = MIGRATIONS_DIR.glob("*_served_text_derive_gate.sql")
+    assert marker.name == f"{SERVED_TEXT_MIGRATION:03d}_served_text_derive_gate.sql"
+    lines = marker.read_text().splitlines()
+    assert [line for line in lines if line.strip() and not line.startswith("--")] == []
 
 
 async def test_gate_read_error_counts_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -953,7 +1044,7 @@ async def test_off_loop_moves_a_long_text_step_to_a_thread() -> None:
 
 async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app.document_rules import NamespaceAnchorRules
-    from server.knowledge.domain.anchor_grammar import AnchorRules
+    from server.knowledge.domain.anchor_grammar import AnchorRules, RepoScope
     from server.knowledge.domain.frontmatter import read_frontmatter
 
     ran_on: list[int] = []
@@ -968,7 +1059,9 @@ async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     for chars in (20_000, 1_000):
         row = doc("kb://docs/p.md", actor="agent:bot", tags=(), content="# Title\n" + "x" * chars)
         fm = read_frontmatter(row.content)
-        await anchoring._parse(row, fm, inputs, AnchorRules(), None, None)
+        scope = RepoScope((), "none", "")
+        setting = anchoring._Setting(None, fm, (), inputs, scope, {}, AnchorRules(), {})
+        await anchoring._parse(row, setting, None, None)
     loop_thread = threading.get_ident()
     assert ran_on[0] != loop_thread and ran_on[1] == loop_thread
 
@@ -1749,6 +1842,53 @@ async def test_a_failed_catch_up_defers_each_copy_once(
     uris = ["kb://docs/d.md", "kb://docs/d.md", "kb://docs/e.md"]
     assert (await catch_up(_source(), uris, lambda: False)).derived == 0
     assert deferred == [2]
+
+
+async def test_catch_up_names_a_copy_only_a_fetch_makes_whole_from_its_waves_heads(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a strip rule the profile no longer holds stripped lacks text only the
+    upstream holds: its wave names it for a fetch from the heads it read and derives it,
+    and a profile without strip rules reads no copy's metadata besides."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads.update({r.source_uri: r for r in (stripped, doc("kb://docs/e.md"))})
+    metadata_reads: list[list[str]] = []
+
+    async def head_columns(org: str, ns: str, uris: list[str], *_: Any, **__: Any) -> Any:
+        metadata_reads.append(uris)
+        return {}
+
+    monkeypatch.setattr(item_links_write.documents_store, "head_columns", head_columns)
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 2
+    assert refetch == [stripped.source_uri] and metadata_reads == []
+
+
+async def test_a_failed_wave_names_no_copy_for_a_fetch(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy only a fetch makes whole is named once its wave is derived: a wave that
+    fails answers it among its failures, and the turn that derives it names it."""
+    stripped = doc("kb://docs/d.md").model_copy(
+        update={"metadata": json.dumps({STRIPPED_BY_KEY: ["footer@0123abcd"]})}
+    )
+    heads[stripped.source_uri] = stripped
+
+    def fails(i: DeriveInput) -> Contribution:
+        raise ValueError("a text this step cannot read")
+
+    monkeypatch.setattr(item_links_write, "record_links_deferred", lambda _: None)
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor("links", ("field:",), fails),)
+    )
+    refetch: list[str] = []
+    done = await catch_up(_source(), list(heads), lambda: False, refetch=refetch)
+    assert done.derived == 0 and refetch == []
+    [(wave, error)] = done.failed
+    assert wave == [stripped.source_uri] and isinstance(error, ValueError)
 
 
 async def test_behind_marks_copies_whose_record_is_not_current(

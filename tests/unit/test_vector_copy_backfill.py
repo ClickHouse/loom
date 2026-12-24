@@ -256,10 +256,11 @@ class _World:
         self.slots[(org, ns, GEN)] = {"value": str(generation), "detail": {}}
 
     async def write_slot(self, spec, org, ns, slot, value, *, detail, actor, **_):
-        assert slot == GEN and value == ""
+        # A generation row forgotten, or a shadow's copy row emptied.
+        assert value == "" and (slot == GEN or (slot == COPY and detail == "{}"))
         kept = json.loads(detail)
         self.cleared.append((org, ns, kept))
-        self.slots[(org, ns, GEN)] = {"value": "", "detail": kept}
+        self.slots[(org, ns, slot)] = {"value": "", "detail": kept}
 
     async def delete_generations_below(self, org, ns, cls, scope, *, generation):
         self.deleted_below.append((org, ns, generation))
@@ -534,6 +535,54 @@ async def test_a_walk_of_another_model_holds_no_slot(
     assert await _pass() == {"copy.backfilling": 1}
     assert world.begun == [("a", "docs", "walk", "")]
     assert [ns for _org, ns, _g in world.walked] == ["docs"]
+
+
+async def test_a_shadows_walk_another_build_began_holds_no_slot_and_is_emptied(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that does not know derived shadows may begin a walk on one while it serves
+    beside this one. No pass goes on with it or counts it as a build in flight, so its org's
+    slot goes to the next namespace in order, and the shadow's copy row is emptied once."""
+    monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 1)
+    shadow = "docs~derived"
+    world.rows = {("a", "docs"): 10}
+    world.slots[("a", shadow, COPY)] = {
+        "value": vi.BACKFILLING,
+        "detail": {"model": MODEL, "phase": "walk", "total": 4},
+    }
+    assert await backfill.held_flights({}) == []
+
+    assert await _pass() == {"copy.backfilling": 1}
+    assert world.begun == [("a", "docs", "walk", "")]
+    assert [ns for _org, ns, _g in world.walked] == ["docs"]
+    assert world.slot("a", shadow) == ("", {}) and world.cleared == [("a", shadow, {})]
+
+    await _pass()
+    assert world.cleared == [("a", shadow, {})]
+
+
+async def test_a_shadows_copy_row_that_failed_to_empty_is_emptied_on_the_next_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed empty of a shadow's copy row costs no other namespace its walk, and the
+    next pass empties the row."""
+    shadow = "docs~derived"
+    world.rows = {("a", "docs"): 10}
+    world.slots[("a", shadow, COPY)] = {"value": vi.BACKFILLING, "detail": {"model": MODEL}}
+    failures = [OSError("state table unavailable")]
+
+    async def write_slot(*args: Any, **kwargs: Any) -> None:
+        if failures:
+            raise failures.pop()
+        await _World.write_slot(world, *args, **kwargs)
+
+    monkeypatch.setattr(index_state, "write_slot", write_slot)
+    assert await _pass() == {"copy.backfilling": 1}
+    assert world.cleared == [] and world.slot("a", shadow)[0] == vi.BACKFILLING
+    assert [ns for _org, ns, _g in world.walked] == ["docs"]
+
+    await _pass()
+    assert world.slot("a", shadow) == ("", {}) and world.cleared == [("a", shadow, {})]
 
 
 async def test_walks_under_way_past_the_builds_in_flight_wait_their_turn(
@@ -1151,14 +1200,17 @@ async def test_an_erasure_finds_the_clusters_the_backfill_trained_and_no_read_se
     )
     reached = ["trained", "checking", "plain", "kb", "named"]
 
-    trained = await backfill.trained_namespaces("a", reached)
+    async def found() -> list[str]:
+        return backfill.trained_namespaces(await backfill.cluster_state("a"), reached)
+
+    trained = await found()
     assert trained == ["checking", "walking"]
-    assert await backfill.trained_namespaces("a", reached) == trained
+    assert await found() == trained
     assert world.rewritten == [] and world.cleared == []
 
     await backfill.forget_clusters("a", trained, actor="erasure")
 
-    assert await backfill.trained_namespaces("a", reached) == []
+    assert await found() == []
     assert world.slot("a", "checking") == (vi.READY, {"model": MODEL})
     assert world.slot("a", "walking") == (vi.BACKFILLING, {"model": MODEL, "phase": "walk"})
     assert world.slot("a", "trained")[1]["generation"] == 5

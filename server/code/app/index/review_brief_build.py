@@ -11,10 +11,10 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from server.code.api.models_common import _WorkingTreeOut
 from server.code.app.index.pr_overlay import (
     HEAD_MOVED,
     NO_GIT_MIRROR,
+    WORKING_FIELDS,
     brief_note,
     note_may_change,
 )
@@ -289,7 +289,7 @@ def _overlay_keys(inp: BriefInputs, impact: dict[str, Any] | None) -> dict[str, 
             note = "; ".join(n for n in (note, f"{HEAD_MOVED}: {head[:12]}") if n)
     if note:
         out["overlay_note"] = note
-    return out | {k: impact[k] for k in _WorkingTreeOut.model_fields if k in impact}
+    return out | {k: impact[k] for k in WORKING_FIELDS if k in impact}
 
 
 def _cut(sec: dict[str, Any], cause: str, left: int) -> None:

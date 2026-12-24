@@ -100,8 +100,56 @@ trip cannot turn an inference into a first-hand fact.
 | `--no-evidence`        | concepts only; skip the raw chunks (`evidence/`) and session digests (`digests/`) the bundle carries by default                                                                                                                                                                                                                                                                                       |
 | `--no-links`           | skip the typed edges (shared-entity links are still written); the bundle is not marked `loom.links_complete`, so an import of it with `--prune` retracts no link                                                                                                                                                                                                                                      |
 | `--include-tombstoned` | also export soft-deleted rows, as `status: deprecated`; one the list does not carry in full (a value past the preview, or a `high` row under `--include-high`) is named and left out                                                                                                                                                                                                                  |
+| `--own`                | only what this Loom wrote itself: no row or typed link an import wrote, and none of the evidence that belongs to one ([own rows](#own-rows)); refused with `--include-tombstoned`                                                                                                                                                                                                                     |
 | `--limit N`            | at most N most-recent rows (smoke runs)                                                                                                                                                                                                                                                                                                                                                               |
 | `--title`, `--dry-run` | the root index title; plan without writing                                                                                                                                                                                                                                                                                                                                                            |
+
+### Own rows
+
+`loom export --own` writes only what this Loom wrote itself. It is the export of a
+machine that
+[exchanges memory with another through a folder each](../../operations/okf-sync.md#two-machines-that-both-write).
+It reads the namespace as any export does, every row and the `memory.keys` comparison,
+so `loom.complete` and `loom.links_complete` mean what they mean in any export, and it
+takes the time and the requests of an export of every row. It then plans the bundle
+without what an import wrote:
+
+- **Rows.** A row is a copy when its `source_trace` starts with `okf:`, the mark every
+  import writes. A copy that was set aside or moved keeps the mark. Neither
+  `source_class` nor the agent decides: a row taken from a curated document is `imported`
+  too, a copy can declare `derived`, and an import without `--agent` writes under each
+  row's own agent. A row written with `memory.set` under an import's agent carries its
+  writer's trace, so it is this Loom's own.
+- **Raw chunks.** A chunk an import wrote carries the mark as its `source_url` and stays
+  home. So does every chunk of a `memory.set:` session, the chunks `memory.set` derives
+  from a long value, a copy's value included: the importing Loom derives them again when
+  it writes the row.
+- **Session digests.** A digest repeats the rows it was built from: those under its own
+  agent, user and session at the keys its `derived_from` names. The export writes it
+  only when each of them is a row this Loom wrote, and a digest that names no row stays
+  home. An import stores a digest only beside the rows of its own session, so in the
+  exchange, whose copies land in session `-`, the other machine stores the digest of
+  the default session of rows with no user, and none of a named session
+  ([what a run changes](../../operations/okf-sync.md#what-a-run-changes)). A machine
+  that stores that digest no longer exports its own digest of the default session,
+  because the evidence export reads one digest for each session id.
+- **Links.** A typed link is written only between two rows of the bundle, as in any
+  export, so a link between a row this Loom wrote and a copy stays on this machine. A
+  link an import wrote, whose explanation starts with `okf bundle: `, stays home too.
+
+The summary line ends with the number of rows left out, also when it is zero, and a
+line follows when evidence or a link was left out:
+
+```text
+wrote 12 concepts, 3 raw chunks, 1 session digests, 4 typed edges read to dev-a/NS (0 new files, 2 changed, 23 unchanged, 0 removed), 160 rows left out as copies (--own)
+  --own left out 14 raw chunk(s) an import wrote or memory.set derived from a value, 2 session digest(s) not built from this Loom's own rows alone, 1 typed link(s) an import wrote
+```
+
+`--own` with `--include-tombstoned` is refused before any read (exit 2): a deleted row
+carries the trace of its removal, so nothing says whether an import wrote it. `--limit`
+counts the rows read, copies included. An own export into a folder that holds an export
+of every row removes the copies' files, as any export that read every row removes the
+files it no longer writes.
 
 ## Lint
 
@@ -171,8 +219,9 @@ without `--namespace` writes, and `loom lint DIR` checks each folder of it (with
 Before writing, the import reads the live rows and pending proposals it may write (the
 `--agent` identity's, or every writer's without it) and skips every concept whose row
 already holds what the write would send: the value (`content_sha256`), type, tags,
-confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared class,
-else `imported`), and, when the bundle carries them, the entities, the pin and the files
+confidence, `valid_at`, `valid_to`, the source resource (`sources:`, the row's
+`source_resource_id`), `source_trace` and `source_class` (the declared class, else
+`imported`), and, when the bundle carries them, the entities, the pin and the files
 (in any order and case). The
 [tags the server owns](../../concepts/memory.md#how-the-state-is-stored) are compared on
 neither side, because the target drops them from a write and keeps its own: a copy carries
@@ -189,8 +238,7 @@ rewrites its row, as `imported` with the importer as actor, with the value as th
 reads (without the outer whitespace, the leading `# <title>` line or a `# Related` section
 the value held; the earlier version stays in `memory.history`). Edits that travel only as
 `okf:` tags or a removed class (a changed `status` or `stale_after`, dropping a declared
-`source_class`) are not compared on such a row, and a concept with `sources:` rewrites it
-on every run, as below.
+`source_class`) are not compared on such a row.
 
 A row no import wrote that Loom changed after the export (its `updated_at` later than the
 file's `loom.updated_at`) is not written, so the import does not undo that change: it
@@ -263,6 +311,11 @@ files the text names, or keeps the row's when it names none. When the body was e
 the export, the files its text names are added to the list, so to drop a file, edit
 `loom.files`.
 
+The first mapping in a concept's `sources:` list sets the row's source resource when it
+names a `resource`; later ones are not read, and an entry that is not a mapping is skipped.
+A concept whose first mapping names none, or that has none, is sent once over a row that
+holds a source, which then holds none.
+
 The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
@@ -272,11 +325,10 @@ a concept when the rows it read already hold what the write would send. A concep
 run sends and that the next run's reads still do not show that way is sent again. Among
 them:
 
-- a concept with `sources:`, which is written on every run because the reads the import
-  makes do not return its source (not over a copy rejected at the target, which is
-  compared by its text alone);
-- a concept the target merges into another key, which is sent again on every run and
-  reinforces that row (counted as merged); that row takes no pin from a pinned concept, and
+- a concept the target merges into another key, which is sent again on every run (counted
+  as merged) and reinforces that row once: the merge records one `evidence` event on the
+  row under the import's agent while that agent has none there, and a later run under that
+  agent records none ([limits](#limits)); that row takes no pin from a pinned concept, and
   each run names the file and the key on standard error;
 - a duplicate at the source that a pinned row at the target refuses, which is sent again on
   every run (counted as merged);
@@ -309,6 +361,13 @@ not change it: each run can export to a fresh directory.
 The bundle's `evidence/` and `digests/` are written back through `memory.import_evidence`
 (`--no-evidence` skips them) and re-embedded by the importing server on every import,
 changed or not: a scheduled import passes `--no-evidence`.
+A raw chunk is stored with the mark a concept carries in its `source_trace`, as its
+`source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
+The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
+keep the value the chunk had where it was written, and an export of the importing Loom
+writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
+bundle that comes back to the namespace it was exported from marks that namespace's own
+chunks too: pass `--no-evidence` to leave them as they were written.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable
@@ -650,8 +709,12 @@ rows. What arrives is the removal: the follower's copy is withdrawn and its text
 refused there ([Import](#import)).
 A link removed on the machine it follows leaves it the same way, on the next
 pruning import. A first import without `--agent` and later ones with it leave two copies
-of each row. Each export pushes only the memory one Loom holds, so several machines that
-write to one memory connect to one Loom server. Git keeps every exported version, and an erasure in
+of each row. Each export pushes only the memory one Loom holds. Two machines that each
+run a Loom of their own and both write exchange their rows through a folder each, with
+`loom export --own`
+([two machines that both write](../../operations/okf-sync.md#two-machines-that-both-write));
+machines that connect to one Loom server share its memory and need no exchange. Git
+keeps every exported version, and an erasure in
 Loom does not reach the repository's history. A row with `sensitivity` `high` stays home,
 as in any export, unless `--include-high`. An export that did not read every row, because
 the namespace changed while it read, leaves the files of rows that left, and an import
@@ -721,6 +784,14 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   and each run of a bundle that holds it writes it again. Import such bundles into
   namespaces of their own, pass `--no-links` to one of the imports, or, on a server
   that issues tokens, give each import a token with a subject of its own.
+- **A merged concept reinforces its row once per agent.** The target records the merge's
+  `evidence` event only while the agent the concept is written under has none on the row,
+  so concepts imported under two agents (two `--agent` values, or no `--agent` and two
+  writers at the source) reinforce one row twice. An `evidence` event one of that agent's
+  other writes recorded on the row counts too; the merge then records none. Two writes
+  that merge into the row within a second of each other can both record it, and with
+  `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
+  event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks

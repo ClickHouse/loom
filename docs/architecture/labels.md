@@ -3,10 +3,12 @@
 A row written from reads of other namespaces is a row a reader of its own namespace may
 not be entitled to. A label says what a reader must hold to read such a row: the
 namespaces it was derived from, each under the incarnation it was read in, and the people
-whose own reads it holds. This page describes the storage, the names and the read-side
-guards. No op writes a label yet, so every stored row carries the unlabelled defaults,
-and the gate refuses a namespace whose settings name a default label to every caller
-(`server/core/label_scope.py`, `server/auth/namespace_labels.py`).
+whose own reads it holds. This page describes the storage, the names, the read-side
+guards, how a write's label is computed and how a labelled write is stored and served:
+in its target's derived shadow, only to a reader who holds every namespace it came from
+([storing a labelled write](#storing-a-labelled-write)). The gate refuses a namespace
+whose settings name a default label to every caller (`server/core/label_scope.py`,
+`server/auth/namespace_labels.py`).
 
 ## Derived namespaces
 
@@ -90,8 +92,10 @@ same on builds with and without them.
 | `namespace_incarnations`   | `(org, namespace)`                                       | each erased namespace's incarnation, `0` for a namespace never erased                                   |
 | `namespace_label_settings` | `(org, namespace)`                                       | a namespace's `default_label`, the bots a working namespace works for, who may declassify, two switches |
 
-`label_sets` and `label_removals` have Postgres twins with the same keys. The last two
-hold no content. All four are `ReplacingMergeTree(version)`; the
+`label_sets` and `label_removals` have Postgres twins with the same keys; the first boot
+under the Postgres memory authority copies the rows ClickHouse holds into them
+(`label_state_boot`). The last two hold no content. All four are
+`ReplacingMergeTree(version)`; the
 [storage layout](storage-layout.md#the-clickhouse-tables) places them.
 
 `run_reads` holds each namespace a run's content reads served, with its incarnation, and
@@ -425,6 +429,259 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
 by hand.
 
+## Computing a write's label
+
+`memory.set`, `memory.pin` and `knowledge.upsert` compute each write's label once, in the
+op's wire handler, before any lock or retry (`server/memory/app/labels.py`, with the pure
+rules in `server/memory/domain/labels.py`). Internal callers of the same write paths
+compute none. The label is gathered from:
+
+- for a bot, the reads of the request's run and the runs it continues, when the run is in
+  the bot's family; when that record holds no read, the reads of the bot's token run for
+  the write's delegator and audience. A person's runs are not read: the person's own
+  reach stands in for them;
+- the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
+  own family, or of a bot that names the writer its companion writer, begun within
+  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
+  one body for every case;
+- each `derived_from` item the writer reads (`memory:<namespace>/<key>` or
+  `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
+  `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,
+  and the entries and removals of the item's own label. An item the writer may not read
+  adds what a missing one does: nothing. An item named twice is read once, the items of
+  one namespace are read together, by their namespace and label columns alone, and
+  `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before reading
+  any of it. A document is read at its live head, whatever revision the write names:
+  documents keep no label per revision, so the head's is the one label Loom holds for the
+  address, and a deleted source, which `knowledge.get` no longer serves, adds nothing. An
+  address left out only because what its namespace withholds could not be read refuses
+  the write, as an item that cannot be read does;
+- the namespaces `labels` names, with those their default labels name when the writer
+  reads the namespace. One it does not read adds only itself, and no removal drops it, so
+  neither a refusal nor the width says what its settings or grants hold. `labels: []`
+  declares content from outside Loom.
+
+Before any of it is read, `@me` in `labels` or `derived_from` is read as the writer's
+personal collection, as the write paths read it, and refused 422 `label_alias` from a
+writer that has none. A shadow name is refused 422 `label_shadow`, and a name that starts
+with `user:`, the prefix of a person's label entry, 422 `label_person`.
+
+The removals then drop what every reader of the target reaches anyway, each kept as a
+removal entry (`<entry>:<rule>`): the target itself, a person's own personal collection,
+the target's default label (`default_label`), what the public reaches (`public`), and,
+when the public does not reach the target, what everyone in the org reaches (`everyone`,
+or `org_readable` for org-readable code).
+
+The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
+`namespaces` it names, at most 64 of them, its message counting the rest:
+
+| Reason                | When                                                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                            |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals (`cause: width`), or a run's record holds more reads than one label reads (`reads`) |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names                               |
+
+A bot's write that declares nothing and read nothing is stored without a label instead
+on a stable op (`memory.set`), and on every op until every live replica records runs'
+reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
+nothing. Such a write answers `label_checked: false` with `label_unchecked_reason:
+"derivation_required"`, and once stored is counted (`loom.write.derivation_missing`).
+`labels: []` after a recorded read stays refused on every op. A record, label state,
+grant or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
+`derivation_pending`, retryable after 5 seconds.
+
+For a bot, the label reads one statement for each level of its run's chain and one for its
+token run, without the run's begin row or incomplete markers. The heads of the items of
+each namespace the write cites are read together, eight namespaces at a time, as decision
+statements. The incarnations of the namespaces `labels` declares and of the cited items'
+namespaces are read in one statement, and one more only when a default label names a
+namespace outside them. The target's default label and the grants to everyone in the org
+come from the org's cached values.
+
+A write whose label is empty is stored in its target, with the label's removals in
+`reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one
+`knowledge.upsert` row per stored upsert) carries the writer rule and kind,
+`label_checked`, the declaration (`external` for content from outside Loom) and the cited
+run, with the `derived_from` references the write sent (`@me` read as the namespace),
+never content.
+
+## Storing a labelled write
+
+A write whose label names a namespace is stored in its target's shadow
+(`labels.store_namespace`), with the label in its row: `input_namespaces` (the entries),
+`label_set_id`, `reach_removed` and `derived_from_run` (`labels.label_columns`). The row's
+search document and chunks carry `label_set_id` and `reach_removed`. Before the row,
+`labels.record_write` stores what a reader needs to decide on it: the label set under the
+shadow in `label_sets`, and each removal entry the target's summary lacks, or holds
+cleared, in `label_removals`. Both are waited inserts (quorum, never buffered), or
+Postgres rows under its memory authority. A set is inserted only when the shadow does not
+hold it live: a sequentially consistent read checks first, and under Postgres the insert
+reports whether it stored a row. A process remembers for an hour each set it stored or
+found live, and each entry it stored while its copy of the summary holds it live, and
+checks or writes none of them again in that time; an entry's estimate is never lowered. A
+set or an entry made live again keeps what its row held but `removed` or `cleared`: when
+it was first stored or counted, and by whom, under either authority. A
+label set stored or made live again moves the org's `label_sets` watermark, and a removal
+entry stored, made live again, or found live where this process's summary lacked it moves
+the `label_removals` watermark, so every process reads the sets and the summary again.
+Both inserts run to their end: when either fails the write is refused 503
+`derivation_pending` and nothing of it is stored, and a set or an entry stored beside the
+other's failure still moves its watermark, since the retry finds it live and stores
+nothing. A set whose own insert failed moves it too, since the insert may have landed
+before its answer was lost; an entry whose row was not stored only adds a predicate. A
+write stores them once it is judged, right before its row: a `memory.set` or `memory.pin`
+after its review, quota, precondition, blacklist and conflict check, a `knowledge.upsert`
+once the write is judged and prepared, so a refused write leaves none.
+
+Everything else the write decides runs on the target: its blacklist, conflict check,
+dedupe, policies and checks. A pin or a conditional `memory.set` holds the key lock where
+the row lands, as an unpin or a retirement of that row takes it, and a conditional
+`memory.set` stored apart holds the target's key lock too, the two taken in name order.
+Under Postgres its commit is held to the target's head it read and, when it read none,
+judges the target's generation, so a head created there since sends it back. The conflict
+check and dedupe weigh a write against the rows of its own readers
+(`label_scope.beside_write`): an unlabelled write against the target's rows alone, and a
+labelled one against those and the shadow rows of its own label set, so no write folds
+into, duplicates or is refused by a row some of its readers cannot see. Under Postgres a
+labelled write's verdict is reached at the generations of both the target and the shadow,
+and its commit judges both, so what either committed since is checked as commits to a
+written namespace are (`write._verdict_generations`, `pg_memory._judged_scopes`). A
+`knowledge.upsert` is judged by the target's review rules and required suites, and keeps
+the source tags the target's legal holds cover (`legal_holds.assert_tags_kept` with
+`holds_of`). What would derive from the row in the target's own tables is not written: a
+row in a shadow flags, retires and refines no row of the target, projects no entity edge
+or stated relation, and runs no restate probe. Its `refines` verdict keeps the shadow rows
+of its own label set alone, which it retires in the shadow as any write does, one of
+higher standing aside, and with none of them left the write is clear. Its `conflict`
+verdict is clear and flags no row (`set_commit._within_shadow`), and so is a `refines`
+verdict that a row of higher standing turned into one as it landed: that row stays live
+and its refusal is recorded. No shadow row is ever flagged
+(`conflicts.mark_peers_conflicted`): no operation settles a pair stored in a shadow, since
+`conflicts.resolve` reads its rows in the target, so both rows stay served as they were
+written. The conflict resolver judges no shadow row, and a labelled write leaves none owed
+a judgement: a shadow holds rows of several label sets whose readers differ, and the
+resolver reads a row's cluster with no label set, so it would judge one set's row against
+another's. A labelled write that merges into a target row adds that row no evidence and
+links none of its relations to it, since the row's readers may not read what the write was
+derived from.
+
+A shadow holds one row per key or address, of whichever label set wrote it last. A write
+reads that head in the shadow alone, and continues it only when its own label set wrote it
+(`write._own_head`, `writes._continued`): a head another set wrote lends the new row
+nothing, no id, column, pin, original or answer, and the new row is written above its
+version and replaces it, adding no live head to the org's count. That head's protection
+still holds: a code-namespace member replaces only a head they wrote (403
+`AUTH_INSUFFICIENT`), a lock in force refuses the write (423 `LOCKED`, naming no unlock,
+since `memory.unlock` reads the key through the caller's label scope), a pin refuses a
+write that does not pin (409 `PINNED_CONFLICT`), and a legal hold of the target refuses a
+document that drops a held source tag, each refusal naming only the key or address the
+caller sent (`write._guard_other_head`). The target's own live head at the key holds the
+same way: a reader of both names is served the shadow's row in place of it, so a
+`memory.set` stored apart reads it beside the shadow's head and meets its lock, pin and
+code-namespace writer as it would another set's. The reply's `chunks_superseded` counts
+the chunks of the write's own label set alone. A conditional `memory.set` compares its
+hash with the head it would continue, or, when it continues none, with the head a reader
+of both names is served in place of the new row: another set's head in the shadow or the
+target's live head, whichever a keyed read serves first, which lends the new row nothing.
+Its `absent` fails over each of those heads that is live, as the same write unlabelled
+fails over the target's (409 `PRECONDITION_FAILED` with the served head's hash). A head
+among them the caller's label scope leaves out meets no precondition, `absent` included
+(`write._set_check_if_match`).
+A document stored in a shadow keeps its claim, head and own effects there; a
+`derived_from` entry that names no namespace still names the target; a write that sends
+`replaces` is refused 422, and a write the review would hold as a draft is refused 403
+`review_required`, since no reviewer of the target reads a draft stored apart. A labelled
+`memory.set` the review rule would hold as a proposal, or that sends `proposed`, is
+refused 403 `review_required` for the same reason.
+No index is built, and no method, cluster or copy kept, for a shadow: `state.write_build`,
+`write_method` and `write_slot` refuse one, a chunk write takes no copy row of a shadow's
+chunk (`vector_copy.holds`) and the copy back-fill walks no shadow, so no index, cluster
+or copy holds its rows. A shadow is searched by scan: a knowledge search that reads a
+target through its index, clusters or copy, whose statements name no shadow, scans the
+target's readable shadow beside it (`search._shadow_scan`), and one that scans the target
+reads its shadow in the same statement, so each shadow chunk is ranked once. A search
+under a narrowed audience leaves out the shadow of each namespace the audience cuts with
+that namespace. A shadow counts as restricted (`authz.may_be_restricted`).
+
+The reply names the target: `namespace` is the target, and `input_namespaces` lists the
+namespaces the stored label names (empty for a write stored in its target, and for one that
+stored no row: a merge, a restatement or a dry run).
+
+### Reading a shadow
+
+`namespace_labels.request_scope` adds each target's shadow to a read that names its targets
+(`_with_shadows`): the shadow's label sets (`shadow_sets`, cached per shadow as grants are,
+until the `label_sets` watermark moves) whose every entry the request holds now, at the
+namespace's current incarnation (`label_scope.set_admitted`). The request holds a namespace
+when the gate admits the request to it (`authz.row_reach`: its caller's reach, its audience
+and the label settings; an answer it could not verify holds nothing). A namespace the
+caller reads and a narrowed audience does not is noted as cut by the audience, with the
+labelled rows it costs as rows no read counts (`reach.note_uncounted`), so the coverage of
+a search, a `loom.search` or a context pack reads partial for the audience, as for a
+namespace the audience cuts, a leg that counts what the audience cost it included. No
+answer counts the labelled rows left out, a list's or a search's facet counts included:
+each statement holds only the rows the request reads in its condition, so a count beside
+its own would count none of them, and counting them would take one more statement per
+read. The condition then reads `OR (namespace = '<shadow>' AND label_set_id IN [...])`
+inside the target's group, and `key_sql` names the shadow beside the target; a statement
+beside the rows that holds no label column, such as a chunk retirement, reads the shadow's
+name too (`label_scope.read_names`). Past `SHADOW_IDS_BOUND_MAX` (1,000) readable sets, the term
+reads the shadow's sets in a subquery of `label_sets` that applies the same rule, so no
+statement binds an unbounded array. One read of the sets keeps at most `SETS_READ_MAX`
+rows: the shadow it stopped in and every shadow after it are capped, and their terms read
+the subquery; the process keeps the shadow it stopped in and reads the later ones again.
+Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
+built: the term binds the ids read, so a capped shadow serves only the sets read. A read of
+the sets that fails serves no shadow row and keeps the removal part of the scope. An
+org-wide read never serves a shadow row, an org admin's included: a labelled row is read
+through a read that names its target. A keyed memory read over a key the target and its
+shadow both hold answers one row, a served one before a retired or proposed one and then
+the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
+`memory.bulk_get` pick the same row, under either authority.
+
+A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
+applied by the transport once the read is recorded): a `namespace`, the namespace of a
+reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a
+count by namespace. What a row's writer wrote is sent as written: its stored text
+(`value`, `content`, `title`, `description`) and the clips of it a reply carries
+(`content_excerpt`, `excerpt`, `span`, `section`), the identifiers it chose (a field
+whose name ends in `key`, `uri` or `path`, their plurals, or `tags`), and a name after a
+`/`, which is a segment of a key, a URI or a path. So a follow-up call with a key or a URI
+that spells the shadow finds the row. Two values a target and its shadow both hold under
+one key merge: counts add, flags join, lists join and mappings merge; for any other pair
+the target's value is kept.
+The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
+target row, and a follow-up call that names the target reads the same row.
+
+### Recording the labelled rows a run read
+
+A served row adds its label to its run's record (`request_work.note_served_row`): a shadow
+row each entry of its label set (a person entry at incarnation 0), and every row the
+namespace of each removal entry it carries. A read whose statement did not select the
+label columns records what any row of its namespace could carry: on a shadow, every set
+the request may read there; on a target or shadow, every removal of the target's summary.
+On a capped shadow, whose statements judge its sets in SQL, a set the loader did not read
+records every entry the request held there, which that set is made of. A reply whose
+handler noted no row records, for each shadow the request's label scopes admitted, every
+set the request reads there, which over-records and never under-records. A reply whose
+answer holds no row records none of them: a `memory.get` or `knowledge.get` that found
+nothing, a `memory.search` or `knowledge.search` with no hit, an empty `memory.history`
+page or `memory.timeline`. A `memory.get` miss that names the user who holds the key
+records that row as served, since its hint is read from it.
+Each such fallback is counted once per namespace and reply
+(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
+not select the columns shows there ([monitoring](../operations/monitoring.md#watch)). A
+set or summary that cannot be read refuses the record, which fails closed as any record
+does.
+
+MCP lists `labels` on the memory writes and hides `derived_from`, `derived_from_run` and
+`derived_from_complete`; the coding listing, at its ceiling, leaves out `labels` too, and a
+call that sends it is still served. There `memory.set` stores a bot's undeclared write
+that read nothing unchecked, and the one refusal that names `labels` answers a call that
+sent it. Over MCP the `derivation_required` refusal names only `labels`.
+`derived_from_complete` is refused 422 `declares_derivation_required`: no build yet
+computes a label from the declaration alone.
+
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
@@ -447,14 +704,36 @@ The migration that adds the columns refuses to run while a namespace whose name 
 serves, no request reaches such a namespace, and an erasure of the name before `~derived`
 would erase it too ([rolling upgrades](rolling-upgrades.md), rule 671).
 
-During an upgrade a build that does not know the columns writes version rows without
-them. No build writes a label yet, so those rows lose nothing. Before any build writes a
-label or a default label, every live build carries the columns and reads the settings
-(`label_scope.LABEL_READER_MIGRATION`), so an older build refuses a namespace with a
-default label instead of serving it.
+During an upgrade a build that does not know the columns writes version rows without them.
+Before any build writes a removal entry or a default label, every live build carries the
+columns and reads the settings (`label_scope.LABEL_READER_MIGRATION`), so an older build
+refuses a namespace with a default label instead of serving it. A write whose label names
+a namespace waits until every live build runs the run-reads migration
+(`label_scope.LABEL_MIGRATION`); until then it is refused 503 `OVERLOADED` with reason
+`rollout_incomplete` and `retry_after_s` 30, and nothing is stored. A write whose label
+only removes namespaces waits for the reader migration the same way. The build before this
+one runs the run-reads migration too, so this build stores labelled rows while that build
+still serves. That build computes no label: it names the label fields in `ignored_args`
+(`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
+writes) and stores the write unlabelled in its target, where every reader of the target
+reads it. Its answer has no `label_checked`, so the SDKs report the fields as not applied
+(`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
+shadow out of each read, so a row this build stored labelled stays hidden from it. Its
+conflict resolver, which skips no shadow, finds no shadow row to judge, since this build
+flags none and leaves none owed. Its copy back-fill, which does not know shadows, may
+begin a walk on one; this build walks no shadow, counts none as a build in flight, and
+empties the copy row of a shadow it meets (`vector_copy_backfill._clear_shadows`).
 
-`ops.capabilities` and `GET /v1/whoami` answer `write_labels: "pending"`: this
-deployment labels no write yet.
+`ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
+live build stores labelled writes, that is once each runs this build's migration
+(`label_scope.WRITE_LABELS_MIGRATION`), and `"pending"` before. A client built with
+`require_write_labels` sends an op the registry marks `stores_content` only once it reads
+`enforced`, from the `STORES_CONTENT` table each SDK generates; before, the call fails with
+the SDK's not-applied error, naming `write_labels` with nothing stored
+([upgrades](../operations/upgrades.md)). Those ops, `memory.set`, `memory.pin` and
+`knowledge.upsert`, are the writes that compute a label: every other write of content,
+such as `knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is
+stored unlabelled whatever the option.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

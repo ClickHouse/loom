@@ -4,6 +4,7 @@ that fills it.
 Platform packages never import a domain (tests/unit/test_package_contracts.py);
 where one needs a domain's answer it declares a seam and this module hands
 the answer in: the namespace directory the auth gate and the ledger read,
+the check behind whoami's `private_notes`,
 the domain facts the state gauges read, the observer the ClickHouse client
 calls after each insert (the memory plane's recent writes and the entity
 graph's write marks), the observer the outbound host check calls for each call to
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 def wire() -> None:
     from server.auth.directory import use_directory
+    from server.auth.routes import use_private_notes
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
@@ -39,6 +41,7 @@ def wire() -> None:
     from server.identity.app import retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
     from server.knowledge.app import anchor_lag, catalog, hold_release
+    from server.knowledge.app.composites import CompositeCards
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.live.app.cards import LiveCards
     from server.memory.app import (
@@ -47,6 +50,7 @@ def wire() -> None:
         code_link_lag,
         graph_settle,
         graph_write_marks,
+        private_notes,
         provenance,
         suite_holds,
     )
@@ -75,7 +79,9 @@ def wire() -> None:
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
     catalog.register_provider(LiveCards())
+    catalog.register_provider(CompositeCards())
     use_directory(IdentityDirectory())
+    use_private_notes(private_notes.availability)
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
     governance_journal.install(

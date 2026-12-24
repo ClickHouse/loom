@@ -43,6 +43,7 @@ from scripts.codegen.common import (  # noqa: E402
     pascal,
     past_time_ops,
     session_content_ops,
+    stores_content_ops,
 )
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
@@ -235,6 +236,13 @@ def build_ops() -> str:
         "      # one on its own once the store reads anything but clean.",
         "      SESSION_CONTENT_OPS = [",
         *[f"        {json.dumps(name)}," for name in session_content_ops()],
+        "      ].freeze",
+        "",
+        "      # The writes that store content under a label the server computes: a client",
+        "      # built with require_write_labels sends one only once the server reports",
+        "      # labels enforced.",
+        "      STORES_CONTENT = [",
+        *[f"        {json.dumps(name)}," for name in stores_content_ops()],
         "      ].freeze",
         "",
         '      # The reads whose agent defaults to every agent\'s rows: Client#call sends "*"',

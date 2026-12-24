@@ -23,6 +23,7 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.principals import ORG, principal
+from tests.unit.single_user import serve
 
 APP, MAIN, SECRET = "code-app", "code-main", "code-secret"
 UNKNOWN_TAG = "repo:0123456789"
@@ -95,7 +96,7 @@ def test_the_deployments_default_answers_a_connection_that_names_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "code_namespace", MAIN)
-    assert _resolve() == CodeSource(MAIN, "deployment_default", "acme/main")
+    assert _resolve(auth=_reads(MAIN)) == CodeSource(MAIN, "deployment_default", "acme/main")
 
 
 def test_nothing_names_a_repository() -> None:
@@ -112,6 +113,8 @@ def test_a_default_the_deployment_refuses_is_none(monkeypatch: pytest.MonkeyPatc
 # ---- the one repository the caller reads
 
 ONLY_APP = CodeSource(APP, "only_readable", "acme/app")
+NOTHING = CodeSource("", "none")
+OTHER = "code-other"
 
 
 def _reads(*namespaces: str, **fields: str) -> AuthInfo:
@@ -199,7 +202,53 @@ def test_the_deployments_default_comes_first_and_nothing_is_read(
 ) -> None:
     monkeypatch.setattr(settings, "code_namespace", MAIN)
     monkeypatch.setattr(source, "known_readable_namespaces", None)
+    default = CodeSource(MAIN, "deployment_default", "acme/main")
+    assert _resolve(auth=_reads(APP, MAIN)) == default
+    assert _resolve(client="codex", auth=_reads(APP)) == default  # the gate refuses it
+
+
+@pytest.mark.parametrize(
+    ("reads", "expected"),
+    [((APP,), ONLY_APP), ((APP, OTHER), NOTHING), ((), NOTHING)],
+    ids=["one", "several", "none"],
+)
+def test_a_default_the_caller_does_not_read_is_passed_over(
+    monkeypatch: pytest.MonkeyPatch, reads: tuple[str, ...], expected: CodeSource
+) -> None:
+    configure_repositories(monkeypatch, *ENTRIES, _entry(OTHER, "acme/other"))
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    assert _resolve(auth=_reads(*reads)) == expected
+
+
+def test_a_lookup_that_does_not_know_leaves_the_default_to_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    monkeypatch.setattr(source, "known_readable_namespaces", AsyncMock(return_value=None))
     assert _resolve(auth=_reads(APP)) == CodeSource(MAIN, "deployment_default", "acme/main")
+
+
+def test_a_default_whose_own_check_failed_stands_where_the_list_has_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else the gate, which reads the grant again, answers from it with basis `none`."""
+    monkeypatch.setattr(settings, "code_namespace", MAIN)
+    monkeypatch.setattr(source, "reads_for_wording", AsyncMock(return_value=False))
+    default = CodeSource(MAIN, "deployment_default", "acme/main")
+    assert _resolve(auth=_reads(APP, MAIN)) == default
+
+
+def test_a_call_with_no_token_acts_in_the_one_org_that_holds_every_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert source.single_user_org() == ""  # callers sign in
+    serve(monkeypatch)
+    assert source.single_user_org() == ORG
+    elsewhere = repo_config(org="elsewhere", namespace="code-z", repo="z/z")
+    configure_repositories(monkeypatch, *ENTRIES, elsewhere)
+    assert source.single_user_org() == ""
+    configure_repositories(monkeypatch)
+    assert source.single_user_org() == ""
 
 
 def test_what_a_caller_reads_is_kept_a_minute_for_its_token_and_subject(

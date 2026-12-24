@@ -124,7 +124,7 @@ class KnowledgeSuitesAddDraftInput(BaseModel):
     # The memory key the case is about. The suite that covers it takes the draft.
     memory_key: _MemoryKey
     # The case, without an id. The audit row keeps its text only as a keyed hash, and the
-    # ledger row nothing of it.
+    # ledger row nothing of it: an erasure keeps that row's digest after the case is gone.
     case: Annotated[SuiteCaseDraft, LEDGER_HIDDEN]
 
 
@@ -192,7 +192,8 @@ class KnowledgeSuitesPublishInput(BaseModel):
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;
     # no other new case may take an id that starts with `draft-`. The audit row keeps
-    # their text only as a keyed hash, and the ledger row nothing of them.
+    # their text only as a keyed hash, and the ledger row nothing of them: an erasure keeps
+    # that row's digest after the suite is gone.
     cases: Annotated[list[SuiteCase], LEDGER_HIDDEN] = Field(max_length=200)
     # Whether accepting a proposal on a covered key needs satisfied checks for its exact
     # content at this revision; omitted keeps the suite's value, and a new suite is not

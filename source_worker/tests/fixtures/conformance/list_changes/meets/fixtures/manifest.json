@@ -6,6 +6,7 @@
     "ids": ["doc-0001", "doc-0002", "doc-0003", "doc-0004"],
     "edited": "doc-0002",
     "boundary_edited": "doc-0003",
+    "watermark": true,
     "unchanged": ["doc-0001"]
   }
 }

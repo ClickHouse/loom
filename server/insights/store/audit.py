@@ -174,12 +174,14 @@ async def list_page(
     scope_params: dict[str, Any],
     event_type: str | None = None,
     actors: list[str] | None = None,
+    resolver_memory_ids: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
     before: tuple[datetime, str, str | None] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
     term: tuple[str, str | None] | None = None,
+    reasons: Sequence[str] = (),
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[AuditRow]:
@@ -196,13 +198,19 @@ async def list_page(
     them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
     address in `source_uri` or `source_uris`. `term` = (kind, name or None) keeps only
     the ONTOLOGY_EVENTS rows of terms of that kind, of that exact name when given, that
-    are no dry run."""
+    are no dry run. `reasons` keeps only the rows whose subject's `reason` is one of them."""
     ch = ch or _default_client()
     where = scope_where
     params: dict[str, Any] = {**scope_params, "org": org, "lim": int(limit)}
     if event_type is not None:
         where += " AND event_type = {et:String}"
         params["et"] = event_type
+    if resolver_memory_ids is not None:
+        where += (
+            " AND event_type = 'memory.conflict_resolver'"
+            " AND JSONExtractString(subject, 'memory_id') IN {resolver_ids:Array(String)}"
+        )
+        params["resolver_ids"] = resolver_memory_ids
     if actors is not None:
         # ANDed with the scope: it narrows what the caller reads and widens nothing.
         where += " AND actor IN {actors:Array(String)}"
@@ -239,6 +247,9 @@ async def list_page(
         if name is not None:
             where += " AND JSONExtractString(subject, 'name') = {term_name:String}"
             params["term_name"] = name
+    if reasons:
+        where += " AND JSONExtractString(subject, 'reason') IN {reasons:Array(String)}"
+        params["reasons"] = list(reasons)
     rows = await ch.query_all(
         f"""
         SELECT ts, event_type, org, namespace, actor, subject,

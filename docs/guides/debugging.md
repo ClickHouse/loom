@@ -80,8 +80,10 @@ Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set)
 [Langfuse](../features/integrations/langfuse.md).
 
 > **Note:** the ledger never stores query text. `loom.agent_events` replaces every
-> free-text argument with a `sha256:<16 hex>/<length>` shape. To see what was asked, use
-> the search trace log below or your own client log.
+> free-text argument with a `sha256:<16 hex>/<length>` shape, and keeps only the length,
+> under `_withheld`, of a document's text, a memory value or a text that reads as high
+> ([security](../architecture/security.md#secrets)). To see what was asked, use the search
+> trace log below or your own client log.
 
 ## 3. Explain a search answer
 
@@ -214,7 +216,7 @@ retrieval. Successful delivery does not establish relevance or correct use.
 - **The audit trail.** `audit.list(event_type=, since=)` reads `loom.audit_log`: who
   changed what, with a per-row content hash. Every write that creates or changes memory
   leaves a hash-only row ([audit](../features/observability/audit.md)).
-- **A run's view.** `run.get(run_id)` returns what a run recalled (`recalled_keys`), what
+- **A run's view.** `run.get(run_id)` returns what a run was served (`recalled_keys`), what
   it wrote, its turns and its cost ([trace and resume](trace-and-resume.md)).
 
 ## Related

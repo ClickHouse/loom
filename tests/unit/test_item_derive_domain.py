@@ -7,7 +7,9 @@ cancel of an older lap applied, a resume that never tries again what the lap gav
 on, a state that grows without bound, a failed pass kept once a write moved its item or
 no derive of it waits, an item counted unprocessed twice, an idle source's past its
 bounds included, or an org's alias row that reads a flag as a time or holds an item's
-address."""
+address; a check for items a build that derives from the stored text derived that runs
+before the gate or more than once an hour, or that reads again what a lap's end or its
+last read covered, or nothing a state that build wrote leaves."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from server.knowledge.domain.item_derive import (
     MAX_ATTEMPTS,
     REPAIR_EVERY_S,
     RETRY_KEPT,
+    TEXT_CHECK_MARGIN_S,
     AliasOrgRow,
     Control,
     DeriveState,
@@ -26,9 +29,18 @@ from server.knowledge.domain.item_derive import (
     behind,
     due,
     repair_due,
+    text_check_due,
+    text_check_from,
     wire_state,
 )
-from server.knowledge.domain.source_profile import digest_text
+from server.knowledge.domain.source_profile import (
+    FACETS_CLASS,
+    SERVED_TEXT,
+    TEXT_CLASS,
+    SourceProfile,
+    class_digests,
+    digest_text,
+)
 
 NOW = 1_800_000_000.0
 LINKS = {"links": "a1"}
@@ -76,16 +88,35 @@ def test_class_without_rules_starts_no_lap() -> None:
     assert behind(_Rec("current", 3, "facets=f0;links=a1"), 3, wanted)
 
 
+def test_a_profile_without_facets_starts_no_lap_and_one_facet_rule_does() -> None:
+    """A build without facets wrote the records and the lap's target; this build applies
+    the `facets` class too."""
+    before = ("links", "extractors", "keys")
+    now = (*before, FACETS_CLASS)
+    links = {"links": [{"id": "f", "field": "f", "relation": "r"}]}
+    plain = SourceProfile.model_validate(links)
+    was = class_digests(plain, before)
+    rec = _Rec("current", 3, digest_text(was))
+    st, work, started = due(_idle(wanted=was), None, 1, class_digests(plain, now), NOW)
+    assert (st.phase, work, started) == (Phase.IDLE, False, False)
+    assert not behind(rec, 3, class_digests(plain, now))
+    rule = {"id": "t", "field": "team", "type": "keyword", "rule": {"kind": "field", "path": "t"}}
+    faceted = class_digests(SourceProfile.model_validate({**links, "facets": [rule]}), now)
+    st, work, started = due(_idle(wanted=was), None, 1, faceted, NOW)
+    assert (st.phase, work, started) == (Phase.CATCH_UP, True, True)
+    assert behind(rec, 3, faceted)
+
+
 def test_older_build_ignores_unknown_classes() -> None:
     assert not behind(_Rec("current", 3, "keys=k1;links=a1"), 3, LINKS)
 
 
 def test_a_later_builds_lap_is_neither_walked_nor_ended_by_an_earlier_build() -> None:
-    """A lap a build that applies `facets` started targets a `facets` part: a build
-    without `facets` gives it no page work and changes nothing of it, so it never passes
-    over the items behind on `facets` alone nor ends the lap at that target. A later
-    apply starts a lap of this build's own, so a lap left by a rollback never stays."""
-    later = {**LINKS, "facets": "f1"}
+    """A lap a build that applies a `later` class started targets a `later` part: a build
+    without it gives it no page work and changes nothing of it, so it never passes over
+    the items behind on `later` alone nor ends the lap at that target. A later apply
+    starts a lap of this build's own, so a lap left by a rollback never stays."""
+    later = {**LINKS, "later": "f1"}
     caught_up = due(_idle(), None, 1, later, NOW).state
     backfill = due(_idle(), None, 2, later, NOW).state
     for lap in (caught_up, backfill):
@@ -271,6 +302,33 @@ def test_repair_is_due_once_an_hour_for_an_idle_source() -> None:
     assert repair_due(st, NOW + REPAIR_EVERY_S)
     st.retry = ["kb://a"]
     assert not repair_due(st, NOW + 2 * REPAIR_EVERY_S)
+
+
+def test_the_served_text_check_reads_past_its_position_or_the_last_lap_start() -> None:
+    """Once the gate opens, at most once an hour after a check that ended or failed, and
+    at the next pass after a full page with no item behind; it reads past the later of
+    where its last page left it and the last lap's start less its margin, and from the
+    lap's start once a build that does not know its fields wrote the state."""
+    st = _idle()
+    served = {**LINKS, TEXT_CLASS: SERVED_TEXT}
+    assert not text_check_due(st, LINKS, NOW)
+    assert text_check_due(st, served, NOW)
+    ns, margin = 1_000_000_000, TEXT_CHECK_MARGIN_S * 1_000_000_000
+    assert text_check_from(DeriveState(SID)) == (0, "")
+    st.started_at, st.finished_at = NOW - 7_200, NOW - 10
+    assert text_check_from(st) == (int((NOW - 7_200) * ns) - margin, "")
+    st.text_checked(NOW, (int(NOW * ns), "kb://b"))  # a full page with none behind
+    assert text_check_due(st, served, NOW)
+    assert text_check_from(st) == (int(NOW * ns), "kb://b")
+    st.text_checked(NOW, None)  # the check ended
+    assert not text_check_due(st, served, NOW + REPAIR_EVERY_S - 1)
+    assert text_check_due(st, served, NOW + REPAIR_EVERY_S)
+    assert text_check_from(st) == (int(NOW * ns) - margin, "")
+    st.started_at = NOW + 60  # a lap started since
+    assert text_check_from(st) == (int((NOW + 60) * ns) - margin, "")
+    earlier = {k: v for k, v in st.stored().items() if not k.startswith("text_checked")}
+    assert text_check_from(DeriveState.of(earlier, SID)) == text_check_from(st)
+    assert DeriveState.of(st.stored(), SID) == st
 
 
 def test_an_org_alias_row_round_trips_and_holds_no_address() -> None:

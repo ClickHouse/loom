@@ -26,7 +26,7 @@ import {
   promptRecallMode,
   vocabularyMode,
 } from "./loom-client.mjs";
-import { recalledDataBlock } from "./prompt-recall.mjs";
+import { neutraliseTagName, recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
 import { blockKeyFor, noteBranch } from "./working-memory.mjs";
@@ -258,6 +258,10 @@ export function renderPrimer(parts) {
     primerText({ ...parts, ...(swapped && { bundle: BUNDLE_PAST_TEXT_LINE }), textMax: PRIMER_TEXT_MAX }),
   );
 }
+
+/** Whether `primer`, renderPrimer's text, holds `text` of the pack to its end: a cut drops
+ *  lines, and what is left is rewritten (recalledDataBlock, hostText). */
+export const primerHolds = (primer, text) => primer.includes(hostText(neutraliseTagName(text)));
 
 /** The primer as it is built, before its escapes. `textMax` counts it as printed. */
 function primerText({

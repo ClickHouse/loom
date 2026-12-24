@@ -857,14 +857,14 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     document's live row (`citation_rows.fill`). A citation whose source this answer did
     not read, or whose provider span quotes text its result does not hold, is marked with
     the reason, and leaves the answer unsupported unless another citation verified; a name
-    the build neither serves nor documents is listed and makes it unsupported. Neither
-    withholds its text."""
+    the build neither serves nor documents, and that no receipt's result holds verbatim,
+    is listed and makes it unsupported. Neither withholds its text."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
     answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
     await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
-    answer.unknown_names = await citations.unknown_names(text)
+    answer.unknown_names = await citations.unknown_names(text, receipts)
     answer.support = evidence.support(
         text, receipts, answer.citations, unknown_names=answer.unknown_names
     )

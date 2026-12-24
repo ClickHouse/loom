@@ -13,15 +13,16 @@ a record of a kind this build does not know refuses (exit 2), and one that fails
 verification, or whose month data key was destroyed, stops the run with nothing applied
 (exit 4). The outbox is drained only then, restored or not: it holds the changes the
 drainer had not appended when the backup was taken or when the workers stopped, which
-nothing else makes again in the restored store. A row of a kind this build does not know
-refuses the same way. When the journal's coverage starts after the earliest replay start
-and its genesis names the store the deployment journalled to before a change of store,
-that store is verified from its own anchor through the record the genesis names, and its
-records are opened before the journal's own. A journal whose coverage starts after the
-earliest replay start all the same, or that holds no genesis, leaves the recovery target
-not met: a change in between is in no record. A control or evidence record
-(`governance_journal.EVIDENCE_KINDS`) changes nothing and is never made again; the run
-reads the erasure receipts among them.
+nothing else makes again in the restored store. Each record is taken from it once, from
+its first row, and none the run read from the store the journal followed. A row of a kind
+this build does not know refuses the same way. When the journal's coverage starts after
+the earliest replay start and its genesis names the store the deployment journalled to
+before a change of store, that store is verified from its own anchor through the record
+the genesis names, and its records are opened before the journal's own. A journal whose
+coverage starts after the earliest replay start all the same, or that holds no genesis,
+leaves the recovery target not met: a change in between is in no record. A control or
+evidence record (`governance_journal.EVIDENCE_KINDS`) changes nothing and is never made
+again; the run reads the erasure receipts among them.
 
 Governed writes run before removals, so holds and revocations are in force before anything
 is removed. A selected record is made again in the store that was restored:
@@ -65,7 +66,7 @@ import binascii
 import hashlib
 import sys
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
@@ -324,6 +325,9 @@ class JournalRun:
     read_only: bool = False
     records: list[Opened] = field(default_factory=list)  # restrictive, opened
     widening: list[Opened] = field(default_factory=list)  # widening, opened
+    # The ids of the records read from the store the journal followed, which neither the
+    # journal nor the outbox gives the run again.
+    previous_ids: set[str] = field(default_factory=set)
     # The restored rows the widening records name (`read_widening_heads`); None until read,
     # or when the read failed.
     heads: Heads | None = None
@@ -440,9 +444,10 @@ class JournalRun:
         stopped. The drainer appends them once it starts, but nothing makes their changes
         again in the restored store but this. Appended under the journal lease (`--apply`
         without `--journal-read-only`, into a journal that holds its genesis), and made
-        again after the journal's own records either way; a row the run read from the store
-        the journal followed is neither. Only after the journal verified, so a tampered
-        chain leaves the store untouched."""
+        again after the journal's own records either way; a record the run read from the
+        store the journal followed is neither. Each record is taken once, by its id
+        (`_one_per_record`). Only after the journal verified, so a tampered chain leaves the
+        store untouched."""
         where = governance_journal.outbox_store()
         st = self.store
         if not self.replays or st is None or where is None:
@@ -456,17 +461,7 @@ class JournalRun:
         try:
             with query_tag("reconcile.journal.drain"):
                 missing = await _missing_rows(st, in_pg=where == "postgres", ch=ch)
-                # A row the store the journal followed holds was read from that store.
-                followed = {
-                    r.record_id
-                    for r in (*self.records, *self.widening)
-                    if r.source == "previous journal"
-                }
-                pending = [
-                    journal_store.Pending.from_row(r)
-                    for r in missing
-                    if r["record_id"] not in followed
-                ]
+                pending = _one_per_record(missing, previous=self.previous_ids)
                 for p in pending:
                     kind = str(p.record["kind"])
                     if family(kind) is None or (_restrictive(p) and family(kind) == "control"):
@@ -795,6 +790,7 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore, restored: s
                 return before
             report.journal.previous_store = followed.store
             start, coverage = before.coverage_start, [*before.coverage, *coverage]
+            run.previous_ids = {r.record_id for r in before.kept}
             # A record the drainer appended to both stores is counted once.
             ours = {r.record_id for r in kept}
             _count_evidence(report, (r.kind for r in before.kept if r.record_id not in ours))
@@ -810,8 +806,8 @@ async def _verified(run: JournalRun, st: journal_store.JournalStore, restored: s
     # The drainer appends the outbox's rows again after a change of store, so a record the
     # store the journal followed holds may be in the journal too: it is read once, from the
     # store that took it first.
-    seen = {r.record_id for r in (*run.records, *run.widening)}
-    code = await _opened(run, st, [r for r in kept if r.record_id not in seen], report.chain)
+    fresh = [r for r in kept if r.record_id not in run.previous_ids]
+    code = await _opened(run, st, fresh, report.chain)
     if code == 0:
         journal_widening.coverage(run, coverage)
     return code
@@ -1017,6 +1013,18 @@ async def _missing_rows(
         if len(rows) < OUTBOX_PAGE:
             break
     return missing
+
+
+def _one_per_record(
+    rows: Iterable[Mapping[str, Any]], *, previous: Collection[str]
+) -> list[journal_store.Pending]:
+    """Each record among the outbox `rows` once, from its first row, as the Postgres outbox
+    keeps one: the ClickHouse outbox keeps a row for each write of a record id that every
+    attempt shares (`governance_journal.stable_record_id`), which the journal appends once.
+    None that `previous` names, which the run read from the store the journal followed."""
+    return journal_store.first_of_each(
+        journal_store.Pending.from_row(r) for r in rows if str(r["record_id"]) not in previous
+    )
 
 
 def checklist_steps(points: Sequence[GroupPoint], *, uncovered: bool) -> list[str]:

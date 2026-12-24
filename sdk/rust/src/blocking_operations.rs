@@ -2164,6 +2164,29 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker.put", &request, options)
     }
+    /// Call `knowledge.source.worker.put_identities`.
+    pub fn knowledge_source_worker_put_identities(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutIdentitiesInput,
+    ) -> Result<crate::KnowledgeSourceWorkerPutIdentitiesOutput, crate::Error> {
+        self.knowledge_source_worker_put_identities_with_options(
+            request,
+            crate::CallOptions::default(),
+        )
+        .map(|result| result.data)
+        .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.put_identities` with per-request options and metadata.
+    pub fn knowledge_source_worker_put_identities_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutIdentitiesInput,
+        options: crate::CallOptions,
+    ) -> Result<
+        crate::CallResult<crate::KnowledgeSourceWorkerPutIdentitiesOutput>,
+        crate::CallFailure,
+    > {
+        self.call("knowledge.source.worker.put_identities", &request, options)
+    }
     /// Call `knowledge.source.worker.renew`.
     pub fn knowledge_source_worker_renew(
         &self,
@@ -2462,6 +2485,74 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
         self.call("knowledge.catalog", &request, options)
     }
+    /// Call `knowledge.composite.set`.
+    pub fn knowledge_composite_set(
+        &self,
+        request: crate::CompositeSetInput,
+    ) -> Result<crate::CompositeSetOutput, crate::Error> {
+        self.knowledge_composite_set_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.composite.set` with per-request options and metadata.
+    pub fn knowledge_composite_set_with_options(
+        &self,
+        request: crate::CompositeSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CompositeSetOutput>, crate::CallFailure> {
+        self.call("knowledge.composite.set", &request, options)
+    }
+    /// Call `knowledge.composite.list`.
+    pub fn knowledge_composite_list(
+        &self,
+        request: crate::CompositeListInput,
+    ) -> Result<crate::CompositeListOutput, crate::Error> {
+        self.knowledge_composite_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.composite.list` with per-request options and metadata.
+    pub fn knowledge_composite_list_with_options(
+        &self,
+        request: crate::CompositeListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CompositeListOutput>, crate::CallFailure> {
+        self.call("knowledge.composite.list", &request, options)
+    }
+    /// Call `knowledge.composite.approve`.
+    pub fn knowledge_composite_approve(
+        &self,
+        request: crate::CompositeApproveInput,
+    ) -> Result<crate::CompositeApproveOutput, crate::Error> {
+        self.knowledge_composite_approve_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.composite.approve` with per-request options and metadata.
+    pub fn knowledge_composite_approve_with_options(
+        &self,
+        request: crate::CompositeApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CompositeApproveOutput>, crate::CallFailure> {
+        self.call("knowledge.composite.approve", &request, options)
+    }
+    /// Call `knowledge.composite.remove`.
+    pub fn knowledge_composite_remove(
+        &self,
+        request: crate::CompositeRemoveInput,
+    ) -> Result<crate::CompositeRemoveOutput, crate::Error> {
+        self.knowledge_composite_remove_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.composite.remove` with per-request options and metadata.
+    pub fn knowledge_composite_remove_with_options(
+        &self,
+        request: crate::CompositeRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CompositeRemoveOutput>, crate::CallFailure> {
+        self.call("knowledge.composite.remove", &request, options)
+    }
     /// Call `knowledge.access.explain`.
     pub fn knowledge_access_explain(
         &self,
@@ -2582,6 +2673,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
         self.call("knowledge.legal_hold.get", &request, options)
     }
+    /// Call `knowledge.links.audit`.
+    pub fn knowledge_links_audit(
+        &self,
+        request: crate::KnowledgeLinksAuditInput,
+    ) -> Result<crate::KnowledgeLinksAuditOutput, crate::Error> {
+        self.knowledge_links_audit_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.links.audit` with per-request options and metadata.
+    pub fn knowledge_links_audit_with_options(
+        &self,
+        request: crate::KnowledgeLinksAuditInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLinksAuditOutput>, crate::CallFailure> {
+        self.call("knowledge.links.audit", &request, options)
+    }
     /// Call `knowledge.source.held`.
     pub fn knowledge_source_held(
         &self,
@@ -2598,6 +2706,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
         self.call("knowledge.source.held", &request, options)
+    }
+    /// Call `knowledge.links.confirm`.
+    pub fn knowledge_links_confirm(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+    ) -> Result<crate::KnowledgeLinksConfirmOutput, crate::Error> {
+        self.knowledge_links_confirm_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.links.confirm` with per-request options and metadata.
+    pub fn knowledge_links_confirm_with_options(
+        &self,
+        request: crate::KnowledgeLinksConfirmInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeLinksConfirmOutput>, crate::CallFailure> {
+        self.call("knowledge.links.confirm", &request, options)
     }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
@@ -4391,6 +4516,40 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CostAgentSummaryOutput>, crate::CallFailure> {
         self.call("cost.agent_summary", &request, options)
+    }
+    /// Call `session.receipt`.
+    pub fn session_receipt(
+        &self,
+        request: crate::SessionReceiptInput,
+    ) -> Result<crate::SessionReceiptOutput, crate::Error> {
+        self.session_receipt_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.receipt` with per-request options and metadata.
+    pub fn session_receipt_with_options(
+        &self,
+        request: crate::SessionReceiptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionReceiptOutput>, crate::CallFailure> {
+        self.call("session.receipt", &request, options)
+    }
+    /// Call `session.list`.
+    pub fn session_list(
+        &self,
+        request: crate::SessionListInput,
+    ) -> Result<crate::SessionListOutput, crate::Error> {
+        self.session_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `session.list` with per-request options and metadata.
+    pub fn session_list_with_options(
+        &self,
+        request: crate::SessionListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::SessionListOutput>, crate::CallFailure> {
+        self.call("session.list", &request, options)
     }
     /// Call `usage.month`.
     pub fn usage_month(
@@ -10100,5 +10259,22 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::EntityHistoryOutput>, crate::CallFailure> {
         self.call("entity.history", &request, options)
+    }
+    /// Call `entity.suggestions`.
+    pub fn entity_suggestions(
+        &self,
+        request: crate::EntitySuggestionsInput,
+    ) -> Result<crate::EntitySuggestionsOutput, crate::Error> {
+        self.entity_suggestions_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `entity.suggestions` with per-request options and metadata.
+    pub fn entity_suggestions_with_options(
+        &self,
+        request: crate::EntitySuggestionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::EntitySuggestionsOutput>, crate::CallFailure> {
+        self.call("entity.suggestions", &request, options)
     }
 }

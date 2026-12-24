@@ -1,0 +1,15 @@
+{
+  "name": "list",
+  "arguments": {
+    "cursor": "e0:doc-0002"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Cursor expired: start the listing again."
+      }
+    ],
+    "isError": true
+  }
+}

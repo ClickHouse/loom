@@ -282,6 +282,7 @@ def _row(
         memory_key=key,
         namespace=namespace,
         value={"t": 1} if value is None else value,
+        value_text="",
         memory_type="semantic",
         confidence=1.0,
         version=version,

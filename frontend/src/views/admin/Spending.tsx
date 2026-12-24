@@ -36,11 +36,13 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../../components/ui/ListToolbar";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
+import { PageLink } from "../../components/PageLink";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { IconButton } from "../../components/IconButton";
 import { displayAgent, SENTINEL_AGENTS } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
+import { isSessionId } from "../../lib/sessionId";
 import { PageContainer } from "../../layout/PageContainer";
 import { AgentSpend } from "./AgentSpend";
 import { ClientsPanel } from "./Clients";
@@ -149,7 +151,12 @@ const UNDECLARED = "undeclared";
 const ANSWER_OP = "assistant.ask";
 const ANSWER_CACHE_TIP =
   "An assistant answer's run counts the answer's own model turns, as its completion does, not those of its tool calls.";
+const SESSION_COST_TIP =
+  "What Loom's own model calls for this session cost. The agent's own model cost is on its timeline.";
 const ESTIMATED_TIP = "Estimated from the response bytes by content class, not the provider's token count.";
+
+// The days the breakdown reads, today included.
+const WINDOW_DAYS = 7;
 
 function isBreakdown(v: string): v is Breakdown {
   return Object.hasOwn(BREAKDOWN_QUERY, v);
@@ -271,7 +278,7 @@ function SpendTab() {
       // namespaces the caller reads (`resolve_org_scope`).
       if (!readsUsage) return;
       const id = { org: identity.org, namespace: identity.namespace };
-      const query = { days: 7, ...BREAKDOWN_QUERY[breakdown], signal };
+      const query = { days: WINDOW_DAYS, ...BREAKDOWN_QUERY[breakdown], signal };
       Promise.all([
         listCostRollup(id, query),
         breakdown === "run" ? listCostRollup(id, { ...query, operation: ANSWER_OP }) : null,
@@ -802,14 +809,27 @@ function turnDetail(r: CostRow): string {
 /** One row per turn, run or session: when it started, its calls and the reads among them that
  *  found nothing, the time to its first finding read, the prompt tokens its model calls read
  *  from the provider's cache (an assistant answer's run, the answer's own), and where its
- *  time and money went. A phone shows the id, Started, Calls and $, and says the rest under
- *  the id. */
+ *  time and money went. A session's id opens its timeline, over the days the table reads. A
+ *  phone shows the id, Started, Calls and $, and says the rest under the id. */
 function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; phone: boolean }) {
+  const { namespace } = useIdentity();
   const idCell = (r: CostRow) => {
     const id = turnId(r, by);
     return (
       <span className="block min-w-0">
-        {id ? (
+        {by === "session" && isSessionId(id) ? (
+          <span className="break-all">
+            <PageLink
+              view="code"
+              query={{ session: id, hours: String(WINDOW_DAYS * 24) }}
+              namespace={namespace}
+              label={`Open session ${id}`}
+              back="Usage"
+            >
+              {id}
+            </PageLink>
+          </span>
+        ) : id ? (
           <span className="font-mono text-xs break-all">{id}</span>
         ) : (
           <span className="text-text-muted">{UNDECLARED}</span>
@@ -852,7 +872,14 @@ function TurnTable({ rows, by, phone }: { rows: CostRow[]; by: TurnBreakdown; ph
     { label: "Provider wait ms", cell: (r) => <span className="tabular text-xs">{ms(r.provider_wait_ms)}</span> },
     { label: "Top ops", cell: (r) => <TopOps ops={r.top_ops ?? []} /> },
     {
-      label: "$",
+      label:
+        by === "session" ? (
+          <TipTarget tip={SESSION_COST_TIP} underline>
+            Loom $
+          </TipTarget>
+        ) : (
+          "$"
+        ),
       width: "90px",
       phone: true,
       cell: (r) => (

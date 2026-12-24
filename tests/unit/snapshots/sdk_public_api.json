@@ -18,7 +18,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "Agent.methods": {
     "call": [
@@ -126,7 +127,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -148,7 +150,8 @@
     "declare_session_protection",
     "auth",
     "audience",
-    "membership_cache_s"
+    "membership_cache_s",
+    "require_write_labels"
   ],
   "clients": {
     "account": {
@@ -211,6 +214,7 @@
       "methods": {
         "list": [
           "event_type",
+          "resolver_memory_ids",
           "actor",
           "since",
           "until",
@@ -996,6 +1000,10 @@
             "history": [
               "body",
               "options"
+            ],
+            "suggestions": [
+              "body",
+              "options"
             ]
           }
         },
@@ -1269,6 +1277,22 @@
               "body",
               "options"
             ],
+            "composite_approve": [
+              "body",
+              "options"
+            ],
+            "composite_list": [
+              "body",
+              "options"
+            ],
+            "composite_remove": [
+              "body",
+              "options"
+            ],
+            "composite_set": [
+              "body",
+              "options"
+            ],
             "corrections_apply": [
               "body",
               "options"
@@ -1382,6 +1406,14 @@
               "options"
             ],
             "legal_hold_update": [
+              "body",
+              "options"
+            ],
+            "links_audit": [
+              "body",
+              "options"
+            ],
+            "links_confirm": [
               "body",
               "options"
             ],
@@ -1590,6 +1622,10 @@
               "options"
             ],
             "source_worker_put": [
+              "body",
+              "options"
+            ],
+            "source_worker_put_identities": [
               "body",
               "options"
             ],
@@ -2685,6 +2721,14 @@
               "options"
             ],
             "brief_save": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
+            "receipt": [
               "body",
               "options"
             ]
@@ -3899,7 +3943,8 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "field_classes"
         ],
         "list": [
           "limit",
@@ -3990,7 +4035,8 @@
           "machine_authored",
           "fields",
           "fresh",
-          "links"
+          "links",
+          "explain"
         ],
         "get_many": [
           "items",
@@ -4163,7 +4209,9 @@
           "replaces",
           "change_note",
           "expected_draft_sha256",
-          "decisions"
+          "decisions",
+          "labels",
+          "derived_from_run"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -4475,7 +4523,12 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "promote": [
           "memory_key",
@@ -4624,7 +4677,12 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private",
+          "labels",
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "set_from_messages": [
           "messages",
@@ -4770,6 +4828,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }
@@ -4814,13 +4873,15 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
           "proposal_policy",
           "user_corrections",
           "link_suggestions",
           "coverage_sweep",
-          "document_review"
+          "document_review",
+          "facet_person_grouping"
         ],
         "register_category": [
           "name",
@@ -5569,6 +5630,7 @@
     "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",

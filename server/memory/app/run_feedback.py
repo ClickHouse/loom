@@ -186,12 +186,21 @@ async def record_report(
     )
 
 
+async def labels_landed(op: str) -> bool:
+    """Whether every label this process buffered has landed (`usage.labels_landed`). The wait
+    is the budget `op` has left, and never less than a flush loop's insert already sending
+    takes to answer."""
+    background_s = settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1
+    return await usage_store.labels_landed(max(request_time_left_s(op), background_s))
+
+
 @dataclass(frozen=True, slots=True)
 class CreditRetraction:
-    """What one retraction cancelled: distinct memories per label kind whose credit it
-    took back, the compensating events sent (a retried insert of the same block lands
-    once), and whether credit is left in scope past `limit`."""
+    """What one retraction cancelled: distinct memories whose credit it took back, of any
+    label kind (`memories`) and of each, the compensating events sent (a retried insert of
+    the same block lands once), and whether credit is left in scope past `limit`."""
 
+    memories: int
     used: int
     evidence: int
     harm: int
@@ -230,13 +239,8 @@ async def retract_credit(
     Retry-After 5 s)."""
     # This process's buffered labels land first, so a retraction right after a
     # run.complete on the same process cancels them too. One that cannot land would be
-    # left counting after the retraction: refuse instead. The wait is the op's budget
-    # left, and never less than a flush loop's insert already sending takes to answer.
-    wait_s = max(
-        request_time_left_s("run.retract_credit"),
-        settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1,
-    )
-    if not await usage_store.labels_landed(wait_s):
+    # left counting after the retraction: refuse instead.
+    if not await labels_landed("run.retract_credit"):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
 
     # A dry run writes nothing, so it waits for no other retraction.
@@ -283,11 +287,12 @@ async def retract_credit(
                 rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
-    def memories(kind: str) -> int:
+    def memories(*kinds: str) -> int:
         # A group below zero is an over-cancel put back, not a credit retracted.
-        return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
+        return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
+        memories=memories(*usage_credit.RETRACTABLE_EVENT_TYPES),
         used=memories(USED_EVENT),
         evidence=memories(EVIDENCE_EVENT),
         harm=memories(HARM_EVENT),

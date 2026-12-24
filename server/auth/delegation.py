@@ -2,7 +2,7 @@
 
 A child gets requested ∩ the parent token's ceiling ∩ the creator's live
 grants, never more; for a per-namespace child of a primary flat parent the
-ceiling on a standard namespace is the grant itself (`_primary`). On a
+ceiling on a standard namespace is the grant itself (`is_primary`). On a
 collection the creator's grants are read as the gate's creator cap reads them
 (`_creator_role`). The rules and the recheck on every request are in
 docs/guides/tokens-and-grants.md (Delegated tokens). `loom mint-token` holds
@@ -27,7 +27,7 @@ from server.auth.bot_flags import NO_FLAGS, BotFlags, to_claim
 from server.auth.fail_closed import note_unreadable, unreadable
 from server.auth.jwt import REVOKED_PRINCIPAL_NEXT, AuthInfo, AuthorizationClaims, TokenError
 from server.core import pg, pg_grants, pg_mirrors
-from server.core.errors import LOC_SEGMENT_CHARS, cut_text
+from server.core.errors import cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
@@ -43,6 +43,8 @@ log = logging.getLogger(__name__)
 DEFAULT_TTL_DAYS = 90
 # The longest parent chain a token may carry.
 MAX_CHAIN_DEPTH = 8
+# The most characters of an unknown role's entry its refusal repeats.
+_ROLE_SHOWN_CHARS = 64  # not a setting: a wire bound of the refusal
 
 
 @dataclass(frozen=True)
@@ -375,7 +377,7 @@ async def _allowed_roles(
         allowed = ceiling_role(parent, org, ns, write=writes)
         if ns != "*":
             grant = await _creator_role(org, ns, creator)
-            if scoped and _primary(parent) and not await authz.may_be_restricted(org, ns):
+            if scoped and is_primary(parent) and not await authz.may_be_restricted(org, ns):
                 allowed = grant
             else:
                 # A flat child keeps the parent's cap: its one role also
@@ -446,8 +448,8 @@ def delegable_role(name: str | None) -> Role | None:
     named = Role.__members__.get(name.strip().upper())
     if named is not None and named > Role.ADMIN:
         raise _refuse(f"{named.name.lower()} is never delegated")
-    # The entry is the caller's text: cut to the bound of a name in a validation refusal.
-    shown = cut_text(name, LOC_SEGMENT_CHARS)
+    # The entry is the caller's text: cut, so the refusal stays one short line.
+    shown = cut_text(name, _ROLE_SHOWN_CHARS)
     raise HTTPException(
         status_code=422,
         detail={
@@ -457,7 +459,7 @@ def delegable_role(name: str | None) -> Role | None:
     )
 
 
-def _primary(token: AuthInfo) -> bool:
+def is_primary(token: AuthInfo) -> bool:
     """A flat token minted from no other: Loom's own sign-in, or
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
@@ -627,5 +629,6 @@ __all__ = [
     "creator_best_grant",
     "delegable_role",
     "delegate",
+    "is_primary",
     "write_ceiling",
 ]

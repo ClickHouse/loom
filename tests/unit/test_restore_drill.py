@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -972,6 +973,63 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
     # The rebuild's read of the scopes, then the warm-up's, then the centroid check's.
     assert seen == [("reconcile", STATEMENT_TIMEOUT_S), *[("documents", 0.0)] * 3]
     assert out.errors == [] and list(out.scopes_warm_s) == ["documents:acme/docs"]
+
+
+@pytest.mark.parametrize("authority", [False, True])
+def test_the_drills_reconcile_ends_each_restored_connection_asking_no_provider(
+    monkeypatch: pytest.MonkeyPatch, authority: bool
+) -> None:
+    """Fails when the drill's options stop short of the connection cleanup: with the
+    Postgres authority or without, its reconcile reaches `connected_restore.restore_all`
+    with `revoke` false, so no provider revokes a grant production still serves on,
+    applied, on the drill's connection, inside the drill (no outbox row), with the step
+    timed into the drill's steps."""
+    from server.cli import journal_replay
+    from server.code.app.index import repo_registry
+    from server.core import governance_journal, pg
+    from server.knowledge.app import connected_restore, crawl_restore, worker_restore
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from tests.fixtures.governance import MemoryJournalStore
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority)
+    seen: dict[str, Any] = {}
+
+    async def workers(restored: Any, *, apply: bool, ch: Any, say: Any) -> None:
+        seen["workers"] = (restored, apply, ch)
+
+    async def connections(*, apply: bool, ch: Any, revoke: bool = True) -> None:
+        seen["connections"] = (apply, ch, revoke, governance_journal._drilling.get())
+
+    async def crawls(*, apply: bool, ch: Any) -> None:
+        seen["crawls"] = (apply, ch)
+
+    monkeypatch.setattr(worker_restore, "restore_all", workers)
+    monkeypatch.setattr(connected_restore, "restore_all", connections)
+    monkeypatch.setattr(crawl_restore, "restore_all", crawls)
+    nothing = AsyncMock(return_value=None)
+    monkeypatch.setattr(restore, "_refusal", AsyncMock(return_value=""))
+    monkeypatch.setattr(restore, "_journal_ready", AsyncMock(return_value=0))
+    monkeypatch.setattr(restore, "_record_restore", nothing)
+    # Under the authority: the steps before the cleanup, and the legal holds' after it,
+    # whose refusal ends the run there.
+    monkeypatch.setattr(restore, "_listed", AsyncMock(return_value=([], [], [], 0)))
+    monkeypatch.setattr(restore, "_print_republication", nothing)
+    monkeypatch.setattr(restore, "_code_repos_mirror", nothing)
+    monkeypatch.setattr(restore, "_access_heads", nothing)
+    monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
+    monkeypatch.setattr(knowledge_reconcile, "hold", AsyncMock(return_value=0))
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", AsyncMock(return_value=0))
+    monkeypatch.setattr(knowledge_reconcile, "held_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(restore, "_legal_holds", nothing)
+    points = journal_replay.parse_points([NOW.isoformat()])
+    report = journal_replay.new_report("clickhouse", points, apply=True, store="bucket")
+    journal = journal_replay.JournalRun(points, report, MemoryJournalStore(), read_only=True)
+    ch, out = object(), restore_drill.Measured()
+    asyncio.run(restore_drill.measure(ch, journal, out, deadline=float("inf"), by_class={}))
+    assert seen["connections"] == (True, ch, False, True)
+    assert seen["workers"] == ("clickhouse" if authority else None, True, ch)
+    assert seen["crawls"] == (True, ch)
+    assert "source_cleanup" in [s.step for s in out.reconcile_steps]
 
 
 # -- record ----------------------------------------------------------------------------------

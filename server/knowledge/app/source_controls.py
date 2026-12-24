@@ -22,10 +22,9 @@ import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from server.auth import authz, machines
-from server.auth.context import current_auth
 from server.core import ch, ch_params
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -68,6 +67,7 @@ from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
     RETENTION_CAUSES,
+    RETENTION_GATES,
     RETENTION_KINDS,
     RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
@@ -138,10 +138,14 @@ T = TypeVar("T")
 # ======================================================================================
 
 
-async def require_controls_fleet() -> None:
+async def require_controls_fleet(kind: str = "", retention_days: int = 0) -> None:
     """A write of source controls is refused until every live replica runs the controls
-    migration: a build before it would fetch an item past a retention it does not read."""
+    migration: a build before it would fetch an item past a retention it does not read.
+    One of a retention above 0 on a `kind` of `RETENTION_GATES` waits for that kind's
+    migration too: an older build reads the row as unreadable."""
     await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
+    if retention_days and (at := RETENTION_GATES.get(kind)):
+        await machines.require_fleet(ch.get_client(), at)
 
 
 def require_governable(src: KnowledgeSource) -> None:
@@ -714,19 +718,6 @@ async def is_admin(org: str, namespace: str) -> bool:
     return await authz.row_reach(org, namespace, Role.ADMIN) is True
 
 
-# How much of a tracker source's private teams a caller is shown; a chat source's
-# channels follow `source_items_view`.
-PrivateView = Literal["full", "names", "none"]
-
-
-async def private_view(src: KnowledgeSource) -> PrivateView:
-    """How much of `src`'s private teams the caller is shown: `full` for a platform
-    admin, `names` for an administrator of its namespace, `none` for anyone else."""
-    if authz.is_platform_admin(current_auth()):
-        return "full"
-    return "names" if await is_admin(src.org, src.namespace) else "none"
-
-
 # ======================================================================================
 # The op
 # ======================================================================================
@@ -751,7 +742,7 @@ async def handle_knowledge_source_set_retention(
     if not state.changes_readable:
         raise _change_unreadable(state)
     if not input.dry_run:
-        await require_controls_fleet()
+        await require_controls_fleet(src.kind, input.retention_days or 0)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
     before = stored.controls
     after = merge(src.kind, stored, _request(input))

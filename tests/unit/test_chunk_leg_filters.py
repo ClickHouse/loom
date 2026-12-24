@@ -135,6 +135,24 @@ def test_a_packs_repositories_leave_out_the_chunks_of_the_others() -> None:
     assert "repo_tags" not in _chunk_parent_pred(_q(), {})
 
 
+def test_a_read_without_private_notes_leaves_their_chunks_out() -> None:
+    """Fails when the chunks of a long private note stay candidates of a pack's search: they
+    would take the anchors and the boosts of the rows it prints before the pool drops them.
+    A chunk of no memory stays."""
+    from server.memory.app.retrieval.chunks import _CAND_CHUNKS, _chunk_parent_pred
+
+    public = "NOT arrayExists(t -> startsWith(t, 'private-to:'), tags)"
+    for chunks in ("", _CAND_CHUNKS):
+        pred = _chunk_parent_pred(_q(private_tag=""), {}, chunks)
+        assert _PARENT_NOT_IN in pred and _PARENT_IN not in pred
+        (notes,) = _parent_reads(pred)
+        assert f"c.parent_memory_key NOT IN {notes}" in pred
+        rows, _, kept = notes.partition(" GROUP BY memory_key HAVING ")
+        assert "status IN (" not in rows  # a replaced note's chunks are in the table still
+        assert kept.startswith(f"NOT (min({public}) OR max({public} AND tombstoned_at IS NULL")
+    assert "private-to:" not in _chunk_parent_pred(_q(), {})
+
+
 def test_a_statement_that_names_its_chunks_tests_their_parents_alone() -> None:
     """Fails when stage 2 or a neighbour window, which know their few parents, test the
     tags of every key of the namespace again."""

@@ -725,7 +725,7 @@ that tells the bot to delete a memory or revoke a grant gets the read-only refus
 The plugins capture a coding session on their own. A bot outside them decides what to write.
 In short: record decisions and failures, not transcripts; recall once before a task, not once
 per step; hand a finished run's transcript to `memory.set_from_messages`; and report what the
-run relied on with `run.complete(memories_used=[...])`.
+run used with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
 
 ### Reads that label writes
@@ -743,6 +743,43 @@ writes can be labelled with what it read. Three things follow for a bot:
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
   it writes; once it has written, its run is marked incomplete and its reply is served.
+
+### Declaring what a write came from
+
+A bot's write carries what its run read. When the run read nothing, or the content came
+from elsewhere, the write says so:
+
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
+  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
+  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+- `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
+- `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
+  read-only companion bot's.
+- `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
+  for the memories and documents a memory write was built from (`knowledge.upsert` takes
+  its source documents in its own `derived_from`).
+
+The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
+`labels` and `derived_from_run`; every field is on `agent.client`.
+
+A write whose label names a namespace is stored apart from the target's other rows and
+served only to a reader of every namespace it names; its answer lists them in
+`input_namespaces`. While a replica of a build without migration 373 serves, such a write
+answers 503 `OVERLOADED` with reason `rollout_incomplete` and stores nothing: retry after
+`retry_after_s`. A replica of a build that runs migration 373 but computes no label, as
+the previous release does during an upgrade, stores the write unlabelled in the target and
+names the label fields in `ignored_args`. A bot whose derived writes must never be stored
+unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
+TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
+enforced`, which it does once every live replica runs migration 394 and so stores labelled
+writes, the client refuses `memory.set`, `memory.pin` and `knowledge.upsert` with its
+not-applied error, naming `write_labels` with nothing stored, and sends nothing. It keeps
+`enforced` for its life and reads `pending` again after 30 s. The option guards only those
+three ops, the writes that compute a label: every other write of content, such as
+`knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is stored
+unlabelled whatever the option, so a bot writes derived content through the three.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
+[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
 
 ## 5. Read mirrored documents
 

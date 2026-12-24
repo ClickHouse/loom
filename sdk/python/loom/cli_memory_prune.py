@@ -6,7 +6,8 @@ expire one group of them or lower its confidence.
   loom memory prune --namespace team --group misleading --apply
   loom memory prune --namespace team --group unused --demote --apply
 
-It lists three groups, each with up to 50 memories, their keys and why each is listed:
+A line has a memory's key, why it is listed, the last day it was served and what it was
+written from. There are three groups, each with up to 50 memories:
 
   misleading   reported as misleading at least twice, and more often than used
   unused       served on 10 or more of the last 90 days to agents that report what they
@@ -94,7 +95,10 @@ def add_parser(commands: Any) -> None:
 
 
 def _day(day: date) -> str:
-    return f"{day.day} {day:%B}"
+    """`12 August`, and with its year once that day has come round again, as the server's
+    reasons write a day."""
+    year = f" {day.year}" if (date.today() - day).days >= 365 else ""
+    return f"{day.day} {day:%B}{year}"
 
 
 def _rows(answer: Answer) -> list[Answer]:
@@ -110,6 +114,17 @@ def _total(answer: Answer) -> int:
     return sum(_count(entry.get("total")) for entry in _entries(answer, "groups"))
 
 
+def _row_line(group: str, row: Answer) -> str:
+    """One memory: its key, then the reason, the last day served and the source it names."""
+    said = [str(row.get("reason"))]
+    served = row.get("last_served_on")
+    if served and group != "not_served":  # that group's reason names the day
+        said.append(f"last served {_day(date.fromisoformat(served))}")
+    if source := row.get("source_ref"):
+        said.append(f"from {source}")
+    return f"  {_line(row.get('memory_key'))}  {_line(' · '.join(said))}"
+
+
 def _group_lines(group: str, answer: Answer) -> list[str]:
     """One group: its heading and size, then a line a memory, or why there is none."""
     if _unread(group, answer):
@@ -122,7 +137,7 @@ def _group_lines(group: str, answer: Answer) -> list[str]:
     shown = f"{total}, the first {len(rows)} shown" if 0 < len(rows) < total else str(total)
     return [
         f"{GROUPS[group]} ({shown})",
-        *(f"  {_line(r.get('memory_key'))}  {_line(r.get('reason'))}" for r in rows),
+        *(_row_line(group, row) for row in rows),
     ]
 
 

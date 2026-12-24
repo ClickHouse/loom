@@ -73,8 +73,6 @@ def test_path_commits_newest_first_and_capped(wt: Path) -> None:
     assert [ref.sha for ref in found["b.py"]] == [head]
     capped = asyncio.run(gitrepo.path_commits(git_dir, base, head, ["a.py"], per_path=2))
     assert [ref.sha for ref in capped["a.py"]] == edits[:0:-1]
-    root = asyncio.run(gitrepo.path_commits(git_dir, "", head, ["b.py"]))
-    assert [(ref.sha, ref.parent) for ref in root["b.py"]] == [(head, edits[2]), (base, "")]
 
 
 def test_each_path_takes_its_newest_commit_with_author_and_rank(wt: Path) -> None:

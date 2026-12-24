@@ -11,6 +11,8 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Final
 
+from fastapi import HTTPException
+
 from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
@@ -20,7 +22,7 @@ from server.memory.app import read_receipts
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
-from server.transport._common import ledger_identity
+from server.transport._common import http_exception_note, ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -343,9 +345,10 @@ def _answer_kept(
 ) -> dict[str, tuple[int, int, int]]:
     """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
     list the transport shortened before the fit (`shortened`, as (first, end, held):
-    `request_work.note_reply_carried`, MCP's `code.search` places) holds the items of what
-    that cut left that the fit kept, of every item the answer's list held, so an item the
-    cut left out has no receipt either."""
+    `request_work.note_reply_carried`, MCP's `code.search` places or an assistant
+    connection's `namespace.worklist` rows) holds the items of what that cut left that the
+    fit kept, of every item the answer's list held, so an item the cut left out has no
+    receipt either."""
     out = dict(kept)
     for path, (start, stop, held) in shortened.items():
         first, end, _ = kept.get(path, (0, stop - start, stop - start))
@@ -459,7 +462,8 @@ async def _success_response(
         return request_work.flag_response(_ok(req_id, await _search_answer(call, result)))
 
     # content[0].text is raw JSON — some clients parse it for display — except that
-    # an answer about another time starts with its coverage sentence (`tool_text`).
+    # an answer about another time starts with its coverage sentence, and a read that
+    # found nothing with where it looked (`tool_text`).
     # structuredContent mirrors the JSON for clients that prefer typed access. Both carry the
     # lean shape (hits and content, not ranking) unless the call said
     # explain=true; the ledger and idempotency store above keep the full one.
@@ -475,9 +479,6 @@ async def _success_response(
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
-    # The lists the lean shape shortened, read before the fit narrows them by what it
-    # carries: the receipts follow what it keeps (`_answer_kept`).
-    shortened = request_work.reply_carried(op.name)
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
     from server.transport.namespace_resolve import RESOLVED
@@ -489,6 +490,9 @@ async def _success_response(
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
         lean_dict = with_source(lean_dict, call.source)
     lean_dict = fit_for_assistant(op.name, lean_dict)
+    # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
+    # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
+    shortened = request_work.reply_carried(op.name)
 
     # The text is the structured content as sent.
     sent = _SentText(
@@ -581,7 +585,10 @@ def _handler_failed(
         success=False,
         error_code=error_code,
         request_id=request_id,
-        error=e,
+        # A handler's HTTPException is recorded by its status and code, as over HTTP;
+        # the request metrics read the code of the exception itself.
+        error=http_exception_note(e) if isinstance(e, HTTPException) else e,
+        answered=e,
     )
     try:
         from server.observability import otel as _otel

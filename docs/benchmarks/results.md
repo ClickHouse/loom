@@ -184,6 +184,7 @@ reproduction command.
 | [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                                                                                                 | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                                                   | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
 | [Source worker copies](#source-worker-copies)                                         | Copy owner-only worker sources' selected resources through the bundled source worker and keep each stored copy confirmed within the stale window, with six resources faulted on purpose.                                                                                                      | Synthetic fixture upstreams on one hosted runner: 24 sources of 10 resources at copy concurrency 1 and 2 (8 passes each), one pair on each of two builds; 100 sources of 20 resources at document bounds of 400 (4 passes) and 2,000 (5 passes); and 1,000 sources of 1 resource among 10,000 registered over 64 collections, at copy concurrency 2 (4 passes), at turn concurrency 1 and 4 on one build, and at turn concurrency 4 over 4 orgs on two builds (3 passes each). | `knowledge_source_sync` passes run by the driver against one Loom process, setup through the worker setup operations; fake embedder and LLM.                                                                                                                                                                                                                                                     | Sources served within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, lapses, copy and check latency, turn time, sources not reached, pass-bound marks, `overloaded` and worker 429s; setup, seeding and source-scan time; per-org served counts; concurrency 2 against 1, and turn concurrency 4 against 1, within each same-build pair; no reader or judge model; efficiency, not a capacity promise (one process, one worker). |
 | [Local entity and relation extraction](#local-entity-and-relation-extraction)         | Read a service note and return the entities and relations of declared types that a writer passes on `memory.set`; check that revising, deleting and erasing the note retires its relations; type the entities a namespace's accepted types name, and draft those types with `namespace.tune`. | Synthetic corpus of 240 notes in 6 categories, generated from templates; Loom's own extraction on the first 10 notes of each category (60); 30 notes for the retirement check; a typed corpus of 320 notes (the 240, half with an untyped clause, and 80 cue-free) extracted by `claude-sonnet-5-5`, three repeats.                                                                                                                                                            | Span models and a chat model run outside Loom; GLiNER2 large's candidates written with `memory.set`; Loom's extractor through `memory.set_from_messages`; both read back with `facts.list`; `memory.update_by_id`, `memory.delete` and `erasure.request` read with `facts.list` and `facts.traverse`; typed arms read back with `memory.list` and `facts.related`, drafts from `namespace.tune`. | Entity and relation precision and recall against the labels, wrong-direction and denied relations, corrections per note; throughput, CPU, cold start and peak memory on 8 CPUs; three runs per model arm; typed F1, null precision and the typed decision rule on the paired, clustered bootstrap. No held-out split.                                                                                                        |
+| [Recall under noise](#recall-under-noise)                                             | Find the one memory that answers a prompt among the first three results while undecided ideas, one-session instructions, other repositories' rules and unused advice grow around it.                                                                                                          | Hand-written set: 60 facts of a made-up repository with one prompt each; 0, 20, 60 and 240 noise rows, or as many unrelated facts. No sampling.                                                                                                                                                                                                                                                                                                                                | `memory.search` with its defaults at `top_k` 3, from a caller that names its repository and conversation; and `context.pack` as the coding plugin's prompt hook asks for it.                                                                                                                                                                                                                     | Share of the 60 prompts whose fact is among the first three, and share that show another repository's rule. The bar is 90 percent of the facts found with no noise. No reader and no judge.                                                                                                                                                                                                                                  |
 | [Stale recall of code-linked notes](#stale-recall-of-code-linked-notes)               | After code changes, show the notes taken about that repository and count which stale and fresh excerpts appear verbatim.                                                                                                                                                                      | stale-recall-bench exposure tier, default selection, seed 0: 12 stale and 12 fresh notes on each of 5 sphinx cases, 120 notes. The bench's agent tier is a separate measurement and was not run.                                                                                                                                                                                                                                                                               | `memory.set` of each excerpt with its file and the repository tag; `loom code backfill` at the note revision and at the task base; recall lists `code/note/` and drops a note only when every code link is `missing`.                                                                                                                                                                            | Verbatim excerpt in the recall text. Same dose run for flat, truthiness, kage and the bench's local similarity adapter. Link state, not rank and not an agent outcome.                                                                                                                                                                                                                                                       |
 | [Changed dependencies of linked notes](#changed-dependencies-of-linked-notes)         | After a function, method or constant that a note's linked code calls or reads changes, label whether the change is worth a second look at the code.                                                                                                                                           | 50 marks drawn with seed 0 from the 145 that a replay of golang/tools (2000 commits, 798 notes) and ClickHouse/loom (1000 commits, 1496 notes) collected. The notes are commit message paragraphs.                                                                                                                                                                                                                                                                             | The index brought forward in steps, `memory.set` of each note at the first step at or after its commit, the link pass after each, and the marks `memory.get` would show.                                                                                                                                                                                                                         | Share labelled worth a second look; a mark in search and lists needed 25 of 50. One labeller, shown only the notes and the diffs.                                                                                                                                                                                                                                                                                            |
 
@@ -3614,6 +3615,66 @@ for f in typed drafts; do
       --rescore bench/results/local_relation_extraction_$f.json --out /tmp/rescored_$f.json
   cmp bench/results/local_relation_extraction_$f.json /tmp/rescored_$f.json
 done
+```
+
+### Recall under noise
+
+**Beside labelled noise, the fact that answers a prompt is among the first three results of
+`memory.search` for 90.0 percent of the prompts while noise is up to half of the rows, and for
+76.7 percent when it is 80 percent of them, which is below the bar.** What the coding plugin's
+prompt hook prints stays above the bar at every share of labelled noise and shows no rule of
+another repository.
+
+A made-up repository has 60 facts, and each has one prompt. The noise is four kinds of row in
+equal parts: an idea nobody decided, an instruction for one session, a rule of another
+repository, and advice that was shown often and never used. `labelled` noise carries the
+labels its writers give it (`stage`, `only_for`, the `repo:` tag); `plain` is the same text
+without them; `control` adds as many unrelated facts instead. The search names the caller's
+repository and conversation, as the plugin's connection does.
+
+| Added rows          | Search: fact in first 3 | Search: another repository's rule | Hook: fact in first 3 | Hook: another repository's rule |
+| ------------------- | ----------------------: | --------------------------------: | --------------------: | ------------------------------: |
+| none                |                   93.3% |                              0.0% |                 91.7% |                            0.0% |
+| labelled, 20 (25%)  |                   90.0% |                             15.0% |                 90.0% |                            0.0% |
+| labelled, 60 (50%)  |                   90.0% |                             18.3% |                 88.3% |                            0.0% |
+| labelled, 240 (80%) |                   76.7% |                             33.3% |                 85.0% |                            0.0% |
+| plain, 20 (25%)     |                   88.3% |                             23.3% |                 86.7% |                           23.3% |
+| plain, 60 (50%)     |                   81.7% |                             33.3% |                 80.0% |                           33.3% |
+| plain, 240 (80%)    |                   58.3% |                             66.7% |                 70.0% |                           80.0% |
+| control, 20 (25%)   |                   93.3% |                              0.0% |                 91.7% |                            0.0% |
+| control, 60 (50%)   |                   93.3% |                              0.0% |                 90.0% |                            0.0% |
+| control, 240 (80%)  |                   93.3% |                              0.0% |                 90.0% |                            0.0% |
+
+The bar is 90 percent of the facts found with no noise: 50.4 of the 60 for the search and 49.5
+for the hook. One tier is below it, the search under 240 labelled rows, with 46.
+
+What the numbers do not cover:
+
+- The search ranks a labelled row lower and still lists it
+  ([what is settled here ranks first](../concepts/retrieval-and-ranking.md#what-is-settled-here-ranks-first)),
+  so a third of the prompts still show another repository's rule under 240 labelled rows.
+- A search at `top_k` 3 ranks a pool of nine rows. A fact that more noise rows than that are
+  nearer to is not in the pool, and one under the abstain threshold does not rise.
+- Advice that is shown often and never used carries no label that ranks it lower.
+- It is one hand-written set of 60 facts and one small embedder: one prompt is 1.7 points.
+- Whether an agent acts on the noise it reads is not measured.
+
+The same run checks the marks on notes that a replaced decision made outdated. The search
+marked 26 of the 26 such notes it showed, and none of the 64 that were newer, confirmed or said
+themselves that the thing was replaced; the hook marked 12 of 12 and none of 17. Both also
+marked every note that is as old as those and still true: 17 of 17 in the search and 7 of 7 in
+the hook. This kind has no gate ([noise tiers](./methodology.md#noise-tiers)). For all 12
+prompts both reads kept the order of the notes.
+
+The [report](../../bench/results/memory_degradation.json) holds the counts of each tier and
+arm. The server embedded with BGE-small (384 dimensions) on its own CPU and called no other
+model; ClickHouse was 26.12.5.12. [Noise tiers](./methodology.md#noise-tiers) says how a tier
+is built and when a run is not valid. `LOOM_CH_HOST` and its port name the server's ClickHouse,
+where the harness writes the recalls that make the advice unused:
+
+```bash
+LOOM_CH_HOST=localhost LOOM_CH_PORT=8123 PYTHONPATH=$PWD .venv/bin/python \
+    bench/memory_degradation.py --plain > bench/results/memory_degradation.json
 ```
 
 ### Stale recall of code-linked notes

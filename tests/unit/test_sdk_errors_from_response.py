@@ -173,6 +173,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
     "DATE_RANGE_EMPTY": ValidationError,  # a 422 a range with `until` before `since` gets
     "PAST_TIME_UNSUPPORTED": ValidationError,  # a 422: the op has no such time field
+    # a 422 namespace.register answers for clean_up_auto beside a retention
+    "RETENTION_APPLIES": ValidationError,
     # the 422 a search with no word to order by is refused with
     "ORDER_RECENT_NEEDS_A_WORD": ValidationError,
     "GLOSSARY_NEEDS_LEXICAL": ValidationError,
@@ -248,6 +250,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "WRONG_REPOSITORY": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     # question.ask's and question.answer's refusals, with no SDK class: mapped by status.
     "RUN_NOT_ACTIVE": PreconditionFailed,
     "QUESTION_LIMIT": PreconditionFailed,

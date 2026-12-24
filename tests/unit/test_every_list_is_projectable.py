@@ -19,7 +19,7 @@ from pydantic import BaseModel
 from server.code.api import models_repos as code
 from server.core.errors import ValidationError
 from server.identity.api import models_grants
-from server.insights.api import models_audit
+from server.insights.api import models_audit, models_session
 from server.knowledge.api import models_conversations as conversations
 from server.knowledge.api import models_knowledge as knowledge
 from server.knowledge.api import models_query_history as query_history
@@ -155,6 +155,7 @@ PROJECTED: dict[str, type[BaseModel]] = {
     "LiveSourceListInput": live_sources.LiveSourceRow,
     "MemoryListInput": crud._MemoryListEntry,
     "QueryHistoryListInput": query_history.QueryHistorySource,
+    "SessionListInput": models_session.SessionListRow,
     "StewardshipListInput": stewardship.StewardshipItem,
 }
 

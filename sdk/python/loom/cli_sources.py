@@ -79,7 +79,7 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
-        "github": "until someone deletes them in Loom",
+        "github": "while GitHub has them",
     }
 )
 # What a recording source that follows the store keeps, after "kept".
@@ -316,8 +316,8 @@ def _change_counts(change: Mapping[str, Any], kind: str) -> str:
 
 def retention_clause(days: object, scope: object, kind: str) -> str:
     """`30 days after the meeting`, or `none`: counted from the kind's item time, a
-    meeting's start on a recording source and a file's or page's last change elsewhere
-    (a Meet transcript in Drive included)."""
+    meeting's start on a recording source, an issue's last change on a GitHub one and a
+    file's or page's last change elsewhere (a Meet transcript in Drive included)."""
     if not isinstance(days, int) or days <= 0:
         return "none"
     span = _plural(days, "day")
@@ -325,6 +325,8 @@ def retention_clause(days: object, scope: object, kind: str) -> str:
         return f"{span} after the meeting"
     if kind == "slack":
         return f"{span} after the conversation"
+    if kind == "github":
+        return f"{span} after the issue's last change"
     if scope == "discussions":
         return f"{span} after each document's last change, for meeting transcripts"
     return f"{span} after each document's last change"

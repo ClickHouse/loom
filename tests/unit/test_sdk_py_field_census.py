@@ -5,9 +5,9 @@ takes the op's body type and sends every field. A hand-written client method
 (`agent.memory`, `agent.knowledge`, ...) builds the body from its own keyword
 parameters, so a field added to an op's input reaches it only when someone adds
 a parameter. This census lists, for every op a hand-written method posts through
-a `/v1/<op>` string literal, the input fields none of those methods can send,
-and fails when the list differs from `sdk_py_field_census.json` beside this
-file.
+a `/v1/<op>` string literal or a module-level name bound to one, the input
+fields none of those methods can send, and fails when the list differs from
+`sdk_py_field_census.json` beside this file.
 
 What the census cannot see:
 

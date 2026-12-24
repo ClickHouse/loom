@@ -46,7 +46,12 @@ each one a call does not name. Where one of these fields filters a read (searche
 the startup pack, conversation and run listings, `memory.update`'s key lookup), `-`
 means no filter: a search that names no run reads every run's rows. Where the field is
 the row's address (`memory.get`, `memory.list`, `memory.stack`, working memory, profile
-writes, saved messages), `-` is the row written with no user, session or run.
+writes, saved messages), `-` is the row written with no user, session or run. On a
+`run.*` operation, `run_id` names the run the operation reads or acts on, and `-` names
+none: the operation answers as it does when the call leaves `run_id` out. `run.begin`
+makes an id; `run.get` and `run.progress` refuse the call, and so does `run.complete`,
+unless its MCP connection claims a run
+([one close a run](../features/runs.md#one-close-a-run)).
 
 **Reads span every author.** A read defaults to `agent="*"`: every row of the namespace,
 whoever wrote it. Passing an `agent` only narrows. `user_id` and `session_id` on a read
@@ -437,7 +442,8 @@ than `namespace`:
   ([runs linked to a PR](../features/code-index/history-and-prs.md#runs-linked-to-a-pr)).
   The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
-  belong to a principal, not to one user. So are `code.repo.remove` and
+  belong to a principal, not to one user. So are `session.receipt` and `session.list`, for
+  the same reason. So are `code.repo.remove` and
   `code.repo.remove_all`: retiring an index erases every user's rows in its namespace,
   and `code.draft_doc`, whose draft lists the trunk's team decisions to every reader of
   the namespace. So are `code.why` and `code.catch_up`, whose answers carry the linked
@@ -452,10 +458,11 @@ than `namespace`:
 ## Agent-written rows and the shared layer
 
 Inside a namespace, rows in `loom.memory` are keyed by the full tuple: the same
-`memory_key` written by two agents, or for two users, is two rows. That is the per-agent
-("private") layer, and it is what `memory.search` reads by default (`scope="private"`).
-"Private" here means _not promoted_, not _hidden_: every reader of the namespace can read
-these rows unless `read_scope` narrows it.
+`memory_key` written by two agents, or for two users, is two rows. These are the
+namespace's own rows, and they are what `memory.search` reads by default. The value that
+asks for them, `scope="private"`, is not about privacy: every reader of the namespace can
+read these rows unless `read_scope` narrows it. A note the team cannot read is a
+[private note](../features/namespaces-and-sharing.md#private-notes).
 
 The **shared layer**, `loom.shared`, holds one row per `(org, namespace, memory_key)`: a
 namespace-owned, canonical version of a fact that no longer belongs to the agent that

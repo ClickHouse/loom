@@ -35,7 +35,7 @@ class WorkingMemoryAppendInput(_Identity):
     block_key: str = Field(default="scratchpad", min_length=1, max_length=80)
     # Text added at the end of the block.
     addition: str = Field(..., min_length=1, max_length=MAX_CHAR_LIMIT)
-    # Put between the existing text and `addition`; unused when the block is new.
+    # Put between the existing text and `addition`; unused when either is empty.
     separator: str = "\n"
 
 

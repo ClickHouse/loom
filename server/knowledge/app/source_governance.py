@@ -853,7 +853,9 @@ async def _rewrite_threads(
     (`_purge_owed`). A rewrite is stored past the gate, so each written one is judged as
     the sweep judges a stored copy: those a `passed` rule matches (a cut shorter than a
     length rule) are noted right after the page's writes, so a later page that fails
-    leaves them noted."""
+    leaves them noted. The holds are read by address beside the page's writes
+    (`legal_holds.held_documents`): a thread one covers then is neither owed nor written,
+    and holds that cannot be read end the visit before a write of the page."""
     docs = await speaker_documents.load_current(src.org, src.namespace, uris)
     tag = domain.source_tag(src.name)
     cuts: list[tuple[speaker_documents.LoadedDoc, speaker_text.Rewrite]] = []
@@ -880,6 +882,13 @@ async def _rewrite_threads(
             placeholder="",
         )
         cuts.append((d, r))
+    if cuts:
+        # Read here, beside the page's writes: the pass's own set was read at the start
+        # of the namespace, and a thread a hold covers now is left as it is.
+        kept = await legal_holds.held_documents(
+            src.org, src.namespace, [d.source_uri for d, _ in cuts]
+        )
+        cuts = [(d, r) for d, r in cuts if d.source_uri not in kept]
     # A write against the version read numbers the revision after it.
     owed = {d.source_uri: d.row.revision + 1 for d, _ in cuts}
     await _owe(src, add=owed)
@@ -981,25 +990,32 @@ def _except(owed: Mapping[str, int], uris: Collection[str]) -> dict[str, int]:
 async def _purge_below(src: KnowledgeSource, below: Mapping[str, int]) -> set[str]:
     """Every version of each address below its revision, its chunks and vectors at once
     (`vectors="now"`), `document_purge.MAX_ADDRESSES` to a call; the addresses not
-    purged. A failed call is noted on the pass, and the calls after it wait for the next
-    visit."""
+    purged. The holds are read by address before each call
+    (`legal_holds.held_documents`): an address one covers then keeps its versions and is
+    answered among those not purged. A failed call, or holds that cannot be read beside
+    it, is noted on the pass, and the calls after it wait for the next visit."""
     uris = sorted(below)
     left: set[str] = set()
     for i in range(0, len(uris), document_purge.MAX_ADDRESSES):
         part = uris[i : i + document_purge.MAX_ADDRESSES]
+        done: Collection[str] = ()
         try:
-            with governance_journal.not_journalled("knowledge.rewrite_purge"):
-                res = await document_purge.purge_documents(
-                    src.org,
-                    src.namespace,
-                    part,
-                    below_revision={u: below[u] for u in part},
-                    vectors="now",
-                )
-        except Exception as e:  # noqa: BLE001 — a failed purge keeps the rewrites; their addresses stay owed
+            # Read here, beside the delete: an address a hold covers now keeps its versions.
+            kept = await legal_holds.held_documents(src.org, src.namespace, part)
+            if free := [u for u in part if u not in kept]:
+                with governance_journal.not_journalled("knowledge.rewrite_purge"):
+                    res = await document_purge.purge_documents(
+                        src.org,
+                        src.namespace,
+                        free,
+                        below_revision={u: below[u] for u in free},
+                        vectors="now",
+                    )
+                done = res.done
+        except Exception as e:  # noqa: BLE001 — a failed purge, or holds unread beside it, keeps the rewrites; their addresses stay owed
             pass_context.note_failure(e, "source governance thread purge")
             return left | set(uris[i:])
-        left |= set(part).difference(res.done)
+        left |= set(part).difference(done)
     return left
 
 

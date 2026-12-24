@@ -50,8 +50,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   first-contact provisioning, the role + namespace gate (`authorize_op`, raising
   PermissionError / IdentityIncompleteError; a scoped token in its own org gets a
   refused default's own refusal instead, and where the deployment sets no default, its
-  code call that names no namespace is told which code namespaces it reads; a refusal
-  of a caller that reads the namespace ends with the op's `refused_instead`).
+  code call that names no namespace is told which code namespaces it reads; over MCP, so
+  is an unnamed code read of a client that names no checkout, where its caller cannot read
+  the default (`_default_not_read`); a refusal of a caller that reads the namespace ends
+  with the op's `refused_instead`).
 - `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
   whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
   refuses gets its 403 first.
@@ -132,7 +134,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, limiter_errors, per_item_scope, request_work
+from server.core import fail_open, label_scope, limiter_errors, per_item_scope, request_work
 from server.core.errors import (
     AudienceRequiredError,
     AuthInsufficientError,
@@ -644,6 +646,8 @@ async def authorize(
             ) from None
         raise refused from None
     except PermissionError as e:
+        if (unnamed := await _default_not_read(op, e, auth, target, transport)) is not None:
+            raise unnamed from None
         await _end_with_instead(op, e, auth, target)
         raise
     _note_admitted(target)
@@ -679,6 +683,35 @@ async def _end_with_instead(
     refusal.args = (f"{said}{'' if said.endswith('.') else '.'} {op.refused_instead}",)
 
 
+async def _default_not_read(
+    op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target, transport: str
+) -> IdentityIncompleteError | None:
+    """What answers a code read over MCP in place of the gate's `refusal` of the
+    deployment's default, where the call names no `namespace` and its client no repository:
+    the namespaces the caller reads. None for any other call, for one whose check could not
+    run or whose audience decides, and for a caller that reads none, whom the refusal tells
+    how to get in."""
+    from server.code.app.source import unbound_connection
+
+    if (
+        transport != "mcp"
+        or not (op.name.startswith("code.") and op.read_only)
+        or not (target.org and target.namespace)
+        or target.named_namespace
+        or getattr(refusal, "unverified", False)
+        or reach.narrowed()
+        or not unbound_connection()
+    ):
+        return None
+    readable, remedy = await _namespaces_to_name(auth, target.org, transport)
+    if not readable:
+        return None
+    return IdentityIncompleteError(
+        f"the call names no `namespace` and you cannot read this deployment's default; {remedy}",
+        **namespaces_field(readable),
+    )
+
+
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
     """The code namespaces of `org` the caller reads, for a refusal that tells it which to
     name: the entries `code.repos` lists to it as readable, so never one it is refused.
@@ -703,15 +736,16 @@ async def _namespaces_to_name(
     """What the refusal of a code call in `org` that names no namespace ends with: the
     code namespaces the caller reads there, which its body lists as `namespaces` where they
     were read, and the words that say to name one (`name_a_namespace`). An MCP client that
-    says nothing of where it works (`unbound_connection`) is told three of them
-    (`readable_code`), and how to bind it to one."""
+    says nothing of where it works (`unbound_connection`) is told one for each repository,
+    at most three (`readable_code`), and how to bind it to one."""
     from server.code.app.source import readable_code, unbound_connection
     from server.transport.code_answers import bind_remedy
 
     if transport == "mcp" and unbound_connection():
         known = await readable_code(auth, org)
-        readable = known.namespaces if known is not None else None
-        return readable, bind_remedy(org, readable)
+        if known is None:
+            return None, name_a_namespace()
+        return known.namespaces, bind_remedy(org, [r.namespace for r in known.repositories])
     readable = await _readable_code_namespaces(auth, org)
     return readable, name_a_namespace(readable)
 
@@ -783,7 +817,9 @@ async def handled(
     answer changes nothing. After the handler, a read by a bot that can write whose record
     was not stored is refused, and its answer is dropped with its read receipts and the
     writes it leaves, which wait for the record (`read_receipts.holding`); a call that
-    writes (`content_writes.WRITES`) is never refused then."""
+    writes (`content_writes.WRITES`) is never refused then. A reply of a request whose
+    label scopes let in a derived shadow names each such shadow as its target
+    (`label_scope.present_answer`), after the record took the stored names."""
     from server.memory.app import read_receipts, run_reads
 
     namespace = target.namespace if target is not None else None
@@ -806,6 +842,8 @@ async def handled(
             await release()
         finally:
             await _row_admitted(op, auth, target, transport=transport)
+    if served.admitted:
+        result = label_scope.present_answer(result, served.admitted)
     return echoed(op, _with_per_item_entry(result))
 
 

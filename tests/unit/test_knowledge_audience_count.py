@@ -37,7 +37,7 @@ import pytest
 from server.auth import fanout
 from server.auth.fanout import AudienceCut
 from server.core import per_item_scope
-from server.core.ch import current_query_tag
+from server.core.ch import current_query_tag, query_tag
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import (
     copy_freshness,
@@ -94,7 +94,9 @@ def _nothing_withheld(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_cut_namespaces_are_one_bound_term_left_out_and_selected() -> None:
     plain: dict[str, Any] = {}
     assert CUT.sql(plain) == "NOT has({aud_wh:Array(String)}, namespace)"
-    assert plain == {"aud_wh": ["j", "s"]}
+    # Each cut namespace's derived shadow is cut with it.
+    assert plain == {"aud_wh": ["j", "j~derived", "s", "s~derived"]}
+    assert CUT.hides_address("s~derived", "kb/a.md", tags=())
     counted: dict[str, Any] = {}
     held, stale, audience = CUT.held_sql(counted)
     assert held == audience == "has({aud_wh:Array(String)}, namespace)"
@@ -112,7 +114,7 @@ def test_a_cut_beside_withheld_copies_holds_both_from_one_params_dict() -> None:
     assert term.endswith(" AND NOT has({aud_wh:Array(String)}, namespace)")
     assert held.endswith(") OR has({aud_wh:Array(String)}, namespace)")
     assert audience == "has({aud_wh:Array(String)}, namespace)"
-    assert counted == params and params["aud_wh"] == ["s"]
+    assert counted == params and params["aud_wh"] == ["s", "s~derived"]
 
 
 def test_only_a_statement_of_an_audience_selects_aud_held() -> None:
@@ -192,7 +194,8 @@ async def test_a_counted_scan_serves_none_of_the_cut_and_counts_its_head(
     sql = " ".join(statement.sql.split())
     assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in sql
     assert "NOT has(" not in sql
-    assert statement.params["nss"] == ["k", "s"] and statement.params["aud_wh"] == ["s"]
+    assert statement.params["nss"] == ["k", "s"]
+    assert statement.params["aud_wh"] == ["s", "s~derived"]
 
 
 async def test_a_short_page_counts_every_cut_row_it_read(
@@ -227,15 +230,17 @@ async def test_the_cut_scan_reads_no_text_and_ranks_the_cut_alone() -> None:
 
     ch = Tagged(strict=False).on("FROM loom.chunks", [_row("s", "doc/1", 0.2)])
     q = _query(audience_withheld=("s", "j"), tags=["policy"])
-    [hit] = await search._cut_nearest(q, ch)
+    with query_tag("knowledge.search req-1"):
+        [hit] = await search._cut_nearest(q, ch)
+        assert current_query_tag() == "knowledge.search req-1", "the step ends with the read"
     assert (hit.namespace, hit.source_uri, hit.distance, hit.content) == ("s", "doc/1", 0.2, "")
     [statement] = ch.calls
     columns, _, where = " ".join(statement.sql.split()).partition(" FROM loom.chunks ")
     assert "content" not in columns and "LIMIT {top_k:UInt32}" in where
-    assert statement.params["nss"] == ["s", "j"] and statement.params["top_k"] == 2
+    assert statement.params["nss"] == ["j", "s"] and statement.params["top_k"] == 2
     assert "aud_wh" not in statement.params, "every row of it is counted, none served"
     assert any("policy" in str(v) for v in statement.params.values()), "the request's filters"
-    assert tags == ["knowledge.search.audience_count"], "its cost is told apart in the log"
+    assert tags == ["knowledge.search req-1 audience_count"], "its cost is told apart in the log"
 
 
 class _CutFails:
@@ -661,7 +666,8 @@ async def test_a_postings_ranking_leaves_the_cut_namespaces_to_its_count(
 ) -> None:
     """The ranking reads the namespace it serves alone, so with no filter and no held
     copy it takes no key set; the count beside it ranks the cut namespace alone from its
-    text, under a query tag of its own, and the rows ahead of the page are counted."""
+    text, under the request's query tag with a step of its own, and the rows ahead of the page
+    are counted."""
     _nothing_withheld(monkeypatch)
     rows = [_held_row("s", "doc/1", 3.0), _held_row("s", "doc/2", 0.5)]
     tags: list[str] = []
@@ -676,11 +682,14 @@ async def test_a_postings_ranking_leaves_the_cut_namespaces_to_its_count(
     assert not reads.narrowed and reads.key_set == ()
     assert reads.params["nss"] == ["k"] and "aud_wh" not in reads.params
     assert not any("aud_wh" in term for term in reads.where)
-    held = await lexical_leg._cut_rows(reads)
+    with query_tag("knowledge.search req-1"):
+        held = await lexical_leg._cut_rows(reads)
+        assert current_query_tag() == "knowledge.search req-1", "the step ends with the read"
     [statement] = ch.calls
-    assert statement.params["nss"] == ["s"] and statement.params["aud_wh"] == ["s"]
+    assert statement.params["nss"] == ["s"]
+    assert statement.params["aud_wh"] == ["s", "s~derived"]
     assert "has({aud_wh:Array(String)}, namespace) AS aud_held" in statement.sql
-    assert tags == ["knowledge.search.audience_count"], "its cost is told apart in the log"
+    assert tags == ["knowledge.search req-1 audience_count"], "its cost is told apart in the log"
     with coverage_tally.collect() as tally:
         lexical_leg._count_ahead(_keyword(audience_withheld=("s",)), held, _page("k", 4.0, 1.0))
     assert tally.withheld == {"audience": {("s", "doc/1")}}

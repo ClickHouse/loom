@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Any
@@ -187,6 +188,37 @@ async def reported_kinds(
     return kinds
 
 
+# not a setting: it bounds what `run.get` and `run.list` read of a page's runs, not a page
+_RUN_LABELS_MAX = 500
+
+
+async def run_labels(
+    org: str, namespace: str, run_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The reports (`used`, `misled`, `likely_used`) on the namespace's memories that still
+    count under each of `run_ids`, newest first, at most 500: `run_id`, `mid`, `event_type`
+    and `at`, when it was credited."""
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT run_id, toString(memory_id) AS mid, event_type, max(credited_at) AS at
+        FROM {TABLE}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND run_id IN {{run_ids:Array(String)}}
+          AND event_type IN {{kinds:Array(String)}} AND {USAGE_WINDOW}
+        GROUP BY run_id, memory_id, event_type HAVING sum(event_count) > 0
+        ORDER BY at DESC, mid, event_type
+        LIMIT {_RUN_LABELS_MAX}
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "run_ids": list(run_ids),
+            "kinds": [USED_EVENT, MISLED_EVENT, LIKELY_USED_EVENT],
+            **usage_window_params(),
+        },
+    )
+
+
 def compensating_rows(
     org: str, namespace: str, groups: list[dict[str, Any]], *, now: datetime
 ) -> list[dict[str, Any]]:
@@ -283,4 +315,5 @@ __all__ = [
     "net_credit_sql",
     "reported_kinds",
     "run_has_labels",
+    "run_labels",
 ]

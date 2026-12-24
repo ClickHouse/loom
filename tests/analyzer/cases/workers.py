@@ -301,17 +301,22 @@ async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
     that a run has a label at all, and its read of the labels still counting: a run's or
     a window's, every principal's (an admin on a run) or the caller's own; and
     run.complete's reads of the memories it names, in the whole namespace and in one
-    user's scope, and of what the run reported before."""
+    user's scope, and of what the run reported before, and the labels `run.list` answers of
+    a page's runs; and an import's read of the rows its agent already reinforced."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
     from server.memory.store import usage, usage_credit
 
     for scope in (WHOLE_NAMESPACE, ReadFilters("own_user", user_id="u", session_id=None)):
         await usage.live_memories_by_key(ch, ORG, NS, ["k1"], scope=scope)
+    await usage.evidence_recorded_by(
+        ORG, NS, ["00000000-0000-0000-0000-000000000001"], "okf-import", ch=ch
+    )
     await usage_credit.mutation_running(ch)
     await usage_credit.run_has_labels(ORG, NS, "r1", ch=ch)
     await usage_credit.reported_kinds(
         ORG, NS, "r1", ["00000000-0000-0000-0000-000000000001"], ch=ch
     )
+    await usage_credit.run_labels(ORG, NS, ["r1", "r2"], ch=ch)
     at = datetime(2026, 1, 1)
     by_run = c["form"] == "run"
     await usage_credit.net_credit(
@@ -619,6 +624,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
+    await R.purged_at([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",

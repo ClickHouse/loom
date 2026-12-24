@@ -1,9 +1,10 @@
 """A read's ledger row counts the items its reply carried (`out_served_n`): the transports
 fit the reply to its budget (`reply_budget.fit_answer`), which notes the lists it held
 less of, and the ledger counts those of the handler's answer the reply held. A cut reply
-counts what it kept, each page that continues it counts its own slice, an MCP
-`code.search` reply counts the places it lists, which the transport cuts before the fit,
-an MCP `search.query` reply counts the hits of every section it carries, an HTTP
+counts what it kept, and each page that continues it counts its own slice. An MCP
+`code.search` reply counts the places it lists and an assistant connection's
+`namespace.worklist` reply the rows it keeps; the transport cuts both before the fit.
+An MCP `search.query` reply counts the hits of every section it carries, an HTTP
 `knowledge.search` reply counts its live sources' hits and an HTTP `memory.search` reply
 the hits of the namespaces its caller took up. Every list of a counted op's answer is
 counted or left out with a reason (`SERVED_LISTS`, `UNSERVED_LISTS`)."""
@@ -199,6 +200,26 @@ async def test_an_assistant_worklist_counts_the_rows_its_reply_carries(
     sent, row = await _mcp_assistant_worklist(emitter, monkeypatch, 2_500)
     assert "cut" in sent and 0 < len(sent["items"]) < carried
     assert row.args["out_served_n"] == str(len(sent["items"]))
+
+
+async def test_an_assistant_worklists_receipts_follow_the_rows_its_reply_carries(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read receipts are handed the rows of the answer's 40 the reply carries: those the
+    tool result bound left, narrowed by a reply budget's cut. Fails when the transport
+    reads what the lean shape shortened before the assistant fit notes its cut."""
+    handed: list[dict[str, tuple[int, int, int]] | None] = []
+
+    async def flush_deferred(_payload: Any, *, dropped: Any = (), kept: Any = None) -> None:
+        handed.append(kept)
+
+    monkeypatch.setattr(mcp_outcome.read_receipts, "flush_deferred", flush_deferred)
+    sent, _ = await _mcp_assistant_worklist(emitter, monkeypatch, None)
+    carried = len(sent["items"])
+    assert 0 < carried < 40 and handed == [{"items": (0, carried, 40)}]
+    sent, _ = await _mcp_assistant_worklist(emitter, monkeypatch, 2_500)
+    assert 0 < len(sent["items"]) < carried
+    assert handed[-1] == {"items": (0, len(sent["items"]), 40)}
 
 
 async def test_the_items_a_cut_reply_carried_are_read_by_its_own_op_alone() -> None:

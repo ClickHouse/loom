@@ -443,9 +443,8 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   verified, which writes the grant under the person's login name. A removal of the alias
   ends it as a revoke does, within `LOOM_ACL_WATERMARK_POLL_SECONDS` in every process. A
   registry row whose write moves no grants watermark (a first write's registration,
-  `loom namespaces-adopt`, a new collection's directory row, `collections._write_new`)
-  ends it within `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the
-  address.
+  `loom namespaces-adopt`, a new collection's directory row) ends it within
+  `LOOM_GRANT_CACHE_TTL_SECONDS` (10 s) instead when its owner is the address.
 - **Registering is owning.** `namespace.register` makes the caller the namespace's `admin`.
   With self-signup (`LOOM_IDENTITY_PROVIDER=trust-network`) the first principal to claim a
   name owns it; `loom claim-release --org <org> --namespace <ns>` revokes its grants,
@@ -482,6 +481,42 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   creator's role or less, off a restricted namespace, changes nothing: a grant of its own
   would replace the creator's.
 - **Pending grants do nothing** until approved.
+
+### Field classes on a grant
+
+A facet field a source profile declares with a class reads as `masked` to a reader whose
+grant does not list the class ([field classes](../architecture/sharing.md#field-classes)).
+`grants.create` takes `field_classes`: the classes the subject reads unmasked on the
+namespace, among `contact`, `customer_id`, `security_posture` and those
+`LOOM_FIELD_CLASSES_CUSTOM` defines (others are refused 422 `field_class_undefined`,
+except one the grant already lists, so a class removed from the setting can still be
+kept or cleared). Leaving the field out keeps the classes of the subject's live grant,
+so a role change keeps them; `[]` clears them, and a revocation ends them. An admin of
+the namespace reads every class, and a token's claims never add one. `grants.list`
+answers each person's `field_classes` and every class the deployment defines in
+`defined_field_classes`; the dashboard's members dialog lists a member's classes and
+changes them from the eye button on the member's row.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"org":"acme","namespace":"support","subject":"jane@example.com","role":"viewer","field_classes":["contact"]}'
+```
+
+The same grant from the Python SDK, on an agent bound to the namespace, and from the CLI:
+
+```python
+await agent.grants.create("jane@example.com", "viewer", field_classes=["contact"])
+```
+
+```bash
+loom call grants.create --org acme --namespace support subject=jane@example.com role=viewer \
+  field_classes:='["contact"]'
+```
+
+Until every live server runs the build that masks, a grant that lists a class is refused
+503 `OVERLOADED` `rollout_incomplete`; send it again after the retry. A grant that names
+an undefined class is refused 422 first, so it is never asked to retry.
 
 ### List every grant
 
@@ -618,15 +653,15 @@ in the Python SDK sends the same call.
   audit row, `grants.resolve`, holding the number of spellings asked and an HMAC of each
   distinct spelling, keyed by the root secret and bound to the org and the namespace; it
   holds no spelling and nothing of the answer
-  ([audit](../features/observability/audit.md)). The call's ledger row keeps nothing of
-  the spellings, so the ledger rows `erasure.export` returns hold no value to test a guess
-  against. A reader of the row without the root secret can confirm a guessed address only
-  by calling `grants.resolve` on that namespace, which takes the admin role there. Such an
-  admin can tell which of the addresses they guess were asked about on the namespace, by
-  whom and when, and each call that tests guesses writes an audit row of its own, which
-  names that admin as its actor; an admin of another namespace gets other values from
-  their own calls. `grants.list`, which a viewer may call, shows a member's alias address
-  in `also` when a row is stored under it.
+  ([audit](../features/observability/audit.md)). The ledger row such a call writes keeps
+  nothing of the spellings; a row an earlier build wrote keeps its digest until ledger
+  retention removes it. A reader of the audit row without the root secret can confirm a
+  guessed address only by calling `grants.resolve` on that namespace, which takes the
+  admin role there. Such an admin can tell which of the addresses they guess were asked
+  about on the namespace, by whom and when, and each call that tests guesses writes an
+  audit row of its own, which names that admin as its actor; an admin of another namespace
+  gets other values from their own calls. `grants.list`, which a viewer may call, shows a
+  member's alias address in `also` when a row is stored under it.
 - **A failed read fails the call.** When the grants or the account directory cannot be
   read, the answer is 503 `BACKEND_UNAVAILABLE` with `reason: "grant_directory_unread"`
   and `retryable: true`. A ClickHouse that is unreachable answers 503

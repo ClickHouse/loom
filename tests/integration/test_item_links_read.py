@@ -32,7 +32,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.knowledge.app.item_links_read import LinkScope, authority_terms
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, authority_terms
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
@@ -328,7 +328,8 @@ def test_each_read_prunes_by_its_primary_key(
     target = w.doc(w.pub, "kb://docs/target.md")
     w.link(w.pub, seed, seed, target)
     k = key(w.org, seed)
-    terms = authority_terms(LinkScope(w.org, (w.pub,), 0, None, (), None), "strong")  # type: ignore[arg-type]
+    scope = LinkScope(w.org, (w.pub,), 0, None, (), None, EVERY_EXTRACTOR)  # type: ignore[arg-type]
+    terms = authority_terms(scope, "strong")
 
     def analysed(statement: Callable[[RecordingCH], Any]) -> list[Any]:
         rec = RecordingCH(strict=False)

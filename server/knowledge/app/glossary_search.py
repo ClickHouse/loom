@@ -41,6 +41,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import hit_copies, permission_recheck, source_publication
+from server.knowledge.app.facet_reads import FacetAsk
 from server.knowledge.app.knowledge_search import resolve_search, run_checked_search
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import prepare
@@ -280,6 +281,11 @@ async def _added(
             "narrow_spans": False,
             "glossary": False,
             "live_sources": [],
+            # The ordinary search resolved and counted the facets: the pass keeps their
+            # resolved filter alone (below).
+            "facets": None,
+            "facet_counts": None,
+            "facet_values": None,
             # The ordinary hits may come back too: read past them.
             "top_k": min(settings.search_top_k_max, input.top_k + room),
             # Most of the pass's hits are never served: asking their sources would spend
@@ -288,7 +294,10 @@ async def _added(
         }
     )
     request = dataclasses.replace(
-        await resolve_search(extra), gaps=False, query_vec=tuple(output.query_vec)
+        await resolve_search(extra),
+        gaps=False,
+        query_vec=tuple(output.query_vec),
+        facets=FacetAsk(filters=output._facet_filters),
     )
     plan = await prepare(input.org, list(request.namespaces), counts_left_out=True)
     checked = await run_checked_search(request, plan)

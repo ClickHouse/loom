@@ -18,6 +18,7 @@ import fixture from "./catalog.fixture.json";
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const LIVE: CatalogCard = fixture.live;
+const COMPOSITE: CatalogCard = fixture.composite;
 const SCOPE = { org: "acme", namespace: "eng" };
 
 let answer: (body: Record<string, unknown>) => KnowledgeCatalogOutput;
@@ -56,6 +57,13 @@ describe("the fixture's pages", () => {
     expect(op?.example.op).toBe("live.query");
     expect(op?.params.map((p) => p.name)).toEqual(["start", "level"]);
     expect(LIVE.live?.schema_cards).toEqual(["live-card:events:db.errors"]);
+  });
+
+  // Fails when a composite read's card stops carrying its parts in order and its call.
+  it("carry a composite read's parts and call", () => {
+    expect(COMPOSITE.type).toBe("composite");
+    expect(COMPOSITE.composite?.parts.map((p) => p.id)).toEqual(["blockers", "branches", "fixes", "lines"]);
+    expect(COMPOSITE.composite?.example.op).toBe("eng/composite/blocker_fixes");
   });
 });
 

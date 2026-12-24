@@ -8,6 +8,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
+
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_subject
 from server.core.errors import (
@@ -356,6 +358,26 @@ def _unplaced(op_name: str) -> bool:
     return _held_namespace(op_name) is None
 
 
+def http_exception_note(he: HTTPException) -> HTTPException:
+    """The ledger's copy of a handler's HTTPException, for either transport: same class
+    and status, a detail that is a dict reduced to its `code`, a string to its lines
+    joined, any other to nothing, so the row reads `403: AUTH_INSUFFICIENT`. The other
+    values of a dict, and those of a list, can be the caller's and are not the row's to
+    hold. `bounded_error` replaces the quoted spans it pairs in a string and cuts it as it
+    does any error's text; its lines are joined first, so a span that crosses a line break
+    closes."""
+    detail = he.detail
+    if isinstance(detail, dict):  # the shape `wire_code` reads a code from
+        text = str(detail.get("code") or "")
+    elif isinstance(detail, str):
+        text = " ".join(detail.split())
+    else:
+        text = ""
+    note = HTTPException(status_code=he.status_code, detail=text)
+    note.__cause__ = he  # status_class reads an unverified refusal through the chain
+    return note
+
+
 def ledger_keeps_error_message(op_name: str) -> bool:
     """Whether the ledger row of a failed call of the op named `op_name` holds the
     message of its error beside the error's code and class. Not the row of a call the
@@ -479,12 +501,26 @@ def begin_request() -> RequestWork:
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP `tools/call`, and the request-scoped state a
-    batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run, budget shape and source would otherwise ride
-    every later row. Each HTTP request runs in its own context."""
+    """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
+    over: it runs its entries in one task, so the previous entry's hint, traffic class,
+    consumer, runs, budget shape, source, read scope and request tag would otherwise ride
+    every later row, audit row and statement. Each HTTP request runs in its own context.
+
+    `mcp._dispatch_batch` calls it as each entry starts, so the entry's screen, rate
+    charge and routing run clean; `mcp._dispatch_request` for each message it serves,
+    once those steps ran (for a batch entry, a second time); and a token refusal's row, in
+    a context of its own.
+    `mcp_call._call_tool` begins a `tools/call` once more because unit tests call it
+    directly and its gates read the work bag this binds. Between the dispatch's run and
+    that one, only the token, which this leaves bound, and the token's consumer, which
+    the call binds again, are set: `loom_activate` before its primer, any other tool
+    from its arguments."""
     from server.core import source_context
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+    from server.identity.domain.read_scope import clear_request_read_filters
     from server.observability.budget_shape import note_budget_shape
+    from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
     from server.observability.run_context import (
         set_claim_stamped,
@@ -496,12 +532,18 @@ def begin_call() -> None:
     begin_request()
     set_hint_context("")
     set_current_traffic_class("")
+    set_current_consumer("")
     # Both are bound again once the call is admitted.
     set_ledger_run("")
     set_session_run("")
     set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
+    # The gate binds a call's own scope; a row filed with none takes the token's alone.
+    clear_request_read_filters()
+    # An entry that files a row tags its statements with its own id (`bind_request`).
+    request_id_var.set(None)
+    set_query_tag("")
 
 
 async def emit_budget_violation(

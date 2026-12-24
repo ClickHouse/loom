@@ -2,8 +2,8 @@
  * The filter row of the Library's passage search: the dates of the documents searched and
  * which date they compare, the tags chosen in the list, the folder their addresses start
  * with, the sources that wrote them, the mode, the order, every word and an exact text,
- * whole or not. The row's state is in the page's address, so a reload and a copied link
- * keep it.
+ * whole or not. The row's state, and the facet filters picked beside it
+ * (LibraryFacets.tsx), are in the page's address, so a reload and a copied link keep them.
  */
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -17,6 +17,7 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { LoadingSkeleton } from "../components/ui/Loading";
 import { type RefusedSearchControl, errorLine } from "../lib/errorWords";
+import { facetFilters, readFacetPicks } from "../lib/facetAddress";
 import { FOLDER_LABEL, FOLDER_PLACEHOLDER } from "../lib/passageWords";
 import { setViewParam } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -61,6 +62,8 @@ export interface PassageFilterState {
   folder: string;
   /** Only documents these sources wrote, by name. */
   sources: string[];
+  /** The facet filters picked, as the address writes them (lib/facetAddress.ts). */
+  facets: string;
 }
 
 // The address keys (the Library's, in `VIEW_QUERY_KEYS` of lib/state.ts, so a navigation
@@ -78,6 +81,7 @@ export const PASSAGE_FILTER_KEYS = {
   // Names joined by commas: a source name holds none.
   sources: "passage_source",
   date: "passage_date",
+  facets: "passage_facets",
 } as const;
 const ON = {
   allTags: "all",
@@ -127,11 +131,12 @@ export function usePassageFilters(): {
   const sourcesValue = useUrlParam(PASSAGE_FILTER_KEYS.sources);
   const sources = useMemo(() => namesOf(sourcesValue), [sourcesValue]);
   const date = dateOf(useUrlParam(PASSAGE_FILTER_KEYS.date));
+  const facets = useUrlParam(PASSAGE_FILTER_KEYS.facets) ?? "";
   // One object while the address holds the same row, and one `set`: the row is drawn again
   // only when it changes, not at each step of a search.
   const state = useMemo(
-    () => ({ from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources }),
-    [from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources],
+    () => ({ from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources, facets }),
+    [from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources, facets],
   );
   const set = useCallback((patch: Partial<PassageFilterState>) => {
     for (const [key, value] of Object.entries(patch)) {
@@ -157,6 +162,7 @@ export function usePassageFilters(): {
         whole: false,
         folder: "",
         sources: [],
+        facets: "",
       }),
   };
 }
@@ -164,9 +170,17 @@ export function usePassageFilters(): {
 /** What a search sends for the row: the days as instants and, with a day set, the date
  *  they compare; the tags when every one is asked for; the folder as typed without the
  *  spaces around it; the sources; the mode, the order, every word and the exact text, whole
- *  only with a text. A search at a record time (`pastTime`) is sent no order by date,
- *  source or date basis: it refuses the order, a source and the creation date. */
-export function passageFiltersSent(state: PassageFilterState, tags: string[], pastTime: boolean): PassageFilters {
+ *  only with a text; then the facet filters picked on the fields the place declares, read
+ *  by their declared types (null while those are not known: `facetFilters`), and the
+ *  fields counted. A search at a record time (`pastTime`) is sent no order by date,
+ *  source, date basis or facet: it refuses the order, a source, the creation date and a
+ *  facet. */
+export function passageFiltersSent(
+  state: PassageFilterState,
+  tags: string[],
+  pastTime: boolean,
+  facets: { counted: string[]; types: ReadonlyMap<string, readonly string[]> | null } = { counted: [], types: null },
+): PassageFilters {
   const since = dayBound(state.from);
   const until = dayBound(state.to, true);
   return {
@@ -182,6 +196,8 @@ export function passageFiltersSent(state: PassageFilterState, tags: string[], pa
     whole: state.whole && !!state.exact,
     folder: state.folder.trim(),
     sources: pastTime ? [] : state.sources,
+    facets: pastTime ? {} : facetFilters(readFacetPicks(state.facets), facets.types),
+    facetCounts: pastTime ? [] : facets.counted,
   };
 }
 

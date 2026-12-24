@@ -17,6 +17,7 @@ import pytest
 
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.memory.store import usage
 from server.observability import invocation, run_context
 from server.observability.consumer import UI_CONSUMER, current_consumer, set_current_consumer
 from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunRelianceInput
@@ -191,11 +192,19 @@ def test_a_key_used_and_later_misleading_is_both_and_the_reverse_is_not(ledger) 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])
 def test_a_report_sent_twice_counts_once_though_the_row_holds_a_part_of_it(
-    ledger, transport: str
+    ledger, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """500 long keys pass the metadata's limit: the row loses the last of them and the usage
-    events answer for those."""
+    events answer for those, out of this process's buffer before the row is written."""
     ch = ledger()
+    ch.events_landed = False
+
+    async def land(wait_s: float) -> bool:
+        assert ch.events_landed or len(ch.versions) == 1
+        ch.events_landed = True
+        return True
+
+    monkeypatch.setattr(usage, "labels_landed", land)
     keys = [f"{i:03}" + "x" * 200 for i in range(500)]
     for _ in range(2):
         _complete(transport, memories_misled=keys)

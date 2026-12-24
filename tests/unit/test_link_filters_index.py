@@ -17,7 +17,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.knowledge.app.item_links_read import LinkScope, authority_terms
+from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, LinkScope, authority_terms
 from server.knowledge.domain.addresses import key
 from server.knowledge.store import item_links as store
 from server.knowledge.store.item_links import CandidateFilter
@@ -119,7 +119,7 @@ async def test_each_end_rows_arm_reads_its_one_end_key(tmp_path: Path) -> None:
     links = [link(f"kb://docs/{i}.md", f"kb://docs/t{i}.md") for i in range(3_000)]
     ch.insert_part("loom.item_links", links)
     ch.reads.clear()
-    scope = LinkScope(ORG, ("pub",), 0, None, (), None)  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, None, (), None, EVERY_EXTRACTOR)  # type: ignore[arg-type]
     seeds = [key(ORG, "kb://docs/0.md"), key(ORG, "kb://docs/1.md")]
     per_end = 11
     rows = await store.end_rows(

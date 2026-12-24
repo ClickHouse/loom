@@ -18,11 +18,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertMode, hostEnv, withTmpdir } from "./host-env.mjs";
 import { removeSandbox } from "./hook-sandbox.mjs";
-import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer } from "../hooks/loom-record.mjs";
+import { PROMPT_HOOK_ANSWER_MS, RECORDERS, WAITED, mergedAnswer, waitedScripts } from "../hooks/loom-record.mjs";
 import { codeStashPath } from "../lib/after-tool.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { readRunState, recalledStashPath, writeRunBegun } from "../lib/run-hook.mjs";
 import { appendChecks } from "../lib/run-checks.mjs";
+import { likelyUsed, noteServed } from "../lib/likely-used.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { venvPython } from "../lib/test-gate.mjs";
 import { sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { takeLease } from "../lib/cursor-lease.mjs";
@@ -956,6 +958,35 @@ test("after a shell command one hook prints the file's memory and its test line,
       loom.ops.slice(quietFrom).filter((op) => op !== "observe.record"),
       [],
     );
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("after a loom_op call the hook compares a code answer with the checkout, and starts nothing for a memory op", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  const loom = await heldLoom();
+  loom.release();
+  const commit = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: box.cwd }).toString().trim();
+  const answer = { as_of: { commit }, citations: [{ path: "src/app.py", line: 1 }] };
+  const call = (op) => ({
+    tool_name: `${LOOM_TOOL}loom_op`,
+    tool_input: { op, arguments: {} },
+    tool_response: { structuredContent: answer },
+  });
+  const run = (op) => runLauncher(["PostToolUse"], env(box, loom.url), payload("PostToolUse", box, call(op)));
+  const started = (op) => waitedScripts("PostToolUse", call(op), { LOOM_MODE: "both" });
+  try {
+    assert.deepEqual(started("code.verify_citations"), ["loom-mentor-hint", "loom-code-note"]);
+    assert.deepEqual(started("memory.search"), ["loom-mentor-hint"]);
+    const cited = await run("code.verify_citations");
+    assert.equal(cited.stderr, "");
+    assert.match(context(cited), /^Loom: the lines for src\/app\.py are from the indexed commit; [^\n]*$/);
+    assert.deepEqual(await run("memory.search"), { code: 0, stdout: "", stderr: "" });
+    assert.ok(await quiet(box), `left behind: ${fs.readdirSync(box.tmp)}`);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2685,6 +2716,68 @@ test("a close the run's limit of checks refuses goes again without them, so the 
     assert.deepEqual(refused.checks, [check]);
     const { checks: _refused, ...rest } = refused;
     assert.deepEqual(closed, rest);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a call is noted once, and a server that refuses the likely used keys still gets the close", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom({
+    refuse: (op, raw) =>
+      op === "run.complete" && JSON.parse(raw).memories_likely_used ? { status: 422, body: { detail: [] } } : null,
+  });
+  loom.release();
+  const noted = () => withTmpdir(box.tmp, () => readLog("likely-used", SESSION)).map((line) => line.e);
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`; on a clash, `make ch-down`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("UserPromptSubmit", { prompt: "on a clash run make ch-down" });
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    await run("PostToolUseFailure", { tool_input: { command: "make ch-down" }, error: "exit 2" });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+    assert.equal((await run("SessionEnd")).code, 0);
+    await until(() => loom.ops.filter((op) => op === "run.complete").length === 2);
+    await quiet(box);
+    const [refused, closed] = loom.bodies.filter((b) => b.op === "run.complete").map((b) => JSON.parse(b.raw));
+    const { memories_likely_used: likely, ...rest } = refused;
+    assert.deepEqual(likely, ["ch-port"]);
+    assert.deepEqual(closed, rest);
+    // Off the record neither a prompt nor a call is noted.
+    offRecord(box);
+    await run("UserPromptSubmit", { prompt: "run make seed" });
+    await run("PostToolUse", { tool_input: { command: "make seed" } });
+    assert.deepEqual(noted(), ["served", "said", "call", "call"]);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("a session that went off the record names no likely used key at its close, back on the record too", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  const run = (event, extra) => runLauncher([event], env(box, loom.url), payload(event, box, extra));
+  try {
+    const note = { keys: ["ch-port"], text: "- [ch-port] Start it with `make ch-up`." };
+    withTmpdir(box.tmp, () => noteServed(SESSION, "", [note]));
+    await run("PostToolUse", { tool_input: { command: "make ch-up" } });
+    assert.deepEqual(
+      withTmpdir(box.tmp, () => likelyUsed(SESSION)),
+      ["ch-port"],
+    );
+    for (const prompt of ["loom: off-record", "loom: on-record"]) await run("UserPromptSubmit", { prompt });
+    assert.equal((await run("SessionEnd")).code, 0);
+    await arrived(loom, ["run.complete"]);
+    await quiet(box);
+    const close = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.equal(close.metadata.off_record, true);
+    assert.equal("memories_likely_used" in close, false);
   } finally {
     await loom.close();
     await removeSandbox(box);

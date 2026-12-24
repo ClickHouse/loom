@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from server.core import label_scope, naming
 from server.core.diagnostics import codes_only
 
 if TYPE_CHECKING:
@@ -194,6 +195,9 @@ class RequestWork:
     # What the caller reads of an org's code (`code.app.source.readable_code`), None where it
     # is not known, so that the call and its refusal look it up once.
     readable_code: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The private notes the call's texts are compared with (`memory.app.private_echo`), by
+    # (org, namespace, person), read once; None where they could not be read.
+    private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -399,10 +403,10 @@ def admitted_scope() -> tuple[str, str] | None:
 def note_row_namespace(org: str, namespace: str) -> None:
     """Note the (org, namespace) a handler's check just admitted the caller on as the
     namespace of the row this call acts on. Called only where that check passed
-    (`authz.row_in_scope`, `id_namespace.namespace_for_id`, the past-time lookup of
-    `memory.get_by_id`, the writer check of `code.draft_doc` and the admin check of an
-    update in `namespace.register`); a later note replaces an earlier one. The namespace
-    also counts as one the reply serves from (`note_served`)."""
+    (`authz.row_in_scope`, the lookups of `id_namespace`, the writer check of
+    `code.draft_doc` and the admin check of an update in `namespace.register`); a later
+    note replaces an earlier one. The namespace also counts as one the reply serves from
+    (`note_served`)."""
     note_served(namespace)
     bag = _current.get()
     if bag is not None:
@@ -411,12 +415,27 @@ def note_row_namespace(org: str, namespace: str) -> None:
 
 @dataclass
 class Served:
-    """The namespaces a content read's reply serves an item from, which the run's record
-    of its reads takes (`server.memory.app.run_reads`). `unknown`: a served item's
-    namespace could not be read, so the record fails closed."""
+    """The namespaces a content read's reply serves an item from, a shadow row's under its
+    target, which the run's record of its reads takes (`server.memory.app.run_reads`),
+    with what the rows' label columns add. `label_sets`: the `(shadow, label_set_id)` of
+    each shadow row served; `removals`: the `<ns>#<inc>` of each removal a served row
+    carries. A row noted without its label columns falls back on what any row of its
+    namespace could carry: a shadow row's on every set the request may read there
+    (`fallback_shadows`), a target row's on its target's removals (`fallback_targets`).
+    `unknown`: a served item's namespace could not be read, so the record fails closed.
+    `admitted`: each shadow the request's label scopes let in, with the sets they admit
+    there; the reply names their targets. `capped`: each of them whose statements judged
+    its sets in SQL, with the entries the request holds, which every set served there is
+    made of."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
+    label_sets: set[tuple[str, int]] = field(default_factory=set)
+    removals: set[str] = field(default_factory=set)
+    fallback_shadows: set[str] = field(default_factory=set)
+    fallback_targets: set[str] = field(default_factory=set)
+    admitted: dict[str, set[int]] = field(default_factory=dict)
+    capped: dict[str, set[str]] = field(default_factory=dict)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -443,11 +462,49 @@ def collect_served() -> Iterator[Served]:
 
 
 def note_served(namespace: str) -> None:
-    """Note a namespace the running content read serves an item from; nothing outside
-    `collect_served` or for an empty name."""
+    """Note a namespace the running content read serves an item from, without the label
+    columns of its row (`note_served_row`); nothing outside `collect_served` or for an
+    empty name."""
+    note_served_row(namespace, label_set_id=None, reach_removed=None)
+
+
+def note_served_row(
+    namespace: str, *, label_set_id: int | None, reach_removed: Iterable[str] | None
+) -> None:
+    """Note one served row with the label columns its statement selected, None for one it
+    did not: a shadow row adds its label set, or without one its shadow's fallback, and a
+    row adds the `<ns>#<inc>` of each of its removals, or without them a target row its
+    target's fallback."""
     served = _served.get()
-    if served is not None and namespace:
-        served.namespaces.add(namespace)
+    if served is None or not namespace:
+        return
+    shadow = naming.is_shadow(namespace)
+    served.namespaces.add(naming.target_of(namespace))
+    if shadow:
+        if label_set_id:
+            served.label_sets.add((namespace, int(label_set_id)))
+        else:
+            served.fallback_shadows.add(namespace)
+    if reach_removed is not None:
+        served.removals.update(label_scope.removal_holder(str(e)) for e in reach_removed)
+    elif not shadow:
+        served.fallback_targets.add(namespace)
+
+
+def note_admitted(
+    shadows: Mapping[str, Iterable[int]], capped: Mapping[str, Iterable[str]]
+) -> None:
+    """Note the shadows a label scope of the running content read lets in, with the label
+    sets it admits in each, and those whose sets its statements judge in SQL (`capped`),
+    with the entries the request holds."""
+    served = _served.get()
+    if served is None:
+        return
+    for shadow, ids in shadows.items():
+        served.admitted.setdefault(shadow, set()).update(ids)
+    for shadow, entries in capped.items():
+        served.admitted.setdefault(shadow, set())
+        served.capped.setdefault(shadow, set()).update(entries)
 
 
 def note_served_unknown() -> None:
@@ -511,13 +568,33 @@ def handler_checks_noted() -> Iterator[None]:
             bag.noting_handler_checks = False
 
 
+# Set inside `handler_checks_unnoted`, for the task and those it starts.
+_checks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "handler_checks_unnoted", default=False
+)
+
+
+@contextmanager
+def handler_checks_unnoted() -> Iterator[None]:
+    """Keep no check made inside (`note_handler_check`), in this task and the tasks it
+    starts: a check that decides which rows of another namespace a read may show (a
+    label set's), which a repeat of the call need not hold."""
+    token = _checks_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _checks_unnoted.reset(token)
+
+
 def note_handler_check(org: str, namespace: str, role: str, rank: int) -> None:
     """Keep that a check admitted the calling principal on (org, namespace) at the role
     named `role`, whose rank is `rank`: the highest role per pair. Nothing while no
-    handler runs. It is kept also while diagnostics hide the bag: the stored answer of
-    the call records it."""
+    handler runs, or inside `handler_checks_unnoted`. It is kept also while diagnostics
+    hide the bag: the stored answer of the call records it."""
     bag = _current.get()
     if bag is None or not bag.noting_handler_checks or bag.handler_checks is None:
+        return
+    if _checks_unnoted.get():
         return
     held = bag.handler_checks.get((org, namespace))
     if held is None or held[1] < rank:
@@ -630,9 +707,10 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
     (first, end, held): those the transport shortened before the fit (MCP's `code.search`
-    places). Two read the note: the ledger row, once the fit has narrowed it
-    (`reply_carried`), and the read receipts, which read it before the fit and follow
-    what the fit keeps (`mcp_outcome._answer_kept`)."""
+    places, an assistant connection's `namespace.worklist` rows). The ledger row reads
+    both, once the fit has narrowed them (`reply_carried`). The read receipts take the
+    note as it stands before the fit and follow what the fit keeps
+    (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)

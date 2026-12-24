@@ -212,7 +212,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     if q.until is not None:
         where.append("(e.valid_at IS NULL OR e.valid_at <= {until:DateTime})")
         params["until"] = q.until
-    # Private is per-agent; shared rows carry sentinel agent='_shared', so the
+    # Scope `private` is per-agent; shared rows carry sentinel agent='_shared', so the
     # scope filter alone is right for shared reads. Wildcard `*` AND the `-`
     # identity sentinel (the default when no agent is set) both drop the
     # per-agent filter for cross-agent search — `-` is never a stored agent

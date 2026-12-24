@@ -746,7 +746,11 @@ def _shown_cards(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
     async def full_card(org: str, namespace: str, card: str, card_type: str = "source") -> Any:
         return SimpleNamespace(name=card) if card in names else None
 
+    async def card_shown(org: str, namespace: str, card: str, card_type: str = "source") -> bool:
+        return card in names
+
     monkeypatch.setattr(catalog, "full_card", full_card)
+    monkeypatch.setattr(catalog, "card_shown", card_shown)
 
 
 @pytest.mark.parametrize("field", ["include_superseded", "include_hidden"])

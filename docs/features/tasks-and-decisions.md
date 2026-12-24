@@ -445,7 +445,7 @@ superseded in the record plane and does not keep the record.
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
+| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                  |
 
 `memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
@@ -1878,7 +1878,10 @@ A rule is `effect` + `actions` + `condition`:
 Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_WINDOW_SECONDS`), `operation`, and
 `key`: `agent` (default), `session` or `user` (`breadth_within` defaults to `actor`, the verified token subject). The
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
-a literal or to `$args.<field>` of the current call.
+a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
+argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
+counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
+leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call.
 
 The session of a call that names none, or sends an empty one, is the conversation its client declared
 (`X-Loom-Conversation-Id`, or `conversation_id` in an MCP call's `_meta.loom`). A history rule keyed on session counts

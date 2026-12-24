@@ -321,6 +321,18 @@ export const DOCS_TEXT = {
   "ui.links.value": "Value",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  // The Properties panel's Facets block, and where each value came from with Explain on.
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
   "ui.links.replaced_by": "Replaced by {title}",
   "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
   "ui.links.replaces": "Replaces…",
@@ -374,8 +386,39 @@ export const DOCS_TEXT = {
   "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
   "ui.item_links.empty_strong": "No strong links.",
   "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
   "ui.item_links.missing": "This document is not available.",
   "ui.item_links.retry": "Retry",
+  // Include derived: the links the namespace's derived rules compute at read, listed apart.
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  // A reason this build has no words for, shown by its code after the line.
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+  // An agent's finding among the links, and Confirm, which makes it a person's decision.
+  "ui.item_links.finding.chip": "Agent finding",
+  "ui.item_links.finding.by": "by {agents}",
+  "ui.item_links.finding.decided": "Decided",
+  "ui.item_links.finding.confirmed_by": "confirmed by {people}",
+  "ui.item_links.finding.confirm": "Confirm",
+  "ui.item_links.finding.confirm_title": "Confirm this finding?",
+  "ui.item_links.finding.confirm_message":
+    'It becomes a decided link between {item} and the finding "{record}", recorded as your decision. It stays until the finding\'s record is erased.',
+  "ui.item_links.finding.changed": "The finding changed since it was shown. The links were read again.",
+  "ui.item_links.finding.not_served": "This server does not confirm findings yet. Try again after the upgrade.",
   // Library › Checks: the document check of the namespace shown.
   "ui.checks.button": "Checks",
   "ui.checks.title": "Document checks",
@@ -685,6 +728,20 @@ export const DOCS_TEXT = {
   "ui.structure.entity_match_keys": "match keys {keys}",
   "ui.structure.entity_contact": "contact",
   "ui.structure.entity_context": "context {context}",
+  // A decision relation's row, a namespace row of its name or of its inverse's that links
+  // no longer use, and a namespace relation that lists one of their spellings.
+  "ui.structure.relation_reserved": "Links under this name are written only by Loom, from decision lineage.",
+  "ui.structure.relation_shadowed":
+    "This namespace's own {name} relation is no longer used for links. Register it under another name, point source profiles and schemas at that name, then retire this one from the row's menu.",
+  "ui.structure.relation_spelling_shadowed":
+    "Links no longer use this relation: {name} now spells one of Loom's decision relations. Register it under another name, point source profiles and schemas at that name, then retire this one.",
+  "ui.structure.relation_alias_shadowed":
+    "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
+  "ui.structure.relation_retire_own": "Retire this namespace's relation",
+  "ui.structure.relation_retire_title": "Retire this namespace's {name} relation?",
+  "ui.structure.relation_retire_body":
+    "Links already ignore it. Memory extraction in this namespace also stops using {name} as a verb.",
+  "ui.structure.relation_retired_own": "Retired this namespace's {name} relation",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",

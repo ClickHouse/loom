@@ -14,6 +14,7 @@ LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
@@ -545,6 +546,25 @@ def test_forget_request_over_a_protected_row_keeps_the_capture(
     assert state.skipped_protected == [KEY]
     assert (_gone(team, pinned), _gone(team, plain)) == (False, True)
 
+    # The delete that landed leaves the org's one `memory.delete` audit row, and the
+    # protected key, which stayed, leaves none. No principal stands behind this call, made
+    # in this process outside a request: the row names Loom's own process.
+    def audited() -> list[tuple[str, dict[str, Any]]]:
+        rows = team.call("ann", "audit.list", event_type="memory.delete")["rows"]
+        return [(row["actor"], json.loads(row["subject"])) for row in rows]
+
+    removed = {
+        **team.base,
+        "agent": "*",
+        "user_id": "-",
+        "session_id": "-",
+        "run_id": "-",
+        "memory_key": PLAIN,
+        "via": "memory.set_from_messages",
+    }
+    rows = wait_until(audited, max_wait=30, description="the audit row of the forgotten key")
+    assert rows == [("process:loom", removed)]
+
 
 def test_consolidation_keeps_a_protected_member(team: _Team) -> None:
     """The rows a merge may take, which a dry run counts without asking a model."""
@@ -849,22 +869,34 @@ def test_a_pinned_summary_whose_sources_are_gone_is_flagged(
 
 
 def test_rows_say_protected(team: _Team, pair: tuple[str, str]) -> None:
-    """Whoever reads, on the rows the rule covers alone."""
+    """Whoever reads, on the rows the rule covers alone: a pin and a verification that agents
+    made cover none."""
+    agents = str(
+        team.set("bot", "The agents' note.", memory_key="agents", pinned=True)["memory_id"]
+    )
+    assert team.mcp("memory.verify", memory_id=agents)["verified_by"] == f"human:{ANN}"
+    keys = (KEY, PLAIN, "agents")
     for who in ("bot", "ann"):
+        bulk = team.call(who, "memory.bulk_get", agent=AGENT, memory_keys=keys)
         reads_ = {
-            "get": [team.call(who, "memory.get", agent=AGENT, memory_key=k) for k in (KEY, PLAIN)],
+            "get": [team.call(who, "memory.get", agent=AGENT, memory_key=k) for k in keys],
+            "bulk_get": list(bulk["results"].values()),
             "list": team.call(who, "memory.list", agent=AGENT)["entries"],
             "score": team.call(who, "memory.list", agent=AGENT, sort_by="score")["entries"],
         }
         for read, rows in reads_.items():
             marks = {r["value"]: r.get("protected") for r in rows}
-            assert marks == {TEXT: True, "The office dog is Mog.": None}, (read, rows)
+            unmarked = {"The office dog is Mog.": None, "The agents' note.": None}
+            assert marks == {TEXT: True} | unmarked, (read, rows)
 
     def hits() -> dict[str, Any]:
-        found = team.call("bot", "memory.search", agent=AGENT, query="refunds and the office dog")
+        found = team.call(
+            "bot", "memory.search", agent=AGENT, query="refunds, the office dog, the agents' note"
+        )
         return {h["memory_key"]: h.get("protected") for h in found["results"]}
 
-    wait_until(lambda: hits() == {KEY: True, PLAIN: None}, max_wait=60, description="both hits")
+    expected = {KEY: True, PLAIN: None, "agents": None}
+    wait_until(lambda: hits() == expected, max_wait=60, description="the three hits")
 
 
 def test_agent_pin_answer_names_the_step(team: _Team) -> None:

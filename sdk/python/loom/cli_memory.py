@@ -756,7 +756,7 @@ under `--as` (default: KEY). The command posts `memory.copy_to`, which needs vie
 source and writer on the target. The copy is a new memory that names its source, which is
 left as it was; a later change to the source does not reach the copy. `--agent` names the
 source's writer, without it the one written last is copied; `--user-id` and `--session-id`
-narrow it. `--reason` is kept in the audit row as its hash and length.
+narrow it. `--reason` is kept in the audit row as its length alone.
 
 `--json` prints the operation's answer.
 
@@ -776,7 +776,7 @@ def _copy_parser(commands: Any) -> None:
     p.add_argument("--namespace", required=True, help="the namespace that holds it")
     p.add_argument("--to", required=True, metavar="NS", help="the namespace to copy it into")
     p.add_argument("--as", dest="target_key", metavar="KEY", help="the copy's key (default: KEY)")
-    p.add_argument("--reason", help="why; the audit row keeps its hash and length")
+    p.add_argument("--reason", help="why; the audit row keeps its length alone")
     p.add_argument("--agent", help="the source's writer agent (default: the one written last)")
     p.add_argument("--user-id", help="the source's end user (default: none)")
     p.add_argument("--session-id", help="the source's session (default: none)")

@@ -3583,6 +3583,7 @@ export function Documents() {
                 onReload={reopenPreview}
                 derivedFrom={previewDoc.derived_from}
                 properties={previewDoc.properties}
+                facets={previewDoc.facets}
                 onOpen={openPassage}
                 restsOn={previewDoc.rests_on}
                 owner={previewDoc.text_owner}

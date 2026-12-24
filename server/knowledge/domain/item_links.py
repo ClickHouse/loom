@@ -15,9 +15,12 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 | `board:<id>`                              | a board the item is on                    |
 | `person:<folded principal>`               | a person                                  |
 | `agent:<actor>`                           | an agent                                  |
+| `lineage:decision`                        | Loom, from a decision's lineage           |
 
 The source key is the source's name for a namespace source and its id for a mirrored
-one, so `(owner namespace, asserter)` names one rule version of one source.
+one, so `(owner namespace, asserter)` names one rule version of one source. Only
+decision lineage asserts a decision relation (`relation_seed.RESERVED`), on links a
+decision owns (`check_lineage`).
 
 The table names, their keys and the end-row fragments (`END_AS_LINK`, `END_KEY_IN`) are
 here, not in the store, so the erasure's store layer, which may import another plane's
@@ -47,12 +50,16 @@ from pydantic import Field
 
 from server.core.cursor_envelope import Check, filters_digest
 from server.core.datetimes import to_naive_utc
-from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.addresses import canonical, key, parse_decision_address
 from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
+    from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.hidden_text import HiddenSpan
+    from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -61,6 +68,11 @@ LINK_STORE_MIGRATION: Final = 317
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
 LINK_WRITE_MIGRATION: Final = 324
+# schemas/migrations/386_served_text_derive_gate.sql: a record without the `text` part
+# every derive of this build stamps (`source_profile.TEXT_CLASS`) reads behind only once
+# every live replica derives from the text a read serves, so an item an earlier build
+# derived from the stored text, hidden passages in, is derived again.
+SERVED_TEXT_MIGRATION: Final = 386
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.
@@ -78,6 +90,8 @@ FACET_TABLE: Final = "loom.document_facets"
 FACET_ITEMS_TABLE: Final = "loom.document_facet_items"
 AUDIT_TABLE: Final = "loom.link_audit_labels"
 STATED_ASSERTER: Final = "stated:text"
+# The one asserter of the links a decision's lineage states, which only it owns.
+LINEAGE_ASSERTER: Final = "lineage:decision"
 _CONTROL: Final = re.compile(r"[\x00-\x1f\x7f]")
 # An asserter entry that ends in one of these owns every asserter it starts.
 _PREFIX_ENDS: Final = (":", "/", "@")
@@ -162,7 +176,7 @@ class AliasReason(StrEnum):
     EXTERNAL_KEY = "external_key"
 
 
-AsserterKind = Literal["source", "person", "agent"]
+AsserterKind = Literal["source", "person", "agent", "lineage"]
 # The asserter entries a writer owns: one entry, or several (`owns`).
 AsserterClass = str | tuple[str, ...]
 
@@ -229,6 +243,56 @@ class DerivationCounts:
     facets_written: int = 0
     facets_dropped: int = 0
     counts: Mapping[str, int] = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True, slots=True)
+class LineageLink:
+    """One link of a decision's lineage, both ends canonical: `decided_in` from a source
+    item to the decision, `supersedes` from a version to the version it replaced, and
+    `restates` or `revises` from the decision to an earlier-said decision of another
+    scope."""
+
+    relation: Literal["decided_in", "supersedes", "restates", "revises"]
+    from_address: str
+    to_address: str
+
+
+def check_lineage(owner_uri: str, links: Sequence[LineageLink]) -> None:
+    """ValueError, a caller's bug and never a request's, unless `owner_uri` is a decision
+    address with no version and each link fits its relation: a `decided_in` from an
+    address that is no decision to the owner, a `supersedes` between two versions of the
+    owner, and a `restates` or `revises` from the owner to another decision with no
+    version."""
+    owner = parse_decision_address(owner_uri)
+    if owner is None or owner.version:
+        raise ValueError(f"lineage owner is no decision: {owner_uri}")
+    whole = (owner.namespace, owner.memory_key)
+    for link in links:
+        start = parse_decision_address(link.from_address)
+        end = parse_decision_address(link.to_address)
+        match link.relation:
+            case "decided_in":
+                fits = link.to_address == owner_uri and start is None
+            case "supersedes":
+                fits = (
+                    link.from_address != link.to_address
+                    and start is not None
+                    and end is not None
+                    and bool(start.version and end.version)
+                    and (start.namespace, start.memory_key) == whole
+                    and (end.namespace, end.memory_key) == whole
+                )
+            case "restates" | "revises":
+                fits = (
+                    link.from_address == owner_uri
+                    and end is not None
+                    and not end.version
+                    and (end.namespace, end.memory_key) != whole
+                )
+            case _:
+                fits = False
+        if not fits:
+            raise ValueError(f"lineage link does not fit {link.relation}: {link}")
 
 
 def owns(asserter: str, cls: AsserterClass) -> bool:
@@ -300,8 +364,10 @@ def agent_asserter(actor: str) -> str:
 
 def asserter_kind(asserter: str) -> AsserterKind:
     """Who stands behind an asserter: a source's rule (`field`, `stated`, `extractor`,
-    `block`, `board`), a person or an agent. ValueError for an unknown prefix, so a row no
-    class owns is never diffed."""
+    `block`, `board`), a person, an agent or a decision's lineage. ValueError for an
+    unknown prefix, so a row no class owns is never diffed."""
+    if asserter == LINEAGE_ASSERTER:
+        return "lineage"
     prefix, sep, _ = asserter.partition(":")
     if sep and prefix in _SOURCE_KINDS:
         return "source"
@@ -320,7 +386,16 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {
+        "relation_unknown",
+        "relation_retired",
+        "derived_relation",
+        "relation_reserved",
+        "endpoint_type",
+        "self_link",
+    }
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",
@@ -680,9 +755,10 @@ def statements[R: Mapping[str, Any]](
     return out
 
 
-# The rows the link statement of one page of a source's retraction writes at most, its
-# tombstones and their end rows: a few seconds of a loaded server, inside the tightest
-# bound a statement of it runs under, the per-statement bound of a turn lease or claim
+# The rows one statement of one page of a source's retraction writes at most, the views'
+# copies included (a link's tombstone and its two end rows, a facet's tombstone and its
+# item-keyed copy): a few seconds of a loaded server, inside the tightest bound a
+# statement of it runs under, the per-statement bound of a turn lease or claim
 # (`leases.statement_bound`: 9 s under a 60 s claim, 18 s under the two-minute turn
 # lease).
 RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
@@ -695,15 +771,17 @@ _ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
 
 def first_page(links_per_item: int) -> int:
     """The items of a retraction's first page: as many as `RETRACT_PAGE_ROWS` holds when
-    each item has `links_per_item` links, the most any item may hold."""
+    each item has `links_per_item` links, the most any item may hold. At the cap's upper
+    bound (`links_per_item_cap`) its facet rows fit as well: an item's facet values are
+    bounded far lower."""
     return max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
 
 
-def next_page(items: int, link_rows: int, *, floor: int) -> int:
+def next_page(items: int, rows: int, *, floor: int) -> int:
     """The items of a retraction's next page: as many as `RETRACT_PAGE_ROWS` holds at the
-    link rows per item of the page before (`items`, `link_rows`), at most
+    rows per item the page before's largest statement wrote (`items`, `rows`), at most
     `RETRACT_PAGE_GROWTH` times its items and `RETRACT_PAGE_MAX`, and at least `floor`."""
-    held = RETRACT_PAGE_ROWS * items // max(link_rows, 1)
+    held = RETRACT_PAGE_ROWS * items // max(rows, 1)
     return max(floor, min(RETRACT_PAGE_MAX, RETRACT_PAGE_GROWTH * items, held))
 
 
@@ -723,6 +801,9 @@ class WriteCounts:
     reasons: Mapping[str, int] = field(default_factory=dict)
     # the reference extractors' matches dropped before asserting (`Contribution`)
     matches_dropped: int = 0
+    # the facet rows written, and the facet values the item's rules dropped
+    facets_written: int = 0
+    facets_dropped: int = 0
 
     @classmethod
     def of(
@@ -733,6 +814,8 @@ class WriteCounts:
         retracted: int,
         capped: int,
         matches_dropped: int = 0,
+        facets_written: int = 0,
+        facets_dropped: int = 0,
     ) -> WriteCounts:
         """The counts of a write that counted `reasons`."""
         return cls(
@@ -743,6 +826,8 @@ class WriteCounts:
             capped=capped,
             reasons=dict(reasons),
             matches_dropped=matches_dropped,
+            facets_written=facets_written,
+            facets_dropped=facets_dropped,
         )
 
     def derivation(self) -> DerivationCounts:
@@ -754,6 +839,8 @@ class WriteCounts:
             links_refused=sum(self.refused.values()),
             links_capped=self.capped,
             matches_dropped=self.matches_dropped,
+            facets_written=self.facets_written,
+            facets_dropped=self.facets_dropped,
             counts=self.reasons,
         )
 
@@ -805,6 +892,20 @@ def _count(value: object) -> int:
 
 
 @dataclass
+class FacetRuleCount:
+    """What one facet rule did over a turn's items: the values it produced, those it
+    dropped, and the items whose template matched no generation."""
+
+    written: int = 0
+    dropped: int = 0
+    unmatched: int = 0
+
+
+# not a setting: the ignored machine blocks one sync turn's state lists
+BLOCK_ISSUES_KEPT: Final = 20
+
+
+@dataclass
 class LinkTally:
     """One sync turn's sum of its writes' counts, as the source's sync state records it."""
 
@@ -817,6 +918,13 @@ class LinkTally:
     extractors: dict[str, ExtractorCount] = field(default_factory=dict)
     # the labels of every extractor the turn's derives ran; None while none read a profile
     running: set[str] | None = None
+    # the facet rows written, the facet values dropped, and each facet rule's counts
+    facets_written: int = 0
+    facets_dropped: int = 0
+    facet_rules: dict[str, FacetRuleCount] = field(default_factory=dict)
+    # the last BLOCK_ISSUES_KEPT machine blocks the turn's derives ignored, oldest first:
+    # {"address", "block", "reason"}
+    block_issues: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -824,6 +932,24 @@ class LinkTally:
         self.invalid += c.invalid
         self.capped += c.capped
         self.refused.update(c.refused)
+        self.facets_written += c.facets_written
+        self.facets_dropped += c.facets_dropped
+
+    def add_facets(self, result: FacetResult) -> None:
+        """One item's facet values by rule: produced, dropped and unmatched."""
+        for rule_id, n in result.produced().items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).written += n
+        for dropped, n in result.dropped.items():  # `<rule id>:<reason>`
+            rule_id = dropped.rpartition(":")[0]
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).dropped += n
+        for rule_id, n in result.unmatched.items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).unmatched += n
+
+    def add_block_issues(self, address: str, issues: Iterable[tuple[str, str]]) -> None:
+        """The blocks one item's derive ignored, as (block rule id, reason), the last
+        BLOCK_ISSUES_KEPT of the turn kept."""
+        self.block_issues += [{"address": address, "block": b, "reason": r} for b, r in issues]
+        del self.block_issues[:-BLOCK_ISSUES_KEPT]
 
     def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
         for label, c in counts.items():
@@ -854,6 +980,13 @@ class LinkTally:
             "links_invalid": self.invalid,
             "links_capped": self.capped,
             "links_refused": dict(self.refused),
+            "facets_written": self.facets_written,
+            "facets_dropped": self.facets_dropped,
+            "facet_rules": {
+                rule_id: {"written": c.written, "dropped": c.dropped, "unmatched": c.unmatched}
+                for rule_id, c in sorted(self.facet_rules.items())
+            },
+            "block_issues": list(self.block_issues),
         }
 
 
@@ -864,6 +997,8 @@ class DeriveInput:
     item: ItemRef
     owner_address: str  # canonical(owner_uri)
     title: str
+    # the text an agent's read serves of the stored row (`hidden_text.served`): no passage
+    # a read leaves out
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
@@ -880,6 +1015,33 @@ class DeriveInput:
     unloaded: tuple[str, ...] = ()
     # a preview's: the matches kept as notes per item
     notes: int = 0
+    # the profile's facet rule patterns and path lookups by rule id, built on the event
+    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
+    # there too
+    facet_compiled: Mapping[str, Any] = field(default_factory=dict)
+    facet_limit: int = 0
+    # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
+    # agents), offsets into it: no facet value is read of them
+    hidden: tuple[tuple[int, int], ...] = ()
+    # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
+    # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
+    cuts: tuple[tuple[int, int], ...] = ()
+    # for a profile with block rules, the text they read, the row's as the derive holds
+    # it (a write's stored text, a dry run's served one), and the passages it hides: no
+    # block is read of them but one written as an HTML comment that no other passage
+    # overlaps, which the text hides by its form, so a write reads such a block though
+    # no read serves it
+    block_text: str = ""
+    block_hidden: tuple[HiddenSpan, ...] = ()
+    # the item's turn map, read on the event loop for a profile with block rules: who
+    # wrote each block, offsets into `block_text`
+    turn_map: TurnMap | None = None
+    # the item's machine blocks under its profile's block rules, read in the
+    # contributors' step before any contributor runs; None for a profile with none
+    blocks: Evaluated | None = None
+    # the source kind's own derive, built for the source's profile (`KindSpec.derive_extra`)
+    # once every live replica runs its gate; None otherwise
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -898,6 +1060,12 @@ class Contribution:
     # reads it). The write keeps the live links they hold as stored.
     held: frozenset[str] = frozenset()
     notes: tuple[MatchNote, ...] = ()
+    # the facets contributor's values and drops; None from every other contributor
+    facets: FacetResult | None = None
+    # the machine blocks the item's derive ignored, as (block rule id, reason), and
+    # every block it read, from the blocks contributor
+    block_issues: tuple[tuple[str, str], ...] = ()
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -930,7 +1098,7 @@ Direction = Literal["out", "in"]
 
 @dataclass(frozen=True, slots=True)
 class AuthorityTerms:
-    """The one authority rule of a link read, in SQL: `where` (fixed text, '' for none)
+    """The one authority rule of a link read, in SQL: `where` (fixed text, never empty)
     keeps the rows a read serves, `served` is the authority each is served at, and
     `params` binds their values."""
 
@@ -1154,11 +1322,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

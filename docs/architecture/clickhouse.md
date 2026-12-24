@@ -14,13 +14,13 @@ table families, how Loom uses engines, indexes and views, and how migrations run
 
 ## Goals and non-goals
 
-| Goals                                                                                     | Non-goals                                                                                   |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                   |
-| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirror covers `loom.memory`.           |
-| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds. |
-| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                          |
-| Every table classified for erasure.                                                       | A compliance guarantee.                                                                     |
+| Goals                                                                                     | Non-goals                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                                                                                 |
+| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirrors, which a past-time read reads, cover `loom.memory`, `loom.shared` and `loom.memory_records`. |
+| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds.                                                               |
+| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                                                                                        |
+| Every table classified for erasure.                                                       | A compliance guarantee.                                                                                                                                   |
 
 ## Table families
 
@@ -410,7 +410,8 @@ for:
   readers derive "stale" from the pair. `confirmed_at`, when somebody last said that the
   bytes are still true, goes with the bytes: a revision that changes them clears it.
 - **Audit.** Every write that creates or changes memory leaves one hash-only
-  `audit_log` row (key, id, hash, actor, source class, verdict; never the value).
+  `audit_log` row (key, id, hash, actor, source class, verdict; never the value, and no
+  hash of a `high` row's value).
 
 A code chunk's id is a UUIDv5 over its path, scope and content hash, so an unchanged chunk
 re-ingests to the same row.
@@ -1784,7 +1785,7 @@ and no search reads it yet. It shares the document index's build, its state slot
 its checks (`server/core/vectors/index/`); what differs is below.
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's private rows or its shared rows, so each scope has its own graph. A row is
+namespace's own rows or its shared rows, so each scope has its own graph. A row is
 the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
 and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
 
@@ -1861,7 +1862,10 @@ the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is a second column of the `documents` class,
 rebuildable from `chunks`, and a namespace whose method is `ivf` is read through it
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
-of another width (code 190), so a chunk stored without a vector has no copy row.
+of another width (code 190), so a chunk stored without a vector has no copy row. A
+derived shadow's chunks have none either: a search scans a shadow beside whatever reads
+its target ([labels](labels.md#storing-a-labelled-write)), and the back-fill walks no
+shadow.
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -2723,8 +2727,8 @@ Physical removal
 is for erasure, documents removed for privacy and the decisions mined from them, stale
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
-versions, and the audit chain's markers of removed receipts once expiry covers their
-windows.
+versions, the audit chain's markers of removed receipts once expiry covers their windows,
+and the lineage links `assert_lineage_links` erases.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3011,6 +3015,15 @@ windows.
   (`lightweight_deletes_sync = 0`). The markers' TTL, two days past the longest receipt
   retention the setting accepts, removes them when the verifier does not
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
+
+- **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
+  each lineage key the decision holds outside its new set: the end rows of
+  `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
+  field's worth of keys at a time, waited for on every replica
+  (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
+  `assert_lineage_links` with `erase` runs it
+  ([links](links.md#decision-addresses-and-lineage-links)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
@@ -3454,16 +3467,21 @@ full of slow reads, and a slow download holds no slot a proof needs. Requests th
 for a proof share one, so four is the most proofs a process runs at any request rate; a
 proof waits for its slot inside the deadlines of the requests that wait for it.
 
-Best-effort work a request adds beside its own reads, such as the code ops' `lead` block,
-runs in a lane of its own (`best_effort()`). Its statements hold at most their kind's pool
-slots and never wait for a pool slot: a statement past them, or one that finds no slot free
-at once, raises `BusyError` before it is sent and the work reads as not done. Every claim
-caps the slots its caller's statements hold at once (`width`). For the `lead` block the
-kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool
-is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), and one call's width half of it, at least one: at
-the default pool size (64) 8 slots and 4, so two calls fit; below 16 slots one call takes
-them all. A statement past its caller's width waits for one of that caller's slots. What is
-left of the lane's deadline caps each statement's bound (the class default or a
+Best-effort work a request adds beside its own reads runs in a lane of its own
+(`best_effort()`). Its statements hold at most their kind's pool slots and never wait for a
+pool slot: a statement past them, or one that finds no slot free at once, raises `BusyError`
+before it is sent and the work reads as not done. Every claim caps the slots its caller's
+statements hold at once (`width`). There are two kinds: the code ops' `lead` block
+(`lead.lead_slots`) and the count of what an audience withheld from a `code.search` over
+several namespaces ([audiences and code](sharing.md#audiences-and-code),
+`search_fanout._count_slots`). Each kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at
+least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), apart from the
+other kind's, so best-effort work holds at most a quarter of a pool of 8 or more. One call's
+or one count's width is half its kind's slots, at least one, and a count's at most
+`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the default pool size (64) 8 slots and 4, so
+two calls or two counts fit; with a pool below 16 one call or count takes them all and a
+second is refused. A statement past its caller's width waits for one of that caller's slots.
+What is left of the lane's deadline caps each statement's bound (the class default or a
 `statement_timeout()`; an unbounded class gets what is left), on the server and in the
 client. A task that outlives the block, such as a load other requests join or a deferred
 write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
@@ -3612,19 +3630,23 @@ namespace's vector index resets and the state read of a write an erasure overtoo
 state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
 table left), the audit verifier's walk (a window it closes holds every row Postgres
 published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
-read after a restore and, under the Postgres authority, four more: the read that drops
-a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
-refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)), the
-originals sweep's ClickHouse read after its read of the unpublished commits
+[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
+`knowledge.get` that explains its facets or may leave text out (the item's derivation
+record, then its facet values, which a derive writes before the record;
+[links](links.md#facets)), a knowledge delete's read after a restore and, under the
+Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards
+([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
+ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
 conversation read in a namespace whose message state publication landed within the
 read-your-writes window
 ([conversation state](storage-layout.md#conversation-state)). They hold exactly on
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
-process to one replica; `loom doctor`'s `replica_consistency` line warns while
-`loom.tasks`, `loom.task_events`, `loom.document_blobs`, `loom.blob_uploads`,
-`loom.documents`, `loom.skills` or `loom.audit_log`, under the ClickHouse authority
+process to one replica, which covers each of them, the facet read included;
+`loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
+`loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
@@ -3757,38 +3779,53 @@ A statement whose answer decides access, erasure or existence runs with the cach
 every release, whatever a settings profile says: a short answer there admits a revoked
 token or a reader a row's access list leaves out, or passes an erasure with rows still
 live. Such a statement runs inside `ch.decision_reads()`, which adds
-`use_query_condition_cache = 0` over a caller's own value as each statement in the block is
-built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census and its read
-of the copies below the head of a passage gone since the preview, the org deletion's
-residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the reads of the legal holds an erasure works beside, which say what its
-steps keep, its record of held documents writes and a release erases
-(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
-statement of the module, which `tests/unit/test_ch_decision_settings.py` checks by the
-module's source),
-a document purge's read of the originals the stored versions of held documents name, the
-reads of a namespace's legal holds that a deleting path asks before it deletes or keeps
-(its active holds, the head tags of the addresses asked about, its count of active
-holds, the namespaces with one, the erasures waiting at an address and the namespace a
-mirror belongs to, whose registry read is a Postgres statement under the Postgres
-authority), each a decision statement in the hold read that asks it, so for every
-caller, the check under a tombstone write among them
-(`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
-the revocation
-snapshot and the keyed and outright revocation reads, the grant load, the reads of the
-restricted or closed directory rows of one org and of several, the provisioning decision
-of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
-tables that moved are Postgres statements), the SCIM deactivation check (a Postgres
-statement under the Postgres authority), the provisioning census of `loom cell attach`
-and `loom cell update` with every ClickHouse statement built in its block
+`use_query_condition_cache = 0` over a caller's own value as each statement in the block
+is built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
+funnels that do are the erasure residue census, the speaker erasure's census, its copy of
+the preview record under the erasure's id, which every step erases by, and the reads of the
+record's marker and the copy's that say whether it copies a namespace or fails
+`preview_stale` (`_copy_preview`, `_preview_held`) and whether a journal replay lists the
+erasure for re-issue (`preview_lost`), its reads of the passages its preview showed in a
+listed document whose head holds none of the person's selected turns, or that has no
+head, and of the document's stored copies, which decide whether the rewrite records it
+`erased` or `already_removed` (`_copies_holding`), its judgement of the
+decisions mined from a document's versions (`_judged_decisions` in
+`server/erasure/app/speaker_saga.py`, which its steps, the release runner and
+`after_mined` share), its read of a namespace's selection and the labels its preview
+showed, read once a namespace and kept for the steps and the census that read it next
+(`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
+(`_record_decisions`: the documents it loads, the decisions mined late from a recorded
+document and those read back from the person's changes), the org deletion's residue count,
+the residue count of a released hold's documents and the whole speaker release runner, the
+reads of the legal holds an erasure works beside, which say what its steps keep, its
+record of held documents writes and a release erases
+(`server/erasure/store/steps_held.py`, where one function sends every ClickHouse statement
+of the module, which `tests/unit/test_ch_decision_settings.py` checks by the module's
+source), a document purge's read of the originals the stored versions of held documents
+name, the reads of a namespace's legal holds that a deleting path asks before it deletes
+or keeps (its active holds, the head tags of the addresses asked about, its count of
+active holds, the namespaces with one, the erasures waiting at an address and the
+namespace a mirror belongs to, whose registry read is a Postgres statement under the
+Postgres authority), each a decision statement in the hold read that asks it, so for every
+caller, the check under a tombstone write and the read by address beside a rewrite or a
+version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
+directory read of a person's spellings, the revocation snapshot and the keyed and outright
+revocation reads, the grant load, the reads of the restricted or closed directory rows of
+one org and of several, the read of an org's namespace kinds and soft-deleted
+namespaces, which an op addressed by a memory id alone leaves out of the holders of the
+id (a Postgres statement under the Postgres authority), the provisioning decision of a
+cell that requires SCIM
+provisioning (under the Postgres authority its reads of the tables that moved are Postgres
+statements), the SCIM deactivation check (a Postgres statement under the Postgres
+authority), the provisioning census of `loom cell attach` and `loom cell update` with
+every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
-and its admission of the access lists a catalogue count is kept by
-(`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the reads of a namespace's withhold cards, their sources and clocks, and of
-the tags of the addresses a read holds while a native source is withheld, every statement
-a task sends once it has built the term that leaves a withheld native source out
+and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
+the source retirement listing, a document source's reads of its stored copies, the reads
+of a namespace's withhold cards, their sources and clocks, and of the tags of the
+addresses a read holds while a native source is withheld, every statement a task sends
+once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
 idempotency replay read, the keyed revision lookup of a memory update resend and the read
 of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
@@ -3813,13 +3850,15 @@ Other reads keep the cache: a sequential read is not a decision read, so the mir
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. Two registry reads keep it too: the repository counts of a quota report and
 the join policy the retirement row of an operator entry keeps.
-Of the reads of legal holds that only fill an answer, those with a statement of their own
-keep it (the holds an admin's document and source reads show, a hold's counts by source
-and by repository, the pages of the hold ops), and so does the version of a namespace's
-holds, which only tells a leg where to look again; the head tags of a hold's document
-targets, the title of the one document an admin's refusal names and, for the documents a
-hold lists, the erasures waiting on them and the other holds that keep them are read
-through the reads above and are decision statements with them.
+Of the reads of legal holds that only fill an answer, those with a statement of their
+own keep it (the holds an admin's document and source reads show, a hold's counts by
+source and by repository, the pages of the hold ops, the head tags of the document
+targets in the answer of a get, a list or a release that writes no hold row), and so
+does the version of a namespace's holds, which only tells a leg where to look again; the
+head tags of the document targets in the answer of a place, an update or a release that
+writes one, the title of the one document an admin's refusal names and, for the
+documents a hold lists, the erasures waiting on them and the other holds that keep them
+are read through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`

@@ -117,9 +117,9 @@ async def find_by_identifier(
         params[f"id{i}"] = v
     # Identity eligibility MUST match the main vector leg (_build_where): this
     # feeds memory.ask synthesis at rank 1.0, so a missing scope/agent/user
-    # predicate would inject another agent's or user's private memories into a
-    # grounded answer on a shared namespace. Private is per-agent (agent '*'/'-'
-    # = cross-agent read); shared rows carry the sentinel agent, so the scope
+    # predicate would inject another agent's or user's own memories into a
+    # grounded answer on a shared namespace. Scope `private` is per-agent (agent
+    # '*'/'-' = cross-agent read); shared rows carry the sentinel agent, so the scope
     # predicate alone is right there. TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
@@ -194,7 +194,7 @@ async def find_chunks_by_identifier(
     The fact rows of an agent-operational namespace are one-line summaries;
     the root cause, file:line and fix PR sit in the chunk the fact was cut
     from. Same exact-substring predicate, same identity eligibility as the
-    chunk leg (org, namespace, agent when the read is private and agent-bound,
+    chunk leg (org, namespace, agent under scope `private` with an agent named,
     user when one is named — a chunk stamped '-' is then excluded; chunks carry
     no scope column), ordered by cosine relevance to
     the question when a vector is given, else longest first. Rows come back in
@@ -289,7 +289,7 @@ async def find_chunks_by_session_date(
     A fact row carries the EVENT date its anchor pass resolved ("baked a cake
     last weekend" -> the weekend); a question about what was MENTIONED on a
     day needs the transcript clock instead. Same identity eligibility as the
-    chunk leg (agent when the read is private and agent-bound, user when one
+    chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
     in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`."""
     ch = ch or _default_client()
@@ -391,7 +391,7 @@ async def find_by_key_facet(
 
     Identity eligibility mirrors `find_by_identifier` and the main vector leg
     (scope / agent / user_id / TTL / status): these rows reach synthesis, so a
-    missing predicate would leak another agent's or user's private facts on a
+    missing predicate would leak another agent's or user's own facts on a
     shared namespace. Ordered by key so one entity's facts sit together and a
     truncated list is deterministic.
     """

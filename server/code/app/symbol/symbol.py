@@ -42,6 +42,7 @@ from server.code.app.index.pr_overlay import (
 )
 from server.code.app.index.sent_text import sent_tree
 from server.code.app.index.symbol_forms import resolved_by_of
+from server.code.app.registrations import SeedRegistrations, seed_registrations
 from server.code.app.spans import (
     code_span,
     current_stage_ms,
@@ -344,6 +345,29 @@ class _SymbolLegs:
         self.hierarchy = asyncio.ensure_future(
             _staged("symbol.hierarchy", _symbol_hierarchy(repo, org, ns, rows))
         )
+        # where the first definition, a function, is registered; an edit read's when the name
+        # resolved to one declaration, as its calls
+        self.registrations = (
+            asyncio.ensure_future(
+                _with_own_notes(
+                    _staged(
+                        "symbol.registrations",
+                        seed_registrations(
+                            repo,
+                            org,
+                            ns,
+                            served[:1],
+                            sent=sent.tree.registrations() if sent is not None else {},
+                            unread=sent.tree.registrations_unread() if sent is not None else (),
+                            defined=sent.tree.symbols() if sent is not None else (),
+                            linked=(),
+                        ),
+                    )
+                )
+            )
+            if not for_edit or _uses_brief.one_declaration(head)
+            else None
+        )
 
     def drop_lead_unless_served(self, head: list[dict[str, Any]], units: list[CodeUnit]) -> None:
         """Cancel the lead legs when `units` (after `min_fan_in`) leave out the definition
@@ -357,6 +381,20 @@ class _SymbolLegs:
     async def lead_block(self) -> code_lead.Block:
         return await self.lead if self.lead is not None else code_lead.Block([], ran=False)
 
+    async def registered(self) -> SeedRegistrations:
+        """Where the first definition is registered. An edit read says it only where its
+        `callers` block counts none: beside callers, or without that block, neither the
+        registrations nor what their read noted are in the answer."""
+        if self.registrations is None:
+            return SeedRegistrations()
+        if self.calls is not None and (await self.calls).get("callers", {}).get("count") != 0:
+            self.registrations.cancel()
+            return SeedRegistrations()
+        found: SeedRegistrations
+        found, notes = await self.registrations
+        degradations.restore(notes)
+        return found
+
     def cancel(self) -> None:
         for t in (
             self.hashes,
@@ -368,6 +406,7 @@ class _SymbolLegs:
             self.documented_in,
             self.block,
             self.hierarchy,
+            self.registrations,
         ):
             if t is not None and not t.done():
                 t.cancel()
@@ -833,6 +872,24 @@ def _budget_definitions(units: list[Any], token_budget: int) -> tuple[list[Any],
     for unit, index, lesson in marked:
         give(unit, "lessons", _with_row(unit.lessons, index, lesson))
     return kept, tokens, left_out
+
+
+def _of_first(
+    registered: SeedRegistrations, head: list[dict[str, Any]], served: list[Any]
+) -> SeedRegistrations:
+    """`registered`, read for the first of `head`, when it is still the first definition of the
+    answer: `min_fan_in`, `sort_by` and `token_budget` can put another there."""
+    read_for = (head[0]["path"], int(head[0]["start_line"]))
+    if served and (served[0].path, served[0].start_line) == read_for:
+        return registered
+    return SeedRegistrations()
+
+
+def _tokens_of(*blocks: Any) -> int:
+    """The estimated tokens of those of `blocks` that hold something."""
+    from server.code.domain.units import estimate_json_tokens
+
+    return sum(estimate_json_tokens(b) for b in blocks if b)
 
 
 def _with_row(rows: list[Any], index: int, row: Any) -> list[Any]:
@@ -1444,6 +1501,8 @@ def _edit_target_entry(
         documented_in=result.documented_in,
         trace_run_id=result.trace_run_id,
         picked_by=result.picked_by,
+        registrations=result.registrations,
+        registrations_more=result.registrations_more,
     )
 
 
@@ -1774,6 +1833,7 @@ async def handle_code_symbol(
         # the documents that cite the definition, beside it
         documented_in = await legs.documented_in
         hierarchy = await legs.hierarchy
+        registered = await legs.registered()
         # the neighbours block on the definitions themselves
         block, block_tokens = await legs.block
         lead_rows, lead_ran, lead_callers = await legs.lead_block()
@@ -1801,17 +1861,15 @@ async def handle_code_symbol(
         )
     lead, lead_tokens = code_lead.fit(lead_rows, budgeted, input.token_budget, uses_tokens + tokens)
     tokens += uses_tokens + lead_tokens + _attach_calls(budgeted, calls)
-    if documented_in:
-        tokens += estimate_json_tokens(documented_in)
-    tokens += block_tokens
+    registered = _of_first(registered, head, budgeted)
     ambiguous = not matched_members and len(_alternatives(input, budgeted)) > 1
     read_sources = (
         await read_sources_for_definitions(org, ns, budgeted, set(range(len(budgeted))))
         if standalone_edit and include_related_source and not ambiguous
         else []
     )
-    if read_sources:
-        tokens += estimate_json_tokens([source.model_dump() for source in read_sources])
+    models = [m.model_dump() for m in (*registered.facts, *read_sources)]
+    tokens += block_tokens + _tokens_of(documented_in, hierarchy, models)
     # `uses` stays off the wire unless a read answered: an empty list says it found none
     uses: list[dict[str, Any]] | dict[str, Any] | None
     uses, uses_truncated, uses_skipped = uses_read
@@ -1831,7 +1889,6 @@ async def handle_code_symbol(
         route = "edit_context_members"
     shape = legs.shape if lead_ran else _served_shape(input, brief)
     note_budget_shape(shape)
-    tokens += estimate_json_tokens(hierarchy) if hierarchy else 0
     trace_run_id = _symbol_trace(
         input,
         org,
@@ -1887,6 +1944,8 @@ async def handle_code_symbol(
         picked_by=picked_by,
         resolved_by=resolved_by_of(rows),
         hierarchy=hierarchy,
+        registrations=list(registered.facts),
+        registrations_more=registered.more,
         documented_in=documented_in,
         neighbours=block,
         anchors=len(block),

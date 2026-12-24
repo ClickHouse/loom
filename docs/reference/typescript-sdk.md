@@ -145,7 +145,7 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
   session's options or the tools' scope) carries it in the body and in the
   `X-Loom-Run-Id` header, so the server records the call under the run also when
-  the op's input has no `run_id`. To report the version a run relied on, send
+  the op's input has no `run_id`. To report the version a run used, send
   `run.complete`'s `used_versions` as the decimal text `memory.ask` answers in
   `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
   a hit is rounded once it is parsed
@@ -200,6 +200,16 @@ category `input`. A deployment with mirrored sources on answers a client that se
 declaration with 409 `SESSION_PROTECTION_REQUIRED` on a session-content operation and
 with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.worker_*`
 operations.
+
+`requireWriteLabels: true` sends an op that stores content (`memory.set`, `memory.pin`,
+`knowledge.upsert`: the entries of `OPS` with `storesContent`) only once
+`ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a write
+under the label of what it was derived from. Until then such a call throws
+`NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
+`enforced` is kept for the transport's life and `pending` for 30 s. Every other write of
+content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`)
+computes no label and is sent and stored unlabelled whatever the option.
+`Capabilities.writeLabels` holds the value a `capabilities()` call read.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
@@ -393,7 +403,9 @@ namespace has conversation logging off, the session warns once, sets
 one `execute(name, args)` dispatcher that returns the string the model reads,
 validates required arguments, and truncates past `maxResultChars` (`loom_recall` leaves
 out its lowest-ranked memories whole to fit, counted in `omitted`). The schemas
-match the Python SDK's.
+match the Python SDK's. A memory `loom_recall` returns carries the marks that say how far
+it holds, and the caller's private notes are among the memories
+([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
 
 `bot.tools(scope, { codeNamespace: "code-repo" })` offers the read-only
 `loom_code_lookup` first. `only: ["loom_code_lookup"]` selects just that tool; memory

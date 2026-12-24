@@ -12,11 +12,15 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach
+from server.auth.context import set_current_auth
 from server.core.ch import sequential_reads_active
 from server.core.errors import ChangeRequestLimitError
 from server.core.hashing import sha256_value
+from server.identity.domain.read_scope import clear_request_read_filters
 from server.memory.api.models_change_requests import (
     ChangeRequestDecideInput,
+    ChangeRequestsInput,
     SuggestChangeInput,
 )
 from server.memory.app import change_requests as app
@@ -34,6 +38,9 @@ from server.memory.store import change_requests as store
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import invocation
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
+from tests.unit.principals import principal
 from tests.unit.schema_ddl import columns
 
 _AT = datetime(2026, 12, 3, 9, 30)
@@ -490,6 +497,42 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
             await ask(value)
     assert len(waiting) == domain.MAX_OPEN
     assert counts == [True, True]  # the second refusal is answered from memory
+
+
+async def test_an_audience_is_shown_only_the_memories_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call kept to an audience, which reads the rows of no one user, lists or
+    counts the card of one user's memory, or when its answer does not echo the audience."""
+    theirs = "8c1d4d5e-3a3f-4c56-9a51-5d0c6b2f7a12"
+    heads = {_MID: _head(), theirs: _head(memory_id=theirs, memory_key="mine", user_id="u2")}
+
+    async def read_heads(_org: str, _ns: str, ids: Any, **_: Any) -> dict[str, MemoryRow]:
+        return {i: heads[i] for i in ids if i in heads}
+
+    async def page(*_: Any, **__: Any) -> list[domain.Group]:
+        return [_group(_MID, "f1", _AT), _group(theirs, "f2", _LATER)]
+
+    async def texts(_org: str, _ns: str, shown: Any) -> dict[Any, tuple[str, str]]:
+        return {pair: (json.dumps(_NEW), "it moved") for pair in shown}
+
+    monkeypatch.setattr(app.reads, "heads_by_ids_for_write", read_heads)
+    monkeypatch.setattr(store, "open_page", page)
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(app, "_decides", lambda: False)
+    op = OPERATIONS_BY_NAME["memory.change_requests"]
+    auth = principal("viewer", org="o", namespaces=("n",))
+    asked = ChangeRequestsInput(org="o", namespace="n", audience="group:g")
+    audience = reach.Audience("group", name="g", sent=asked.audience or "")
+    set_current_auth(auth)
+    try:
+        with reach.bound(reach.Reach(org="o", audience=audience)):
+            answer = gates.echoed(op, await app.list_cards(gates.read_scope(op, auth, asked)))
+    finally:
+        set_current_auth(None)
+        clear_request_read_filters()
+    assert [(c.memory_id, c.current.value) for c in answer.cards] == [(_MID, _HELD)]
+    assert (answer.total, answer.audience) == (1, "group:g")
 
 
 @pytest.mark.parametrize(

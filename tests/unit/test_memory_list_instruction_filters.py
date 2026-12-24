@@ -390,6 +390,10 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         "memory_key": "rules/pnpm",
         "memory_type": "semantic",
         "created_at": datetime(2026, 9, 1),
+        # Selected by the score statement; the entry reads them for `expired`.
+        "expires_at": None,
+        "on_expire": "",
+        "tombstoned_at": None,
         "content_sha256": SHA,
         "value": '"use pnpm"',
         "value_truncated": 0,

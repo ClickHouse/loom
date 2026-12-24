@@ -42,6 +42,7 @@ A unit file whose cases run this tree's code as real processes stays in `tests/u
   - the auth principal; the query tag, the cost accumulator and the saved provider keys (reset, not failed);
   - a worker pass that a sync test or fixture bound with `pass_context.begin`: clear it with `pass_context.clear()` in a `finally` or the fixture's teardown;
   - a budget shape a sync test noted outside a coroutine (`decision_trust.row_trust` notes one when it is called, not when it is awaited): make the call inside a coroutine, as a handler does;
+  - a mentor hint code a sync test published, through a transport's mentor helper (`_mentor_hint`, `_mentor_headers`) or `ledger.set_hint_context`: call the helper in `contextvars.copy_context().run(...)`;
   - the security mirrors and ClickHouse statement guards that `server.wiring.wire()`, which every in-process CLI command runs, registers in Postgres mode (reset, not failed);
   - environment variables, the working directory, `logging.disable` and non-daemon threads left running: use `monkeypatch`, and join what you start. The root logger (handlers, level and the CLI's logging latch) is reset after every test without failing it. `sys.path` is not checked, because bench modules insert their directory on first import;
   - pending tasks on the session loop;

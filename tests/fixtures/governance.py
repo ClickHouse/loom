@@ -12,7 +12,9 @@
 - `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
   statements `PostgresStore` sends, with the head row's lock and a rolled-back
   transaction leaving nothing.
-- `journal_env`: a deployment id, a sealing root, and the ring installed."""
+- `journal_env`: a deployment id, a sealing root, and the ring installed.
+- `outbox_lacks`: the outbox rows a reconcile's drain finds the journal lacking, and the
+  journal lease it takes."""
 
 from __future__ import annotations
 
@@ -363,6 +365,29 @@ def journal_env(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
     ring.add("ak-1")
     ring.install(monkeypatch)
     return ring
+
+
+def outbox_lacks(monkeypatch: pytest.MonkeyPatch, rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A ClickHouse outbox whose rows the journal lacks are `rows`
+    (`journal_replay._missing_rows`), and a journal lease an applied drain takes at once:
+    the names of the leases taken."""
+    from server.cli import journal_replay
+    from server.core import governance_journal, leases
+
+    taken: list[str] = []
+
+    async def missing(st: Any, *, in_pg: bool, ch: Any) -> list[Mapping[str, Any]]:
+        return list(rows)
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        taken.append(name)
+        yield
+
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "clickhouse")
+    monkeypatch.setattr(journal_replay, "_missing_rows", missing)
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    return taken
 
 
 def outbox_row(

@@ -42,7 +42,7 @@ and a slow store drops receipts instead of refusing reads. A missing receipt rea
 recorded". A read `audit_reads_required` covers is the exception: it commits its rows
 before the reply and is refused when it cannot, whatever `read_receipts_enabled` says
 (`receipt_commit`). A write's answer, and an op an older live process serves with no
-receipt, queue theirs (`_covered_at_start`).
+receipt, queue theirs (`_required_at_start`).
 """
 
 from __future__ import annotations
@@ -56,6 +56,8 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Se
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
+
+from pydantic import BaseModel
 
 from server.auth import context as auth_context
 from server.core import instances, request_work
@@ -171,7 +173,7 @@ class _Answer:
     # a receipt committed as the answer is made does.
     private: bool
     # Whether its caller and the fleet call for its receipts before the reply
-    # (`_covered_at_start`), asked as the call starts, before its write test (`wrote`).
+    # (`_required_at_start`), asked as the call starts, before its write test (`wrote`).
     required: bool
     # The test of an answer whose call writes only sometimes (`writes` on
     # `records_receipts`), asked when the answer is committed: a write the call leaves
@@ -452,12 +454,15 @@ def note_memory(
     sha256: str = "",
     high: bool = False,
     redacted: bool = False,
+    label_set_id: int | None = None,
+    reach_removed: Iterable[str] | None = None,
 ) -> None:
     """Note the revision of a memory row the running op holds. `sha256` is the hash the
     read holds; it is left out for a high-sensitivity row (a short secret's hash names it
     as well as the value does) and a redacted one (its stored hash is the removed
-    text's)."""
-    request_work.note_served(namespace)
+    text's). `label_set_id` and `reach_removed`: the row's label columns, None when the
+    read did not select them (`request_work.note_served_row`)."""
+    request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
     notes = _open_notes()
     if notes is not None and namespace and key:
         noted = Noted(
@@ -475,8 +480,10 @@ def note_row(row: Any, *, high: bool = False) -> None:
     `memory.get` serves a hash of the decoded value, which differs for some objects.
     `high` says the row's key is `high` in another version: a read at another time
     serves a version labelled lower that can hold the same text, and its hash is left
-    out as a `high` row's is."""
-    request_work.note_served(str(row.namespace))
+    out as a `high` row's is. The row's label columns go to the run's record, as its read
+    selected them (`row_label`)."""
+    label = row_label(row)
+    request_work.note_served_row(str(row.namespace), **label)
     if _open_notes() is None:
         return
     note_memory(
@@ -486,7 +493,19 @@ def note_row(row: Any, *, high: bool = False) -> None:
         sha256=row_content_sha256(row),
         high=high or str(getattr(row, "sensitivity", "") or "") == "high",
         redacted=getattr(row, "redacted_at", None) is not None,
+        **label,
     )
+
+
+def row_label(row: Any) -> dict[str, Any]:
+    """`label_set_id` and `reach_removed` of a fetched row as its read selected them, each
+    None when its statement did not select it: a model row holds a default for a column
+    it was not given, which would record a row as unlabelled."""
+    given = row.model_fields_set if isinstance(row, BaseModel) else None
+    return {
+        column: getattr(row, column, None) if given is None or column in given else None
+        for column in ("label_set_id", "reach_removed")
+    }
 
 
 @_never_fails
@@ -494,10 +513,16 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     """Note rows as a statement selected them from `loom.memory` or its search documents:
     each row's `memory_key` and `version`, with `content_sha256` when it was selected.
     The hash of a redacted row is left out, and of a high-sensitivity one when the
-    statement selected `sensitivity`; a statement that does not must exclude those rows."""
+    statement selected `sensitivity`; a statement that does not must exclude those rows.
+    Each row's `label_set_id` and `reach_removed`, when selected, go to the run's record
+    (`request_work.note_served_row`)."""
     rows = list(rows)
     for row in rows:
-        request_work.note_served(str(row.get("namespace") or namespace))
+        request_work.note_served_row(
+            str(row.get("namespace") or namespace),
+            label_set_id=row.get("label_set_id"),
+            reach_removed=row.get("reach_removed"),
+        )
     notes = _open_notes()
     if notes is None:
         return
@@ -516,9 +541,18 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
 
 
 @_never_fails
-def note_document(namespace: str, source_uri: str, *, revision: int, doc_version: int = 0) -> None:
-    """Note the revision of a document the running op holds."""
-    request_work.note_served(namespace)
+def note_document(
+    namespace: str,
+    source_uri: str,
+    *,
+    revision: int,
+    doc_version: int = 0,
+    label_set_id: int | None = None,
+    reach_removed: Iterable[str] | None = None,
+) -> None:
+    """Note the revision of a document the running op holds, with its label columns when
+    the read selected them (`request_work.note_served_row`)."""
+    request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
@@ -581,14 +615,14 @@ def records_receipts(
     whose call changes state only sometimes) queues its receipts after the answer
     whatever `audit_reads_required` says, since refusing the reply would not undo the
     change; a dry run (`dry_run`) writes nothing and is a read like any other
-    (`_covered_at_start`). The test is asked when the receipts are committed: a write the
+    (`_required_at_start`). The test is asked when the receipts are committed: a write the
     call leaves until its reply may leave (`once_served`) runs after the receipts a held
     call commits on release, and before those a reply budget holds to the flush."""
 
     def wrap[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitable[O]]:
         @functools.wraps(handler)
         async def handle(input: I) -> O:
-            required = _covered_at_start(input, required_from, writes=writes is True)
+            required = _required_at_start(input, required_from, writes=writes is True)
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             if _notes.get() is not None or not (settings.read_receipts_enabled or required):
@@ -638,8 +672,8 @@ def records_receipts(
     return wrap
 
 
-def _covered_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
-    """Whether a call is to commit its receipts before its reply (`receipt_commit`), as
+def _required_at_start(input: Any, required_from: int | None, *, writes: bool) -> bool:
+    """Whether a call's receipts are required before its reply (`receipt_commit`), as
     known when it starts: its caller is one `audit_reads_required` covers, the call reads
     (a write's answer queues its receipts, a dry run's commits them), and no live process
     is known to run a release older than `required_from`, which would serve the op with
@@ -958,20 +992,20 @@ async def catch_up_watermark(org: str, namespace: str, item_key: str) -> int:
         )
 
 
-# Why a catch-up position was not kept.
-NotKept = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
+# Why the answer did not confirm a catch-up position.
+NotConfirmed = Literal["", "receipts_off", "replicas_behind", "already_past", "write_failed"]
 
 
 async def note_catch_up(
     input: Any, org: str, namespace: str, item_key: str, watermark: int, *, past_kept: bool
-) -> tuple[bool, NotKept]:
+) -> tuple[bool, NotConfirmed]:
     """Keep `watermark` as the caller's catch-up position for the scope `item_key` in the
     code namespace: one receipt row, its `actor` the token's subject (the column user
     erasure matches) and its run `-`, so no run's reads list it. The insert is waited on,
     never queued with the read batch, which can drop rows under load: a caller told the
     position is kept reads it back next. A position not past the kept one is not written
     (`already_past`), since the read takes the highest; `past_kept` says the caller listed
-    from the kept position, so its newest is past it without a read. (kept, why not):
+    from the kept position, so its newest is past it without a read. (confirmed, why not):
     `receipts_off`, `replicas_behind`, `already_past` or `write_failed`."""
     if not settings.read_receipts_enabled:
         return False, "receipts_off"
@@ -983,9 +1017,14 @@ async def note_catch_up(
         reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
-    except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
+    except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
-        log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
+        log.warning(
+            "catch-up position of %s not confirmed; a write that was sent may have kept it "
+            "(non-fatal): %s",
+            namespace,
+            e,
+        )
         return False, "write_failed"
     return True, ""
 
@@ -1140,7 +1179,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     carries none); a chunk hit is its parent row at version 0 (the read held the passage,
     not the row). None for a hit of another plane (a summary, a record, a computed row):
     it is no stored memory row. `hit` is the search's own model: a dumped hit has lost
-    the private version."""
+    its private field `_row_version`."""
     get = _field(hit)
     source = str(get("source") or "fact")
     if source == _PASSAGE_SOURCE:
@@ -1149,7 +1188,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
         return Item(MEMORY, *hit_row(hit, namespace), 0)
     if source not in _ROW_SOURCES or not get("memory_key"):
         return None
-    # The private version is the stored row the answer's text came from, when that is
+    # `_row_version` is the stored row the answer's text came from, when that is
     # not the hit's own: a tier row, a governed definition's shared copy, a whole body
     # read after the search.
     version = int(get("_row_version") or get("version") or 0)

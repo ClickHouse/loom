@@ -310,6 +310,9 @@ class OpsFailingSource(BaseModel):
     # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
     # `credential_revoked` (a Slack token refused as revoked for a day).
     status: str
+    # The items its turns could not read, as the source names them (a github source's
+    # `owner/name` repositories that are `no_access`); [] for none or another kind.
+    no_access: list[str] = []
 
 
 class OpsNoticeWaiting(BaseModel):

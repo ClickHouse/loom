@@ -192,7 +192,7 @@ async def test_repository_search_preserves_typed_refusal(
             await repo_decisions.search_repo_decisions(_input(), "repository")
         assert raised.value is failure
     else:
-        assert await repo_decisions.search_repo_decisions(_input(), "repository") is None
+        assert await repo_decisions.search_repo_decisions(_input(), "repository") == "dropped"
 
 
 async def test_section_gather_preserves_typed_refusal(

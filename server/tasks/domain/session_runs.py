@@ -9,6 +9,8 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 _SESSION_RUN_ID = re.compile(r"mcp-[0-9a-f]{40}")
@@ -36,6 +38,17 @@ REQUEST_GOAL = "Curator opinions (on demand)"
 # The key of a run row's `metadata` (`loom.agent_runs`) that only the server writes: the
 # run of the MCP session the run was opened in, which labels that session's reads.
 SESSION_RUN = "session_run"
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRun:
+    """A run its client began in a coding session, as the run's newest row holds it."""
+
+    namespace: str
+    run_id: str
+    started_at: datetime
+    completed_at: datetime | None  # None while it is open
+    metadata: Mapping[str, Any]
 
 
 def session_run_id(org: str, subject: str, session_id: str, pinned_user: str = "") -> str:

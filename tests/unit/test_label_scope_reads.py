@@ -296,6 +296,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.refusals:_delete_old_vector",
             "server.memory.store.session_briefs:held_current",
             "server.memory.store.shared:newest_shared_vector_version",
+            "server.memory.store.shared:reindex_copies",
+            "server.memory.store.sweeps:_escaped_documents",
+            "server.memory.store.sweeps:_memories_to_reindex",
+            "server.memory.store.sweeps:_with_versions",
         ),
         _WRITE,
     ),
@@ -339,8 +343,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.conversations:_recent_unstamped_threads",
             "server.knowledge.store.document_drafts:_effective_open",
             "server.knowledge.store.document_drafts:open_keys_term",
+            "server.knowledge.store.document_facets:admission_sql",
+            "server.knowledge.store.document_facets:counts",
+            "server.knowledge.store.document_facets:mirror_groups",
+            "server.knowledge.store.document_facets:presence",
             "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
+            "server.knowledge.store.facet_query:compile_facet_plan",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:ranked",
@@ -411,6 +420,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
             "server.knowledge.store.vector_index:live_chunks",
+            "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search_bm25:_read",
@@ -431,7 +441,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
-            "server.knowledge.app.restore_reconcile:hold_documents_behind",
+            "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -548,7 +558,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:_stub_rows",
             "server.memory.store.sweeps:find_embedding_stubs",
             "server.memory.store.sweeps:find_expired_candidates",
-            "server.memory.store.sweeps:find_memories_to_reindex",
             "server.memory.store.sweeps:find_memories_without_embedding_rows",
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
@@ -598,6 +607,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:copies_named",
             "server.knowledge.store.sources:count_assigned_copies",
             "server.knowledge.store.sources:count_documents",
+            "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
@@ -717,9 +727,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.records:key_heads": (
+        "a finding's keyed head read: its record write decides on every row, and the links "
+        "read and the confirmation read none of a namespace whose rows the request's label "
+        "scope may leave out (`LabelScope.leaves_out`)"
+    ),
     "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
-        ("server.memory.store.graph_support:support_sql",),
+        (
+            "server.memory.store.graph_support:support_sql",
+            "server.memory.store.pg_memory:tagged_revisions",
+            "server.memory.store.pg_memory:newest_version",
+        ),
         _GUARD,
     ),
     **dict.fromkeys(
@@ -830,9 +849,17 @@ PLAIN_SCOPE: dict[str, str] = {
         "and a get of a note reads the row it names under the request's scope; it returns no "
         "value"
     ),
+    "server.memory.store.private_notes:keys_held": (
+        "whose each memory key of a run's report is, whatever the labels of the row: a key of "
+        "the team left out here would be taken for the caller's own; it returns the keys asked"
+    ),
     "server.memory.store.private_notes:tagged": (
         "whether a person holds a note about a team, which only says whether the reads of "
         "their notes are sent; it returns no row"
+    ),
+    "server.memory.store.private_notes:texts": (
+        "what a session sends to a team is compared with every note of its person and the "
+        "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
