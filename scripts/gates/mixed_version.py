@@ -177,7 +177,8 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its
   child, to a read for the audience `public`, and answers the dry run's record in
-  `audit.list` with no count the caller's reach decides (rule 595);
+  `audit.list` with no count the caller's reach decides and not the hash N answered
+  (rule 595);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -3203,7 +3204,8 @@ class Scenario:
         carries the gate, N grants `p` after its dry run, and a read for the audience
         `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
         `c`. The base build answers every reader of `p` the dry run's record as stored, so
-        its `audit.list` of it holds no place and no count the caller's reach decides
+        its `audit.list` of it holds no place and no count the caller's reach decides, and
+        not the hash N answered, which covers the removal entries of the caller's places
         (rule 595 of `docs/architecture/rolling-upgrades.md`)."""
         tag = uuid.uuid4().hex[:6]
         p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
@@ -3311,10 +3313,11 @@ class Scenario:
         deadline = time.monotonic() + GRANT_WAIT_S
         while not (subjects := recorded()) and time.monotonic() < deadline:
             time.sleep(1)
-        told = [s for s in subjects if "lapsed_withheld" in s or "shadow_rows_withheld" in s]
+        reach = ("lapsed_withheld", "shadow_rows_withheld", confirm["preview_sha256"])
+        told = [s for s in subjects if any(field in s for field in reach)]
         self.check(
             bool(subjects) and not told,
-            f"N-1 answers N's dry run record with no count the caller's reach decides {told}",
+            f"N-1 answers N's dry run record with nothing the caller's reach decides {told}",
         )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:

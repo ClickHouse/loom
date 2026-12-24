@@ -138,8 +138,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def record_tally(org: str, namespace: str) -> tuple[int, None]:
         return w.records, None
 
-    async def shared_document_count(org: str, namespace: str) -> int:
-        return w.items
+    async def document_tally(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
+        assert stored_only
+        return w.items, None
 
     async def shadow_rows_withheld(org: str, namespace: str) -> int:
         return w.shadow
@@ -152,12 +153,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def recorded(
         org: str, namespace: str, preview_sha256: str, actor: str, *, ch: Any = None
     ) -> dict[str, Any] | None:
-        # As `_RECORDED` filters: the caller's own record on the collection with the hash.
+        # As `_RECORDED` filters: the caller's own record on the collection with the hash,
+        # keyed as the record holds it.
         for row in reversed(w.audit):
             subject = json.loads(row["subject"])
             key = (row["event_type"], row["org"], row["namespace"], row["actor"])
             if key == (PREVIEW_EVENT, org, namespace, actor) and (
-                subject["preview_sha256"] == preview_sha256
+                subject["preview_hmac"] == public_previews.keyed(preview_sha256)
             ):
                 return subject
         return None
@@ -185,7 +187,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(pg_validation, "published_reads", published_reads)
     monkeypatch.setattr(public_grant, "memory_tally", memory_tally)
     monkeypatch.setattr(public_grant, "record_tally", record_tally)
-    monkeypatch.setattr(public_grant, "shared_document_count", shared_document_count)
+    monkeypatch.setattr(public_grant, "document_tally", document_tally)
     monkeypatch.setattr(public_grant, "shadow_rows_withheld", shadow_rows_withheld)
     monkeypatch.setattr(audit, "emit_strict", emit_strict)
     monkeypatch.setattr(public_previews, "recorded", recorded)
@@ -227,7 +229,7 @@ async def test_a_dry_run_grants_nothing_and_writes_one_record(world: World) -> N
         ANA,
     )
     subject = json.loads(row["subject"])
-    assert subject["preview_sha256"] == out.preview.preview_sha256
+    assert subject["preview_hmac"] == public_previews.keyed(out.preview.preview_sha256)
     assert PublicGrantOpened.model_validate(subject["counts"]) == PublicGrantOpened(
         **out.preview.model_dump(include=set(PublicGrantOpened.model_fields))
     )
@@ -338,7 +340,8 @@ async def test_a_confirm_without_a_dry_run_of_its_caller_is_refused(world: World
 
 async def test_a_record_that_does_not_read_as_counts_is_no_dry_run(world: World) -> None:
     h = await _dry_run()
-    world.audit[0]["subject"] = json.dumps({"preview_sha256": h, "counts": {"items": "x"}})
+    keyed = public_previews.keyed(h)
+    world.audit[0]["subject"] = json.dumps({"preview_hmac": keyed, "counts": {"items": "x"}})
     with pytest.raises(PreconditionFailedError) as e:
         await grants.handle_grants_create(_ask(preview_sha256=h))
     assert _reason(e) == "preview_required"
@@ -487,7 +490,7 @@ async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
     asked = _ask(preview_sha256=h)
     out = await grants.handle_grants_create(asked)
     subject = grants.grants_create_audit_subject(asked, out.model_dump(mode="json"))
-    assert (subject["dry_run"], subject["preview_sha256"]) == (False, h)
+    assert (subject["dry_run"], subject["preview_hmac"]) == (False, public_previews.keyed(h))
     assert (subject["previewed"]["items_readable"], subject["applied"]["items_readable"]) == (
         3,
         1003,
@@ -495,22 +498,29 @@ async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
     dry = _ask(dry_run=True)
     out = await grants.handle_grants_create(dry)
     subject = grants.grants_create_audit_subject(dry, out.model_dump(mode="json"))
-    assert (subject["dry_run"], subject["preview_sha256"], subject["applied"]) == (True, h, None)
+    assert (subject["dry_run"], subject["preview_hmac"], subject["applied"]) == (
+        True,
+        public_previews.keyed(h),
+        None,
+    )
     # A dry run sent with an older hash records the hash it answered.
     world.grants.append({"subject": "everyone", "role": "viewer"})
     stale = _ask(dry_run=True, preview_sha256=h)
     out = await grants.handle_grants_create(stale)
     assert out.preview is not None and out.preview.preview_sha256 != h
     subject = grants.grants_create_audit_subject(stale, out.model_dump(mode="json"))
-    assert (subject["dry_run"], subject["preview_sha256"]) == (True, out.preview.preview_sha256)
+    answered = public_previews.keyed(out.preview.preview_sha256)
+    assert (subject["dry_run"], subject["preview_hmac"]) == (True, answered)
     other = _ask("group:eng")
     assert grants.grants_create_audit_subject(other, {})["subject"] == "group:eng"
 
 
 async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: World) -> None:
-    """Fails when the dry run's record or the confirm's op row names a place, or holds a
-    count taken over the caller's whole reach: every build answers both as stored to
-    every reader of the collection. The confirm's caller is still answered them."""
+    """Fails when the dry run's record or the confirm's op row names a place, holds a count
+    taken over the caller's whole reach, or holds the hash it answered unkeyed, which a
+    reader could test a guessed place's removal entry against: every build answers both
+    as stored to every reader of the collection. The confirm's caller is still answered
+    them."""
     from server.erasure.domain.failure_reason import caller_audit_subject
 
     world.lapsing = [("col-w:col-launch#0", "everyone")]
@@ -526,7 +536,7 @@ async def test_the_audit_rows_hold_nothing_the_caller_s_reach_decides(world: Wor
     for event, subject in ((PREVIEW_EVENT, world.audit[0]["subject"]), ("grants.create", op_row)):
         stored = subject if isinstance(subject, str) else json.dumps(subject)
         assert caller_audit_subject(event, stored) == stored
-        for told in ("col-w", "lapsed_withheld", "shadow_rows_withheld"):
+        for told in ("col-w", "lapsed_withheld", "shadow_rows_withheld", h):
             assert told not in stored, (event, told)
 
 
@@ -579,11 +589,11 @@ async def test_the_record_read_is_the_caller_s_own_within_a_day(
 
     def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         sequential.append(sequential_reads_active())
-        return [{"subject": json.dumps({"preview_sha256": "a" * 64, "counts": {}})}]
+        return [{"subject": json.dumps({"preview_hmac": "b" * 64, "counts": {}})}]
 
     ch = RecordingCH().on("loom.audit_log", answer)
     found = await public_previews.recorded(ORG, COL, "a" * 64, ANA, ch=ch)  # type: ignore[arg-type]
-    assert found == {"preview_sha256": "a" * 64, "counts": {}}
+    assert found == {"preview_hmac": "b" * 64, "counts": {}}
     (read,) = ch.calls
     sql = " ".join(read.sql.split())
     for term in (
@@ -592,7 +602,7 @@ async def test_the_record_read_is_the_caller_s_own_within_a_day(
         "event_type = {event:String}",
         "actor = {actor:String}",
         "ts >= now64(3) - INTERVAL 1 DAY",
-        "JSONExtractString(subject, 'preview_sha256') = {h:String}",
+        "JSONExtractString(subject, 'preview_hmac') = {h:String}",
     ):
         assert term in sql, term
     assert read.params == {
@@ -600,9 +610,37 @@ async def test_the_record_read_is_the_caller_s_own_within_a_day(
         "ns": COL,
         "event": "grants.public_preview",
         "actor": ANA,
-        "h": "a" * 64,
+        "h": public_previews.keyed("a" * 64),
     }
     assert sequential == [True]
+
+
+async def test_items_readable_counts_a_document_whoever_wrote_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the count of the collection's own documents leaves out one an end user
+    wrote, which every reader of the collection is served (a document's end user records
+    who wrote it and narrows no read), or counts a document of its shadow."""
+    from server.core import label_scope, naming
+    from server.knowledge.store import documents
+
+    shadow = naming.shadow_of(COL)
+    # The current documents as stored: (namespace, the end user who wrote it).
+    stored = [(COL, "-"), (COL, "ana"), (shadow, "-")]
+
+    async def scope(org: str, names: Sequence[str]) -> Any:
+        return label_scope.LabelScope(targets=(COL,), shadows={shadow: (1,)})
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        bound = {v for v in params.values() if isinstance(v, str)}
+        kept = [u for ns, u in stored if ns in bound and ("user_id" not in sql or u == "-")]
+        return [{"n": len(kept), "latest": GRANTED_AT}]
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = RecordingCH().on("loom.documents", answer)
+    own = await documents.current_document_tally(ORG, COL, stored_only=True, ch=ch)  # type: ignore[arg-type]
+    assert own == (2, GRANTED_AT)
+    assert (await documents.current_document_tally(ORG, COL, ch=ch))[0] == 3  # type: ignore[arg-type]
 
 
 async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(

@@ -88,7 +88,8 @@ class PublicGrantOpened(BaseModel):
     how many more rows the caller reads there, as a lapse preview tells a reader of a place
     the rows its removal entries hold, unread ones included."""
 
-    # The collection's own current documents written for no one user.
+    # The collection's own current documents, whoever wrote them: a document's end user
+    # records who wrote it and narrows no read.
     items_readable: int = Field(ge=0)
     # Its own live memory rows and active records. A row of its derived shadow is not
     # counted here: `shadow_rows_withheld` counts those that stay withheld.

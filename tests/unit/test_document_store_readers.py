@@ -643,6 +643,8 @@ TABLE_MODULES: dict[str, str] = {
     # The fingerprints and the orphan check are figures over the namespace.
     "server/memory/store/decision_sources.py": "retirement and sync, count",
     "server/memory/store/learnings.py": "count",
+    # A derived shadow's served rows and current documents, counted by label set.
+    "server/memory/store/reads.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",

@@ -337,7 +337,7 @@ no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
 
 | Field                  | Holds                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `items_readable`       | The collection's own current documents written for no one user                                                                                                                                                                                                                                                                                            |
+| `items_readable`       | The collection's own current documents, whoever wrote them: a document's end user records who wrote it and narrows no read                                                                                                                                                                                                                                |
 | `rows_readable`        | Its own live memory rows and active records. A row of its derived shadow is not counted here: `shadow_rows_withheld` counts those that stay withheld                                                                                                                                                                                                      |
 | `feeding_sources`      | The sources that write into it, each with how its last sync pass ended and when, as `knowledge.source.list` shows them to a reader; at most 200, `feeding_sources_truncated` past them                                                                                                                                                                    |
 | `lapsed_withheld`      | Each place the caller reads, the collection or a working namespace labelled with it, holding rows written from a namespace everyone in the org reads: once the public reaches the place, only readers of that namespace are served them. With their estimated rows by removal rule (`by_rule`); at most 200 places, `lapsed_withheld_truncated` past them |
@@ -355,11 +355,15 @@ opened (`previewed`: `items_readable`, `rows_readable` and the feeding sources) 
 count taken again as it grants (`applied`).
 
 The dry run's record and the confirm's audit row hold what the dry run and the grant
-counted as opened, and nothing of what stays withheld: every reader of the collection reads
-its audit rows as stored, and what stays withheld names places, and counts label sets, that
-the caller's reach decides. `items_readable` and `rows_readable` count the collection's own
-content, so a reader is told them whatever removal entries it holds, as a dry run tells a
-reader of a place the rows its removal entries hold there, unread ones included.
+counted as opened, and nothing of what stays withheld: every reader of the collection
+reads its audit rows as stored, and what stays withheld names places, and counts label
+sets, that the caller's reach decides. For the same reason they hold the hash only keyed
+with the deployment's root secret (`preview_hmac`): the hash covers the removal entries of
+places the caller reads, and a reader could test a guessed place against it. A rotation of
+the root secret refuses the confirm of a dry run made before it with `preview_required`.
+`items_readable` and `rows_readable` count the collection's own content, so a reader is
+told them whatever removal entries it holds, as a dry run tells a reader of a place the
+rows its removal entries hold there, unread ones included.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`. A person runs the pair from the command line:

@@ -36,6 +36,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.identity.store import public_previews
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
@@ -48,7 +49,7 @@ log = logging.getLogger(__name__)
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
 # The refusal of a grant written under the reserved subject `public`
-# (`principals.PUBLIC`), however it would be written but as a confirmed public grant.
+# (`principals.PUBLIC`) by any path but a collection's confirmed public grant.
 PUBLIC_RESERVED = (
     "public is a reserved subject: no grant is written under it but a collection's "
     "confirmed public grant (grants.create with its dry run's preview_sha256)"
@@ -243,21 +244,23 @@ def grants_create_audit_subject(
     input: GrantsCreateInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """What `grants.create`'s audit row records: the input, as any op's
-    (`audit.input_subject`); for `public`, whether it granted, the hash, and on a confirm
-    what the dry run and the grant counted as opened (`PublicGrantOpened`), which every
-    reader of the collection is told as stored."""
+    (`audit.input_subject`); for `public`, whether it granted, the hash keyed as the dry
+    run's record holds it (`public_previews.keyed`), and on a confirm what the dry run and
+    the grant counted as opened (`PublicGrantOpened`), which every reader of the
+    collection is told as stored."""
     from server.observability import audit
 
     if not is_public(input.subject):
         return audit.input_subject(input)
     preview = response.get("preview") or {}
+    answered = preview.get("preview_sha256") or input.preview_sha256
     return {
         "org": input.org,
         "namespace": input.namespace,
         "subject": PUBLIC,
         "role": input.role,
         "dry_run": not response.get("granted"),
-        "preview_sha256": preview.get("preview_sha256") or input.preview_sha256,
+        "preview_hmac": public_previews.keyed(answered) if answered else "",
         "previewed": _opened(response.get("previewed")),
         "applied": _opened(response.get("applied")),
     }

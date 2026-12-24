@@ -249,13 +249,24 @@ def test_a_confirm_grants_the_collection_alone_with_both_counts(
     org: Org, ana: str, ch_client: Any
 ) -> None:
     """Fails when a document added between the dry run and its confirm refuses the
-    confirm, when the answer or the op's audit row lacks the dry run's counts or those
-    taken again, when that row holds a withheld count, when the grant opens the
-    collection's child to the public, or when the child's own confirmed grant does not."""
+    confirm, or is not counted again because an end user wrote it (every reader of the
+    collection is served it), when the answer or the op's audit row lacks the dry run's
+    counts or those taken again, when that row holds a withheld count, when the grant
+    opens the collection's child to the public, or when the child's own confirmed grant
+    does not."""
     case = _case(org, ana)
     preview = _dry_run(org, ana, case.p)
+    # Written by a token pinned to one end user, which stamps the document's `user_id`.
+    pinned = org.mint(
+        org=org.org,
+        namespaces=["*"],
+        roles=["writer"],
+        subject="ana",
+        is_service_account=False,
+        read_user_id="ana",
+    )
     org.ok(
-        ana,
+        pinned,
         "knowledge.upsert",
         {"namespace": case.p, "source_uri": "doc/added", "content": f"added {PHRASE}"},
     )

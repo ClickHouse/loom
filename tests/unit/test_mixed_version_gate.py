@@ -2033,9 +2033,11 @@ _GATED = (
     {"detail": {"code": "OVERLOADED", "reason": "rollout_incomplete", "retry_after_s": 30}},
 )
 _PREVIEW = (200, {"granted": False, "preview": {"preview_sha256": "a" * 64}})
-# A dry run's record as N stores it, and one that tells a reader the caller's places.
-_OPENED = '{"counts": {"items_readable": 3, "rows_readable": 4}, "preview_sha256": "a"}'
+# A dry run's record as N stores it, one that tells a reader the caller's places, and one
+# that holds the hash N answered unkeyed.
+_OPENED = '{"counts": {"items_readable": 3, "rows_readable": 4}, "preview_hmac": "b"}'
 _PLACES = '{"counts": {"items_readable": 3, "lapsed_withheld": [{"namespace": "col-w"}]}}'
+_HASHED = '{"counts": {"items_readable": 3}, "preview_sha256": "' + "a" * 64 + '"}'
 
 
 @pytest.mark.parametrize(
@@ -2070,6 +2072,16 @@ _PLACES = '{"counts": {"items_readable": 3, "lapsed_withheld": [{"namespace": "c
             1,
             True,
             id="record-tells-places",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _HASHED,
+            1,
+            True,
+            id="record-holds-the-hash",
         ),
         pytest.param(
             (_AUDIENCE_GATE,),
@@ -2123,7 +2135,8 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
     but a refusal, when N answers the dry run beside a base build without the audience
     gate with anything but the 30-second `rollout_incomplete` refusal, when the base
     build serves the child of a collection N granted to public to that audience, or when
-    its `audit.list` answers no dry run record, or one that tells the caller's places."""
+    its `audit.list` answers no dry run record, or one that tells the caller's places or
+    holds the hash N answered."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     for name in carried:

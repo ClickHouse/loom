@@ -8,14 +8,15 @@ records its hash and what it counted as opened in an audit row of its own that i
 for, which the confirm reads back: a confirm by another caller, or a day later, finds no
 record and is refused. Every build answers that row, and the op's, as stored to every
 reader of the collection, so neither holds what stays withheld, which names places and
-counts label sets that the caller's reach decides. The hash covers the collection's
-grants, its label settings and the removal entries the grant lapses, never a count: a
-document synced between the two calls changes nothing, a new grant or a newly lapsing
-entry refuses the confirm. A dry run hashes before it counts, so a change that lands while
-it counts refuses its confirm. A confirm finds its caller's record and counts first, then
-checks the classification and the hash as stored, in decision reads, and grants under the
-collection's account claim, so two confirms never pass the same check and a restriction
-that lands first refuses the grant.
+counts label sets that the caller's reach decides, and each holds the hash only keyed with
+the root secret, since the hash covers those places' removal entries. The hash covers the
+collection's grants, its label settings and the removal entries the grant lapses, never a
+count: a document synced between the two calls changes nothing, a new grant or a newly
+lapsing entry refuses the confirm. A dry run hashes before it counts, so a change that
+lands while it counts refuses its confirm. A confirm finds its caller's record and counts
+first, then checks the classification and the hash as stored, in decision reads, and
+grants under the collection's account claim, so two confirms never pass the same check
+and a restriction that lands first refuses the grant.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from server.identity.domain import widening
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import public_previews
-from server.knowledge.app.document_reads import shared_document_count
+from server.knowledge.app.document_reads import document_tally
 from server.knowledge.app.sources import source_syncs
 from server.memory.app.labels import shadow_rows_withheld
 from server.memory.app.provenance import writer_actor
@@ -198,10 +199,10 @@ async def _published_counts(org: str, namespace: str) -> tuple[int, int, int]:
         # The label scope the counts share, built before they are gathered: their tasks
         # share the request's memo once it holds one.
         await label_scope.scope(org, [namespace])
-        (memories, _), (records, _), items, shadow = await asyncio.gather(
+        (memories, _), (records, _), (items, _), shadow = await asyncio.gather(
             memory_tally(org, namespace, stored_only=True),
             record_tally(org, namespace),
-            shared_document_count(org, namespace),
+            document_tally(org, namespace, stored_only=True),
             shadow_rows_withheld(org, namespace),
         )
     return items, memories + records, shadow
@@ -249,16 +250,16 @@ async def feeding_sources(org: str, namespace: str) -> tuple[list[FeedingSource]
 async def record_preview(
     org: str, namespace: str, counted: PublicGrantCounts, preview_sha256: str, actor: str
 ) -> None:
-    """The dry run's record, which its confirm reads back: its hash and what it counted as
-    opened (`PublicGrantOpened`). A write that fails fails the dry run, and nothing is
-    granted either way."""
+    """The dry run's record, which its confirm reads back: its hash, keyed
+    (`public_previews.keyed`), and what it counted as opened (`PublicGrantOpened`). A
+    write that fails fails the dry run, and nothing is granted either way."""
     opened = counted.model_dump(mode="json", include=set(PublicGrantOpened.model_fields))
     await audit.emit_strict(
         public_previews.PREVIEW_EVENT,
         org=org,
         namespace=namespace,
         actor=actor,
-        subject={"preview_sha256": preview_sha256, "counts": opened},
+        subject={"preview_hmac": public_previews.keyed(preview_sha256), "counts": opened},
         request_id=request_id_var.get() or "",
     )
 
