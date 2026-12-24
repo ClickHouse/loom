@@ -1352,9 +1352,12 @@ async def retire_headless(
     head: Any = None,
     summaries: bool,
     cleared: bool = False,
+    whole_by: datetime | None = None,
 ) -> int:
     """What the deletes of `key` retired, the last of them tombstoning it at `version` and
-    `before` (naive UTC, to the second), a memory.delete_version when `checked`, when a
+    `before` (naive UTC, to the second), a memory.delete_version when `checked` (the
+    newest of them that retired chunks: a clear retired none), and a memory.delete by
+    `whole_by`, which retired every chunk of its user's key then, when a
     restored copy holds no live row of the value they removed: a backup that copied
     loom.memory before the key was written and the derived tables after, or the derived
     tables before a delete and loom.memory after it, holds rows of a value the copy lacks,
@@ -1391,6 +1394,10 @@ async def retire_headless(
     chunks = await retire_unheaded_chunks(
         key, before=before, checked=checked, apply=apply, head=head
     )
+    if checked and whole_by is not None:
+        chunks += await retire_unheaded_chunks(
+            key, before=whole_by, checked=False, apply=apply, head=head
+        )
     for schema, below in sorted(_schema_bounds(memory_types).items()):
         held += await memory_repo.close_writer_records(
             org,
@@ -1508,11 +1515,17 @@ async def _carried_retire(
     chunks, which the head's passages do not name, so those of the key no live head of the
     copy writes, created by `before`, go too (`retire_unheaded_chunks`). A memory.delete
     retired every chunk of its user's key, which a head of a type that writes none does
-    not reach: its carry retires them so too. A key only clears removed (`cleared`) keeps
+    not reach: its carry retires them so too, an earlier one's by its time under a later
+    memory.delete_version. The chunk rule is that of the deletes the trace names
+    (`restore_carry_chunks`), a later clear's none. A key only clears removed (`cleared`) keeps
     all but its search rows below the version, as `memory.clear` leaves them
     (`bulk_tombstone_scope`): a procedure's runs are the key's, another writer's too."""
     import server.memory.store as memory_repo
-    from server.memory.domain.delete_marks import restore_carry_copied, restore_carry_delete
+    from server.memory.domain.delete_marks import (
+        restore_carry_chunks,
+        restore_carry_copied,
+        restore_carry_delete,
+    )
     from server.memory.store.rows import identity_key
 
     carried = restore_carry_delete(trace)
@@ -1523,7 +1536,10 @@ async def _carried_retire(
             *identity_key(row), ts=ts, version=below, ch=get_client()
         )
         return
-    checked = None if carried is None else carried[1]
+    # The chunks go as the deletes retired them, which the trace names: a later clear
+    # retired none.
+    rule = restore_carry_chunks(trace)
+    checked = None if carried is None else carried[1] if rule is None else rule.checked
     op = "memory.delete_version" if checked is not None else "memory.delete"
     await _retire_derived(
         row,
@@ -1536,10 +1552,13 @@ async def _carried_retire(
         own_type=own_type,
         summaries=summaries,
     )
+    key = identity_key(row)
     copied = restore_carry_copied(trace)
     if copied is not None and (checked is None or copied < checked):
-        key = identity_key(row)
         await retire_unheaded_chunks(key, before=before, checked=checked is not None, apply=True)
+    if checked is not None and rule is not None and rule.whole_by is not None:
+        # An earlier memory.delete retired every chunk of the key then.
+        await retire_unheaded_chunks(key, before=rule.whole_by, checked=False, apply=True)
 
 
 async def handle_memory_delete_version(

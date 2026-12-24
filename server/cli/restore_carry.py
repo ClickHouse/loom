@@ -51,7 +51,7 @@ from server.core.datetimes import (
 )
 
 if TYPE_CHECKING:
-    from server.memory.domain.delete_marks import Removed
+    from server.memory.domain.delete_marks import ChunkRule, Removed
     from server.memory.domain.redaction_lineage import Version
     from server.memory.store.change_requests import HeldRow
     from server.memory.store.history import HistoryTarget
@@ -1303,6 +1303,7 @@ def _delete_entry(
     key's, stay. One that is not `proven` says so (`_proofs`)."""
     from server.memory.domain.delete_marks import (
         delete_version_checked,
+        restore_carry_chunks,
         restore_carry_copied,
         restore_carry_delete,
         restore_carry_head_cleared,
@@ -1313,6 +1314,9 @@ def _delete_entry(
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
+    if (chunks := restore_carry_chunks(trace)) is not None:
+        whole_by = None if chunks.whole_by is None else _when(chunks.whole_by)
+        r["chunks"] = [chunks.checked, whole_by]  # how its deletes retired the key's chunks
     if restore_carry_head_cleared(trace):
         r["head_cleared"] = restore_carry_copied(trace)  # the head a clear removed first
     if (removed := restore_carry_removed(trace)) is not None:
@@ -2374,6 +2378,7 @@ async def apply_record(
             newest=newest,
             newest_rows=newest_rows,
             deleted=_deletes_of_keys(path),
+            chunk_rules=_chunk_rules(path),
             removals=_removals_of_keys(path),
             **_key_carries(path),
             orgs=None if orgs is None else frozenset(orgs),
@@ -2823,6 +2828,9 @@ class _Apply:
     newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     # And the memory id and type of the row it removed, and its sweep's marker.
     newest_rows: dict[tuple[str, ...], tuple[str, str, str]] = field(default_factory=dict)
+    # How the record's deletes of each key retired its chunks, a clear's none
+    # (`_chunk_rules`).
+    chunk_rules: dict[tuple[str, ...], ChunkRule] = field(default_factory=dict)
     # The time of each key's last delete the record proves, a clear's only when every one
     # is, and the types of the rows its deletes removed, each with the last that removed
     # one of it (`_deletes_of_keys`).
@@ -2996,6 +3004,7 @@ class _Bound(NamedTuple):
     before: datetime
     types: dict[str, Removed]
     cleared: bool = False
+    whole_by: datetime | None = None
 
 
 def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
@@ -3028,8 +3037,11 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
         proven = newest is not None and _removed(_as_entry(newest)) >= int(head.version)
         return own if proven else None
     if _unheaded(run, e, head):
-        version, checked = run.newest[key]
-        return _Bound(version, checked is not None, *run.deleted[key], _cleared_only(run, key))
+        rule = _rule(run, key)
+        cleared = _cleared_only(run, key)
+        return _Bound(
+            run.newest[key][0], rule.checked is not None, *run.deleted[key], cleared, rule.whole_by
+        )
     return own if later else None
 
 
@@ -3042,12 +3054,20 @@ def _covers(run: _Apply, key: tuple[str, ...], own: _Bound) -> bool:
     before, proven = run.deleted[key]
     if _cleared_only(run, key) or before < own.before:
         return False
-    if run.newest[key][1] is not None and not own.checked:
+    if _rule(run, key).checked is not None and not own.checked:
         return False  # a memory.delete_version kept the chunks of the key's other heads
     return all(
         t in proven and proven[t].version >= d.version and proven[t].at >= d.at
         for t, d in own.types.items()
     )
+
+
+def _rule(run: _Apply, key: tuple[str, ...]) -> ChunkRule:
+    """How the record's proven deletes of `key` retired its chunks (`_chunk_rules`): as no
+    delete when clears alone removed it."""
+    from server.memory.domain.delete_marks import ChunkRule
+
+    return run.chunk_rules.get(key) or ChunkRule(None, None)
 
 
 def _cleared_only(run: _Apply, key: tuple[str, ...]) -> bool:
@@ -3077,18 +3097,20 @@ def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
     if key not in run.newest:
         return None
     before, proven = run.deleted[key]
-    version, checked = run.newest[key]
+    version, rule = run.newest[key][0], _rule(run, key)
     types = {
         t: Removed(min(d.version, proven[t].version), min(d.at, proven[t].at))
         for t, d in derived.types.items()
         if t in proven
     }
+    whole = [b for b in (derived.whole_by, rule.whole_by) if b is not None]
     return _Bound(
         min(derived.version, version),
-        derived.checked or checked is not None,
+        derived.checked or rule.checked is not None,
         min(derived.before, before),
         types,
         derived.cleared or _cleared_only(run, key),
+        min(whole) if len(whole) == 2 else None,
     )
 
 
@@ -3279,6 +3301,45 @@ def _newest_deletes(
     return versions, rows
 
 
+def _chunk_rules(path: Path) -> dict[tuple[str, ...], ChunkRule]:
+    """How the record's proven deletes of each key retired its memory.set chunks
+    (`ChunkRule`): the version the newest of them that retired any checked, ordered as
+    `_newest_deletes` orders them, and the time of the newest memory.delete, by which every
+    chunk of the key went. A clear retired none: a key only clears removed has no rule. An
+    apply's tombstone names the rule of the deletes it carried (`_entry_chunks`)."""
+    from server.memory.domain.delete_marks import ChunkRule
+    from server.memory.store.rows import identity_key
+
+    newest: dict[tuple[str, ...], tuple[tuple[int, int], int | None]] = {}
+    whole: dict[tuple[str, ...], datetime] = {}
+    for e in _read(path, "memory_delete"):
+        if e.get("unproven") or (rule := _entry_chunks(e)) is None:
+            continue
+        key, order = identity_key(e), (_removed(e), int(e["version"]))
+        if key not in newest or order > newest[key][0]:
+            newest[key] = (order, rule.checked)
+        if rule.whole_by is not None:
+            whole[key] = max(whole.get(key, rule.whole_by), rule.whole_by)
+    return {key: ChunkRule(checked, whole.get(key)) for key, (_, checked) in newest.items()}
+
+
+def _entry_chunks(e: dict[str, Any]) -> ChunkRule | None:
+    """How a delete entry retired its key's chunks: a memory.delete_version only its own
+    value's, by the version it checked, a memory.delete every chunk of the key by its
+    time, a clear none (None); an apply's tombstone as its trace names its deletes'
+    (`chunks`), or, of none, as its own delete."""
+    from server.memory.domain.delete_marks import ChunkRule
+
+    if "chunks" in e:
+        checked, whole_by = e["chunks"]
+        return ChunkRule(checked, None if whole_by is None else _naive(whole_by))
+    if not _removed_types(e):
+        return None
+    if e["checked"] is not None:
+        return ChunkRule(int(e["checked"]), None)
+    return ChunkRule(None, to_naive_utc(_at(e["at"])))
+
+
 def _deletes_of_keys(path: Path) -> dict[tuple[str, ...], tuple[datetime, dict[str, Removed]]]:
     """The time of the record's last delete of each key it proves, as naive UTC, a clear's
     only when every one of them is (a clear retired no chunk), and the types of the rows
@@ -3421,7 +3482,12 @@ def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     key = identity_key(e)
     cleared = bool(copied) and _head_cleared(run, key, copied)
     return restore_carry_trace(
-        run.record, *run.newest[key], copied, run.deleted[key][1], head_cleared=cleared
+        run.record,
+        *run.newest[key],
+        copied,
+        run.deleted[key][1],
+        head_cleared=cleared,
+        chunks=run.chunk_rules.get(key),
     )
 
 
@@ -3550,6 +3616,7 @@ async def _headless(
             apply=run.apply,
             summaries=summarized,
             cleared=derived.cleared,
+            whole_by=derived.whole_by,
         )
     run.tombstoned.add(key)
     if not found:
@@ -3624,6 +3691,7 @@ async def _unproven_rows(
             head=head,
             summaries=False,
             cleared=bound.cleared,
+            whole_by=bound.whole_by,
         )
 
     found = await count(derived)
@@ -3696,6 +3764,7 @@ async def _later_head(
                 head=head,
                 summaries=summarized,
                 cleared=derived.cleared,
+                whole_by=derived.whole_by,
             )
     status = f"{ISSUED if run.apply else WOULD}, {_REMOVED_ROWS}" if found else later
     if kept:

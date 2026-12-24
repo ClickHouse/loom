@@ -136,6 +136,18 @@ class Removed(NamedTuple):
     at: datetime
 
 
+class ChunkRule(NamedTuple):
+    """How the deletes of a key retired its memory.set chunks, a clear's none: the version
+    the newest of the others checked, a memory.delete_version's, which retired only the
+    removed value's chunks (None for a memory.delete's, which retired every chunk of its
+    user's key), and the time (naive UTC, to the second) of the newest memory.delete
+    (`whole_by`, None for none), by which every chunk of the key went whatever deleted it
+    later."""
+
+    checked: int | None
+    whole_by: datetime | None
+
+
 def restore_carry_trace(
     exported_at: str,
     version: int,
@@ -144,18 +156,25 @@ def restore_carry_trace(
     types: Mapping[str, Removed],
     *,
     head_cleared: bool = False,
+    chunks: ChunkRule | None = None,
 ) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
     for the delete of `version`, a memory.delete_version of `checked` when given, over the
     copy's head at version `copied`, whose text it holds (0 for none), naming each type of
     the rows the deletes of the key removed with the last delete that removed one of it,
     and with `head_cleared` that a clear was the first of them to remove that head (a `c`
-    after its version), which kept its own type's records. A type is any string
-    (`MemoryType`): each is percent-encoded, so none holds the `@`, `/`, `,` or `:` the
-    trace is read by."""
+    after its version), which kept its own type's records, and how they retired the key's
+    chunks (`chunks`, `<checked>:<whole_by>` in Unix seconds, either empty for none; none
+    when clears alone removed the key). A type is any string (`MemoryType`): each is
+    percent-encoded, so none holds the `@`, `/`, `,` or `:` the trace is read by."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
     head = f"{int(copied)}{'c' if head_cleared else ''}"
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{head}/{_named(types)}"
+    trace = f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{head}/{_named(types)}"
+    if chunks is None:
+        return trace
+    rule_checked = "" if chunks.checked is None else str(int(chunks.checked))
+    whole_by = "" if chunks.whole_by is None else str(_unix(chunks.whole_by))
+    return f"{trace}/{rule_checked}:{whole_by}"
 
 
 def _named(types: Mapping[str, Removed]) -> str:
@@ -177,6 +196,7 @@ class _Carried(NamedTuple):
     copied: int
     types: dict[str, Removed]
     head_cleared: bool
+    chunks: ChunkRule | None
 
 
 def _carried_parts(trace: str | None) -> _Carried | None:
@@ -190,6 +210,10 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     _, sep, carried = trace.rpartition("@")
     carried, slash, copied = carried.partition("/")
     copied, typed, named = copied.partition("/")
+    named, ruled, rule = named.partition("/")
+    chunks = _chunk_rule(rule) if ruled else None
+    if ruled and chunks is None:
+        return None
     version, colon, checked = carried.partition(":")
     head_cleared = copied.endswith("c")
     copied = copied.removesuffix("c")
@@ -208,7 +232,16 @@ def _carried_parts(trace: str | None) -> _Carried | None:
     if named != _named(types):
         return None  # each type as `restore_carry_trace` names it
     checks = int(checked) if colon else None
-    return _Carried(int(version), checks, int(copied), types, head_cleared)
+    return _Carried(int(version), checks, int(copied), types, head_cleared, chunks)
+
+
+def _chunk_rule(rule: str) -> ChunkRule | None:
+    """A trace's `<checked>:<whole_by>` (`restore_carry_trace`), or None when it is not one."""
+    checked, colon, whole_by = rule.partition(":")
+    if not colon or not all(p == "" or p.isdigit() for p in (checked, whole_by)):
+        return None
+    at = datetime.fromtimestamp(int(whole_by), UTC).replace(tzinfo=None) if whole_by else None
+    return ChunkRule(int(checked) if checked else None, at)
 
 
 def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
@@ -231,6 +264,13 @@ def restore_carry_head_cleared(trace: str | None) -> bool:
     any other trace."""
     parts = _carried_parts(trace)
     return parts is not None and parts.head_cleared
+
+
+def restore_carry_chunks(trace: str | None) -> ChunkRule | None:
+    """How the deletes a `loom restore-carry` tombstone carries retired the key's chunks;
+    None for any other trace, and for one of a key only clears removed."""
+    parts = _carried_parts(trace)
+    return None if parts is None else parts.chunks
 
 
 def restore_carry_removed(trace: str | None) -> dict[str, Removed] | None:

@@ -1130,7 +1130,7 @@ def test_a_carry_under_a_later_head_keeps_its_tombstone_below_it_or_says_it_cann
             assert ("deletes are carried without their tombstone" in err) is unkept
             kept = apply and not unkept
             assert [(v, trace.rpartition("@")[2]) for *_, v, _, trace in copy.tombstones] == (
-                [(20, "20:10/0/semantic:20:" + str(int(AFTER.timestamp())))] if kept else []
+                [(20, f"20:10/0/semantic:20:{DELETED_AT}/10:")] if kept else []
             )
     # A run again after the rows went still says so, and writes no tombstone.
     lowest.clear()
@@ -1248,7 +1248,9 @@ def test_a_delete_of_a_key_the_copy_holds_no_live_row_of_retires_what_was_derive
     # from the value retires it, the apply keeps the newest delete's tombstone in the
     # copy's history, which a record of the copy reads it from.
     carried = "10" if checked is None else f"10:{checked}"
-    trace = f"restore-carry:{_iso(NOW)}@{carried}/0/{memory_type}:10:{DELETED_AT}"
+    # The v8 memory.delete took every chunk of the key by its time.
+    rule = f"{'' if checked is None else checked}:{DELETED_AT}"
+    trace = f"restore-carry:{_iso(NOW)}@{carried}/0/{memory_type}:10:{DELETED_AT}/{rule}"
     kept = [(identity, "m-k1", 10, memory_type, trace)]
     assert copy.tombstones == (kept if held is not None else [])
     assert copy.swept == [""] * len(copy.tombstones)
@@ -2151,7 +2153,7 @@ def test_a_carried_sweep_tombstone_keeps_the_sweeps_marker(
     assert _run(_record(tmp_path, *swept), apply=True, ch=copy.ch) == 0
     # The apply's own trace on each (`carry_tombstone` announces nothing and retires
     # strictly, by the sweep's time).
-    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": TRACE}
+    marked = {"expire_reason": "blacklist.sweep:p-1", "trace": APPLIED}
     semantic = {"semantic": Removed(10, AFTER.replace(tzinfo=None))}
     bound = {"before": AFTER.replace(tzinfo=None), "types": semantic, "cleared": False}
     assert calls == [marked | bound | {"own_type": True, "summaries": True}] * 2
@@ -2201,6 +2203,9 @@ def test_a_delete_the_record_does_not_prove_leaves_its_key_and_exits_3(
 # the copy's head at v1, `_head(1)`.
 DELETED_AT = int(AFTER.timestamp())
 TRACE = f"restore-carry:{_iso(NOW)}@10/1/semantic:10:{DELETED_AT}"
+# And as an apply writes it, with how the deletes retired the key's chunks: a memory.delete
+# at AFTER took every chunk of the key then.
+APPLIED = f"{TRACE}/:{DELETED_AT}"
 
 
 def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> None:
@@ -2240,10 +2245,26 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     assert cleared == f"{unnamed}@10/1/"
     assert delete_marks.restore_carry_delete(cleared) == (10, None)
     assert delete_marks.restore_carry_removed(cleared) == {}
+    assert delete_marks.restore_carry_chunks(cleared) is None
+    # How the deletes retired the key's chunks: the version the newest of them checked, and
+    # when a memory.delete took every chunk of the key, each empty for none.
+    for rule, named_rule in (
+        (delete_marks.ChunkRule(None, deleted), f"/:{DELETED_AT}"),
+        (delete_marks.ChunkRule(4, None), "/4:"),
+        (delete_marks.ChunkRule(4, deleted - timedelta(seconds=5)), f"/4:{DELETED_AT - 5}"),
+    ):
+        ruled = delete_marks.restore_carry_trace(_iso(NOW), 10, None, 1, semantic, chunks=rule)
+        assert ruled == f"{TRACE}{named_rule}"
+        assert delete_marks.restore_carry_chunks(ruled) == rule
+        assert delete_marks.restore_carry_removed(ruled) == semantic
+    assert delete_marks.restore_carry_chunks(TRACE) is None
     for malformed in (
         unnamed,
         f"{unnamed}@10",
         f"{TRACE}/",
+        f"{TRACE}/4",
+        f"{TRACE}/x:",
+        f"{TRACE}/:{DELETED_AT}/",
         f"{TRACE},",
         f"{unnamed}@10/",
         f"{unnamed}@10:/3",
@@ -2312,7 +2333,7 @@ def test_a_tombstone_an_earlier_apply_stopped_after_is_finished_and_then_trusted
         retired.append(tombstone)
 
     monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
-    tombstone = _head(11, tombstoned=True, source_trace=TRACE)
+    tombstone = _head(11, tombstoned=True, source_trace=APPLIED)
     copy.heads = {"k1": tombstone}
     path = _record(tmp_path, _delete(AFTER, "k1", 10))
     assert _run(path, apply=False, ch=copy.ch) == 0
@@ -2449,7 +2470,9 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
         assert traces == []
         return
     # Over the copy's head, whose version it names.
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}"]
+    assert traces == [
+        f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}/20:"
+    ]
     later = tmp_path / "later.jsonl"
     applied = {"version": 41, "source_trace": traces[0]}
     assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
@@ -2460,7 +2483,9 @@ def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_ag
     path = _record(tmp_path, again | {"at": _iso(AFTER)})
     assert _run(path, apply=True, ch=other.ch) == 0
     assert "skipped: the copy holds a later version" in capsys.readouterr().out
-    assert traces == [f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}"]
+    assert traces == [
+        f"restore-carry:{_iso(NOW)}@30:20/{head.version}/semantic:30:{DELETED_AT}/20:"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2571,7 +2596,7 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     copy.heads = {"k1": _head(10)}
     path = _record(tmp_path, _delete(AFTER, "k1", 20), _delete(AFTER, "k1", 60))
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert traces == [f"restore-carry:{_iso(NOW)}@60/10/semantic:60:{DELETED_AT}"]
+    assert traces == [f"restore-carry:{_iso(NOW)}@60/10/semantic:60:{DELETED_AT}/:{DELETED_AT}"]
     assert f"v60 at {_iso(AFTER)}: skipped: deleted in the copy" in capsys.readouterr().out
     # Its finish is the entry of its kind's: either delete of the key reads it as its own.
     copy.heads = {"k1": _head(61, tombstoned=True, source_trace=traces[0])}
@@ -2612,7 +2637,7 @@ def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     capsys.readouterr()
     # Both tombstones are in, the apply's, and no sweep row says they finished.
     marked = vars(
-        _head(11, tombstoned=True, source_trace=TRACE, expire_reason="blacklist.sweep:p-1")
+        _head(11, tombstoned=True, source_trace=APPLIED, expire_reason="blacklist.sweep:p-1")
     )
     copy.heads = {k: SimpleNamespace(**marked, key=k) for k in ("k1", "k2")}
     assert _run(path, apply=True, ch=copy.ch) == 0
@@ -2689,7 +2714,7 @@ def test_a_tombstone_the_apply_wrote_for_a_key_s_other_entry_is_finished_by_that
     monkeypatch.setattr(handlers, "retire_headless", retire_headless)
     sweep = _delete(AFTER, "k1", 5) | {"swept": "blacklist.sweep:p-1"}
     path = _record(tmp_path, sweep, _delete(AFTER, "k1", 10))
-    tombstone = _head(11, tombstoned=True, source_trace=TRACE)
+    tombstone = _head(11, tombstoned=True, source_trace=APPLIED)
     copy.heads = {"k1": tombstone}
     for apply in (False, True):
         assert _run(path, apply=apply, ch=copy.ch) == 0
