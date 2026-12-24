@@ -17,6 +17,7 @@ import pytest
 from server.erasure.domain import keep_out
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.kinds import linear as linear_kind
+from server.settings import settings
 from tests.unit import test_notion_source_sync as page_store
 from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import FakeGitHub
@@ -73,7 +74,9 @@ def test_a_code_host_issue_read_again_after_a_wait_leaves_out_the_kept_out_comme
 ) -> None:
     _keep_out(monkeypatch, _entry(uids=("github:id:502",)))
     _issue_answered(hub)
-    # Its comments cannot be read: the issue waits, and the next turn reads it again.
+    # Its comments cannot be read, and the page is stuck at once, not asked again smaller
+    # (`knowledge_page_retries` 0): the issue waits, and the next turn reads it again.
+    monkeypatch.setattr(settings, "knowledge_page_retries", 0)
     hub.queue("/graphql", httpx.Response(502))
     _sync()
     assert world.upserts == []

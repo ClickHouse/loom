@@ -15036,7 +15036,7 @@ in ClickHouse as before.
      `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
      its documents carry `store_kind: github`, which N-1 reads but does not key by
      (`discussion.UID_KINDS`); the person preview of neither build matches those keys,
-     so either finds a GitHub commenter by the login given as a name (rule 705 names the
+     so either finds a GitHub commenter by the login given as a name (rule 773 names the
      build whose preview matches them). The answer fields
      `repositories` (on the probe, on check and in the sync block) are additive; an older
      dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
@@ -18274,8 +18274,8 @@ in ClickHouse as before.
      `tests/integration/test_copy_refusal_names_rows.py` check N's side; the
      mixed-version gate does not check this rule.
 
-705. **A person preview finds native items by user id, and an erasure selects what names
-     no speaker** (`367_speaker_unnamed_label_gate.sql`, no statement;
+773. **A person preview finds native items by user id, and an erasure selects what names
+     no speaker** (`392_speaker_unnamed_label_gate.sql`, no statement;
      `scopes.UNNAMED_LABEL_MIGRATION`): N's `erasure.speaker_preview` takes a `linear` or
      `notion` upstream id and a code-host user id `github:id:<n>`, keys every block by them
      (`speaker_match.keys_items`), and answers them in `matched_ids`, so a request built
@@ -18295,10 +18295,10 @@ in ClickHouse as before.
      N-1's saga selects no turn or entry by that label, and its census does not count
      them. So N's confirmation of a request that selects `(unnamed)` in a document answers
      503 `OVERLOADED`, `reason: "rollout_incomplete"`, until `machines.require_fleet` says
-     every live replica runs migration 367, erasing nothing; a request that leaves such a
+     every live replica runs migration 392, erasing nothing; a request that leaves such a
      document out, or narrows it to other names, is stored as before. Once the gate opens
      no N-1 replica runs the saga, and no N-1 write reads its keep-out entries until a
-     rollback below 367. A confirmation that reaches an N-1 replica, which predates the
+     rollback below 392. A confirmation that reaches an N-1 replica, which predates the
      gate, runs as N-1's own erasure and leaves those turns and entries, and so does a saga
      N-1 finishes after such a rollback. After it, an N-1 write does not apply a narrowed
      document's `(unnamed)` selection either: the entry holds a narrowed document's kept

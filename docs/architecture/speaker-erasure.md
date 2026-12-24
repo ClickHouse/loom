@@ -501,7 +501,7 @@ migration 380 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
 (`scopes.MIRROR_VERSIONS_MIGRATION`) and 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). One that selects `(unnamed)` in a document waits the
-same way for migration 367 (`scopes.UNNAMED_LABEL_MIGRATION`). The request answers
+same way for migration 392 (`scopes.UNNAMED_LABEL_MIGRATION`), which implies 380. The request answers
 `in_progress` at once: the saga runs detached, and `erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
@@ -1062,15 +1062,15 @@ crate the reasons N added, so Rust clients are upgraded with the server
 preview takes tracker and wiki user ids refuses a `linear` or `notion` upstream id with
 422 and reads `github:id:<n>` as a login, which no history row writes, so a preview of
 those ids is run on N; the request, its saga and its keep-out entries key by any
-upstream id on both builds ([rolling upgrades](rolling-upgrades.md), rule 705).
+upstream id on both builds ([rolling upgrades](rolling-upgrades.md), rule 773).
 
-Migration 367 (`scopes.UNNAMED_LABEL_MIGRATION`, no statement) marks the build that lists
+Migration 392 (`scopes.UNNAMED_LABEL_MIGRATION`, no statement) marks the build that lists
 and selects under `(unnamed)` the person's turns that carry no label and a participant
 entry of theirs with no name and no turn. A build N-1 lists such a document with no name,
 selects nothing by that label in its saga and does not count those turns or entries in
 its census. So a confirmation that selects `(unnamed)` in a document answers 503
-`OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 367, erasing
-nothing. A confirmation N-1 answers, and a saga N-1 finishes after a rollback below 367,
+`OVERLOADED`, reason `rollout_incomplete`, until every live replica runs 392, erasing
+nothing. A confirmation N-1 answers, and a saga N-1 finishes after a rollback below 392,
 leave those turns and entries. After such a rollback an N-1 write does not apply a
 narrowed document's `(unnamed)` selection either: the keep-out entry holds the labels an
 admin kept selected as name hashes, and N-1 selects a turn with no label, or an entry
