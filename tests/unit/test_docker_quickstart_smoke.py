@@ -32,7 +32,7 @@ class _Seeding:
         monkeypatch.setattr(docker_code_smoke, "MANIFEST", tmp_path / "docker-smoke.json")
         monkeypatch.setattr(docker_code_smoke, "SEED_POLL_S", 0)
         monkeypatch.setattr(docker_code_smoke, "fixture", self.fixture)
-        monkeypatch.setattr(docker_code_smoke, "_register", self.register)
+        monkeypatch.setattr(docker_code_smoke, "register_local_checkout", self.register)
         monkeypatch.setattr(docker_code_smoke.ingest, "run_pass", self.ingest_pass)
         for tier in (
             docker_code_smoke.scip_py_delta,
@@ -44,8 +44,8 @@ class _Seeding:
     def fixture(self, name: str, root: Path) -> tuple[Path, str]:
         return root / name, f"head-{name}"
 
-    async def register(self, *, namespace: str, remote_head: str, **_: Any) -> None:
-        self.wanted[namespace] = remote_head
+    async def register(self, org: str, namespace: str, *, head: str, **_: Any) -> None:
+        self.wanted[namespace] = head
 
     async def ingest_pass(self) -> Any:
         self.passes += 1
