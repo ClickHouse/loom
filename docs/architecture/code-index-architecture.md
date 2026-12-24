@@ -725,7 +725,9 @@ and the ingest worker in slices, whose position is in `code_index_state`
 rows came from other connections, and a replica that has yet to receive them would bind
 nothing. Every slice of the worker's first index, of the files and of
 their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
-commit walk then takes what the branch gained meanwhile. Every full `loom code backfill`
+commit walk then takes what the branch gained meanwhile. Each slice first reads the
+watermark sequentially and runs nothing once it is written, so a plan read from a replica
+behind the last slice does not start the index again. Every full `loom code backfill`
 pins its commit there too, beside a watermark as well, and resumes a cursor only at its
 pin; beside a watermark, only while the watermark is the one the pin's row names in its
 `detail`, since the walk re-ingests files at a newer commit. A commit a force-push dropped is replaced by the new tip, and the first index starts

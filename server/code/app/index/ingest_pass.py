@@ -424,9 +424,15 @@ async def _run_leg(
 
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor, every slice at one commit
-    (`first_index_head`); the slice's rounds stop starting at the budget."""
+    (`first_index_head`); the slice's rounds stop starting at the budget. A watermark
+    another slice wrote ends the first index: the plan's read can come from a replica
+    behind that slice, and a slice beside it would start the index again and leave the
+    entry `indexing`, which no later pass settles."""
     from server.code.app.index.bootstrap import CURSOR_KEY, first_index_head, index_slice
 
+    with sequential_reads():
+        if await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head"):
+            return
     head = await first_index_head(plan.cfg, plan.repo, plan.head)  # may reset the cursor
     with sequential_reads():  # the reset just written, not a replica's older cursor
         cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)

@@ -781,6 +781,33 @@ def test_a_pass_that_starts_a_first_index_over_counts_its_files_from_the_start(
     assert result.bootstrap_files == result.files_done == result.files_planned == 400
 
 
+def test_a_pass_whose_plan_missed_the_watermark_leaves_the_finished_index_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan read the watermark from a replica behind the slice that wrote it. A slice
+    would start the first index again and leave the entry `indexing`, which no later pass
+    settles: the next plan sees the watermark and runs no slice."""
+    import contextlib
+
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
+
+    calls = _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 2)
+    monkeypatch.setattr(ingest_pass, "git_text_source", lambda *_a: contextlib.nullcontext())
+    repo = _LaggingRepo({"git_head": ""})
+    head = "f" * 40
+    asyncio.run(bs.index_slice(_cfg(), repo, head))  # both files
+    asyncio.run(bs.index_slice(_cfg(), repo, head))  # their edges
+    assert repo.state["git_head"] == head and repo.state[bs.STAGE_KEY] == "ready"
+    done = len(calls)
+    plan = RepoPass(_cfg(), repo, head, "", True, bootstrap=True)
+    asyncio.run(
+        ingest_pass._bootstrap_leg(plan, CodeIngestResult(), SimpleNamespace(stop_after=None))
+    )
+    assert len(calls) == done and repo.state[bs.STAGE_KEY] == "ready"
+
+
 @pytest.mark.parametrize("held", [True, False])
 def test_a_first_index_keeps_its_commit_when_git_cannot_answer(
     monkeypatch: pytest.MonkeyPatch, held: bool
