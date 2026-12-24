@@ -50,12 +50,15 @@ def _delivery(
     ns: str = "n",
     version: int = 7,
     doc_id: str = "",
+    withheld: bool = False,
 ) -> pg_documents.Delivery:
+    """A claimed delivery; `withheld`: its row carries the text a publication parks a
+    withheld delivery with, as the claim answers it."""
     row = {"org": org, "namespace": ns, "source_uri": uri, "version": version}
     if doc_id:
         row["doc_id"] = doc_id
     return pg_documents.Delivery(
-        org, ns, uri, version, seal_document(row, KEY), targets, 2, attempts, KEY
+        org, ns, uri, version, seal_document(row, KEY), targets, 2, attempts, KEY, withheld
     )
 
 
@@ -436,11 +439,11 @@ def test_a_delivery_of_a_document_whose_removal_reads_purged_is_parked_unsent(
         assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
     assert store["published"] == [] and store["completed"] == []
     assert store["failed"] == [(ONE, True)] and store["released"] == []
-    assert store["failed_text"] == [pg_delivery.PURGED_NOT_PUBLISHED]
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED]
     (said,) = [r.getMessage() for r in caplog.records]
     assert address_sha256(ONE) in said and ONE not in said
     assert f"org-a/a {address_sha256(ONE)} v{version} " in said
-    assert said.endswith(pg_delivery.PURGED_NOT_PUBLISHED)
+    assert said.endswith(pg_documents.PURGED_NOT_PUBLISHED)
 
 
 def test_the_warning_of_a_withheld_delivery_escapes_its_org_and_namespace(
@@ -460,20 +463,192 @@ def test_the_warning_of_a_withheld_delivery_escapes_its_org_and_namespace(
     assert rf"org-a\nx/a\rb {address_sha256(ONE)} " in said
 
 
-def test_a_withheld_delivery_made_due_again_is_parked_again_while_its_record_is_kept(
-    store: Any,
-) -> None:
-    """A parked delivery made due again is claimed as any due delivery: each pass reads
-    the records at the addresses it claimed, so with the `purged` record still at its
-    address the delivery is parked again, unsent."""
+def test_a_withheld_delivery_made_due_again_is_parked_again(store: Any) -> None:
+    """A parked delivery made due again is claimed as any due delivery, and the claim
+    answers that its row carries the text it was parked with: the pass parks it again,
+    unsent, with no `purged` record left at its address. Each pass still reads the
+    records at the addresses it claimed. Fails when the second pass publishes it."""
     store["due"].append(_delivery(ONE, org="org-a", ns="a", version=PURGED_NS - 1, doc_id=DOC_2))
     store["records"].append(_record(DOC_1))
     assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
+    store["records"].clear()
+    store["due"][0] = store["due"][0]._replace(withheld=True)
     assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
     assert store["records_read"] == [[("org-a", "a", address_sha256(ONE))]] * 2
     assert store["published"] == [] and store["completed"] == []
-    assert store["failed"] == [(ONE, True)] * 2
-    assert store["failed_text"] == [pg_delivery.PURGED_NOT_PUBLISHED] * 2
+    assert store["failed"] == [(ONE, True)] * 2 and store["released"] == []
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED] * 2
+
+
+@pytest.mark.parametrize(
+    ("records", "content_key"),
+    [
+        pytest.param([], KEY, id="no record at its address"),
+        pytest.param([DOC_1], KEY, id="a record of another document, purged before its version"),
+        pytest.param([], None, id="no record, a row that cannot be opened"),
+    ],
+)
+def test_a_claimed_delivery_that_carries_the_withheld_text_is_parked_again_whatever_the_records_hold(
+    store: Any,
+    caplog: pytest.LogCaptureFixture,
+    records: list[str],
+    content_key: bytes | None,
+) -> None:
+    """A claim whose row carries the text a publication parks a withheld delivery with,
+    at an address with no `purged` record or with one the rule over the records does not
+    match to it (another document's, entered before the claim's version): no row is sent
+    and it is not completed or released; it is parked again under its token with the
+    same text, and counts as refused. A row read without its key is parked the same way,
+    with no failed publish before the park. The warning names the delivery by the hash
+    of its address. Fails when the pass publishes it, or opens the row before it judges
+    it."""
+    version = PURGED_NS + 1
+    claim = _delivery(ONE, org="org-a", ns="a", version=version, doc_id=DOC_2, withheld=True)
+    store["due"].append(claim._replace(content_key=content_key))
+    store["records"] += [_record(doc_id) for doc_id in records]
+    with caplog.at_level(logging.WARNING, logger=pg_delivery.log.name):
+        assert asyncio.run(pg_delivery.publish_due(10)) == (1, 0, 1)
+    assert store["published"] == [] and store["completed"] == []
+    assert store["failed"] == [(ONE, True)] and store["released"] == []
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED]
+    (said,) = [r.getMessage() for r in caplog.records]
+    assert f"org-a/a {address_sha256(ONE)} v{version} " in said and ONE not in said
+    assert said.endswith(pg_documents.PURGED_NOT_PUBLISHED)
+
+
+def test_the_reconciles_publication_parks_again_a_delivery_that_carries_the_withheld_text(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The publication `loom reconcile --restored clickhouse` runs sends through the same
+    pass: a delivery it claims whose row carries the withheld text is parked again, not
+    published, with no `purged` record at its address. Fails when it answers one
+    document published."""
+    passes = _held_once(store, monkeypatch)
+    store["due"].append(
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1, withheld=True)
+    )
+    assert asyncio.run(restore_reconcile.publish_held()) == 0
+    assert store["published"] == [] and store["completed"] == []
+    assert store["failed"] == [(ONE, True)] and len(passes) == 2
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED]
+
+
+def test_the_withheld_text_withholds_only_the_claim_that_carries_it(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One page, no `purged` record: beside a claim whose row carries the withheld text,
+    a claim of the same address at a later version with another id, one of another org
+    at the same address text, one at another address and one of another namespace of the
+    org at the same address and version are published and completed in claim order, and
+    the anchor reconcile is asked to parse those four alone. Fails when the text of one
+    claim withholds another, or a withheld delivery is focused."""
+    from server.knowledge.app import anchor_reconcile
+
+    focused: list[tuple[str, list[tuple[str, str]]]] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents)))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    store["due"] += [
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1, withheld=True),
+        _delivery(ONE, org="org-a", ns="a", version=PURGED_NS + 2, doc_id=DOC_2),
+        _delivery(ONE, org="org-b", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
+        _delivery(TWO, org="org-a", ns="a", version=PURGED_NS + 1, doc_id=DOC_1),
+        _delivery(ONE, org="org-a", ns="b", version=PURGED_NS + 1, doc_id=DOC_1),
+    ]
+    assert asyncio.run(pg_delivery.publish_due(10)) == (5, 4, 1)
+    assert store["failed"] == [(ONE, True)] and store["released"] == []
+    assert [uri for uri, _ in store["published"]] == [ONE, ONE, TWO, ONE]
+    assert store["completed"] == [
+        (ONE, PURGED_NS + 2, 2),
+        (ONE, PURGED_NS + 1, 2),
+        (TWO, PURGED_NS + 1, 2),
+        (ONE, PURGED_NS + 1, 2),
+    ]
+    assert focused == [
+        ("org-a", [("a", ONE), ("a", TWO), ("b", ONE)]),
+        ("org-b", [("a", ONE)]),
+    ]
+
+
+def test_records_that_cannot_be_read_release_a_claim_that_carries_the_withheld_text_with_the_rest(
+    store: Any,
+) -> None:
+    """The read of the `purged` records raises with a claim that carries the withheld
+    text and one that does not: the error leaves the pass, both are released with no
+    attempt counted, and nothing is sent, completed or parked. Fails when a claim is
+    parked or sent on records the pass did not read."""
+    error = BackendUnavailableError("ClickHouse unreachable")
+    store["due"] += [
+        _delivery(ONE, org="org-a", ns="a", doc_id=DOC_1, withheld=True),
+        _delivery(TWO, org="org-a", ns="a"),
+    ]
+    store["records_error"].append(error)
+    with pytest.raises(BackendUnavailableError) as raised:
+        asyncio.run(pg_delivery.publish_due(10))
+    assert raised.value is error
+    assert store["published"] == [] and store["completed"] == [] and store["failed"] == []
+    assert store["released"] == [ONE, TWO]
+
+
+def _claimed_row(uri: str, *, withheld: bool) -> dict[str, Any]:
+    """A row as the claim statement answers it: every column `claim_due` reads."""
+    stored = seal_document({"org": "org-a", "namespace": "a", "source_uri": uri, "version": 7}, KEY)
+    return {
+        "org": "org-a",
+        "namespace": "a",
+        "source_uri": uri,
+        "version": 7,
+        "row": stored,
+        "content_key": KEY,
+        "targets": pg_documents.DOCUMENT_ROW,
+        "lease_token": 3,
+        "attempts": 1,
+        "withheld": withheld,
+    }
+
+
+def test_a_claim_answers_whether_its_row_carries_the_withheld_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The claim statement compares each claimed row's `last_error` with the withheld
+    text, bound as a parameter, and each claim reads the answer. Fails when the text is
+    not bound, or a claim reads another row's answer."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [_claimed_row(ONE, withheld=True), _claimed_row(TWO, withheld=False)]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    claims, _ = asyncio.run(pg_documents.claim_due(10, refused=[]))
+    ((sql, args),) = sent
+    at = args.index(pg_documents.PURGED_NOT_PUBLISHED) + 1
+    assert f"d.last_error = ${at} AS withheld" in sql.split("RETURNING")[1]
+    assert [(d.source_uri, d.withheld) for d in claims] == [(ONE, True), (TWO, False)]
+    assert [(d.token, d.attempts, d.content_key) for d in claims] == [(3, 1, KEY)] * 2
+
+
+def test_a_hold_writes_over_no_delivery_that_carries_the_withheld_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The two holds of a reconcile update a delivery their insert conflicts with only
+    where its `last_error` is not the withheld text, bound as a parameter. Fails when a
+    hold's update has no such condition."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 0"
+
+    monkeypatch.setattr(pg, "execute", execute)
+    assert asyncio.run(pg_documents.hold_for_republish(PURGED_AT)) == 0
+    assert asyncio.run(pg_documents.hold_heads([("org-a", "a", ONE)])) == 0
+    assert len(sent) == 2
+    for sql, args in sent:
+        at = args.index(pg_documents.PURGED_NOT_PUBLISHED) + 1
+        assert sql.split("DO UPDATE SET")[1].endswith(f" WHERE d.last_error <> ${at}")
 
 
 def test_the_reconciles_publication_parks_a_delivery_of_a_purged_document_unsent(
@@ -488,7 +663,7 @@ def test_the_reconciles_publication_parks_a_delivery_of_a_purged_document_unsent
     assert asyncio.run(restore_reconcile.publish_held()) == 0
     assert store["published"] == [] and store["completed"] == []
     assert store["failed"] == [(ONE, True)] and len(passes) == 2
-    assert store["failed_text"] == [pg_delivery.PURGED_NOT_PUBLISHED]
+    assert store["failed_text"] == [pg_documents.PURGED_NOT_PUBLISHED]
 
 
 @pytest.mark.parametrize(
@@ -674,4 +849,4 @@ def test_a_stopped_pass_releases_no_claim_of_an_org_that_stopped_taking_work(
 def test_the_pages_name_the_text_a_withheld_delivery_is_parked_with(page: str) -> None:
     """An operator finds the row by its `last_error`: the pages quote it."""
     text = (Path(__file__).resolve().parents[2] / page).read_text(encoding="utf-8")
-    assert pg_delivery.PURGED_NOT_PUBLISHED in " ".join(text.split())
+    assert pg_documents.PURGED_NOT_PUBLISHED in " ".join(text.split())
