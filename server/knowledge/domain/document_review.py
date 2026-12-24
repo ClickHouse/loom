@@ -272,9 +272,8 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "source's upstream budget; it writes no document"
     ),
     "knowledge.source.worker.put_identities": (
-        "stores a page of a worker source's users, as entity records, and a mirrored "
-        "source's group memberships, which its access lists read, and the turn's state; "
-        "it writes no document"
+        "writes a worker source's users as entity records and its groups' members, which "
+        "an access list's group entry reads, and no document"
     ),
 }
 

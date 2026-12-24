@@ -790,10 +790,11 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored`, `put` and
-`renew` are answered as a commit is: the writer role on the namespace they name, then
-the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all five ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put`,
+`put_identities` and `renew` are answered as a commit is: the writer role on the
+namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
+anything else, with nothing written. A token with a narrowed read scope is refused all
+six ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1166,16 +1167,16 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The five ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
-second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
-burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
-each poll one namespace is bounded by the org and never by one agent's readers. A claim
-names no namespace, so its handler draws the poll's buckets before it reads anything.
-An agent's claim draws the namespace bucket on the agent's own namespace. The claim of
-a subject that is no agent's draws a slot of the caller's own in its place, keyed on
-the token's org and subject, so one worker's polls spend no other's. The other three
-ops are drawn by the transport, as for any op that names a namespace.
+The six ops have their own rate classes, apart from the knowledge buckets a reader draws
+from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
+namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
+`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
+fleet of agents that each poll one namespace is bounded by the org and never by one
+agent's readers. A claim names no namespace, so its handler draws the poll's buckets
+before it reads anything. An agent's claim draws the namespace bucket on the agent's own
+namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
+its place, keyed on the token's org and subject, so one worker's polls spend no other's.
+The other five ops are drawn by the transport, as for any op that names a namespace.
 
 ### Removing an assigned source
 
@@ -4994,7 +4995,11 @@ gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
   walk; for `github`, the start of the repository's last listing that reached its end,
   for a pull request the last such listing that read its pull requests with no backfill
   under way; for every other kind, the end of the source's last turn that completed
-  without an error (`last_complete_at` in the sync state's detail).
+  without an error (`last_complete_at` in the sync state's detail);
+- how its addresses name numbered items (`numbered`), which a
+  [tracker binding on Loom's store](../features/tracker/loom-store.md) reads as its items:
+  the address root, and whether the container is lower-cased. Only `github` has one: an
+  item address ends in the number, under `github://`, with the repository lower-cased.
 
 **What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
 `source_author` and `source_item_type` from what each kind's listing says of the item

@@ -2048,4 +2048,10 @@ NOT_CONTENT: dict[str, str] = {
     "server.tracker.domain.current:TierFilter.keep": "config",
     "server.tracker.domain.scope:Audience.containers": "id",
     "server.tracker.domain.scope:Audience.values": "config",
+    "server.tracker.domain.store_loom:DerivedTable.columns": "config",
+    "server.tracker.domain.store_loom:DerivedTable.explode": "config",
+    "server.tracker.domain.store_loom:FamilySpec.address": "config",
+    "server.tracker.domain.store_loom:StoreSpec.columns": "config",
+    "server.tracker.domain.store_loom:StoreSpec.relations": "config",
+    "server.tracker.domain.store_loom:StoreSpec.tables": "config",
 }
