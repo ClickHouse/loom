@@ -295,6 +295,15 @@ class OlderReplicaError(NotAppliedError):
     code = "GUARD_NOT_APPLIED"
 
 
+class PrivateNotKept(NotAppliedError):
+    """A `memory.set` or `memory.pin` with `private=True` was stored as a memory every reader
+    of its namespace sees: the server that answered keeps no private notes (an older replica
+    during a rolling upgrade). The message names the namespace and the key: delete the memory
+    there, or tell the person it is not private."""
+
+    code = "PRIVATE_NOT_KEPT"
+
+
 class IdempotentConflict(LoomError):
     """An Idempotency-Key was reused with a different request body."""
 

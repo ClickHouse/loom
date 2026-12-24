@@ -61,9 +61,10 @@ MOVE_TO_TEAM: Final = "memory.move_to_team"
 # The ops whose `private: true` saves a private note: both take memory.set's input.
 _SAVES: Final = frozenset({"memory.set", "memory.pin"})
 
-# The migration whose number says that every live server knows private notes. A server that
-# does not would save one in the team's namespace, so None, no such migration, refuses all.
-PRIVATE_NOTES_MIGRATION: int | None = None
+# The migration whose number says that every live server keeps private notes private
+# (`377_private_notes_gate.sql`): one that does not saves a note in the team's namespace, or
+# files there what a session says of it.
+PRIVATE_NOTES_MIGRATION: Final = 377
 
 # A person's home by (org, person in lower case); no home is kept for a shorter time.
 _HOMES: Final[TtlCache[tuple[str, str], str | None]] = TtlCache(
@@ -163,7 +164,7 @@ async def heads(
 
 async def ready() -> bool:
     """Whether every live server keeps a private note private."""
-    return PRIVATE_NOTES_MIGRATION is not None and await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
+    return await fleet_at_cached(PRIVATE_NOTES_MIGRATION)
 
 
 def _ask_room() -> None:
@@ -376,6 +377,29 @@ def _asks_private(arguments: dict[str, Any]) -> bool | None:
         return None
 
 
+async def why_not(auth: AuthInfo | None, org: str, *, provision: bool = False) -> tuple[str, str]:
+    """Why the caller `auth` can keep no private note in `org` (a key of `_REFUSED`) though
+    every server is `ready`, '' when it can, and the person's home, '' where none is known. A
+    person who has none gets one with their first note: `provision` makes it."""
+    if not settings.auth_actually_required():
+        return "no_sign_in", ""
+    person = person_behind(auth)
+    if not person:
+        return "no_person", ""
+    home = await (_home_or_new(org, person) if provision else home_of(org, person, fresh=True))
+    if home is None:
+        return ("no_home" if provision else ""), ""
+    return ("" if await allowed(auth, Role.WRITER, org, home) else "no_reach"), home
+
+
+async def availability(auth: AuthInfo | None, org: str) -> dict[str, object]:
+    """Whether the caller's private notes can be kept, as whoami answers it: `why` not, and
+    in `fix` what is missing and the step."""
+    why, home = await why_not(auth, org) if await ready() else ("rollout", "")
+    fix = _REFUSED[why].format(home=home, team="<team>") if why else ""
+    return {"available": not why, "why": why, "fix": fix}
+
+
 def file_apart(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None) -> bool:
     """File the rows of a private save and of a move to the team in no namespace, until
     `address` or the move's handler knows the person's own: the team reads its own ledger.
@@ -409,19 +433,15 @@ async def address(op_name: str, arguments: dict[str, Any], auth: AuthInfo | None
         return
     if not await ready():
         raise OverloadedError(refusal("rollout"), retry_after_s=30, reason="rollout_incomplete")
-    if not settings.auth_actually_required():
-        raise _unavailable("no_sign_in")
     if not await allowed(auth, Role.VIEWER, org, team):
         return
+    why, home = await why_not(auth, org, provision=True)
+    if home:
+        request_work.file_in(org, home)
+    if why:
+        told = "no_reach" if why == "no_home" else why
+        raise PrivateUnavailableError(refusal(why, home=home, team=team), why=told)
     person = person_behind(auth)
-    if not person:
-        raise _unavailable("no_person")
-    home = await _home_or_new(org, person)
-    if home is None:
-        raise PrivateUnavailableError(refusal("no_home"), why="no_reach")
-    request_work.file_in(org, home)
-    if not await allowed(auth, Role.WRITER, org, home):
-        raise PrivateUnavailableError(refusal("no_reach", home=home, team=team), why="no_reach")
     session = named(present(arguments.get("session_id"))) or ""
     _ADDRESSED.set(Addressed(home, team, person, org, session))
     # One live copy per note, whatever session writes it.

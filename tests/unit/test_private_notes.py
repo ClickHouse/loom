@@ -7,17 +7,22 @@ import asyncio
 from typing import Any
 
 import pytest
+from loom._not_applied import check_applied
+from loom.errors import NotAppliedError, PrivateNotKept
 
 from server.auth import reach as audience
+from server.auth import service_accounts
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import KeyInUseError, PrivateUnavailableError
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import private_notes, write
+from server.memory.app import private_echo, private_notes, write
+from server.memory.domain.trust import fold_principal, subject_of
 from server.operations.toolsets import op_toolsets
 from server.settings import settings
+from server.transport.mcp_tools import without_private
 
 ORG, TEAM, HOME, ANN = "acme", "payments", "personal-ann", "ann@acme.test"
 
@@ -45,6 +50,64 @@ def test_private_without_address_is_refused() -> None:
     with pytest.raises(PrivateUnavailableError) as refused:
         asyncio.run(write._handle_memory_set(_save(namespace=TEAM)))
     assert refused.value.extra["why"] == "not_addressed"
+
+
+@pytest.mark.parametrize(
+    ("actor", "kind", "person"),
+    [
+        (f"human:{ANN}", "", ANN),
+        ("process:sa:ann-hook", service_accounts.PERSONAL_AGENT_KIND, ANN),
+        # Ann made it, and it writes as itself: her notes are not its session's.
+        ("process:sa:release-bot", "service_account", ""),
+        ("process:sa:gone", "", ""),
+        ("process:extraction-worker", "", ""),
+        ("", "", ""),
+    ],
+)
+def test_the_person_behind_a_stored_row(
+    monkeypatch: pytest.MonkeyPatch, actor: str, kind: str, person: str
+) -> None:
+    """A token revoked since the row was written still names its person."""
+
+    async def row(org: str, subject: str, *, ch: Any = None) -> dict[str, Any] | None:
+        made = {"created_by": ANN, "inherit_creator_grants": True, "revoked_at": "yesterday"}
+        return {**made, "kind": kind} if kind else None
+
+    async def none_like(org: str, folded: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(service_accounts, "_creator_row", row)
+    monkeypatch.setattr(service_accounts, "_subjects_like", none_like)
+    assert asyncio.run(private_echo.person_of(ORG, subject_of(actor))) == person
+    if kind:  # whoever asks what the account may do gets no revoked one
+        subject = actor.removeprefix("process:")
+        assert asyncio.run(service_accounts.read_sa_creator(ORG, subject)) is None
+
+
+@pytest.mark.parametrize("token", ["sa:Ann's Laptop-1a2b3c", "sa:Γιώργος-1a2b3c"])
+def test_a_runs_actor_names_its_token_in_any_case(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    async def row(org: str, subject: str, *, ch: Any = None) -> dict[str, Any] | None:
+        made = {"created_by": ANN, "kind": service_accounts.PERSONAL_AGENT_KIND, "revoked_at": None}
+        return made if subject == token else None
+
+    async def like(org: str, folded: str) -> list[str]:
+        return ["sa:Ωmega-000000", token]
+
+    monkeypatch.setattr(service_accounts, "_creator_row", row)
+    monkeypatch.setattr(service_accounts, "_subjects_like", like)
+    subject = subject_of(fold_principal(f"process:{token}"))
+    assert subject != token and asyncio.run(private_echo.person_of(ORG, subject)) == ANN
+
+
+def test_an_unread_registry_is_an_unread_note(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(*_: Any, **__: Any) -> None:
+        raise OSError("no route")
+
+    monkeypatch.setattr(service_accounts, "_creator_row", down)
+    with pytest.raises(private_echo.PrivateNotesUnread):
+        asyncio.run(private_echo.person_of(ORG, "sa:ann-hook"))
 
 
 def test_an_address_of_another_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,6 +142,7 @@ def test_another_call_is_left_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
     arguments = {"org": ORG, "namespace": TEAM, "private": False}
     request_work.begin()
     asyncio.run(private_notes.address("memory.set", arguments, None))
+    asyncio.run(private_notes.address("memory.pin", arguments, None))
     asyncio.run(private_notes.address("memory.get", {**arguments, "private": True}, None))
     assert request_work.filed_in() is None and arguments["namespace"] == TEAM
 
@@ -157,3 +221,28 @@ def test_reach_is_none_for_everyone_the_notes_are_not_for(monkeypatch: pytest.Mo
 def test_no_tool_listing_carries_the_move() -> None:
     """It is called by name or through `loom_op`: a listed tool costs every session tokens."""
     assert op_toolsets(private_notes.MOVE_TO_TEAM) == []
+
+
+@pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
+def test_the_sdk_tells_where_a_note_that_was_not_kept_private_is(op: str) -> None:
+    """A server without the field stores the text for every reader of the team."""
+    asked = {"namespace": TEAM, "memory_key": "k", "value": "v", "private": True}
+    stored = {"namespace": TEAM, "version": 1}
+    for answer in (stored, {**stored, "ignored_args": ["private"]}):
+        with pytest.raises(PrivateNotKept) as failed:
+            check_applied(op, asked, answer)
+        assert repr(TEAM) in str(failed.value) and "'k'" in str(failed.value)
+        assert failed.value.stored and failed.value.answer == answer
+    check_applied(op, asked, {"namespace": HOME, "private": True})
+    check_applied(op, {**asked, "private": False}, stored)
+    tried = {**asked, "dry_run": True}
+    with pytest.raises(NotAppliedError) as unknown:
+        check_applied(op, tried, {"dry_run": True, "ignored_args": ["private"]})
+    assert not isinstance(unknown.value, PrivateNotKept)
+
+
+def test_a_listing_without_the_field_leaves_the_served_one_whole() -> None:
+    schema = {"type": "object", "properties": {"private": {}, "value": {}}, "required": ["value"]}
+    tool = {"name": "memory_set", "inputSchema": schema}
+    assert list(without_private(tool)["inputSchema"]["properties"]) == ["value"]
+    assert "private" in tool["inputSchema"]["properties"]

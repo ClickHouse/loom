@@ -157,6 +157,10 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     admit the caller to read is left out, and one it does is never `open`. One grant read
     on each such call, and a read that fails answers 503. It describes the bearer's own
     ceiling, never the subject it acts for.
+    `private_notes`: whether the caller can keep a note private (`memory.set` with
+    `private: true`): `available`, and when it is false `why` (`no_person`, `no_reach`,
+    `no_sign_in` or `rollout`) and in `fix` what is missing and the step; null when a read
+    it needs fails.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -232,6 +236,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""
             )
         ).echo(),
+        "private_notes": await _private_notes(acting),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
@@ -259,6 +264,18 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
     return body
+
+
+async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
+    """Whether the caller can keep a note private; None when a read it needs fails."""
+    # Imported here: its import chain comes back to the auth package.
+    from server.memory.app import private_notes
+
+    try:
+        return await private_notes.availability(acting, acting.org)
+    except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
+        log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
+        return None
 
 
 async def _acted_for_active(acting: AuthInfo) -> bool:
