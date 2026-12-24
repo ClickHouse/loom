@@ -23,7 +23,7 @@ import pytest
 
 import server.auth.bearer as bearer_mod
 from server.auth import authz, context, fail_closed, sharing
-from server.auth.directory import ClassificationUnavailable
+from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.ch_params import fits
@@ -287,7 +287,7 @@ async def test_a_namespace_restricted_by_the_repository_configuration_alone_is_n
     `standard`. The listing asks the gate, not the row's own column: a caller whose claim
     is every name is not listed `mem`, and the statement leaves it out with the three
     restricted rows."""
-    wired = context.directory()
+    wired = directory()
     monkeypatch.setattr(context, "directory", lambda: _ConfigRestricts(wired, "mem"))
     out = await _list(_caller("boss", "*"), active_only=False)
     assert _names(out) == ["ann", "boss", "gil", "lister", "vic"]
