@@ -1260,7 +1260,7 @@ more audit subject field. Whom a leg runs as adds no stored shape: a build befor
 connected leg for any caller with a person behind it, signs no grant and serves no engine
 that takes `obo`. A personal agent token's `live_accounts` claim adds none either: a build
 that does not read it runs neither mode for the token, and a token minted there carries
-none ([rolling upgrades](rolling-upgrades.md), rule 763).
+none ([rolling upgrades](rolling-upgrades.md), rule 764).
 Ad hoc SQL adds no column: an earlier build refuses a call with
 `source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
 keeps the stored switch on its re-add, so turn a source's switch on once every replica

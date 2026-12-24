@@ -430,7 +430,13 @@ for (const call of completion.choices[0].message.tool_calls ?? []) {
 can correct. `loom_remember` preserves the server receipt, including no-op merges,
 canonical keys and conflict peers; `stored` confirms a persisted row. `loom_recall`
 preserves abstention, code freshness, row status, provenance and verification metadata
-when supplied. `retrieval_risk` and `retrieval_confidence` score non-governed hits;
+when supplied. A memory says how far it holds in `code_changed_since`, `upstream_changed`,
+`names_replaced`, `contradicted_by_user`, `protected`, `fact_scope_label`, `fact_branch`
+and `fact_scope_ended`, each present only when set. The caller's own
+[private notes](https://github.com/ClickHouse/loom/blob/main/docs/features/namespaces-and-sharing.md#private-notes)
+are placed among the memories by similarity, each with `private: true`; `abstain` judges
+the team's memories alone. `searched` says where a search that found nothing looked.
+`retrieval_risk` and `retrieval_confidence` score non-governed hits;
 `governed` identifies authoritative definitions and `term_leg` reports the definition
 lookup status. Memory results remain valid JSON under `maxResultChars`: whole omitted
 memories are counted in `omitted`, and metadata that cannot fit returns `insufficient`

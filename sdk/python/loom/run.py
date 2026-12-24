@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
@@ -34,6 +35,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.credentials import _header_text
+from loom.errors import ValidationError
 
 # The run the calling task is inside, if any: `credit_answer` notes cited
 # keys on it, writes carry its run_id, the scope completes it on exit.
@@ -978,6 +980,11 @@ class RunClient:
         )
 
 
+def _key(item: str | Mapping[str, Any]) -> str:
+    """The memory key an item names: the item itself, or a hit's `memory_key`."""
+    return str(item.get("memory_key") or "") if isinstance(item, Mapping) else item
+
+
 class RunScope:
     """One agent execution as an `async with` block.
 
@@ -991,7 +998,7 @@ class RunScope:
     sent beside the block, which waits on it only to send a report of its own;
     on exit `run.complete` with the keys the block's
     `memory.ask` answers cited (plus anything passed to `used()`), the version
-    of each where an answer or a hit named one, status
+    of each where an answer or a hit named one, the keys passed to `misled()`, status
     `completed` (or `run.status` when the block set it), `failed` on an
     exception or `cancelled` on a cancellation (either propagates after the
     ledger row is written), and outcome `positive` when memories were used on
@@ -1010,6 +1017,8 @@ class RunScope:
         # The version the run used of a key, where an answer or a hit named
         # one: the first recorded for the key.
         self.used_versions: dict[str, int] = {}
+        # The keys that sent the run the wrong way (`misled()`).
+        self.misled_keys: list[str] = []
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.
         self.delivered_keys: list[str] | None = None
         # The keys a memory.ask answer cited: the model read them, so they count as
@@ -1036,10 +1045,18 @@ class RunScope:
         memory key, or a hit (a mapping with `memory_key` and `version`), which also
         names the version used."""
         for item in items:
-            if isinstance(item, Mapping):
-                self._use(str(item.get("memory_key") or ""), item.get("version"))
-            else:
-                self._use(item, None)
+            self._use(_key(item), item.get("version") if isinstance(item, Mapping) else None)
+
+    def misled(self, *items: str | Mapping[str, Any]) -> None:
+        """Name memories that sent the run the wrong way, each a memory key or a hit as
+        `used()` takes them. Each is charged whatever the run's outcome, whether or not
+        `delivered()` names it, and earns no credit when it was also used. A server that
+        predates the field closes the run without them: `run.completed` then has no
+        `misled_applied`."""
+        for item in items:
+            key = _key(item)
+            if key and key not in self.misled_keys:
+                self.misled_keys.append(key)
 
     def _use(self, key: str, version: Any) -> None:
         if not key:
@@ -1297,7 +1314,9 @@ class RunScope:
                 outcome = "negative"
             elif status == "completed" and self.used_keys:
                 outcome = "positive"
-        used, credited = list(self.used_keys), None
+        # A key named both ways is misled only, as the server counts it.
+        misled = {k.strip() for k in self.misled_keys}
+        used, credited = [k for k in self.used_keys if k.strip() not in misled], None
         if self.delivered_keys is not None:
             # Only the used keys among the delivered ones earn credit. Sending just those
             # as memories_used keeps the list within run.complete's bound and needs no
@@ -1308,19 +1327,28 @@ class RunScope:
         # One version for each key sent, 0 for a key with none; no field when no key
         # has one, so a block that names no version sends the body it sent without it.
         versions: list[int | str] = [str(self.used_versions.get(k, 0)) for k in sent]
+        close = functools.partial(
+            self._client.complete,
+            self.run_id,
+            status=status,
+            final_response=self.final_response,
+            confidence=self.confidence,
+            memories_used=sent,
+            outcome=outcome,
+            duration_ms=int((time.perf_counter() - self._t0) * 1000),
+            metadata=self.metadata or None,
+            used_versions=versions if any(v != "0" for v in versions) else None,
+            summary=self.summary,
+        )
         try:
-            self.completed = await self._client.complete(
-                self.run_id,
-                status=status,
-                final_response=self.final_response,
-                confidence=self.confidence,
-                memories_used=sent,
-                outcome=outcome,
-                duration_ms=int((time.perf_counter() - self._t0) * 1000),
-                metadata=self.metadata or None,
-                used_versions=versions if any(v != "0" for v in versions) else None,
-                summary=self.summary,
-            )
+            try:
+                self.completed = await close(memories_misled=self.misled_keys)
+            except ValidationError as e:
+                # A server that predates `memories_misled` refuses the whole close for it,
+                # and nothing was written: close the run with the rest.
+                if not self.misled_keys or e.code != "UNKNOWN_ARGUMENT":
+                    raise
+                self.completed = await close()
         except Exception:  # noqa: BLE001 — the ledger never masks the block's outcome
             self.completed = None
         if isinstance(self.completed, dict) and credited is not None:

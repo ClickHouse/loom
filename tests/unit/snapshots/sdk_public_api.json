@@ -4511,7 +4511,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "promote": [
           "memory_key",
@@ -4663,7 +4665,9 @@
           "citations",
           "private",
           "labels",
-          "derived_from_run"
+          "derived_from_run",
+          "stage",
+          "only_for"
         ],
         "set_from_messages": [
           "messages",

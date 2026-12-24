@@ -2380,6 +2380,23 @@ made shows where it applies: **More links** past a node's limit, with **Show mor
 hub's link count, never expanded; **Stopped at the node limit.**, with **Show more**; and
 a depth the server walked short of the one asked. When a page clears the cut whose
 **Show more** was pressed, the focus goes to the first row it added.
+**Include derived** reads the links again with `links.derived`, the other controls
+unchanged: the links the namespace's [derived rules](knowledge.md#derived-links) compute
+at read are listed apart under **Derived**, never among the hops. **Depth** and
+**Direction** narrow the stored links alone, since a rule follows each step of its path
+in the direction the step names: a read with no stored link to list then says there are
+no stored links, while its derived links list below. Each names its rule,
+the linked document, the documents its path passed (**via**) and the rule's facet values
+of the linked document, with no **Lead** badge. A derived link names its documents by
+address alone, so a document at an address that two namespaces hold is named by its
+address and does not open. A line under them says why a rule
+answered fewer links than it could, such as a relation of its path that was retired.
+With a **Relations** filter set, the server applies only the rules the filter names, and
+**Relations** offers stored relations alone, so a filtered read that derives no link says
+the filter chose the rules instead of saying there are none. A server that does not
+compute derived links names `links.derived` as ignored or answers without its rule
+warnings, and the section then says the derived links were not applied instead of saying
+there are none.
 A link whose other end the reader cannot read is neither listed nor counted. A server of
 the earlier build ignores `links`, and the section says that server does not support
 them instead of showing an empty list ([reading an item's

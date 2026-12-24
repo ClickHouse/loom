@@ -309,7 +309,8 @@ operation.
   the turns of a map written before author kinds were kept, answer an empty string. The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
-  the field), not in the dashboard yet ([derived links](#derived-links)).
+  the field), and in the dashboard, Library → a document → **Links** → **Include
+  derived** ([derived links](#derived-links)).
 - `knowledge.ingest_retry` ([reference](../reference/operations/knowledge.md#knowledgeingest_retry)):
   in the dashboard, a failed upload's **Retry** in Add document, for a namespace admin;
   `loom call knowledge.ingest_retry --namespace <ns> ingestion_id=<id>`; over MCP, through
@@ -6911,7 +6912,9 @@ links again, so a changed or deleted link or item changes the next answer. A sea
 none. `graph.derived_warnings` says why a rule answered fewer links than it could, `[]` when
 none did: `relation_retired` (a relation of its path is retired), `nodes`, `seeds` or
 `hub` (a bound stopped it), `rules_capped`, `rule_unreadable` or `rule_too_long` (its
-path is longer than the limit allows now). How rules are checked and walked:
+path is longer than the limit allows now). The dashboard's document view lists the
+derived links and these warnings under **Include derived** in its **Links** section
+([the Documents page](dashboard.md#documents)). How rules are checked and walked:
 [derived rules](../architecture/links.md#derived-rules).
 
 ### Expanding hits with links

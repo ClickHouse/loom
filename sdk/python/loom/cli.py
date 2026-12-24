@@ -234,11 +234,12 @@ import json
 import math
 import sys
 import typing
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
+    _checkout,
     _person_only,
     cli_agent_use,
     cli_audit,
@@ -365,6 +366,8 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
+# The writes `loom call` names the checkout's branch on (`_branch_headers`).
+_KEPT_TO_A_BRANCH = frozenset({"/v1/memory.set", "/v1/memory.pin"})
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -493,6 +496,21 @@ def _in_plane_org(op: str) -> bool:
     return op.startswith("code.")
 
 
+def _branch_headers(path: str, body: Mapping[str, Any]) -> dict[str, str]:
+    """The headers that name the checkout's repository and branch (`_checkout.work_line`) on a
+    save with `only_for=branch`; {} for any other call, a save whose own tags name either,
+    and a branch no header can carry: the server then decides."""
+    if path not in _KEPT_TO_A_BRANCH or body.get("only_for") != "branch":
+        return {}
+    tags = body.get("tags")
+    if isinstance(tags, list) and any(str(t).startswith(("branch:", "repo:")) for t in tags):
+        return {}
+    repo, branch = _checkout.work_line()
+    if not (repo and is_header_value(branch)):
+        return {}
+    return {"X-Loom-Repo": f"repo:{repo}", "X-Loom-Branch": branch}
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -526,12 +544,14 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
-            if label:
-                # The transport's hook is what labels a call the SDK makes inside a run.
-                async def labelled(_path: str, _payload: dict[str, Any]) -> dict[str, str]:
-                    return label
+            ambient = agent.transport.before_post  # the ambient run's label, or None
 
-                agent.transport.before_post = labelled
+            # The transport's hook is what labels a call the SDK makes inside a run.
+            async def labelled(path: str, payload: dict[str, Any]) -> dict[str, str]:
+                run = label or (await ambient(path, payload) if ambient else {})
+                return {**run, **_branch_headers(path, payload)}
+
+            agent.transport.before_post = labelled
             if args.show_request_id:
                 answer = await agent.call_with_meta(args.target, body or {})
                 return answer.data, answer.request_id

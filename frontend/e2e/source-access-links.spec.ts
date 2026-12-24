@@ -1,5 +1,14 @@
 import { expect, type Page, test } from "@playwright/test";
-import { installApi, type InstallOptions, knowledgeSourcesFixture, mineAs, NAMESPACE } from "./fixtures";
+import {
+  DERIVED_LINKS,
+  type DerivedLinksOption,
+  installApi,
+  type InstallOptions,
+  knowledgeSourcesFixture,
+  mineAs,
+  NAMESPACE,
+  routeDocumentLinks,
+} from "./fixtures";
 
 const SOURCE = "design-docs";
 const ITEM = "issue://example/app/7";
@@ -66,4 +75,45 @@ test("a viewer's source details offer no Explain access", async ({ page }) => {
   await expect(dialog.getByRole("heading", { name: "Explain access" })).toHaveCount(0);
   await expect(dialog.getByRole("heading", { name: "Access", exact: true })).toHaveCount(0);
   expect(calls.explain).toEqual([]);
+});
+
+/** A document's Links section in the Library, its links answered by `routeDocumentLinks`. */
+async function openLinks(page: Page, derivedLinks: DerivedLinksOption) {
+  await installApi(page, { knowledgeRows: 4 });
+  const sent = await routeDocumentLinks(page, { derivedLinks });
+  await page.goto("/documents");
+  await page.getByRole("button", { name: "Preview Runbook 0: lane 0 recovery", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Links/ }).click();
+  await expect(dialog.getByRole("region", { name: "Directly linked" })).toBeVisible();
+  return { sent, dialog };
+}
+
+// Include derived reads the links again with `derived: true` and nothing else changed, and
+// lists the derived links apart, each with its rule, the items its path passed and the
+// rule's facet values; the stored list keeps its one link.
+test("Include derived lists the derived links apart from the stored ones", async ({ page }) => {
+  const { sent, dialog } = await openLinks(page, DERIVED_LINKS);
+  expect(sent).toEqual([{}]);
+  await dialog.getByRole("checkbox", { name: "Include derived" }).click();
+  const derived = dialog.getByRole("region", { name: "Derived", exact: true }).getByRole("listitem");
+  await expect(derived).toHaveText([
+    "fix_lines→Batch cart price lookupstarget_branch: main",
+    "fix_lines→Batch cart price lookups for release 2.3via Batch cart price lookupstarget_branch: release-2.3",
+  ]);
+  expect(sent).toEqual([{}, { derived: true }]);
+  await expect(dialog.getByRole("region", { name: "Directly linked" }).getByRole("listitem")).toHaveCount(1);
+});
+
+// A server that predates derived rules names `links.derived` as ignored: the section says
+// the derived links were not applied, never that there are none.
+test("Include derived against a server that ignores it says it was not applied", async ({ page }) => {
+  const { dialog } = await openLinks(page, "dropped");
+  await dialog.getByRole("checkbox", { name: "Include derived" }).click();
+  const derived = dialog.getByRole("region", { name: "Derived", exact: true });
+  await expect(derived.getByRole("status")).toContainText(
+    "Not applied by this server: derived links. Try again after the upgrade.",
+  );
+  await expect(derived.getByText("No derived links.")).toHaveCount(0);
+  await expect(dialog.getByRole("region", { name: "Directly linked" }).getByRole("listitem")).toHaveCount(1);
 });
