@@ -2842,14 +2842,15 @@ column, `request.group_by.0.column.<key>`. A stored request holds no key its op 
 That includes the keys a transport reads off a call itself, such as `consumer` and
 `traffic_class`: a part runs through no transport, so nothing would read them. When the
 keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
-2,048 bytes together), one error at `request` names none of them. An unknown key of a
-request field that refuses one itself, such as `links`, is the op's own error, and it
-judges that key alone: one that cannot be listed (an empty name, one that is not valid
-UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, `request.links`, and the message says a key's name is not shown. A sibling key
-that can be listed is still named, and each key that cannot gets an error of its own.
-The set's own 422 places its errors by the same rule, such as the error for a part's key
-other than `id`, `kind`, `request` and `bindings`
+2,048 bytes together), one error at `request` names none of them. An error the op's input
+gives under a key inside a request field is the op's own, such as an unknown key of
+`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
+and it judges that key alone: one that cannot be listed (an empty name, one that is not
+valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
+parent, such as `request.links` or `request.params`, and the message says a key's name is
+not shown. A sibling key that can be listed is still named, and each key that cannot gets
+an error of its own. The set's own 422 places its errors by the same rule, such as the
+error for a part's key other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
 checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
