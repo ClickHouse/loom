@@ -17581,7 +17581,7 @@ in ClickHouse as before.
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
 
-749. **A derive reads the text a read serves, and every item is derived again once the
+750. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`381_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves
