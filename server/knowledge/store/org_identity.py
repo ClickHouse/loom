@@ -252,26 +252,28 @@ async def direct_members(
     return {str(r["group"]): [str(m) for m in r["members"]] for r in rows}
 
 
-async def members_naming(
+async def naming_keys(
     org: str,
     spellings: Collection[str],
     *,
     after: tuple[str, str],
     limit: int,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """Up to `limit` of the live org identity membership rows, every column, that name any
-    of `spellings` (lower-cased, as members are stored), by (source_id, group) after
-    `after`, read past every committed write: a page of what a user erasure rewrites
-    without them. Paged, since an org key holds more than one source's groups while a
-    replaced directory's sit beside the new one's."""
+) -> dict[tuple[str, str], int]:
+    """Up to `limit` of the live org identity membership rows that name any of `spellings`
+    (lower-cased, as members are stored), by (source_id, group) after `after`, each with
+    how many members it holds, read past every committed write: a page of what a user
+    erasure rewrites without them. Counts only, since a page of rows can hold millions of
+    members: the erasure reads them whole a run at a time (`members_naming`). Paged, since
+    an org key holds more than one source's groups while a replaced directory's sit beside
+    the new one's."""
     names = sorted(set(spellings))
     if not names:
-        return []
+        return {}
     source_id, group = after
     with sequential_reads(), decision_reads():
-        return await _client(ch).query_all(
-            "SELECT org, namespace, source_id, `group`, name, members, read_at, deleted, version "
+        rows = await _client(ch).query_all(
+            "SELECT source_id, `group`, length(members) AS size "
             f"FROM {MEMBERS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
             "AND source_id IN {sids:Array(String)} AND hasAny(members, {names:Array(String)}) "
             "AND (source_id, `group`) > ({after_sid:String}, {after_group:String}) "
@@ -286,6 +288,42 @@ async def members_naming(
                 "limit": limit,
             },
         )
+    return {(str(r["source_id"]), str(r["group"])): int(r["size"]) for r in rows}
+
+
+async def members_naming(
+    org: str,
+    spellings: Collection[str],
+    keys: Collection[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live org identity membership rows of `keys`, each a (source_id, group), every
+    column, that still name any of `spellings`, read past every committed write: a run of
+    a `naming_keys` page, read whole for the user erasure to rewrite."""
+    names = sorted(set(spellings))
+    if not names:
+        return []
+    client = _client(ch)
+
+    def read(part: list[tuple[str, str]]) -> Awaitable[Rows]:
+        return client.query_all(
+            "SELECT org, namespace, source_id, `group`, name, members, read_at, deleted, version "
+            f"FROM {MEMBERS} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND (source_id, `group`) IN {keys:Array(Tuple(String, String))} "
+            "AND hasAny(members, {names:Array(String)}) "
+            "ORDER BY source_id, `group` LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": ORG_NAMESPACE,
+                "keys": part,
+                "names": names,
+                "limit": len(part),
+            },
+        )
+
+    with sequential_reads(), decision_reads():
+        return await _in_parts(keys, read)
 
 
 async def evidence_matches(
@@ -407,6 +445,7 @@ __all__ = [
     "insert_people",
     "known",
     "members_naming",
+    "naming_keys",
     "people_of",
     "turn_groups",
     "unlisted_groups",

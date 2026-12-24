@@ -1,7 +1,8 @@
 """The org identity source's statements: the reads that decide what a turn, an erasure or
 a retirement writes run past every committed write, every write is committed before it
-returns, a retirement stops after the page its budget runs out on, and a clear retires
-every group of an org key past the bound on one source's groups."""
+returns, a user erasure rewrites the rows naming the user a page's members at a time, a
+retirement stops after the page its budget runs out on, and a clear retires every group
+of an org key past the bound on one source's groups."""
 
 from __future__ import annotations
 
@@ -104,11 +105,46 @@ async def test_a_membership_write_is_committed(monkeypatch: pytest.MonkeyPatch) 
     assert ch.insert_settings == [(group_store.GROUPS, committed_insert_settings())]
 
 
-async def test_the_members_naming_read_is_final_and_sequential() -> None:
+async def test_the_reads_of_the_rows_naming_a_user_are_final_and_sequential() -> None:
+    """Fails when a read that decides what a user erasure rewrites misses a committed
+    write, or when the page read sends the members of its rows, up to a row's bound each,
+    instead of their counts."""
     ch = SeenCH().on("FROM loom.knowledge_group_members", [])
-    await store.members_naming("acme", ["ann@example.com"], after=("", ""), limit=10, ch=ch)
-    [(sql, sequential)] = ch.sequential
-    assert sequential and "FINAL" in sql and "ORDER BY source_id, `group`" in sql
+    await store.naming_keys("acme", ["ann@example.com"], after=("", ""), limit=10, ch=ch)
+    await store.members_naming("acme", ["ann@example.com"], [(ORG_SOURCE_ID, "g-1")], ch=ch)
+    [(page, page_sequential), (whole, whole_sequential)] = ch.sequential
+    assert page_sequential and whole_sequential
+    assert "FINAL" in page and "ORDER BY source_id, `group`" in page
+    assert page.startswith("SELECT source_id, `group`, length(members) AS size ")
+    assert "FINAL" in whole and "(source_id, `group`) IN {keys:" in whole
+
+
+class _Naming:
+    """`naming_keys` and `members_naming` over `rows`, recording where each page starts,
+    the keys of each run read whole and the rows of each insert."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.pages: list[tuple[str, str]] = []
+        self.runs: list[list[tuple[str, str]]] = []
+        self.writes: list[list[dict[str, Any]]] = []
+        monkeypatch.setattr(app.store, "naming_keys", self.naming_keys)
+        monkeypatch.setattr(app.store, "members_naming", self.members_naming)
+        monkeypatch.setattr(app.group_store, "version_for", AsyncMock(return_value=9))
+        monkeypatch.setattr(app.group_store, "insert", AsyncMock(side_effect=self.writes.append))
+
+    async def naming_keys(
+        self, org: str, names: Any, *, after: tuple[str, str], limit: int
+    ) -> dict[tuple[str, str], int]:
+        self.pages.append(after)
+        page = [r for r in self.rows if (r["source_id"], r["group"]) > after][:limit]
+        return {(r["source_id"], r["group"]): len(r["members"]) for r in page}
+
+    async def members_naming(
+        self, org: str, names: Any, keys: list[tuple[str, str]]
+    ) -> list[dict[str, Any]]:
+        self.runs.append(list(keys))
+        return [r for r in self.rows if (r["source_id"], r["group"]) in keys]
 
 
 async def test_a_user_erasure_rewrites_every_page_of_the_rows_naming_the_user(
@@ -129,24 +165,41 @@ async def test_a_user_erasure_rewrites_every_page_of_the_rows_naming_the_user(
         for sid in sorted((ORG_SOURCE_ID, DIRECT_SOURCE_ID))
         for i in range(3)
     ]
-    reads: list[tuple[str, str]] = []
-
-    async def members_naming(
-        org: str, names: Any, *, after: tuple[str, str], limit: int
-    ) -> list[dict[str, Any]]:
-        reads.append(after)
-        return [r for r in rows if (r["source_id"], r["group"]) > after][:limit]
-
-    inserted: list[dict[str, Any]] = []
     monkeypatch.setattr(app, "PAGE", 2)
-    monkeypatch.setattr(app.store, "members_naming", members_naming)
-    monkeypatch.setattr(app.group_store, "version_for", AsyncMock(return_value=9))
-    monkeypatch.setattr(app.group_store, "insert", AsyncMock(side_effect=inserted.extend))
+    naming = _Naming(monkeypatch, rows)
     assert await app.rewrite_members("acme", ["Ann@Example.com"]) == 6
-    assert [(r["source_id"], r["group"], r["members"], r["version"]) for r in inserted] == [
+    written = [r for write in naming.writes for r in write]
+    assert [(r["source_id"], r["group"], r["members"], r["version"]) for r in written] == [
         (r["source_id"], r["group"], ["bob@example.com"], 9) for r in rows
     ]
-    assert reads == [("", ""), *((r["source_id"], r["group"]) for r in rows[1::2])]
+    assert naming.pages == [("", ""), *((r["source_id"], r["group"]) for r in rows[1::2])]
+
+
+async def test_a_user_erasure_reads_and_writes_a_page_within_a_pages_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rewrite reads or writes a page of rows whole however many members
+    they hold together, so a page of rows that name one member of a large group, up to a
+    row's bound each, holds millions of addresses in one read and one insert."""
+    rows = [
+        {
+            "org": "acme",
+            "namespace": "",
+            "source_id": ORG_SOURCE_ID,
+            "group": f"g-{i}",
+            "members": ["ann@example.com", *(f"m{n}@example.com" for n in range(size - 1))],
+            "version": 1,
+        }
+        for i, size in enumerate((2, 1, 3, 1))
+    ]
+    monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", 3)
+    naming = _Naming(monkeypatch, rows)
+    assert await app.rewrite_members("acme", ["ann@example.com"]) == 4
+    # Within 3 members: the third row, of 3, would pass it beside the first two, of 2 and 1.
+    runs = [["g-0", "g-1"], ["g-2"], ["g-3"]]
+    assert naming.pages == [("", "")]
+    assert naming.runs == [[(ORG_SOURCE_ID, g) for g in run] for run in runs]
+    assert [[r["group"] for r in write] for write in naming.writes] == runs
 
 
 def _pages(count: int, size: int) -> list[list[str]]:

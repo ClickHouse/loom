@@ -1,8 +1,8 @@
 """The org identity source's writes over fakes: a page and a turn's end hold out every
 address a keep-out list holds and write nothing when a list cannot be read; a turn's end
-reads a subtree its pages share once, joins its walks off the event loop a page's members
-at a time, and runs its retirement and its over-cap count outside the sources lease; a
-clear writes the option off before it retires and retires again when nothing is
+reads a subtree its pages share once, plans each walk once and joins its walks off the
+event loop a page's members at a time, and runs its retirement and its over-cap count
+outside the sources lease; a clear writes the option off before it retires and retires again when nothing is
 designated; the retirement pass goes on past an org whose retirement fails; the stale
 count reads every designated source; a group entry of a source declaring the org's
 evidence is judged by the org's rows."""
@@ -13,6 +13,7 @@ import dataclasses
 import json
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -32,6 +33,8 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.org_identity import (
     ORG_NAMESPACE,
     ORG_SOURCE_ID,
+    Key,
+    Nesting,
     address_hash,
     join_members,
 )
@@ -332,11 +335,21 @@ async def test_a_page_stops_once_its_walks_hold_a_pages_members(
 ) -> None:
     """Fails when a page joins every walk of its window whatever their members, so a
     directory where many groups hold one large group joins and answers tens of millions
-    of members in one page, or when a walk the page read past is read again."""
+    of members in one page, when a walk the page read past is read again, or when a page
+    plans again the walks of its window an earlier page planned, so pages that stop after
+    a few walks each cost a whole window."""
     edges = {f"h{i}": ["hub"] for i in range(4)} | {"hub": []}
     read = _listed(monkeypatch, edges)
     monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", 3)
     walks = app._Walks(ORG, AT, app.Nesting.of(edges, 10), dict.fromkeys(edges, True))
+    planned: Counter[Key] = Counter()
+    held = Nesting.held
+
+    def counted(nesting: Nesting, key: Key) -> list[Key]:
+        planned[key] += 1
+        return held(nesting, key)
+
+    monkeypatch.setattr(Nesting, "held", counted)
     pages: list[dict[str, list[str] | None]] = []
     while not walks.done:
         pages.append(await walks.page())
@@ -344,13 +357,15 @@ async def test_a_page_stops_once_its_walks_hold_a_pages_members(
     assert [sorted(p) for p in pages] == [["h0", "hub"], ["h1", "h2"], ["h3"]]
     assert sorted(g for c in read.await_args_list for g in c.args[1]) == sorted(edges)
     assert pages[2]["h3"] == ["h3@example.com", "hub@example.com"]
+    assert planned == Counter(walks.order)
 
 
 async def test_a_turns_end_plans_and_joins_its_walks_off_the_event_loop(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the nesting, the walk order, the cut edges or a page's joins run on the
-    event loop's thread, which a directory of many nested groups blocks for seconds."""
+    """Fails when the nesting, the walk order, the cut edges, a page's plan of its walks or
+    its joins run on the event loop's thread, which a directory of many nested groups
+    blocks for seconds."""
     _listed(monkeypatch, {"g1": ["g2"], "g2": []})
     loop_thread = threading.get_ident()
     on_loop: dict[str, bool] = {}
@@ -365,8 +380,9 @@ async def test_a_turns_end_plans_and_joins_its_walks_off_the_event_loop(
     monkeypatch.setattr(app.Nesting, "of", recorded("nesting", app.Nesting.of))
     monkeypatch.setattr(app, "cut_edges", recorded("cut", app.cut_edges))
     monkeypatch.setattr(app, "join_members", recorded("join", app.join_members))
+    monkeypatch.setattr(app.Nesting, "held", recorded("held", app.Nesting.held))
     await app.end_turn(SRC, AT, whole=False, prove=_prove)
-    assert on_loop == {"nesting": False, "cut": False, "join": False}
+    assert on_loop == {"nesting": False, "cut": False, "join": False, "held": False}
 
 
 @pytest.mark.parametrize(

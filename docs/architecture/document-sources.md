@@ -3211,10 +3211,11 @@ flattened through one whose members were not read whole admits nobody. The flatt
 reads each group's own members once and joins the members of a group several groups hold
 once, so a directory where many groups hold one large group reads that group once, not
 once per holder; each holder's flattened row still carries the large group's members, and
-the turn's end hashes each address once however many rows carry it. The joins run off the
-event loop a page of walks at a time, and a page ends once the walks it joined hold the
-members one page of the turn sends (50,000), so the large group's holders are joined over
-many pages, not in one. The turn also writes
+the turn's end hashes each address once however many rows carry it. The planning of the
+walks and their joins run off the event loop a page of walks at a time, and a page ends
+once the walks it joined hold the members one page of the turn sends (50,000), so the
+large group's holders are joined over many pages, not in one; each page plans only the
+walks no earlier page planned. The turn also writes
 a row per address a directory record lists, kept only as
 `person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
 record's other addresses as `verified` aliases, `origin: directory`, of the person whose
@@ -3241,11 +3242,13 @@ An address either holds is left out of every membership and alias; the addresses
 directory's people held out are counted (`kept_out`, of the last complete turn). A list
 that cannot be read writes nothing, and the turn is not complete. A user erasure writes
 the user's addresses `erased` first, waits for the designated source's running turn, then
-rewrites every org membership row that names the user without them. An `erased` hash is
-never lifted, since a refusal record outlives the person on purpose: an address the org
-later gives to someone else joins no org membership and no directory alias, so that person
-is admitted through their sources' own evidence and their grants, as a person outside the
-directory is, and `kept_out` shows how many listed addresses are held out.
+rewrites every org membership row that names the user without them. It finds those rows
+by their member counts and reads and writes them whole within the members one page of the
+turn sends, since each holder of a large group carries all of its members. An `erased`
+hash is never lifted, since a refusal record outlives the person on purpose: an address
+the org later gives to someone else joins no org membership and no directory alias, so
+that person is admitted through their sources' own evidence and their grants, as a person
+outside the directory is, and `kept_out` shows how many listed addresses are held out.
 
 A clear writes the designation off under the source's sources lease, which every write of
 its turn holds from its proof to its insert, then retires every org membership, directory

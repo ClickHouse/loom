@@ -2399,12 +2399,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
-    "org memberships naming an erased user": lambda c: org_identity_store.members_naming(
+    "org memberships naming an erased user": lambda c: org_identity_store.naming_keys(
         "acme",
         ["ada@example.com"],
         after=("", ""),
         limit=10,
         ch=c,  # type: ignore[arg-type]
+    ),
+    "org memberships naming an erased user, read whole": lambda c: (
+        org_identity_store.members_naming(
+            "acme",
+            ["ada@example.com"],
+            [("org-identity", "g1")],
+            ch=c,  # type: ignore[arg-type]
+        )
     ),
     # A namespace erasure's receipt counts the transcriptions it cuts by this read.
     "open transcriptions of an erased namespace": lambda c: ingestions.open_in_lane(

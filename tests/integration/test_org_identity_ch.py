@@ -502,8 +502,8 @@ async def test_a_user_erasures_rows_outrank_a_turns_and_its_rewrite_leaves_no_me
     assert await store.erased(org, [address_hash(org, ANN)]) == {address_hash(org, ANN)}
     assert await org_identity.rewrite_members(org, [ANN, "Ann@Example.com"]) == 2
     with sequential_reads():
-        naming = await store.members_naming(org, [ANN], after=("", ""), limit=10)
-    assert naming == []
+        naming = await store.naming_keys(org, [ANN], after=("", ""), limit=10)
+    assert naming == {}
     people = await store.people_of(org, [address_hash(org, ANN)])
     assert people[address_hash(org, ANN)]["state"] == ERASED
 
