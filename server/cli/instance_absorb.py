@@ -354,8 +354,7 @@ class _Checked:
     moved_away: _Taken | None = None
 
     def close(self) -> None:
-        """Close both clients: each owns its connection pool (`remote_ch.blocking_client`),
-        which the worker's process would otherwise keep open."""
+        """Close both clients, which the worker's process would otherwise keep open."""
         _close_both(self.there[0], self.here[0])
 
 
@@ -377,11 +376,16 @@ def _checked(request: Request, say: Say) -> _Checked:
         settings.ch_database,
     ):
         raise AbsorbRefused("the source is this deployment's own ClickHouse")
-    src, dst = move_ch.connect(source), move_ch.connect(target)
+    src = move_ch.connect(source)
     try:
-        return _checks(request, say, here_pg, (src, source), (dst, target))
+        dst = move_ch.connect(target)
     except BaseException:
-        _close_both(src, dst)
+        _close_quietly(src)
+        raise
+    try:
+        return _check_on(request, say, here_pg, (src, source), (dst, target))
+    except BaseException:
+        _close_quietly(src, dst)
         raise
 
 
@@ -394,7 +398,15 @@ def _close_both(src: Any, dst: Any) -> None:
         dst.close()
 
 
-def _checks(
+def _close_quietly(*clients: Any) -> None:
+    """Close each client on a failure's path, where the failure is the error to report and
+    not one a close raises."""
+    for client in clients:
+        with contextlib.suppress(Exception):
+            client.close()
+
+
+def _check_on(
     request: Request, say: Say, here_pg: bool, there: tuple[Any, Any], here: tuple[Any, Any]
 ) -> _Checked:
     """`_checked`'s checks on the clients it opened."""
@@ -619,7 +631,7 @@ def abandon(absorb_id: str, *, dry_run: bool = True, say: Say = print) -> Outcom
     try:
         return _abandon_on(dst, target.database, here_pg, absorb_id, dry_run=dry_run, say=say)
     finally:
-        dst.close()  # it owns its connection pool (`remote_ch.blocking_client`)
+        dst.close()
 
 
 def _abandon_on(

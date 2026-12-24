@@ -42,6 +42,7 @@ from server.identity.domain import absorb_source, transfer_jobs
 from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._absorb_client import FakeClient
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_instance_transfers import _pass, _Store, ledger  # noqa: F401 — the fixture
@@ -51,15 +52,6 @@ URL = "https://loom@ch.team-a:8443/loom"
 
 # When the source's row of a refusal was written.
 _TAKEN_AT = datetime(2030, 1, 1)
-
-
-class _Client:
-    """A client fake: the absorb closes each client it opens once it is done with it."""
-
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
 
 
 @pytest.fixture(autouse=True)
@@ -135,7 +127,12 @@ def test_retention_of_their_own_is_read_from_the_source_s_authority() -> None:
 def _checked(side: Any = None, held: tuple[str, ...] = ("acme",)) -> Any:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
     return ia._Checked(
-        (_Client(), endpoint), (_Client(), endpoint), side, "d", list(held), ia._Telemetry("", "")
+        (FakeClient(), endpoint),
+        (FakeClient(), endpoint),
+        side,
+        "d",
+        list(held),
+        ia._Telemetry("", ""),
     )
 
 
@@ -1215,11 +1212,11 @@ async def test_a_pass_cut_off_stops_the_copy_and_waits_for_its_thread() -> None:
     assert ended.is_set()
 
 
-def _opening(opened: list[_Client]) -> Callable[[Any], _Client]:
+def _opening(opened: list[FakeClient]) -> Callable[[Any], FakeClient]:
     """A `move_ch.connect` that keeps each client it opens in `opened`."""
 
-    def connect(endpoint: Any) -> _Client:
-        opened.append(_Client())
+    def connect(endpoint: Any) -> FakeClient:
+        opened.append(FakeClient())
         return opened[-1]
 
     return connect
@@ -1230,7 +1227,7 @@ def test_the_copy_closes_both_clients_whether_it_copies_or_refuses(
     monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     """Each client owns its connection pool, which the worker's process would keep."""
-    opened: list[_Client] = []
+    opened: list[FakeClient] = []
     monkeypatch.setattr(move_ch, "connect", _opening(opened))
 
     def copy(a: Any, src: Any, dst: Any) -> Any:
@@ -1272,7 +1269,7 @@ def test_a_pass_closes_the_clients_its_checks_opened(
 
 
 def test_an_abandon_closes_its_client_when_it_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    opened: list[_Client] = []
+    opened: list[FakeClient] = []
     here = move_ch.Endpoint("here", "loom", lambda: None, "server")
     monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda postgres: False)
     monkeypatch.setattr(ia, "_here", lambda settings: None)
@@ -1291,7 +1288,7 @@ def test_an_abandon_closes_its_client_when_it_is_refused(monkeypatch: pytest.Mon
 def test_the_copy_stops_between_tables_once_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     copied: list[str] = []
     tables = {n: object() for n in ("memory", "tasks", "namespaces")}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: FakeClient())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1332,7 +1329,7 @@ def test_a_live_pass_holds_back_the_bots_with_the_accounts_and_grants(
         "org_directory",
     )
     tables = {n: object() for n in names}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: FakeClient())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1368,7 +1365,7 @@ def test_the_last_pass_reads_the_names_other_orgs_bots_hold_once_for_bots_and_re
     and not the bot, or the other way round."""
     steps: list[Any] = []
     tables = {n: object() for n in ("memory", "service_accounts", cc.BOTS, "namespaces")}
-    monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
+    monkeypatch.setattr(move_ch, "connect", lambda endpoint: FakeClient())
     monkeypatch.setattr(cc, "org_tables", lambda client, db: tables)
     monkeypatch.setattr(move_ch, "check_columns", lambda source, target, alias: [])
     monkeypatch.setattr(cc, "recorded", lambda client, db, absorb_id: {})
@@ -1679,7 +1676,7 @@ class _Here:
         monkeypatch.setattr(ia, "_refuse_lite_or_cell", lambda *, postgres: kw.get("pg", False))
         monkeypatch.setattr(ia, "_here", lambda settings: None)
         monkeypatch.setattr(move_ch, "server_endpoint", lambda address: here)
-        monkeypatch.setattr(move_ch, "connect", lambda endpoint: _Client())
+        monkeypatch.setattr(move_ch, "connect", lambda endpoint: FakeClient())
         monkeypatch.setattr(move_ch, "telemetry_database", lambda client, database: "sli")
         monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key in self.landed)
         monkeypatch.setattr(absorb_objects, "here", lambda: absorb_objects.Relocation("s3://b/r"))

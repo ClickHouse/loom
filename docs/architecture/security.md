@@ -161,7 +161,7 @@ status that is no success does; where it is a setting or a repository entry's re
 configure the address it redirects to. The cloud credential refresh follows no redirect:
 one fails the refresh as a credential service that cannot be reached does. A client of
 another ClickHouse (a tracker host, a query-history source, a live source, a record
-database, an absorb's source, the stores a deployment move copies between) follows none
+database, an absorb's source, the ClickHouse servers a deployment move copies between) follows none
 either: `server/core/remote_ch.py` builds each one, a redirect fails the statement as any
 status that is no success does, and a plain connection to a vetted address goes through no
 proxy the environment names. The commands a move runs on its target (`loom ch-setup`,

@@ -1090,7 +1090,8 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     started = time.monotonic()
     _absorb_api(central, body, live=True, apply=True)
     later = {"org": "umbrella", "namespace": "team", "agent": "agent-u", "memory_key": "after-live"}
-    _call(team.url, token, "memory.set", {**later, "value": "landed late"})
+    # A fresh token: the one above read both namespaces, which would label this write.
+    _call(team.url, mint(secret, org="umbrella"), "memory.set", {**later, "value": "landed late"})
     # The operator's wait: the source's queues to its ClickHouse empty before it stops.
     # Each check is a dry run, and one that fails ends the gate with its report.
     deadline = time.monotonic() + 600

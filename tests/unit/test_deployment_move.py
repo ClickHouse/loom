@@ -2564,25 +2564,26 @@ class _Deployment(deployment_scenario.Api):
         self.written = {(new if k[0] == old else k[0], k[1]): r for k, r in self.written.items()}
 
 
-def _seeded() -> tuple[_Deployment, dict[str, Any]]:
+def _seeded(namespaces: tuple[str, ...] = ("team",)) -> tuple[_Deployment, dict[str, Any]]:
     deployment = _Deployment()
     expected = deployment_scenario.seed(
-        deployment, org="acme", tag="a", namespaces=["team"], owner="owner@example.com"
+        deployment, org="acme", tag="a", namespaces=list(namespaces), owner="owner@example.com"
     )
     return deployment, expected
 
 
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
-    deployment, expected = _seeded()
+    deployment, expected = _seeded(("team", "notes"))
     deployment.rename_org("acme", "merged")
     report = deployment_scenario.Report()
     deployment_scenario.verify(deployment, expected, {"acme": "merged"}, report)
-    # Four memories, the deleted one, the history, the pinned one, two searches, the
-    # refusal, the document and its original file, the grant, the run, the task, the
-    # conversation, the procedure and a write after the change.
-    assert (report.failures, report.passed) == ([], 18)
+    # In each of the two namespaces: four memories, the deleted one, the history, the
+    # pinned one, two searches, the refusal, the document and its original file, the
+    # grant, the run, the task, the conversation, the procedure and a write after the change.
+    assert (report.failures, report.passed) == ([], 2 * 18)
     # Each write after the change names a run of its own, which read its namespace alone:
     # a bot's write takes the label of what its run read, and a labelled write is refused.
+    # With two namespaces, a run shared between them would read both.
     scopes = [("merged", ns) for ns in expected["namespaces"]]
     assert [(scope, bool(run), read) for scope, run, read in deployment.after] == [
         (scope, True, {scope}) for scope in scopes

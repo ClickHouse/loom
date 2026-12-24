@@ -22,6 +22,7 @@ from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.sealed_columns import STORED
 from server.identity.store.deployment_moves import MOVE_COLUMNS
+from tests.unit._absorb_client import FakeClient
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "schema.sql"
@@ -32,15 +33,6 @@ APPENDED_ACROSS_ORGS = {
     "sso_links": "keyed by email, org and namespace: another org's link is another key",
     "erasure_requests": "keyed by a random id, so a copied request replaces no other org's",
 }
-
-
-class _Client:
-    """A client fake: the absorb closes each client it opens once it is done with it."""
-
-    closed = False
-
-    def close(self) -> None:
-        self.closed = True
 
 
 def _org_tables() -> dict[str, tuple[str, str]]:
@@ -705,8 +697,8 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
     here = argparse.Namespace(describe="the ClickHouse here", database="loom")
     checked = instance_absorb._Checked(
-        (_Client(), source),
-        (_Client(), here),
+        (FakeClient(), source),
+        (FakeClient(), here),
         None,
         "d1",
         ["acme"],
@@ -804,8 +796,8 @@ def test_a_last_pass_taken_meanwhile_after_its_postgres_copy_says_both_deploymen
         return argparse.Namespace(rows=1, tables=[])
 
     checked = instance_absorb._Checked(
-        (_Client(), source),
-        (_Client(), here),
+        (FakeClient(), source),
+        (FakeClient(), here),
         Side(),
         "d1",
         ["acme"],
@@ -850,8 +842,8 @@ def test_an_absorb_whose_orgs_are_served_here_names_no_abandon(
             return ["acme"] if committed else None
 
     checked = instance_absorb._Checked(
-        (_Client(), None),
-        (_Client(), here),
+        (FakeClient(), None),
+        (FakeClient(), here),
         Side(),
         "d1",
         ["acme"],
@@ -1020,8 +1012,8 @@ def test_a_named_absorb_resumes_its_record_once_the_source_holds_only_its_orgs(
     )
     here = argparse.Namespace(database="loom")
     checked = instance_absorb._Checked(
-        (_Client(), None),
-        (_Client(), here),
+        (FakeClient(), None),
+        (FakeClient(), here),
         None,
         "d1",
         ["acme"],
@@ -1038,8 +1030,8 @@ def test_a_named_absorb_resumes_its_record_once_the_source_holds_only_its_orgs(
     assert key(checked, ["acme"]) == "absorb:d1:*"
     # A pass of some of the orgs keys its own record.
     some = instance_absorb._Checked(
-        (_Client(), None),
-        (_Client(), here),
+        (FakeClient(), None),
+        (FakeClient(), here),
         None,
         "d1",
         ["acme", "globex"],
@@ -1076,8 +1068,8 @@ def test_a_landed_absorb_of_the_whole_source_that_brought_none_of_the_orgs_keeps
 
     def checked(held: list[str], side: Any = None) -> Any:
         return instance_absorb._Checked(
-            (_Client(), None),
-            (_Client(), here),
+            (FakeClient(), None),
+            (FakeClient(), here),
             side,
             "d1",
             held,
@@ -1105,8 +1097,8 @@ def test_a_pass_of_some_orgs_refuses_once_an_absorb_of_all_was_begun(
     )
     source = argparse.Namespace(describe="the ClickHouse at team-a")
     checked = instance_absorb._Checked(
-        (_Client(), source),
-        (_Client(), argparse.Namespace(database="loom")),
+        (FakeClient(), source),
+        (FakeClient(), argparse.Namespace(database="loom")),
         None,
         "d1",
         ["acme", "globex"],
@@ -1160,8 +1152,8 @@ def _resumed(
     source = argparse.Namespace(describe="the ClickHouse at team-a", database="loom")
     here = argparse.Namespace(database="loom")
     checked = instance_absorb._Checked(
-        (_Client(), source),
-        (_Client(), here),
+        (FakeClient(), source),
+        (FakeClient(), here),
         side,
         "d1",
         held,
@@ -1344,12 +1336,12 @@ def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
             return 1
 
     checked = instance_absorb._Checked(
-        (_Client(), None),
+        (FakeClient(), None),
         (dst, argparse.Namespace(database="loom")),
         Side(),  # type: ignore[arg-type]
         "d1",
         ["acme", "initech"],
-        instance_absorb._Telemetry(_Client(), "loom_telemetry"),
+        instance_absorb._Telemetry(None, "loom_telemetry"),
     )
     landing = instance_absorb._Landing(checked, ["acme", "initech"], "absorb:d1:*", None, None)  # type: ignore[arg-type]
     checks: list[tuple[list[str], str, bool]] = []
@@ -1416,10 +1408,10 @@ def test_the_orgs_a_source_holds_are_read_once_its_version_matches(
         raise AssertionError("the orgs were read before the version was checked")
 
     monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
-    opened: list[_Client] = []
+    opened: list[FakeClient] = []
 
-    def connect(endpoint: object) -> _Client:
-        opened.append(_Client())
+    def connect(endpoint: object) -> FakeClient:
+        opened.append(FakeClient())
         return opened[-1]
 
     monkeypatch.setattr(move_ch, "connect", connect)
@@ -1432,10 +1424,62 @@ def test_the_orgs_a_source_holds_are_read_once_its_version_matches(
     every = instance_absorb.Request(clickhouse="https://team-a:8443/loom")
     with pytest.raises(instance_absorb.AbsorbRefused, match="older Loom version"):
         instance_absorb.source_orgs(every)
-    # A refused check closes both clients it opened: each owns its connection pool.
+    # A refused check closes both clients it opened.
     assert [c.closed for c in opened] == [True, True]
     named = instance_absorb.Request(clickhouse="https://team-a:8443/loom", orgs=("b", "a", "b"))
     assert instance_absorb.source_orgs(named) == ["a", "b"]
+
+
+def test_the_source_client_is_closed_when_this_deployments_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import move_ch
+
+    monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
+    opened: list[FakeClient] = []
+
+    def connect(endpoint: object) -> FakeClient:
+        if opened:
+            raise OSError("this deployment's ClickHouse refused the connection")
+        opened.append(FakeClient())
+        return opened[-1]
+
+    monkeypatch.setattr(move_ch, "connect", connect)
+    every = instance_absorb.Request(clickhouse="https://team-a:8443/loom")
+    with pytest.raises(OSError, match="refused the connection"):
+        instance_absorb.source_orgs(every)
+    assert [c.closed for c in opened] == [True]
+
+
+def test_a_client_that_fails_to_close_leaves_the_checks_error_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import move_ch
+
+    class Stuck(FakeClient):
+        def close(self) -> None:
+            raise OSError("the pool could not close")
+
+    def older(*args: object) -> None:
+        raise instance_absorb.AbsorbRefused("the source is on an older Loom version")
+
+    monkeypatch.setattr(instance_absorb_pg(), "enabled", lambda: False)
+    opened: list[FakeClient] = []
+
+    def connect(endpoint: object) -> FakeClient:
+        opened.append(FakeClient() if opened else Stuck())
+        return opened[-1]
+
+    monkeypatch.setattr(move_ch, "connect", connect)
+    monkeypatch.setattr(move_ch, "refuse_rebuilding", lambda client, database: None)
+    monkeypatch.setattr(instance_absorb, "_source_deployment", lambda *a: ("clickhouse", "d1"))
+    monkeypatch.setattr(instance_absorb, "_check_here_version", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_moved_away", lambda *args: None)
+    monkeypatch.setattr(instance_absorb, "_check_source_version", older)
+    every = instance_absorb.Request(clickhouse="https://team-a:8443/loom")
+    with pytest.raises(instance_absorb.AbsorbRefused, match="older Loom version"):
+        instance_absorb.source_orgs(every)
+    assert opened[1].closed
 
 
 def test_a_unit_recorded_for_other_orgs_is_judged_by_its_tally() -> None:
@@ -1474,8 +1518,8 @@ def test_an_org_named_that_the_source_does_not_hold_is_refused(
     source = move_ch.Endpoint("the ClickHouse at team-a", "loom", lambda: None, "server")
     here = move_ch.Endpoint("here", "loom", lambda: None, "server")
     checked = instance_absorb._Checked(
-        (_Client(), source),
-        (_Client(), here),
+        (FakeClient(), source),
+        (FakeClient(), here),
         None,
         "d",
         ["acme", "globex"],
@@ -2199,7 +2243,7 @@ def test_an_absorb_refuses_stores_their_deployment_moved_away_from(tmp_path: Pat
         None,
         "d",
         [],
-        instance_absorb._Telemetry(_Client(), None),
+        instance_absorb._Telemetry(None, None),
     )  # type: ignore[arg-type]
     both = (
         "an absorb into http://team-c:8123/loom took every org of the source at "
@@ -2244,7 +2288,7 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
         None,
         "d",
         [],
-        instance_absorb._Telemetry(_Client(), None),
+        instance_absorb._Telemetry(None, None),
     )  # type: ignore[arg-type]
     for org, day in (("acme", 1), ("globex", 1), ("initech", 6)):
         key = f"absorb:d:{org}"
@@ -2273,7 +2317,7 @@ def test_a_refusal_says_both_serve_only_the_orgs_the_source_still_served(tmp_pat
             None,
             "d",
             ["acme", "globex", "initech", *orgs],
-            instance_absorb._Telemetry(_Client(), None),
+            instance_absorb._Telemetry(None, None),
         )  # type: ignore[arg-type]
 
     assert str(instance_absorb._taken_elsewhere(holding("hooli"), "absorb:d:*", refused.value)) == (
@@ -2324,7 +2368,7 @@ def test_a_landing_that_raced_another_deployments_fence_says_both_serve(tmp_path
         None,
         "d",
         [],
-        instance_absorb._Telemetry(_Client(), None),
+        instance_absorb._Telemetry(None, None),
     )  # type: ignore[arg-type]
     here.command(_MOVE_ROW.format(key="absorb:d:*", role="target", to="b", state="moved", day=5))
     cc.record_orgs(here, "loom", "absorb:d:*", ["acme"])
@@ -2356,7 +2400,7 @@ def test_an_absorb_refuses_orgs_an_absorb_into_another_deployment_took(tmp_path:
         None,
         "d",
         held,
-        instance_absorb._Telemetry(_Client(), None),
+        instance_absorb._Telemetry(None, None),
     )
     source.command(
         "INSERT INTO loom.org_directory (org, state, created_at, updated_at, version) VALUES "
@@ -2419,12 +2463,12 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     monkeypatch.setattr(instance_absorb, "_target_checks", lambda *args, **kwargs: None)
     endpoint = move_ch.Endpoint("team-a", "loom", lambda: None, "server")
     checked = instance_absorb._Checked(
-        (_Client(), endpoint),
+        (FakeClient(), endpoint),
         (client, endpoint),
         None,
         "d",
         ["acme", "sandbox"],
-        instance_absorb._Telemetry(_Client(), None),
+        instance_absorb._Telemetry(None, None),
     )
     landing = instance_absorb._Landing(checked, ["acme", "sandbox"], "absorb:d:*", None, None)  # type: ignore[arg-type]
     with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):

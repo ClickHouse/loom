@@ -434,8 +434,8 @@ class _Built:
 
 
 def test_a_blocking_client_that_cannot_start_leaves_no_pool_open() -> None:
-    """A start that fails closes the client's pool as the driver closes one it built:
-    cleared and out of the driver's list of pools, which it otherwise keeps for good."""
+    """A start that fails closes the client's pool: cleared and out of the driver's list of
+    pools, which it otherwise keeps for good."""
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         port = held.getsockname()[1]
@@ -443,6 +443,31 @@ def test_a_blocking_client_that_cannot_start_leaves_no_pool_open() -> None:
     with pytest.raises(OperationalError):
         _blocking(port)
     assert set(httputil.all_managers) == before
+
+
+def test_a_pool_that_fails_to_close_leaves_the_starts_error_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused(**keywords: Any) -> Any:
+        raise OperationalError("the server refused the connection")
+
+    def stuck(pool: Any) -> None:
+        raise OSError("the pool could not close")
+
+    close = httputil._close_pool_manager
+    build = httputil.get_pool_manager
+    pools: list[Any] = []
+    monkeypatch.setattr(
+        httputil, "get_pool_manager", lambda **kw: pools.append(build(**kw)) or pools[-1]
+    )
+    monkeypatch.setattr(clickhouse_connect, "get_client", refused)
+    monkeypatch.setattr(httputil, "_close_pool_manager", stuck)
+    try:
+        with pytest.raises(OperationalError, match="refused the connection"):
+            _blocking(1)
+    finally:
+        for pool in pools:
+            close(pool)
 
 
 def test_a_blocking_client_refuses_the_keywords_that_shape_the_drivers_pool() -> None:

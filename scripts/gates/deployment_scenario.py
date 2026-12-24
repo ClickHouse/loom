@@ -418,24 +418,17 @@ def verify(
         # run that read this namespace alone, as an agent's is: a bot's write takes the label
         # of what its run read, else of everything its token read, here the other
         # namespaces too, and a labelled write is refused (docs/architecture/labels.md).
-        agent = {**base, "agent": n["agent"]}
-        began = _try(api, "run.begin", {**agent, "goal": "write after the change"})
+        scope = {**base, "agent": agent}
+        began = _try(api, "run.begin", {**scope, "goal": "write after the change"})
         run = began.get("run_id", "") if isinstance(began, dict) else ""
-        _try(api, "memory.get", {**agent, "memory_key": n["pinned"][0]}, run=run)
+        _try(api, "memory.get", {**scope, "memory_key": n["pinned"][0]}, run=run)
         stamp = time.time_ns()
         key = f"after-{tag}-{stamp}"
         value = f"{_words(tag, ns, 'after', stamp)}: written after the change by {tag}."
-        wrote = _try(api, "memory.set", {**agent, "memory_key": key, "value": value}, run=run)
-        got = _try(api, "memory.get", {**base, "agent": n["agent"], "memory_key": key})
-        rep.check(
-            value in _text(got),
-            f"{where}: a new memory writes and reads"
-            + (
-                ""
-                if value in _text(got)
-                else f" (run.begin: {_text(began)[:200]}; memory.set: {_text(wrote)[:300]})"
-            ),
-        )
+        wrote = _try(api, "memory.set", {**scope, "memory_key": key, "value": value}, run=run)
+        reads = value in _text(_try(api, "memory.get", {**scope, "memory_key": key}))
+        why = f" (run.begin: {_text(began)[:200]}; memory.set: {_text(wrote)[:300]})"
+        rep.check(reads, f"{where}: a new memory writes and reads" + ("" if reads else why))
 
 
 def _verify_volume(

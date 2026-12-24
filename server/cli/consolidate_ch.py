@@ -396,7 +396,7 @@ def bot_filter(source_database: str, orgs: Sequence[str], held: Sequence[str]) -
 
 def absorb_all(a: Absorb) -> AbsorbReport:
     """Copy the orgs' rows of every table both sides hold, on clients of its own, which it
-    closes: each owns its connection pool (`remote_ch.blocking_client`)."""
+    closes."""
     src = move_ch.connect(a.source)
     try:
         dst = move_ch.connect(a.target)
