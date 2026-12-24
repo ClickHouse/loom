@@ -25436,6 +25436,8 @@ export interface SessionListInput {
   branch?: string;
   /** Sessions per page. */
   limit?: number;
+  /** Session fields to return beside session_id; default all. */
+  fields?: string[] | null;
   /** next_cursor of the previous page, sent with the same filters. */
   cursor?: string;
 }

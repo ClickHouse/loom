@@ -25917,16 +25917,17 @@ type SessionCost struct {
 
 // SessionListInput is the request to session.list.
 type SessionListInput struct {
-	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
-	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
-	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
-	ReplySet        Optional[string] `json:"reply_set,omitempty"`
-	Org             string           `json:"org"`
-	Namespace       *string          `json:"namespace,omitempty"`
-	Repo            *string          `json:"repo,omitempty"`
-	Branch          *string          `json:"branch,omitempty"`
-	Limit           *int64           `json:"limit,omitempty"`
-	Cursor          *string          `json:"cursor,omitempty"`
+	ReplyChars      Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string]   `json:"reply_set,omitempty"`
+	Org             string             `json:"org"`
+	Namespace       *string            `json:"namespace,omitempty"`
+	Repo            *string            `json:"repo,omitempty"`
+	Branch          *string            `json:"branch,omitempty"`
+	Limit           *int64             `json:"limit,omitempty"`
+	Fields          Optional[[]string] `json:"fields,omitempty"`
+	Cursor          *string            `json:"cursor,omitempty"`
 }
 
 // SessionListOutput is the response from session.list.
@@ -25941,14 +25942,14 @@ type SessionListOutput struct {
 
 // SessionListRow is a model used by Loom operations.
 type SessionListRow struct {
-	SessionID      string `json:"session_id"`
-	Client         string `json:"client"`
-	Own            bool   `json:"own"`
-	FirstTs        string `json:"first_ts"`
-	LastTs         string `json:"last_ts"`
-	Repo           string `json:"repo"`
-	Branch         string `json:"branch"`
-	MemoriesServed int64  `json:"memories_served"`
+	SessionID      *string `json:"session_id,omitempty"`
+	Client         *string `json:"client,omitempty"`
+	Own            *bool   `json:"own,omitempty"`
+	FirstTs        *string `json:"first_ts,omitempty"`
+	LastTs         *string `json:"last_ts,omitempty"`
+	Repo           *string `json:"repo,omitempty"`
+	Branch         *string `json:"branch,omitempty"`
+	MemoriesServed *int64  `json:"memories_served,omitempty"`
 }
 
 // SessionReceiptInput is the request to session.receipt.

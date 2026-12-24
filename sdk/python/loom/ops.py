@@ -43955,6 +43955,7 @@ class SessionListInput(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 
@@ -43970,6 +43971,7 @@ class SessionListBody(TypedDict, total=False):
     repo: NotRequired[str]
     branch: NotRequired[str]
     limit: NotRequired[int]
+    fields: NotRequired[Optional[list[str]]]
     cursor: NotRequired[str]
 
 

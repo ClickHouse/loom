@@ -21,6 +21,7 @@ from server.core.label_scope import LabelScope
 from server.insights.api.models_session import (
     SessionListInput,
     SessionListOutput,
+    SessionListRow,
     SessionReceiptInput,
     SessionReceiptOutput,
 )
@@ -383,6 +384,20 @@ def test_a_count_follows_the_namespace_the_memories_came_from(
     session.ch.on("AS own_served", [{"sid": "s", "ns": "library", "served": 3, "own_served": 1}])
     listed = list_sessions(namespace="team").sessions
     assert [(s.session_id, s.memories_served) for s in listed] == [("s", served)]
+
+
+def test_a_session_list_answers_the_fields_asked_for(session: Session) -> None:
+    """Fails when a list without `fields` loses one, a projected row loses the id that
+    session.receipt takes, or an unknown name is dropped without a word."""
+    row = {"sid": "s", "client_v": "codex", "actor_v": "ana", "repo_v": "", "branch_v": "main"}
+    session.answers(STATES, [{**row, "first_at": NOW, "last_at": NOW}])
+    session.ch.on("AS served", [])
+    (whole,) = list_sessions(namespace="team").model_dump()["sessions"]
+    assert set(whole) == set(SessionListRow.model_fields)
+    asked = list_sessions(namespace="team", fields=["branch"]).model_dump()
+    assert asked["sessions"] == [{"session_id": "s", "branch": "main"}]
+    with pytest.raises(ValidationError, match="unknown field secret"):
+        list_sessions(namespace="team", fields=["secret"])
 
 
 def test_a_moved_label_scope_reads_again(session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
