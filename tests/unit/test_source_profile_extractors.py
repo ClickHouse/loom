@@ -1181,6 +1181,28 @@ async def test_a_preview_shifts_every_span_by_the_passages_a_read_leaves_out_alo
     assert "QA" not in got.model_dump_json()
 
 
+async def test_a_previews_key_span_maps_from_the_key_text_to_the_text_the_derive_reads(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key text leaves out a passage a person shows to agents, and the text the derive
+    reads keeps it: two cut sets. A key after both is reported where the derive's text
+    holds it, and the shown passage gives a link and no key. A defect: the key's span is
+    an offset into the key text, short by the shown passage."""
+    shown, gone = "[aside: OPS-7 error 5]", "[small print: QA-3]"
+    text = f"See {shown} then {gone} and error 62 here"
+    served = text.replace(gone, "")
+    row = _hiding(_ticket("https://tracker.example.com/acme/41", text), shown, gone)
+    row = row.model_copy(update={"hidden_visible": [hidden_text.passage_sha256(shown)]})
+    _sampling(monkeypatch, [row])
+    got = await source_profile.preview(SOURCE, _profile(extractors=[TICKET, ERROR_KEYS]))
+    (item,) = got.items
+    at = served.index("error 62")
+    assert [(k.value, k.span) for k in item.keys or ()] == [("62", (at, at + len("error 62")))]
+    ops = served.index("OPS-7")
+    assert [(m.text, m.span) for m in item.matches or ()] == [("OPS-7", (ops, ops + 5))]
+    assert (got.totals["keys"], got.totals["key_hidden"]) == (1, 0)
+
+
 async def test_a_preview_lists_no_key_of_an_ingested_file(
     profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

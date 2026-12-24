@@ -572,8 +572,8 @@ item's address to its stored address, so a link that names the canonical form fi
 mirrored copy. A derive never fails the document write it follows: a failed wave is
 logged and counted (`loom.links.derive_deferred`), and its items' records read `pending`.
 The next sync turn the server runs for the source that wrote an item takes its `pending`
-record up again (`catch_up`, below): it derives a live item from its stored text and
-retracts a deleted one by its record. A source assigned to a worker subject has no such
+record up again (`catch_up`, below): it derives a live item from its stored row, as a
+read serves it, and retracts a deleted one by its record. A source assigned to a worker subject has no such
 turn, since its turns run through the worker's ops (`source_worker_turns`). Its live item
 is derived again at its next write, and a deleted one keeps its rows until its address is
 written again or purged. A document no source wrote gets its lookup alias and record at
@@ -862,8 +862,8 @@ new chunks and for a catch-up, which rewrites none, the record's own. A change t
 extractor whose outputs are all keys moves the `keys` digest alone, so it derives no
 stored copy again. `behind` marks a copy whose record's digest differs from the stored
 profile's for the classes this build derives (`derive_classes`), so a profile change
-derives unchanged copies again from their stored text; a class another build runs is not
-compared, nor the `keys` class, which a derive from stored text cannot bring current
+derives unchanged copies again from their stored rows; a class another build runs is not
+compared, nor the `keys` class, which a derive from a stored row cannot bring current
 (`applied_classes` holds both, and the re-derivation brings `keys` current, as
 [re-deriving after a profile change](#re-deriving-after-a-profile-change) says), and a
 build that runs no class marks none behind. A
@@ -1619,7 +1619,9 @@ derived value's explain names the explain of each value it was computed from
 derived input the sources it names, so each source is a title, a metadata path or a text
 span. A value's span, and each text span its sources name, is stored as offsets into the
 stored text (`hidden_text.stored_span`), where `knowledge.get` places it and judges it
-against the passages its answer leaves out.
+against the passages its answer leaves out. No value is read across the place a passage
+was cut out (`FacetInput.joins`): its stored span would cover the passage, which no such
+answer serves, so the derive, the dry run and the read all leave it out.
 
 **Drops.** A raw value that is not stored is counted under its rule and reason:
 `empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
@@ -1797,8 +1799,10 @@ compares no `text` part and takes no page of a lap that targets one. Chunk keys 
 keyed again: the earlier build's key step dropped every match whose span overlaps a
 passage, so no key holds a passage's text, and an item takes this build's keys at its
 next write. After a rollback below the gate the earlier build ignores the parts already
-stamped, and a record it writes holds none, so its item is derived again once the gate
-reopens ([rule 746](rolling-upgrades.md#the-rules)).
+stamped, and a record it writes holds none. Once the gate reopens, the sources' laps
+already target the part, so no lap starts: such an item is derived again at the next
+sync turn that lists it, and a full listing lists every copy
+([rule 746](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

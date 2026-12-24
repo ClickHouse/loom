@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -335,6 +335,10 @@ class FacetInput:
     # Where that scan stopped at its bound (`reference_rules.code_end`): no code is known
     # past it, so a capture rule over the text reads no match that starts there or later.
     code_end: int | None = None
+    # Where the text joins what was either side of a passage a read leaves out
+    # (`hidden_text.cut_points`), sorted: no value spans one, since a read that leaves
+    # the passage out serves no value its span covers.
+    joins: Sequence[int] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -533,8 +537,12 @@ def _overlaps(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
 
 
 def _hidden(item: FacetInput, start: int, end: int) -> bool:
-    """Whether the span of the item's text overlaps a passage the text hides."""
-    return _overlaps(item.hidden, start, end)
+    """Whether the span of the item's text overlaps a passage the text hides, or spans a
+    place where a passage was cut out of it (`joins`)."""
+    if _overlaps(item.hidden, start, end):
+        return True
+    i = bisect_right(item.joins, start)
+    return i < len(item.joins) and item.joins[i] < end
 
 
 def _lines(item: FacetInput, s: Section) -> Iterable[tuple[str, int, int]]:

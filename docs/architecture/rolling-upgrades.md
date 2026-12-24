@@ -17458,9 +17458,11 @@ in ClickHouse as before.
      `links` or `facets` can name what a passage states, though no read serves its text;
      no read filters such rows, since a link row holds no offset that would tell which
      text it came from. A rollback below the gate leaves the stamped parts, which N-1
-     does not compare; a record N-1 writes holds none, so its item is derived again once
-     the gate reopens. No wire field changes, and a dry run on N lists what N's write
-     gives. `tests/unit/test_source_profile_extractors.py`,
+     does not compare; a record N-1 writes holds none. Once the gate reopens, the
+     sources' laps already target the part, so no lap starts: such an item is derived
+     again at the next sync turn that lists it, and a full listing lists every copy. No
+     wire field changes, and a dry run on N lists what N's write gives.
+     `tests/unit/test_source_profile_extractors.py`,
      `tests/unit/test_source_profile_facets.py`,
      `tests/unit/test_knowledge_writes_keys.py` and
      `tests/unit/test_item_derive_pass.py` check N's derive, keys and re-derive; the

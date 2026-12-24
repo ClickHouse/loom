@@ -673,6 +673,34 @@ async def test_a_derive_reads_no_facet_value_off_a_hidden_passage_and_stores_spa
     assert links.live_facet_values(row.source_uri) == {"owner": ["Alpha"], "severity": ["2"]}
 
 
+async def test_no_facet_value_spans_the_place_a_passage_was_cut(
+    profile_world: ProfileWorld, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A value read across the place a passage was cut has a stored span over the
+    passage, which no read that leaves the passage out serves. A defect: the derive
+    stores it and the dry run lists it as added, while `knowledge.get` drops it. Neither
+    gives it; a value beside the cut, and one past it, are given."""
+    owner = {
+        "id": "owner",
+        "field": "owner",
+        "type": "keyword",
+        "multi": True,
+        "rule": {"kind": "capture", "pattern": r"Owner (?P<value>\w+)", "first": False},
+    }
+    cut, beside = "[x: one]", "[x: two]"
+    text = f"Owner Al{cut}pha. Owner {beside}Beta. Owner Gamma."
+    uri = "https://tracker.example.com/acme/41"
+    _sampling(monkeypatch, [_hiding(_ticket(uri, text), cut, beside)])
+    got = await source_profile.preview(SOURCE, _profile(facets=[owner]))
+    listed = [(f.value, f.change) for i in got.items for f in i.facets or ()]
+    assert listed == [("Beta", "added"), ("Gamma", "added")]
+    assert got.totals["facets_added"] == 2
+    row = _hiding(_ticket_doc(content=text), cut, beside)
+    _store_profile(links, _profile(facets=[owner]))
+    await item_links_write.on_wave([stored(row)])
+    assert links.live_facet_values(row.source_uri) == {"owner": ["Beta", "Gamma"]}
+
+
 async def test_a_derived_values_sources_keep_their_spans_in_the_stored_text(
     links: Store,
 ) -> None:

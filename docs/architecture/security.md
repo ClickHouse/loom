@@ -3663,17 +3663,14 @@ those passages out of every agent read: search, `knowledge.get`, the outline, sy
 grep, citation checks, list previews, a source profile's dry run, the context pack and
 the text download. A source profile's derive reads the same text, so no link, mention,
 facet value or chunk key comes from a passage either
-([writing links](links.md#writing-links)); those an earlier build took from one are
-retracted once every replica runs this build, when every item it derived is derived
-again ([rule 746](rolling-upgrades.md#the-rules)). An agent is
-refused the original file of a document that holds them. Nothing judges what a passage
-says: a hidden passage is left out whatever it holds, and a visible one is served
-whatever it holds. Only a person's call over HTTP may read them, with `include_hidden` on
-the read; the server refuses it to an agent's token and to any call over MCP, where the
-answer reaches a model (403 `include_hidden_person_only`). That opt-in does not stop a
-person from pasting what they read into an agent's context. A hidden slide or sheet is
-served, labelled. Text an extractor did not check, or could not judge, is served as
-written.
+([writing links](links.md#writing-links)). An agent is refused the original file of a
+document that holds them. Nothing judges what a passage says: a hidden passage is left
+out whatever it holds, and a visible one is served whatever it holds. Only a person's
+call over HTTP may read them, with `include_hidden` on the read; the server refuses it to
+an agent's token and to any call over MCP, where the answer reaches a model (403
+`include_hidden_person_only`). That opt-in does not stop a person from pasting what they
+read into an agent's context. A hidden slide or sheet is served, labelled. Text an
+extractor did not check, or could not judge, is served as written.
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
 keep asking, or the first 600 characters of an open missing-knowledge report, and

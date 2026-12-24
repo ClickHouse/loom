@@ -261,7 +261,9 @@ def rows_matcher(
         if row is None:
             return [], Counter()
         text = key_text(row.content, hidden_text.row_spans(row))
-        spans, counts = key_spans(stored, replace(inp, text=text.text), _kept(text))
+        # the key text alone: `cuts` and `hidden` of the derive's input index another text
+        keyed = replace(inp, text=text.text, cuts=(), hidden=())
+        spans, counts = key_spans(stored, keyed, _kept(text))
         shown = [
             KeySpan(s.kind, s.value, *hidden_text.served_span(inp.cuts, s.start, s.end))
             for s in _at_stored(spans, text.cuts)

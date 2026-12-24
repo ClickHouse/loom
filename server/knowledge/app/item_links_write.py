@@ -144,7 +144,7 @@ _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("facets", (), facet_rules.facets_contributor),
 )
 # The profile classes only the write path brings current: they change the stored chunks,
-# which a derive from stored text does not rewrite. A derive stamps one from the write
+# which a derive from a stored row does not rewrite. A derive stamps one from the write
 # that keyed the chunks (`WriteContext.keys_digest`) or a check that compared them
 # (`catch_up`'s `keys_checked`), and otherwise keeps the record's part.
 WRITE_PATH_CLASSES: Final = (KEYS_CLASS,)
@@ -805,7 +805,7 @@ def _source_tag(tags: Sequence[str]) -> str:
 
 
 def written_by_source(row: DocumentRow) -> bool:
-    """Whether a source's sync wrote the row: derived from its stored text. A pushed,
+    """Whether a source's sync wrote the row: derived from it as stored. A pushed,
     uploaded or agent-written row owns only its lookup alias and explicit links."""
     return row.actor == SYNC_WORKER_ACTOR and bool(
         _source_tag(row.tags) or source_id(row.source_uri, row.tags)
@@ -1281,7 +1281,7 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
     lookup alias, retract its deleted documents, and last retract what a source removed
     while it derived wrote (`_after_removal`). While the gate reads closed only the
     deletions run, and only when a row may exist (`may_hold_rows`). Never raises: the
-    documents are stored, and links come from stored text a later derive reads again."""
+    documents are stored, and links come from stored rows a later derive reads again."""
     if ctxs and not await links_open():
         gone = [c for c in ctxs if c.row is None]
         ctxs = gone if gone and await may_hold_rows() else []
@@ -1562,7 +1562,7 @@ async def catch_up(
     keys_checked: Mapping[str, tuple[int, str]] | None = None,
     pending: bool = True,
 ) -> CaughtUp:
-    """Derive the stored copies `uris` again from their stored text, then, with
+    """Derive the stored copies `uris` again from their stored rows, then, with
     `pending`, in the waves they leave, the items whose record the source wrote that still
     read `pending` (`_pending_after`), in at most CATCH_UP_WAVES waves of WAVE_MAX
     (`catch_up_wave`). What the turn's waves or `exhausted()` leave waits for a later

@@ -3,6 +3,6 @@
 -- (SERVED_TEXT_MIGRATION in server/knowledge/domain/item_links.py). A derive stamps the
 -- `text` part of a derivation record, and a record without it reads behind, only once
 -- every live process runs this version (`item_links_write.served_open`, through
--- `machines.fleet_at`): from then on the sync's catch-up and a catch-up lap of
+-- `machines.fleet_at_cached`): from then on the sync's catch-up and a catch-up lap of
 -- `knowledge_item_derive` derive again every item an earlier build derived from the
 -- stored text, and no process still serves that would derive one that way again.

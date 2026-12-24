@@ -383,6 +383,17 @@ def served_spans(
     return Served(text, len(cuts), kept, False, cuts)
 
 
+def cut_points(cuts: Sequence[tuple[int, int]]) -> tuple[int, ...]:
+    """Where each of `cuts` of the stored text (in order) falls in the served text that
+    leaves them out: the place the text either side of it joins."""
+    out: list[int] = []
+    removed = 0
+    for a, b in cuts:
+        out.append(a - removed)
+        removed += b - a
+    return tuple(out)
+
+
 def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
     """A span of a served text, which leaves `cuts` of the stored text out (in order), as
     offsets into the stored text: each end moved past the cuts before it, so a span

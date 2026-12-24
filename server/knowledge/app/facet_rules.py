@@ -31,8 +31,9 @@ def facets_contributor(item: DeriveInput) -> Contribution:
     which matched and each stored rule of a kind this build does not read, whose live
     values the write keeps. A profile with no facet rule answers an empty result, so the
     write tombstones every other facet the item still holds. The rules read the text a
-    read serves (`DeriveInput.text`); a value's span over it is kept as offsets into the
-    stored text (`_at_stored`), as a read of the values places it."""
+    read serves (`DeriveInput.text`), and give no value across a place where a passage
+    was cut out of it, which no read serves; a value's span over it is kept as offsets
+    into the stored text (`_at_stored`), as a read of the values places it."""
     stored = item.profile
     rules = stored.profile.facets
     unread = stored.unread_facet_rules()
@@ -60,7 +61,16 @@ def facets_contributor(item: DeriveInput) -> Contribution:
             # The hidden passages blanked, offsets kept: a heading the answer cuts opens none.
             sections = detect_sections(hidden_text.blank_ranges(text, item.hidden))
     res = facets.extract(
-        FacetInput(title, text, item.metadata, sections, item.hidden, code, code_end),
+        FacetInput(
+            title,
+            text,
+            item.metadata,
+            sections,
+            item.hidden,
+            code,
+            code_end,
+            hidden_text.cut_points(item.cuts),
+        ),
         rules,
         limit=item.facet_limit,
         compiled=item.facet_compiled,
@@ -82,18 +92,14 @@ def _at_stored(v: FacetValue, cuts: tuple[tuple[int, int], ...]) -> FacetValue:
     ex = v.explain
     if ex.get("input") != INPUT_DERIVED:
         return replace(v, explain=_explain_at_stored(ex, cuts))
-    sources = ex.get(EXPLAIN_SOURCES)
-    if not isinstance(sources, list):
-        return v
-    at = [_explain_at_stored(s, cuts) if isinstance(s, dict) else s for s in sources]
+    at = [_explain_at_stored(s, cuts) for s in ex[EXPLAIN_SOURCES]]
     return replace(v, explain={**ex, EXPLAIN_SOURCES: at})
 
 
 def _explain_at_stored(ex: Mapping[str, Any], cuts: tuple[tuple[int, int], ...]) -> dict[str, Any]:
-    span = ex.get("span")
-    if ex.get("input") != INPUT_TEXT or not isinstance(span, list):
+    if ex.get("input") != INPUT_TEXT:
         return dict(ex)
-    return {**ex, "span": list(hidden_text.stored_span(cuts, *span))}
+    return {**ex, "span": list(hidden_text.stored_span(cuts, *ex["span"]))}
 
 
 def _unread(n: int) -> dict[str, int]:
