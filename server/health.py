@@ -182,7 +182,8 @@ def _health_provider_fields(
             keyring=keyring.status(),
             sealing_state=secrets_at_rest.sealing_state(),
             sealing_refusal=sealing.configuration_refusal(),
-            config_drift=tuple(deployment_config.drift()),
+            # A drifted embedding endpoint's URL names a host: a platform admin's to read.
+            config_drift=tuple(deployment_config.drift(hosts=platform_admin)),
             repo_sandbox=sandbox_state(),
             # The refusal names a host path; `/v1/health` answers without a token, so it
             # says what is wrong and `loom doctor` names the path.
@@ -196,7 +197,7 @@ def _health_provider_fields(
             assistant_ok=assistant_ok,
             assistant_error=assistant_error,
             sql_surface_closed=sql_surface_pg.closed(),
-            # The reason can name the Postgres host, database and role: deployment detail.
+            # The reason can name Postgres and ClickHouse hosts: deployment detail.
             sql_surface_cause_shown=platform_admin,
             oauth_signin_state_full=signin_claims.full(),
             # The device starts' bound is sign-in state's: reported above.
@@ -205,7 +206,8 @@ def _health_provider_fields(
             ),
             stale_participants=provider_barrier.stale_participants(),
             carry_pinned=tuple(rmt_carry.pinned_overdue()),
-            refused_configuration=provider_runtime.refused_configuration(),
+            # The refusal can name the endpoint host off the gateway: as `endpoint_names`.
+            refused_configuration=provider_runtime.refused_configuration(hosts=platform_admin),
             # A held configuration is graded as the doctor grades its envelope.
             models_served=provider_runtime.configuration_served(),
             models_unread=sealed_unread,
@@ -410,15 +412,19 @@ def _llm_cache_block() -> object:
     return stats()
 
 
-def _otel_block() -> dict[str, object]:
-    return {
+def _otel_block(platform_admin: bool) -> dict[str, object]:
+    """The exporter's mode, and to a platform admin the collector it sends to: the
+    hosts a deployment calls are its operator's to read."""
+    out: dict[str, object] = {
         "mode": settings.otel_exporter
         or ("ch" if not settings.otel_exporter_otlp_endpoint else "otlp"),
-        "endpoint": settings.otel_exporter_otlp_endpoint or "(direct-CH)",
     }
+    if platform_admin:
+        out["endpoint"] = settings.otel_exporter_otlp_endpoint or "(direct-CH)"
+    return out
 
 
-def _included_blocks(requested: set[str]) -> dict[str, object]:
+def _included_blocks(requested: set[str], *, platform_admin: bool) -> dict[str, object]:
     """The opt-in subsystems `?include=` names, each reported on its own."""
     out: dict[str, object] = {}
     if "workers" in requested:
@@ -432,7 +438,7 @@ def _included_blocks(requested: set[str]) -> dict[str, object]:
     if "llm_cache" in requested:
         out["llm_cache"] = _llm_cache_block()
     if "otel" in requested:
-        out["otel"] = _otel_block()
+        out["otel"] = _otel_block(platform_admin)
     return out
 
 
@@ -561,7 +567,7 @@ async def health(
         # The detail is opt-in: the default answer stays one ping for a monitor that polls it.
         if out["pg_ok"] and "postgres" in requested:
             out["postgres"] = await _postgres_block()
-    out["deployment_config"] = _deployment_config_block()
+    out["deployment_config"] = _deployment_config_block(platform_admin)
     if ch_error:
         out["ch_error"] = ch_error
     if ch_ok:
@@ -580,7 +586,7 @@ async def health(
         out["mirrors"] = await _mirrors_block()
     if "capacity" in requested and admin is not None:
         out["capacity"] = await _capacity_block(admin, capacity_org, capacity_namespace)
-    out.update(_included_blocks(requested))
+    out.update(_included_blocks(requested, platform_admin=platform_admin))
     return out
 
 
@@ -724,9 +730,10 @@ async def _bounded(read: Awaitable[Any], default: Any) -> Any:
         return default
 
 
-def _deployment_config_block() -> dict[str, object]:
+def _deployment_config_block(platform_admin: bool) -> dict[str, object]:
     """This process against the deployment's published configuration, and the
-    live instances the rate limits divide by."""
+    live instances the rate limits divide by. The drift names a host only to a
+    platform admin (`deployment_config.drift`)."""
     from server.core import deployment_config, instances
 
     state = deployment_config.STATE
@@ -734,7 +741,7 @@ def _deployment_config_block() -> dict[str, object]:
         "instance_id": instances.instance_id(),
         "live_hosts": instances.live_hosts(),
         "checked": bool(state["checked"]),
-        "drift": deployment_config.drift(),
+        "drift": deployment_config.drift(hosts=platform_admin),
         "published_by": state["published_by"],
         "published_at": state["published_at"],
         "error": state["error"],

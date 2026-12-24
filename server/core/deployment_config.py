@@ -42,6 +42,11 @@ ROW_NAME = "settings"
 # different value reads and writes the shared rows wrongly, so it is not ready.
 # The embedding space's whole identity: one label at one width can be two spaces.
 MUST_MATCH = embedding_space.FIELDS
+# The MUST_MATCH setting whose value names a host: the embedding endpoint's URL, with its
+# path. A drift line for a reader without a platform admin's token names the setting
+# alone. The provider, model, width and send_dimensions values name no host, and
+# `/v1/health` shows the model and width to anyone.
+_HOST_VALUED = frozenset({"embedding_base_url"})
 
 
 # The env's embedding settings once a dashboard configuration replaced the live
@@ -134,9 +139,10 @@ def _coerce(name: str, value: Any) -> Any:
     return TypeAdapter(annotation).validate_python(value)
 
 
-def compare(s: Settings, published: dict[str, Any]) -> list[str]:
+def compare(s: Settings, published: dict[str, Any], *, hosts: bool = True) -> list[str]:
     """How `s` differs from the published snapshot on what must match: the
-    token keys and MUST_MATCH. Empty when it agrees."""
+    token keys and MUST_MATCH. Empty when it agrees. Without `hosts`, a line
+    for a setting in _HOST_VALUED names the setting and not its values."""
     problems: list[str] = []
     try:
         check_keys(s, published)
@@ -158,16 +164,24 @@ def compare(s: Settings, published: dict[str, Any]) -> list[str]:
         theirs = {**mine, **given}
     for name in given:
         if theirs[name] != mine[name]:
+            values = hosts or name not in _HOST_VALUED
+            differs = (
+                f"={mine[name]!r} differs from the deployment's {theirs[name]!r}"
+                if values
+                else " differs from the deployment's"
+            )
             problems.append(
-                f"LOOM_{name.upper()}={mine[name]!r} differs from the deployment's "
-                f"{theirs[name]!r}: the shared rows were made with the deployment's value"
+                f"LOOM_{name.upper()}{differs}: the shared rows were made with the "
+                "deployment's value"
             )
     return problems
 
 
-# The last comparison and the snapshot it read, for drift() and /v1/health.
+# The last comparison and the snapshot it read, for drift() and /v1/health: `drift`
+# with its values, `drift_hostless` as `compare(..., hosts=False)` words it.
 STATE: dict[str, Any] = {
     "drift": [],
+    "drift_hostless": [],
     "checked": False,
     "published_by": "",
     "published_at": "",
@@ -175,12 +189,14 @@ STATE: dict[str, Any] = {
 }
 
 
-def drift() -> list[str]:
+def drift(*, hosts: bool = False) -> list[str]:
     """Why this process disagrees with the deployment's published configuration
     on what must match; empty when it agrees, when nothing is published yet and
     outside the deployment (a branch server's env is not the deployment's). A
-    process with drift is not ready."""
-    return list(STATE["drift"])
+    process with drift is not ready. The lines name no host unless `hosts`
+    (`compare`): the readiness reason, the workers lease's reason and an answer
+    without a platform admin's token show them to anyone; `check` logs the values."""
+    return list(STATE["drift" if hosts else "drift_hostless"])
 
 
 def readiness_check() -> readiness.CheckResult:
@@ -189,7 +205,7 @@ def readiness_check() -> readiness.CheckResult:
     if settings.deployment and not STATE["checked"]:
         why = STATE["error"] or "not read yet"
         return readiness.result(False, f"deployment configuration unchecked: {why}"[:300])
-    found = drift()
+    found = drift()  # `/v1/health/ready` answers without a token
     return readiness.result(not found, "; ".join(found)[:300])
 
 
@@ -226,7 +242,7 @@ async def check(ch: Any) -> None:
     """Compare this process with the published snapshot. A failed read keeps
     the last verdict. Never raises."""
     if not settings.deployment:
-        STATE["drift"] = []
+        STATE.update(drift=[], drift_hostless=[])
         return
     try:
         published = await read_published(ch)
@@ -238,7 +254,8 @@ async def check(ch: Any) -> None:
     found = compare(settings, published) if published else []
     if found and found != STATE["drift"]:
         log.error("this process's configuration differs from the deployment's: %s", found)
-    STATE.update(drift=found, checked=True, error="")
+    hostless = compare(settings, published, hosts=False) if published else []
+    STATE.update(drift=found, drift_hostless=hostless, checked=True, error="")
 
 
 async def publish(ch: Any, *, live: list[dict[str, Any]], published_by: str = "") -> bool:

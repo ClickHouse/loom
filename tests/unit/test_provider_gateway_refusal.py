@@ -100,6 +100,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", "")
+    monkeypatch.setattr(runtime, "_refused_hostless", "")
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
     monkeypatch.setattr(runtime, "environment_embedding", lambda: _ENV)
     monkeypatch.setattr(reset, "environment_embedding", lambda: _ENV)

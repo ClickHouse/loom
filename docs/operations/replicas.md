@@ -55,7 +55,10 @@ compares itself with that snapshot at boot and on every heartbeat. A different r
 secret (its tokens and stored credentials would not open elsewhere) or a
 different MUST_MATCH value (its vectors would be in another space) is drift:
 the process is not ready, so the load balancer sends it nothing, and
-`/v1/health` reports the `config_drift` problem with what differs. Not-ready
+`/v1/health` reports the `config_drift` problem with what differs. A
+`LOOM_EMBEDDING_BASE_URL` value names a host, so only a platform admin's answer carries
+it; anyone else's, the readiness reason in `/v1/health/ready` and the workers lease's
+reason name the setting alone, and the server log carries both values. Not-ready
 only stops new connections, so the process also answers every API, MCP and
 sign-in call with `503 CONFIG_DRIFT` and closes the connection: a client's
 retry lands on a replica that agrees. The values

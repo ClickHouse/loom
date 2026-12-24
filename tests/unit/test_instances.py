@@ -158,6 +158,7 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "replica_count", 1)
     monkeypatch.setattr(settings, "web_workers", 1)
     monkeypatch.setitem(dc.STATE, "drift", [])
+    monkeypatch.setitem(dc.STATE, "drift_hostless", [])
     yield
     instances._reset_for_tests()
 
