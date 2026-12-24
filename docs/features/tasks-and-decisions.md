@@ -317,6 +317,10 @@ was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. I
   that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
   restates the decision and writes the edges.
 
+The edges carry no text of the decision: their `evidence` is `["decision.record"]` and their `explanation` is empty.
+An edge names no class, so `memory.provenance` of the memory at its other end would serve a decision copied from
+outside Loom unfenced ([provenance](provenance.md#copied-text-reaching-a-model)); the decision's text is read at its key.
+
 A decision recorded in a repository's trunk code namespace also reaches MCP `loom_search` from a checkout of that
 repository, for a caller who may read the namespace ([unified search](unified-search.md#reading-the-memory-section)).
 
