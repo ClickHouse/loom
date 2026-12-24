@@ -48,6 +48,7 @@ DECISION = (
 DECISION_KEY = key_text(DECISION)
 DOC_KEY = derived_rows.document_key("wiki", "wiki://acme/notes")
 KINDS = ("decision", "document", "memory", "shadow")
+MIRROR = "acl-0123456789abcdef01234567"
 
 
 class _TypedCH(KeptCH):
@@ -230,10 +231,10 @@ async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
     preview neither lists nor counts it, and a mark keeps it per-item."""
     monkeypatch.setattr(outside_rows, "_default_client", lambda: ch)
     shadow = derived_rows.memory_key_text("shadow", ("wiki~derived", "bot", "-", "-", "s"))
-    per_item = Left("wiki", shadow, "shadow", "quotes", RUNS, per_item=True)
+    per_item = Left("wiki", shadow, "shadow", "quotes", RUNS, per_item=True, mirror_line=MIRROR)
     await outside_rows.record(ORG, E1, [per_item, _left("wiki", DOC_KEY, "document")], ANA, ch=ch)
-    found = {r.row_key: r.per_item for r in await _found(ch, ANA)}
-    assert found == {shadow: True, DOC_KEY: False}
+    found = {r.row_key: (r.per_item, r.mirror_line) for r in await _found(ch, ANA)}
+    assert found == {shadow: (True, MIRROR), DOC_KEY: (False, "")}
     assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {"wiki": 1}
     assert [r.row_key for r in await outside_rows.listed(ORG, ["wiki"], ANA, limit=9, ch=ch)] == [
         DOC_KEY
@@ -247,11 +248,23 @@ async def test_a_per_item_row_is_judged_later_and_never_listed_or_counted(
     assert ([r.key for r in shown.rows], shown.more) == (["wiki://acme/notes"], 0)
     await outside_rows.mark_removed(ORG, [("wiki", shadow, E1)], E2, ch=ch)
     [marked] = await ch.query_all(
-        "SELECT per_item, removed_by FROM loom.speaker_outside_rows FINAL"
+        "SELECT per_item, mirror_line, removed_by FROM loom.speaker_outside_rows FINAL"
         " WHERE row_key = {k:String}",
         {"k": shadow},
     )
-    assert (marked["per_item"], marked["removed_by"]) == (1, E2)
+    assert (marked["per_item"], marked["mirror_line"], marked["removed_by"]) == (1, MIRROR, E2)
+
+
+async def test_a_row_stored_in_a_mirror_is_never_listed_or_counted_whatever_its_flag(
+    ch: KeptCH,
+) -> None:
+    """A build before the per-item flag records a mirror's row with `per_item` = 0: a
+    preview neither lists nor counts it, and a later confirmation still reads it."""
+    memo = derived_rows.memory_key_text("memory", (MIRROR, "bot", "-", "-", "copied"))
+    await outside_rows.record(ORG, E1, [_left(MIRROR, memo, "memory")], ANA, ch=ch)
+    assert [(r.namespace, r.per_item) for r in await _found(ch, ANA)] == [(MIRROR, False)]
+    assert await outside_rows.counts(ORG, None, ANA, ch=ch) == {}
+    assert await outside_rows.listed(ORG, [MIRROR], ANA, limit=9, ch=ch) == []
 
 
 async def test_a_later_confirmation_purges_a_decision_its_sources_rewrite_emptied(

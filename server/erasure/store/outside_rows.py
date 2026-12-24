@@ -18,6 +18,7 @@ from typing import Any, Final
 
 from server.core.ch import decision_settings, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
+from server.core.naming import mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.predicates import NS_EQ
@@ -37,16 +38,18 @@ COLUMNS: Final = (
     "removed_by",
     "version",
     "per_item",
+    "mirror_line",
 )
 _INSERT_SETTINGS: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _MARK_BATCH: Final = 500  # not a setting: rows one read and one insert of a mark carry
 _READ: Final = (
     "namespace, row_key, erasure_id, kind, basis, person_sha256, runs_sha256, recorded_at,"
-    " removed_by, per_item"
+    " removed_by, per_item, mirror_line"
 )
 # What a preview lists and counts: never a per-item row, which only a requester every one
-# of its items' lists admits may see, and whose items the table does not keep.
-_LISTABLE: Final = " AND per_item = 0"
+# of its items' lists admits may see, and whose items the table does not keep. A row
+# stored in a mirror is one whatever its flag: a build before the flag records it with 0.
+_LISTABLE: Final = " AND per_item = 0 AND NOT " + mirror_name_sql()
 
 
 def _found(namespaces: str) -> str:
@@ -60,8 +63,9 @@ def _found(namespaces: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Left:
     """A row a confirmation leaves outside its reach: where it is, its kind and basis,
-    the keyed runs of the person's words in its own sources, and whether it is per-item
-    (stored in a mirror, or with a label that carries items)."""
+    the keyed runs of the person's words in its own sources, whether it is per-item
+    (stored in a mirror, or with a label that carries items) and the mirror line it counts
+    on ('' for none)."""
 
     namespace: str
     row_key: str
@@ -69,6 +73,7 @@ class Left:
     basis: str
     runs_sha256: frozenset[str]
     per_item: bool = False
+    mirror_line: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +90,7 @@ class OutsideRow:
     recorded_at: datetime | None = None
     removed_by: str = ""
     per_item: bool = False
+    mirror_line: str = ""
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -116,6 +122,7 @@ def _row(org: str, r: OutsideRow, version: int) -> dict[str, Any]:
         "removed_by": r.removed_by,
         "version": version,
         "per_item": int(r.per_item),
+        "mirror_line": r.mirror_line,
     }
 
 
@@ -149,6 +156,7 @@ async def record(
                     runs_sha256=tuple(r.runs_sha256),
                     recorded_at=now,
                     per_item=r.per_item,
+                    mirror_line=r.mirror_line,
                 ),
                 version,
             )
@@ -177,6 +185,7 @@ def _of(r: dict[str, Any]) -> OutsideRow:
         recorded_at=r.get("recorded_at"),
         removed_by=str(r.get("removed_by") or ""),
         per_item=bool(r.get("per_item")),
+        mirror_line=str(r.get("mirror_line") or ""),
     )
 
 
@@ -225,8 +234,8 @@ async def counts(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """namespace -> how many of the person's rows no confirmation judged yet it holds,
-    each row once whichever erasures left it, per-item ones left out: what a preview
-    lists or counts."""
+    each row once whichever erasures left it, per-item ones left out (`_LISTABLE`): what
+    a preview lists or counts."""
     if not person_sha256 or (namespaces is not None and not namespaces):
         return {}
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256)}
@@ -249,7 +258,7 @@ async def listed(
     ch: _CHClient | None = None,
 ) -> list[Listed]:
     """The person's rows no confirmation judged yet in `namespaces`, each once in key
-    order, per-item ones left out, at most `limit`: what a preview lists."""
+    order, per-item ones left out (`_LISTABLE`), at most `limit`: what a preview lists."""
     if not person_sha256 or not namespaces:
         return []
     params: dict[str, Any] = {"org": org, "person": sorted(person_sha256), "lim": int(limit)}

@@ -13130,27 +13130,34 @@ in ClickHouse as before.
 601. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
      (`400_person_erasure_per_item_rows.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`).
-     The migration adds `per_item` to `loom.speaker_outside_rows` with a default of 0. N's
-     preview records each derived row stored in a mirror or whose label carries items
-     with `per_item` and its mirror line, keeps the ones the requester's lists do not
-     admit out of every figure but the line's, and N's saga counts every such row on its
-     line alone and records one it leaves outside its reach with `per_item` = 1, which
-     N's preview neither lists nor counts. N-1 reads no `per_item` key of the record: its
-     saga would count the row in `derived_erased`, `derived_scrubbed` or
-     `derived_outside_scope` and record it outside its reach with `per_item` = 0, for any
-     admin of the namespace to list. So N answers a confirmation whose preview record
-     holds a per-item row, in any state, with 503 `OVERLOADED`, reason
-     `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
+     The migration adds `per_item`, default 0, and `mirror_line`, default '', to
+     `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
+     or whose label carries items with `per_item` and its mirror line, keeps the ones the
+     requester's lists do not admit out of every figure but the line's, and N's saga
+     counts every such row on its line alone and records one it leaves outside its reach
+     with `per_item` = 1 and its line, which N's preview neither lists nor counts. N's
+     preview lists and counts no row stored in a mirror there whatever its flag, and N's
+     saga judges one per-item, on no line when N-1 recorded it. N-1 reads no `per_item`
+     key of the record: its saga would count the row in `derived_erased`,
+     `derived_scrubbed` or `derived_outside_scope` and record it outside its reach with
+     `per_item` = 0, for any admin of the namespace to list. So N answers a confirmation
+     whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
+     reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
      migration 400 (`handlers.require_per_item_rollout`); the preview is served
      meanwhile. No write stores a label that carries items yet. A row stored in a mirror
      can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
      counts such a row as any derived row. The new answer and status fields
      (`mirrors[].derived`, `mirror_lines`) are additions an N-1 client ignores. A
-     rollback keeps the column, which N-1 writes as 0 and never reads: N-1's
-     `outside_rows.listed` and `counts` filter on no `per_item`, so its preview lists and
-     counts the rows N recorded with `per_item` = 1 to any admin of their namespace, as
-     it lists any row left outside. `tests/unit/test_speaker_derived_step.py` checks the
+     rollback keeps the columns, which N-1 writes with their defaults and never reads,
+     and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
+     filter on no `per_item`, so its preview lists and counts the rows N recorded with
+     `per_item` = 1 to any admin of their namespace, as it lists any row left outside;
+     its `status_fields` reads no `per_item:<line>` wait key, so the receipt names a held
+     per-item document in `held_derived` to any admin of its namespace while the
+     document waits and counts its release in `derived_erased`; and a saga it resumes
+     counts per-item rows in `derived_erased`, `derived_scrubbed` and
+     `derived_outside_scope`. `tests/unit/test_speaker_derived_step.py` checks the
      gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
      the mixed-version gate does not check this rule.
 

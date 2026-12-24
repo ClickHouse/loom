@@ -26,9 +26,10 @@ exported, as the requester reads it now:
 Each section walks the record in (namespace, key) order (`_walk`). A page holds
 `section_limit` served rows, or ends at the row whose text passes the export's byte
 budget (`erasure_export_conversation_max_bytes`); a recorded row that serves nothing (left
-out, unreadable, gone since) takes no place on it, so only a walk's last page is short,
-and it can be empty. Text is loaded `LOAD_PAGE` rows at a time, and of a document only
-the passages are kept. A namespace of the request the record no longer holds is
+out, unreadable, gone since) takes no place on it, and a page names a next one only when
+a later recorded row serves, so a section reads the same with or without such rows and
+only its last page is short. Text is loaded `LOAD_PAGE` rows at a time, and of a document
+only the passages are kept. A namespace of the request the record no longer holds is
 `unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`) and
 carried by its cursors. The person's upstream ids are answered as hashes with their
 steps, never in clear, and the fixed words of the requester's view close the export, the
@@ -265,22 +266,25 @@ async def _walk(
 ) -> Page:
     """A page of a section: the rows `serve` makes of the recorded rows `read` answers
     past `after`, until the page holds `limit` rows or its text reaches the byte budget
-    with the row that crosses it, the position at the recorded row of the last row
-    served."""
+    with the row that crosses it, and the position at the recorded row of the last row
+    served when a later recorded row serves one (None otherwise): a full page followed
+    only by rows that serve nothing is the last, as if they were not recorded."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
+    end: dict[str, Any] | None = None  # the full page's position, once it is full
     while True:
         batch = list(await read(after, _BATCH + 1))
         more = len(batch) > _BATCH
         del batch[_BATCH:]
         async with aclosing(serve(batch)) as served:
             async for i, row in served:
+                if end is not None:
+                    return out, end
                 out.append(row)
                 size += _text_bytes(row)
                 if len(out) >= limit or size >= budget:
-                    rest = more or i + 1 < len(batch)
-                    return out, ({"ns": batch[i][0], "key": batch[i][1]} if rest else None)
+                    end = {"ns": batch[i][0], "key": batch[i][1]}
         if not more:
             return out, None
         after = (batch[-1][0], batch[-1][1])

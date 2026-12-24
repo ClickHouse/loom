@@ -7357,6 +7357,7 @@ CREATE TABLE IF NOT EXISTS loom.speaker_outside_rows
     `removed_by` String DEFAULT '',
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `per_item` UInt8 DEFAULT 0,
+    `mirror_line` LowCardinality(String) DEFAULT '',
     INDEX person_bloom_idx person_sha256 TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)

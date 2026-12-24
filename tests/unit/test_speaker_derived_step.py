@@ -742,17 +742,19 @@ async def test_a_per_item_row_left_outside_is_judged_per_item_by_a_later_confirm
     d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line=MIRROR)
     await speaker_derived.step(first)
     assert not m.tombstoned
+    [left] = d.world.outside.values()
+    assert (left.per_item, left.mirror_line) == (True, MIRROR)
     # A later org-wide confirmation whose record holds no row of it judges the row left,
-    # still per-item.
+    # still per-item and on the line it was recorded with.
     gone = {"derived", "outside", speaker_items.PREVIEW_DERIVED}
     for key in [k for k in d.world.item_store if k[0] == sw.ERASURE_ID and k[1] in gone]:
         del d.world.item_store[key]
     run = sw.run_of(sw.stored(sw.request(preview_id=sw.PREVIEW_ID), reach="org"))
     await speaker_derived.step(run)
     item = d.items()[dw.memo_key(m)]
-    assert item["action"] == "erase" and item["per_item"] is True
+    assert (item["action"], item["per_item"], item["line"]) == ("erase", True, MIRROR)
     assert m.tombstoned and run.counts["derived_erased_memory"] == 0
-    assert speaker_derived.line_counts(run.counts) == {}
+    assert speaker_derived.line_counts(run.counts) == {MIRROR: 1}
 
 
 async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:

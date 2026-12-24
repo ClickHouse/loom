@@ -10,8 +10,6 @@ on one."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from server.core.label_scope import RETIRED_ITEM, ItemRef
 from server.erasure.domain import per_item_rows as pr
 
@@ -19,11 +17,6 @@ MIRROR = "acl-0123456789abcdef01234567"
 OTHER = "acl-fedcba9876543210fedcba98"
 A = ItemRef(MIRROR, "drive://acme/a")
 B = ItemRef(OTHER, "drive://acme/b")
-
-
-@dataclass(frozen=True)
-class Row:
-    per_item: tuple[ItemRef, ...]
 
 
 def test_a_mirror_row_and_a_row_whose_label_carries_items_are_per_item() -> None:
@@ -50,17 +43,18 @@ def test_a_row_is_admitted_only_when_the_check_admits_every_item() -> None:
 
 
 def test_a_row_counts_on_the_first_line_in_code_order_that_holds_an_item() -> None:
-    assert pr.line_of((B, A), {OTHER, MIRROR}) == MIRROR
-    assert pr.line_of((B,), {OTHER, MIRROR}) == OTHER
-    assert pr.line_of((ItemRef(MIRROR, ""),), {MIRROR}) == MIRROR
+    codes = sorted({OTHER, MIRROR})
+    assert pr.line_of((B, A), codes) == MIRROR
+    assert pr.line_of((B,), codes) == OTHER
+    assert pr.line_of((ItemRef(MIRROR, ""),), [MIRROR]) == MIRROR
 
 
 def test_a_row_whose_items_sit_behind_no_line_in_reach_counts_on_none() -> None:
-    assert pr.line_of((A,), {OTHER}) == ""
+    assert pr.line_of((A,), [OTHER]) == ""
     assert pr.line_of((A,), ()) == ""
-    assert pr.line_of((), {MIRROR}) == ""
+    assert pr.line_of((), [MIRROR]) == ""
 
 
 def test_the_check_is_sent_each_checkable_item_once() -> None:
-    rows = [Row((B, A)), Row((A,)), Row((ItemRef(MIRROR, ""),)), Row((RETIRED_ITEM,))]
+    rows = [(B, A), (A,), (ItemRef(MIRROR, ""),), (RETIRED_ITEM,)]
     assert pr.distinct_items(rows) == [A, B]

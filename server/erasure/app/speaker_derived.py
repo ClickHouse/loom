@@ -49,7 +49,9 @@ from server.auth import context as auth_context
 from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.ch import decision_reads
+from server.core.error_summary import error_summary
 from server.core.label_scope import RETIRED_ITEM, ItemRef
+from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.erasure.api.models_speaker import SpeakerDerivedRow
 from server.erasure.app import hold_waits, speaker_outside
@@ -77,7 +79,9 @@ SUMMARY_CHARS: Final = 200  # not a setting: wire contract of a listed row's sum
 # not a setting: the start of a text read for a high shape before its summary is cut from
 # it, so no shape that reaches into the summary is cut through
 HIGH_SCAN_CHARS: Final = 4_096
-BATCH: Final = 200  # not a setting: recorded rows one judgement or apply takes
+# not a setting: recorded rows one judgement or apply takes, and found rows one per-item
+# check of a preview takes
+BATCH: Final = 200
 # not a setting: judgements of a row in one run while writes keep superseding the head
 # judged; a later run takes it up again
 REJUDGE_TRIES: Final = 3
@@ -343,7 +347,8 @@ async def _label_sets(
 ) -> dict[tuple[str, int], namespace_labels.ShadowSet]:
     """(shadow, label set id) -> the label set of each labelled row of `rows`. This
     process's copy of a shadow's sets may predate a set another replica added since, so
-    the shadows a row's set is missing from are read again, once, without the copy."""
+    the shadows a row's set is missing from are read again, once, without the copy. Label
+    sets that cannot be read answer none, as a read serves no shadow row then."""
     wanted = {(f.namespace, f.label_set_id) for f in rows if _labelled(f)}
     if not wanted:
         return {}
@@ -352,40 +357,34 @@ async def _label_sets(
         held = await namespace_labels.shadow_sets(org, sorted(shadows))
         return {(shadow, s.label_set_id): s for shadow, sets in held.items() for s in sets}
 
-    found = await read({shadow for shadow, _id in wanted})
-    if missed := {shadow for shadow, i in wanted if (shadow, i) not in found}:
-        for shadow in missed:
-            namespace_labels.drop_shadow_sets(org, shadow)
-        found |= await read(missed)
+    try:
+        found = await read({shadow for shadow, _id in wanted})
+        if missed := {shadow for shadow, i in wanted if (shadow, i) not in found}:
+            for shadow in missed:
+                namespace_labels.drop_shadow_sets(org, shadow)
+            found |= await read(missed)
+    except Exception as e:  # noqa: BLE001 — unread label sets hide their rows, never the preview
+        log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
+        return {}
     return found
 
 
 async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
     """Each of `rows` with its items (`_Found.per_item`), and the items of those with a
     basis that the request's per-item check admits, a page of rows (`BATCH`) at a time:
-    one load of the page's item sets and one check of its distinct items (none under a
-    `none` ceiling, where no item is checked). A row stored in a mirror has its mirror;
-    a shadow row whose label set carries an item set has its items. A set that does not
-    load as many items as it counts, or holds the retired marker, one past the item rows
-    a preview loads (`LABEL_ITEM_ROWS_LOADED_MAX`, charged by count before the load, as a
-    read charges them), and a label set not found carry the retired marker too: no list
-    admits them, so the row is hidden."""
+    one load of the page's item sets, within the item rows the request may load
+    (`namespace_labels.load_item_sets`, the bound its label scope reads share), and one
+    check of its distinct items (none under a `none` ceiling, where no item is checked). A
+    row stored in a mirror has its mirror; a shadow row whose label set carries an item
+    set has its items. A set that loads short or holds the retired marker, one not loaded
+    (past the bound, or unread), and a label set not found carry the retired marker: no
+    list admits them, so the row is hidden."""
     sets = await _label_sets(org, rows)
-    left = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
-    loaded: dict[int, tuple[ItemRef, ...]] = {}
     admitted: set[ItemRef] = set()
     for start in range(0, len(rows), BATCH):
         page = rows[start : start + BATCH]
-        new: set[int] = set()
-        for f in page:
-            s = sets.get((f.namespace, f.label_set_id))
-            if s is None or not s.item_set_id or s.item_set_id in loaded or s.item_set_id in new:
-                continue
-            if 0 < s.item_count <= left:
-                left -= s.item_count
-                new.add(s.item_set_id)
-        if new:
-            loaded |= await namespace_labels.item_sets(org, new)
+        of_page = {k: sets[k] for f in page if (k := (f.namespace, f.label_set_id)) in sets}
+        loaded = await namespace_labels.load_item_sets(org, list(of_page.values()))
         for f in page:
             items: tuple[ItemRef, ...] = ()
             if _labelled(f):
@@ -393,22 +392,13 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
                 if s is None:
                     items = (RETIRED_ITEM,)
                 elif s.item_set_id:
-                    items = loaded.get(s.item_set_id, ())
-                    if not items or len(items) != s.item_count:
-                        items = (*items, RETIRED_ITEM)
+                    items = loaded.get(s.item_set_id, (RETIRED_ITEM,))
             if per_item_rows.is_per_item(f.namespace, items):
                 f.per_item = per_item_rows.row_items(f.namespace, items)
-        admitted |= await _items_admitted(org, [f for f in page if f.basis is not None])
+        wanted = per_item_rows.distinct_items(f.per_item for f in page if f.basis is not None)
+        if wanted and label_scope.lets_in_per_item():
+            admitted |= await namespace_labels.items_admitted(org, wanted)
     return frozenset(admitted)
-
-
-async def _items_admitted(org: str, rows: Sequence[_Found]) -> frozenset[ItemRef]:
-    """The items of `rows` the request's per-item check admits, checked in one call; none
-    under a `none` ceiling, where no item is checked."""
-    wanted = per_item_rows.distinct_items(rows)
-    if not wanted or not label_scope.lets_in_per_item():
-        return frozenset()
-    return await namespace_labels.items_admitted(org, wanted)
 
 
 async def finish_blocks(
@@ -448,16 +438,18 @@ async def finish_blocks(
                 merged[key].merge(f)
             else:
                 merged[key] = dataclasses.replace(f, sources=set(f.sources))
-    checked = await _per_item_admitted(org, [f for _key, f in sorted(merged.items())])
+    ordered = sorted(merged.items())
+    checked = await _per_item_admitted(org, [f for _key, f in ordered])
+    codes = sorted(lines)
     labels = _Labels(org)
     out = {f.namespace: BlockRows() for f in finders}
     per_kind: dict[tuple[str, str], int] = defaultdict(int)
-    for key, f in sorted(merged.items()):
+    for key, f in ordered:
         first = out[blocks_of[key][0]]
         target = target_of(f.namespace)
         reach = in_reach(target)
         basis = f.basis
-        line = per_item_rows.line_of(f.per_item, lines)
+        line = per_item_rows.line_of(f.per_item, codes) if f.per_item else ""
         if basis is None:
             state = "kept"
         elif f.per_item and not per_item_rows.admitted(f.per_item, checked):
@@ -595,7 +587,9 @@ def _pending(rows: Iterable[Item]) -> dict[str, list[_Pending]]:
 async def _held(run: saga.SpeakerRun) -> dict[tuple[str, str], _Pending]:
     """The rows earlier erasures left of the person that this confirmation's reach holds
     and no confirmation judged yet, by (stored namespace, record key), each with the runs
-    it was recorded with."""
+    it was recorded with, and per-item with its mirror line when recorded so. A row stored
+    in a mirror is per-item whatever its flag: a build before the flag records it with 0
+    and no line."""
     out: dict[tuple[str, str], _Pending] = {}
     async for rows in speaker_outside.held(run, sm.DERIVED_KINDS):
         for r in rows:
@@ -603,7 +597,8 @@ async def _held(run: saga.SpeakerRun) -> dict[tuple[str, str], _Pending]:
             kind = cast(DerivedKind, r.kind)
             p = out.setdefault((stored, r.row_key), _Pending(kind, stored, r.row_key, set()))
             p.runs |= frozenset(r.runs_sha256)
-            p.per_item |= r.per_item
+            p.per_item |= r.per_item or is_mirror_name(target_of(stored))
+            p.line = p.line or r.mirror_line
     return out
 
 
@@ -718,6 +713,7 @@ async def _judge(run: saga.SpeakerRun) -> None:
                 for p in page:
                     if (h := held.pop((stored, p.key), None)) is not None:
                         p.runs, p.per_item = h.runs, p.per_item or h.per_item
+                        p.line = p.line or h.line
             await _judge_page(run, pending, test)
     left: dict[str, list[_Pending]] = defaultdict(list)
     for (stored, _key), p in sorted(held.items()):
@@ -800,7 +796,13 @@ class _Judge:
             runs = self.runs[p.key] or frozenset()
             self.left.append(
                 outside_rows.Left(
-                    target_of(self.ns), p.key, p.kind, basis, runs, per_item=p.per_item
+                    target_of(self.ns),
+                    p.key,
+                    p.kind,
+                    basis,
+                    runs,
+                    per_item=p.per_item,
+                    mirror_line=p.line,
                 )
             )
             return {"action": "outside"}

@@ -298,6 +298,39 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
     assert record.reads == 2
 
 
+@pytest.mark.parametrize("batch", [None, 1])
+async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
+    monkeypatch: pytest.MonkeyPatch, batch: int | None
+) -> None:
+    """A full page followed only by recorded rows that serve nothing (left out, gone
+    since) names no next page, so the section reads the same as without them; a row that
+    serves after them gives it a next page, also past the batch the page ended in."""
+    if batch is not None:
+        monkeypatch.setattr(pe, "_BATCH", batch)
+    recorded: list[pe.Recorded] = [
+        ("sales", "a", {}),
+        ("sales", "b", {}),
+        ("sales", "c", {"left_out": True}),
+        ("support", "d", {"left_out": True}),
+    ]
+
+    async def read(after: pe.Position, want: int) -> list[pe.Recorded]:
+        return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
+
+    async def serve(rows: Any) -> pe.Served:
+        for i, (_ns, key, v) in enumerate(rows):
+            if not v.get("left_out"):
+                yield i, {"key": key, "text": ""}
+
+    rows, after = await pe._walk(read, serve, None, 2)
+    assert [r["key"] for r in rows] == ["a", "b"] and after is None
+    recorded.append(("support", "e", {}))
+    rows, after = await pe._walk(read, serve, None, 2)
+    assert [r["key"] for r in rows] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
+    rows, after = await pe._walk(read, serve, ("sales", "b"), 2)
+    assert [r["key"] for r in rows] == ["e"] and after is None
+
+
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(
     record: Record, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -880,15 +913,15 @@ MIRROR = "acl-0123456789abcdef01234567"
 PLAIN = ("sales", "bot", "-", "-", "plain")
 IN_MIRROR = (MIRROR, "bot", "-", "-", "copied")
 SHADOW_OPEN = ("sales~derived", "bot", "-", "-", "open")  # a label the scope admits
-SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "items")  # one whose items it does not
+SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "withheld")  # one whose items it does not
 MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 
 
 async def _export_rows(
     record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """The `derived_rows` and `decisions` a requester whose every namespace check passes
-    (as a platform admin's does) is served, with the per-item rows recorded or not."""
+) -> tuple[pe.Page, pe.Page]:
+    """The `derived_rows` and `decisions` pages a requester whose every namespace check
+    passes (as a platform admin's does) is served, with the per-item rows recorded or not."""
     from server.core import label_scope
     from server.knowledge.store.documents import DocumentRow
 
@@ -954,23 +987,21 @@ async def _export_rows(
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pe.authz, "row_in_scope", admin)
     p = await pe.person(ORG, _scope(), _auth(Role.PLATFORM_ADMIN))
-    derived, _ = await pe.page(p, "derived_rows", None, 10)
-    decisions, _ = await pe.page(p, "decisions", None, 10)
-    return derived, decisions
+    return await pe.page(p, "derived_rows", None, 2), await pe.page(p, "decisions", None, 2)
 
 
 async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
     record: Record, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row stored in a mirror, a shadow row whose label's items the requester's lists do
-    not admit, and a decision in a mirror are absent: the sections read exactly as for a
-    person with none of them."""
+    not admit, and a decision in a mirror are absent: the sections' rows and cursors read
+    exactly as for a person with none of them, also on a page they fill."""
     derived, decisions = await _export_rows(record, monkeypatch, hidden=True)
-    assert [(r["namespace"], r["key"]) for r in derived] == [
+    assert [(r["namespace"], r["key"]) for r in derived[0]] == [
         ("sales", "plain"),
         ("sales", "open"),
     ]
-    assert decisions == []
+    assert derived[1] is None and decisions == ([], None)
     record.rows.clear()
     assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
 

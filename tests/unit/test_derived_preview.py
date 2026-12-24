@@ -634,6 +634,43 @@ async def test_item_sets_past_the_load_bound_hide_their_rows_unloaded(
     assert fake.loads == [[90]]
 
 
+async def test_the_preview_loads_item_sets_within_the_requests_bound(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preview charges its loads to the item rows the request has left, the bound its
+    label scope reads charge too: a request that loaded two of three loads one more."""
+    monkeypatch.setattr(speaker_derived.label_scope, "LABEL_ITEM_ROWS_LOADED_MAX", 3)
+    memo = namespace_labels.ItemMemo(loaded=2)
+    token = namespace_labels.items_memo.set(memo)
+    try:
+        second = ItemRef(MIRROR, "drive://acme/thread-2")
+        _per_item(fake, "notes/a", 9)
+        _per_item(fake, "notes/b", 10, ITEM, second)
+        fake.admitted = {ITEM, second}
+        rows = await _finish_lines(fake)
+    finally:
+        namespace_labels.items_memo.reset(token)
+    assert [r.key for r in rows.listed] == ["notes/a"]
+    assert fake.loads == [[90]] and memo.loaded == 3
+
+
+@pytest.mark.parametrize("unread", ["shadow_sets", "item_sets"])
+async def test_unread_label_or_item_sets_hide_their_rows_and_fail_no_preview(
+    fake: Fake, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    async def down(*_args: Any) -> Any:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, unread, down)
+    fake.page("wiki://acme/notes", f"Summary: {SAID}", PLANNING)
+    _per_item(fake)
+    fake.admitted = {ITEM}
+    rows = await _finish_lines(fake)
+    assert [r.key for r in rows.listed] == ["wiki://acme/notes"]
+    assert (rows.more, rows.outside, rows.lines) == (0, 0, {})
+    assert sorted(_states(rows).values()) == ["listed", "per_item"]
+
+
 async def test_the_check_runs_once_a_page_of_rows(
     fake: Fake, monkeypatch: pytest.MonkeyPatch
 ) -> None:
