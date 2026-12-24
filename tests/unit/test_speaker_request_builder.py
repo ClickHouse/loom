@@ -16,7 +16,7 @@ from server.auth import machines
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.scopes import MIRROR_VERSIONS_MIGRATION, parse_speaker_scope
+from server.erasure.domain.scopes import SCOPE_VERSIONS_MIGRATION, parse_speaker_scope
 from server.erasure.store import speaker_items
 from server.knowledge.app import mirrors
 
@@ -147,15 +147,15 @@ async def test_the_server_accepts_the_fixture_request(
 
     async def unchanged(
         org: str, preview_id: str, ns: str, person: Any, record: Any, choices: Any
-    ) -> tuple[dict, list, list]:
-        return {}, [], []
+    ) -> tuple[dict, list]:
+        return {}, []
 
     async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
         return {"support": "acl-0123456789abcdef0123abcd"}
 
     async def fleet(ch: Any, migration: int) -> None:
-        # The request includes a mirror line, whose gate implies the person sources'.
-        assert migration == MIRROR_VERSIONS_MIGRATION
+        # Every request waits for the gate that implies the mirror's and the person sources'.
+        assert migration == SCOPE_VERSIONS_MIGRATION
 
     record = _record(fixture)
 

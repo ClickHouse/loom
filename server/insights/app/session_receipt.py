@@ -16,25 +16,25 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Awaitable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth.authz import readable_among, row_in_scope, row_reach
+from server.auth.authz import row_in_scope
 from server.code.app.agent_use import names_digest
 from server.code.app.call_identity import OwnPrincipals, own_principals
+from server.code.app.coding_session_reach import session_reach
 from server.code.domain.agent_use_cursor import Offset, decode_offset, encode_offset
 from server.core import label_scope
-from server.core.background import bounded_gather, gather_or_cancel
+from server.core.background import gather_or_cancel
 from server.core.ch import statement_timeout, stops_when_cut
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
 from server.core.naming import ANONYMOUS_IDS
 from server.core.session_sql import SessionRows
 from server.core.ttl_cache import TtlCache
-from server.identity.app.namespace import others_places
 from server.insights.api.models_session import (
     ReceiptCoverage,
     SessionReceiptInput,
@@ -49,7 +49,6 @@ from server.memory.domain.session_memory import Serving
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 from server.observability.otel import set_session_attributes
-from server.operations.base import Role
 from server.settings import settings
 from server.tasks.app.coding_sessions import runs_of_session, states_of_runs
 from server.tasks.app.run import run_sessions
@@ -59,8 +58,6 @@ from server.tasks.domain.session_runs import SessionRun
 OP = "session.receipt"
 # not a setting: the least a half is given when the budget is nearly spent
 _MIN_HALF_S = 0.5
-# Admin checks in flight at once: a session can touch hundreds of namespaces.
-_ADMIN_CHECKS = 32
 # The furthest back a session is read, as `since_hours` bounds it.
 _LONGEST = timedelta(hours=4320)
 _HOUR = timedelta(hours=1)
@@ -68,30 +65,6 @@ _HOUR = timedelta(hours=1)
 _RECEIPTS: TtlCache[tuple[Any, ...], str] = TtlCache(
     30.0, name="session.receipt", maxsize=64, weigh=len, maxweight=16 << 20
 )
-
-
-@dataclass(frozen=True, slots=True)
-class SessionReach:
-    """The namespaces a caller sees sessions in, and those where it sees everyone's."""
-
-    readable: tuple[str, ...]
-    admin: tuple[str, ...]
-
-
-async def session_reach(org: str, names: Iterable[str]) -> SessionReach:
-    """What the caller may see of sessions in `names`: a namespace it reads that is not
-    another person's own place, which an admin's role does not open either. A check that
-    could not be verified counts as a refusal and is noted."""
-    readable = await readable_among(org, names, unverified="session_reach_unverified")
-    theirs = await others_places(org, readable)
-    readable = [ns for ns in readable if ns not in theirs]
-    verdicts = await bounded_gather(
-        _ADMIN_CHECKS, [row_reach(org, ns, Role.ADMIN) for ns in readable]
-    )
-    if None in verdicts:
-        degradations.partial("identity", "session_reach_unverified")
-    admin = tuple(ns for ns, ok in zip(readable, verdicts, strict=True) if ok)
-    return SessionReach(readable=tuple(readable), admin=admin)
 
 
 async def session_principals(org: str) -> OwnPrincipals:

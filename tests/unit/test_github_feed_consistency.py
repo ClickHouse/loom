@@ -55,7 +55,7 @@ async def replicas(monkeypatch):
     async def fence(name, **kwargs):
         yield lambda value: None
 
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     monkeypatch.setattr(ch, "guard_pending_schema", AsyncMock())
     monkeypatch.setattr(app, "fenced", fence)
     monkeypatch.setattr(app, "resealed", lambda *args: None)

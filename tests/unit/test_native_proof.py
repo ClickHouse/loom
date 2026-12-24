@@ -11,8 +11,9 @@ from types import MappingProxyType
 
 import pytest
 
-from server.knowledge.app import conformance
+from server.knowledge.app import conformance, contract_view
 from server.knowledge.domain import modes, native_proof
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
 from server.knowledge.domain.source_contract import NATIVE_WORDS, DataSet
 from server.knowledge.domain.sources import KnowledgeSource
@@ -55,6 +56,24 @@ def test_an_unproven_removal_lifts_no_index(kind: str) -> None:
     )
     if not held & {"removal_evidence", "complete_enumeration"} or "list_changes" not in held:
         assert ceiling.name != "index"
+
+
+def test_github_proves_every_word_it_declares_but_subscriptions() -> None:
+    assert NATIVE_PROVEN["github"] == NATIVE_WORDS["github"] - {"subscriptions"}
+
+
+def test_a_github_source_reads_at_index() -> None:
+    """Its proven words lift its capability ceiling to `index` in a team namespace, and
+    no term of the kind lowers the mode below it."""
+    src = KnowledgeSource(
+        org="acme", namespace="team", name="issues", kind="github", source_id="s-1"
+    )
+    caps, _ = conformance.qualified(src, {})
+    data_set = DataSet("documents", NATIVE_WORDS["github"])
+    ceiling = modes.capability_ceiling(caps, data_set, team_namespace=True, permissioned=False)
+    assert ceiling == modes.Rung("index")
+    standing = contract_view.standing(src, {}, CardContract())
+    assert {m.computed for _, _, m in standing.data_sets} == {modes.Rung("index")}
 
 
 def test_the_native_digest_moves_with_the_release_proof(monkeypatch: pytest.MonkeyPatch) -> None:

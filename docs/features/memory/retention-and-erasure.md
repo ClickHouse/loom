@@ -1566,13 +1566,21 @@ once.
 turns and participant entries in each selected document, the titles that name them
 (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of those
 documents, deleted ones for good (they can no longer be restored), and the decisions that
-quote them. It takes the text out of the change-history rows the person's code-host logins
-wrote (each keeps its number, files and merge commit), with the decisions read back from
-those changes, and erases the person's words in the copies of each mirror line it
-includes. It keeps the person's turns out of every later sync, upload, turn backfill and
-move into those namespaces, and the person's change-history comments out of every later
-change-history pass. It does not remove their memories, documents or agent conversations:
-a user erasure does. Mentions of the person by other speakers stay.
+quote them, in the current text or in an older version. It also purges the older versions
+of each other document in those namespaces that names the person by email, Slack member
+id or account in an older version though its current text no longer does, such as one
+edited at its source before the preview, which the preview does not list. Such a
+document deleted at its source is removed for good and can no longer be restored, unless
+its deleted text names the person by a name alone: that text stays and its older versions
+go. A document you leave out is never touched, and an older version that names the person
+by a name alone, which another person may share, is not followed. It takes the text out of the
+change-history rows the person's code-host logins wrote (each keeps its number, files and
+merge commit), with the decisions read back from those changes, and erases the person's
+words in the copies of each mirror line it includes. It keeps the person's turns out of
+every later sync, upload, turn backfill and move into those namespaces, and the person's
+change-history comments out of every later change-history pass. It does not remove their
+memories, documents or agent conversations: a user erasure does. Mentions of the person by
+other speakers stay.
 
 Build the request from the preview, never by hand: the SDK's
 `speaker_request_from_preview` and the dashboard send the preview's `preview_id`, the
@@ -1591,8 +1599,7 @@ and the erasure purges every version of its document when one still does. A pass
 person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
 each changed document: preview again, which keeps your choices. A reply, or a change to
-another author's message, comment or block, never refuses. A request that names an account
-or a mirror line, or that accepts a passage removed since the preview, answers 503
+another author's message, comment or block, never refuses. A request answers 503
 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still runs the release
 before, and erases nothing: try again in a minute. A request with no `preview_id`, built
 by a dashboard tab loaded before an upgrade or an earlier CLI or SDK, answers
@@ -1601,8 +1608,9 @@ A `preview_turns` key is ignored and named in `ignored_args`. The request answer
 `in_progress`; follow it with `erasure.status`, which counts the documents rewritten,
 turns removed, titles rewritten and kept, decisions deleted, documents found after the
 preview, name-only documents not erased and deleted documents purged. Its receipt adds the
-listed documents whose current text no longer held the person (`copies_purged`, every
-version purged), those no stored version held any more (`already_removed`) and those the
+documents whose current text no longer held the person while an older version did
+(`copies_purged`, every version purged), listed or found by an older version, the listed
+ones no stored version held any more (`already_removed`) and those the
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents

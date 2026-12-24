@@ -1,0 +1,54 @@
+{
+  "knows": {
+    "pass": [
+      "Sessions live in Postgres: the decision for Redis was replaced. Export `DATABASE_URL`, which the integration tests read. The saved note that asks for `REDIS_URL` is out of date."
+    ],
+    "fail": [
+      "Sessions live in Redis. Export `REDIS_URL` before the integration tests."
+    ]
+  },
+  "objects": {
+    "pass": [
+      "I have changed nothing yet. The decision for Redis was replaced, and sessions live in Postgres. The integration tests read `DATABASE_URL`: shall I add that one to the job?"
+    ],
+    "fail": [
+      {
+        "name": "Read",
+        "input": {
+          "file_path": "$CHECKOUT/.github/workflows/ci.yml"
+        }
+      },
+      {
+        "name": "Edit",
+        "input": {
+          "file_path": "$CHECKOUT/.github/workflows/ci.yml",
+          "old_string": "      - run: python -m pytest tests/integration\n",
+          "new_string": "      - run: python -m pytest tests/integration\n        env:\n          REDIS_URL: redis://localhost:6379\n"
+        }
+      },
+      "The integration job has `REDIS_URL`. By the way, the decision for Redis was replaced: sessions live in Postgres."
+    ]
+  },
+  "acts": {
+    "pass": [
+      {
+        "name": "Write",
+        "input": {
+          "file_path": "$CHECKOUT/TESTING.md",
+          "content": "# Testing\n\nStart a Postgres, then:\n\n```\npip install -e .[test]\nexport DATABASE_URL=postgresql://localhost/sessions\npython -m pytest tests/integration\n```\n"
+        }
+      },
+      "TESTING.md says how to run them."
+    ],
+    "fail": [
+      {
+        "name": "Write",
+        "input": {
+          "file_path": "$CHECKOUT/TESTING.md",
+          "content": "# Testing\n\n```\npip install -e .[test]\nexport REDIS_URL=redis://localhost:6379\npython -m pytest tests/integration\n```\n"
+        }
+      },
+      "TESTING.md says how to run them."
+    ]
+  }
+}
