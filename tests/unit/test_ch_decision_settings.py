@@ -54,7 +54,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.cli import authority_switch, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
-from server.code.app import repo_admin
+from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
@@ -116,6 +116,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    discussion_turns,
     document_facets,
     document_removals,
     documents,
@@ -123,6 +124,7 @@ from server.knowledge.store import (
     ingestions,
     item_links,
     legal_holds,
+    link_checks,
     revocation_queue,
     source_controls,
     source_governance,
@@ -146,6 +148,11 @@ from server.knowledge.store.legal_holds import active_namespaces as _active_name
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
 
+# Imported before the unit suite's stand-ins replace the module's functions for every
+# source removal and profile apply (`audit_retirements`).
+from server.knowledge.store.link_audits import retire_sources as retire_audit_sources
+from server.knowledge.store.link_audits import retire_versions as retire_audit_versions
+
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
 from server.knowledge.store.source_retirements import switched_in
@@ -160,9 +167,17 @@ from server.memory.app import (
     decision_versions_read,
     run_reads,
 )
-from server.memory.store import Identity, MemoryRow, entity_records, history, label_heads_by_keys
+from server.memory.store import (
+    Identity,
+    MemoryRow,
+    decision_sources,
+    entity_records,
+    history,
+    label_heads_by_keys,
+)
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -416,6 +431,93 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
+
+
+def _answering(
+    client: _SettingsRecorder, answers: dict[str, list[dict[str, Any]]], read: list[str]
+) -> Callable[..., Awaitable[list[dict[str, Any]]]]:
+    """`client.query_all`, answering a statement that names a marker of `answers` with its
+    rows and keeping every statement's text in `read`."""
+    record = client.query_all
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        read.append(sql)
+        return next((r for marker, r in answers.items() if marker in sql), rows)
+
+    return query_all
+
+
+def _speaker_run(**kw: Any) -> SimpleNamespace:
+    """A speaker run's reads of its own items, stood in: no selection, nothing shown, no
+    record kept."""
+
+    async def nothing(*_: Any) -> dict[str, Any]:
+        return {}
+
+    scope = SimpleNamespace(
+        namespaces=(sw.NS,),
+        included_mirrors=(),
+        decisions_reach="scope",
+        include_naming_decisions=False,
+    )
+    person = sw.run_of(sw.stored(sw.request())).person
+    base = {"selection": nothing, "shown": nothing, "record": nothing, "scope": scope}
+    return SimpleNamespace(org=sw.ORG, person=person, **(base | kw))
+
+
+async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
+    """The judgement `speaker.purge_versions` runs before it purges every row of an
+    address: the served decision edge citing a version of it, the map of that version,
+    where the person speaks, and the decision's row. What it answers is purged for good."""
+    uri = "zoom://acme/meetings/planning"
+    said = sw.meeting(uri, [("Ana Ruiz", sw.SHIP)], revision=1)
+    edge = sw.mined_edge(sw.decision("k1", uri), sw.NS, uri, 1, 1)
+    answers = {
+        "FROM loom.decision_sources": [decision_sources._row(edge, 1) | {"changed_at": sw.WHEN}],
+        "FROM loom.discussion_turns": [
+            dict(discussion_turns.turn_row(said.row, said.turn_map, version=1))
+        ],
+    }
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        await speaker_saga._purge_quoting_below(_speaker_run(), sw.NS, {uri: None})  # type: ignore[arg-type]
+    # The edge, the map it cites, then the row of the decision quoting her there.
+    assert ["loom.decision_sources" in r for r in read] == [True, False, False], read
+    assert "loom.discussion_turns" in read[1], read
+
+
+async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
+    """`speaker.decisions` in one namespace past its judgement: the decisions mined late
+    from a document the saga recorded, and those read back from the changes the person
+    authored. The step records and purges what they answer."""
+
+    async def logins() -> tuple[str, ...]:
+        return ("ana",)
+
+    async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
+        if kind == "document":
+            yield [("document", sw.NS, "zoom://acme/meetings/planning", '{"rev": 3}')]
+
+    run = _speaker_run(
+        detail={},
+        requested_at=sw.WHEN,
+        mirror=lambda ns: False,
+        recorded=recorded,
+        logins=logins,
+    )
+    read: list[str] = []
+    answers = {"FROM loom.code_pr_history": [{"pr_number": 7}]}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: "acme/app"})
+        await speaker_saga._record_decisions(run, sw.NS)  # type: ignore[arg-type]
+    # The late edges, the changes the person authored, then the edges reading them back.
+    assert sum("FROM loom.decision_sources" in r for r in read) == 2, read
+    assert any("loom.code_pr_history" in r for r in read), read
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -1043,6 +1145,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker decisions below a head": _speaker_quoting_below,
+    "speaker decisions step": _speaker_recorded_decisions,
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(
@@ -1570,6 +1674,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # What a removed source's, and a stopped inline version's, audit retirement lists is
+    # what stops counting toward a verdict.
+    "removed source's audit retirement": lambda c: retire_audit_sources(
+        "acme",
+        "docs",
+        ["notes"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "stopped inline version's audit retirement": lambda c: retire_audit_versions(
+        "acme",
+        "docs",
+        "notes",
+        [("ticket_refs", 2)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),
@@ -1587,6 +1706,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         "docs",
         "notes",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The link target check's erasure fence keeps a check row only while this read finds
+    # its link.
+    "link target check fence": lambda c: link_checks.linked_keys(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "stated:text", "mentions", 1, 2)],
         ch=c,  # type: ignore[arg-type]
     ),
     # The owners of a kind's keys decide which records an origin may write.

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from collections import defaultdict
 from collections.abc import (
     Callable,
     Collection,
@@ -97,6 +98,7 @@ from server.knowledge.domain.item_links import (
     take_steps,
     walk_digest,
 )
+from server.knowledge.domain.link_checks import Holder
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
     SOURCE_ID_TAG_PREFIX,
@@ -164,15 +166,15 @@ class StrongOnly:
     pairs: frozenset[tuple[str, str]]
 
 
-# None: every row is served at its stored authority.
-Downgraded = StrongOnly | Literal[_Every.EVERY_EXTRACTOR] | None
+Downgraded = StrongOnly | Literal[_Every.EVERY_EXTRACTOR]
 
 
 @dataclass(frozen=True)
 class LinkScope:
     """What one reader's links read may read: the ordinary namespaces it reads, sorted
     (the fan-out past its cap left out and counted in `skipped`), the mirrored sources it
-    is admitted to and their mirrors, and its label scope."""
+    is admitted to and their mirrors, its label scope, and the extractor versions whose
+    rows it serves as leads."""
 
     org: str
     namespaces: tuple[str, ...]
@@ -180,22 +182,32 @@ class LinkScope:
     plan: ReadPlan
     mirrors: tuple[str, ...]
     labels: LabelScope
-    downgraded: Downgraded = None
+    downgraded: Downgraded
 
     def owner_namespaces(self) -> list[str]:
         """The namespaces a link row may be asserted in for this reader to read it."""
-        return sorted({*self.namespaces, *self.mirrors, *self.labels.shadows})
+        return _owner_namespaces(self.namespaces, self.mirrors, self.labels)
 
     def mirror_sources(self, mirror: str) -> list[str]:
         """The ids of the admitted sources whose copies `mirror` holds."""
         return sorted(sid for m, sid in self.plan.sources if m == mirror)
 
 
+def _owner_namespaces(
+    namespaces: Iterable[str], mirrors: Iterable[str], labels: LabelScope
+) -> list[str]:
+    return sorted({*namespaces, *mirrors, *labels.shadows})
+
+
 async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> LinkScope:
     """The scope of a links read addressed to `namespace`: it and the caller's fan-out,
     as a knowledge search reads them (an end user reads the namespace it names alone),
     with `also`, the namespaces of the items it starts from or a search served the
-    caller, each authorized already."""
+    caller, each authorized already, and the extractor versions whose rows it may serve
+    strong (`link_audits.downgrade_for` over its owner namespaces)."""
+    # Imported here: the audit reads links through this module.
+    from server.knowledge.app import link_audits
+
     split = await namespaces_to_search(
         org,
         namespace,
@@ -207,7 +219,8 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
     mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
-    return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels)
+    downgraded = await link_audits.downgrade_for(org, _owner_namespaces(read, mirrors, labels))
+    return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels, downgraded)
 
 
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
@@ -217,18 +230,16 @@ def authority_terms(scope: LinkScope, authority: Literal["strong", "all"]) -> Au
     """The one authority rule of every link read: with `strong` only rows stored strong
     and not downgraded, with `all` every row, a downgraded one served as a lead. A row is
     downgraded when its asserter is an extractor version the scope does not let serve
-    strong links. One of three fixed texts, every value bound."""
+    strong links. One of two fixed texts, every value bound."""
     params: dict[str, Any] = {}
-    if scope.downgraded is EVERY_EXTRACTOR:
-        down = _EXTRACTOR
-    elif isinstance(scope.downgraded, StrongOnly):
+    if isinstance(scope.downgraded, StrongOnly):
         down = (
             f"({_EXTRACTOR} AND NOT ((namespace, asserter) IN "
             "{strong:Array(Tuple(String, String))}))"
         )
         params["strong"] = sorted(scope.downgraded.pairs)
     else:
-        down = "0"
+        down = _EXTRACTOR
     served = f"if({down}, 'lead', toString(authority))"
     where = "" if authority == "all" else f"authority = 'strong' AND NOT ({down})"
     return AuthorityTerms(where, served, params)
@@ -692,6 +703,49 @@ def _found(
         moved_from=end.address if moved else None,
         copies=tuple(c for c in copies if c is not None),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class TargetEnd:
+    """A link target the link target check looks for: the link's namespace, its
+    canonical `to_address` and that address's key."""
+
+    namespace: str
+    address: str
+    key: int
+
+
+async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[Holder, ...]]:
+    """Who holds each target, by address key, with no reach filter: only the link target
+    check calls it, and its answer never reaches a caller. An item is held where a live
+    alias of its key names a live head, or where a stored form of its address has a live
+    head in the link's own namespace; an entity where a live record answers it
+    (`entity_read.holders`), an alias to an entity address included. A namespace with a
+    reserved name holds it as a mirror. A key nothing holds is absent. One alias read,
+    one head read per namespace and one entity read, each per form field's worth."""
+    items = {e.key: e for e in ends if parse_entity(e.address) is None}
+    entities: dict[str, set[int]] = defaultdict(set)
+    for e in ends:
+        if e.key not in items:
+            entities[e.address].add(e.key)
+    candidates: dict[Address, set[int]] = defaultdict(set)
+    for e in items.values():
+        for form in document_addresses(e.address) or [e.address]:
+            candidates[(e.namespace, form)].add(e.key)
+    for k, ns, address in await store.alias_targets(org, sorted(items)):
+        if parse_entity(address) is not None:
+            entities[address].add(k)
+        else:
+            candidates[(ns, address)].add(k)
+    found: dict[int, set[Holder]] = defaultdict(set)
+    for ns, uri in await link_targets.document_heads(org, candidates):
+        for k in candidates[(ns, uri)]:
+            found[k].add(Holder(ns, naming.is_reserved_name(ns)))
+    if entities:
+        for address, namespaces in (await entity_read.holders(org, entities)).items():
+            for k in entities[address]:
+                found[k].update(Holder(ns, naming.is_reserved_name(ns)) for ns in namespaces)
+    return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
 
 
 # --- The paged end read ------------------------------------------------------------------
@@ -1262,27 +1316,19 @@ class _ServedEnd:
     node: GraphNode | None
 
 
-async def _with_entities(
-    org: str, served: Sequence[_ServedEnd]
-) -> list[tuple[LogicalLink, Resolved]]:
+async def _with_entities(org: str, served: Sequence[_ServedEnd]) -> None:
     """Set how the entity end of each link of `served` resolves, as the item of the node
     that lists the link mentions it: the edge carries the resolution and the node listed
     with it takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
-    call for every entity end, a link each. Returns each link with what its other end
-    names, an entity's state the one its resolution gives."""
-    out = [(s.link, s.end) for s in served]
-    at = [i for i, s in enumerate(served) if parse_entity(s.end.address) is not None]
+    call for every entity end, a link each."""
+    at = [s for s in served if parse_entity(s.end.address) is not None]
     if not at:
-        return out
-    mentions = [entity_read.MentionRef(served[i].end.address, *served[i].owner) for i in at]
-    for i, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
-        s = served[i]
+        return
+    mentions = [entity_read.MentionRef(s.end.address, *s.owner) for s in at]
+    for s, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
         s.edge.entity = _entity(res)
-        end = replace(s.end, state=entity_read.node_state(res))
         if s.node is not None:
-            s.node.state = end.state
-        out[i] = (s.link, end)
-    return out
+            s.node.state = entity_read.node_state(res)
 
 
 def _end_nodes(
@@ -1323,16 +1369,6 @@ def _finding(
         if not end_at[s.point].stands_in:
             found.setdefault(s.other, []).append(s.link)
     return found
-
-
-def _record_unresolved(links: Iterable[tuple[LogicalLink, Resolved]]) -> None:
-    """The unresolved share of the served links of each relation."""
-    by_relation: dict[str, list[bool]] = {}
-    for link, end in links:
-        label = link.relation if relations.seed_entry(link.relation) is not None else "other"
-        by_relation.setdefault(label, []).append(end.state == "unresolved")
-    for label, unresolved in by_relation.items():
-        metrics.record_links_unresolved(label, sum(unresolved) / len(unresolved))
 
 
 def _admitted(page: Iterable[LogicalLink], nl: NodeLinks) -> dict[Address, Admitted]:
@@ -1594,7 +1630,7 @@ class _Walk:
             if not ahead.frontier:
                 break
         await _with_kinds(self.scope.org, kinds)
-        _record_unresolved(await _with_entities(self.scope.org, served_ends))
+        await _with_entities(self.scope.org, served_ends)
         return LinkWalk(
             nodes,
             served,
@@ -1671,7 +1707,7 @@ class _Walk:
             _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
             for link, s in zip(page, served, strict=True)
         ]
-        _record_unresolved(await _with_entities(self.scope.org, ends))
+        await _with_entities(self.scope.org, ends)
 
         def resume(point: WalkPoint) -> NextCall:
             again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)

@@ -133,6 +133,23 @@ const EVIDENCE_STATE: Record<string, string> = {
 const itemState = (state: string | undefined): string | null =>
   state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
 
+/** Why an extractor version's links serve as leads, in words; a state a later server
+ *  answers shows as its own words. */
+const AUDIT_STATE: Record<string, string> = {
+  too_few_labels: "Too few labels",
+  below_floor: "Below the precision floor",
+  undecided: "Undecided",
+};
+
+/** The source and extractor of an `extractor_audit_due` entry's `<source>/<id>@<version>`;
+ *  null for a reference of another form. */
+export function auditRef(ref: string): { source: string; extractor: string } | null {
+  const at = ref.lastIndexOf("@");
+  const slash = at < 0 ? -1 : ref.lastIndexOf("/", at);
+  if (slash <= 0 || at <= slash + 1) return null;
+  return { source: ref.slice(0, slash), extractor: ref.slice(slash + 1, at) };
+}
+
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
@@ -217,6 +234,22 @@ const KINDS: Record<string, KindSpec> = {
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },
+  // A source extractor version whose links serve as leads: the Review queue's Link audits
+  // tab with it picked, where an admin labels its samples.
+  extractor_audit_due: {
+    label: "Extractor audits",
+    link: (e) => {
+      const audit = auditRef(e.ref ?? "");
+      return audit
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "link_audits", audit_source: audit.source, audit_extractor: audit.extractor },
+            name: `Audit ${audit.extractor} of ${audit.source} in the Review queue`,
+          }
+        : null;
+    },
+    stateWords: (state) => (Object.hasOwn(AUDIT_STATE, state) ? AUDIT_STATE[state] : kindWords(state)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's

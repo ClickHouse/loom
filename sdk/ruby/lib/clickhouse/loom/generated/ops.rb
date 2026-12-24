@@ -241,6 +241,7 @@ module ClickHouse
         "knowledge.legal_hold.place" => OpSpec.new("knowledge.legal_hold.place", "knowledge", "legal_hold_place", false, false, "admin", "experimental", %w[audience org namespace reason targets dry_run include_per_item].freeze, %w[org namespace reason targets].freeze),
         "knowledge.legal_hold.release" => OpSpec.new("knowledge.legal_hold.release", "knowledge", "legal_hold_release", false, false, "admin", "experimental", %w[audience org namespace hold_id dry_run confirm preview_sha256 include_per_item].freeze, %w[org namespace hold_id].freeze),
         "knowledge.legal_hold.update" => OpSpec.new("knowledge.legal_hold.update", "knowledge", "legal_hold_update", false, false, "admin", "experimental", %w[audience org namespace hold_id add_targets remove_targets reason dry_run confirm preview_sha256 include_per_item].freeze, %w[org namespace hold_id].freeze),
+        "knowledge.links.audit" => OpSpec.new("knowledge.links.audit", "knowledge", "links_audit", false, false, "admin", "experimental", %w[org namespace action source extractor version count sample_id label context_chars include_per_item].freeze, %w[org namespace source extractor].freeze),
         "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[audience reply_chars org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals exclude_replaced order limit cursor delimiter fields has_open_draft my_drafts protected stale repo cause rests_on mine holds_hidden_text hidden_not_checked deleted_only include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.move" => OpSpec.new("knowledge.move", "knowledge", "move", true, false, "writer", "experimental", %w[org namespace to_namespace source_uris].freeze, %w[org namespace to_namespace source_uris].freeze),
         "knowledge.outline" => OpSpec.new("knowledge.outline", "knowledge", "outline", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace source_uri section_path include_children include_hidden include_per_item].freeze, %w[org namespace source_uri].freeze),
@@ -827,6 +828,7 @@ module ClickHouse
         "knowledge.legal_hold.place" => { "audience" => "audience" }.freeze,
         "knowledge.legal_hold.release" => { "audience" => "audience" }.freeze,
         "knowledge.legal_hold.update" => { "audience" => "audience" }.freeze,
+        "knowledge.links.audit" => { "audience" => "audience" }.freeze,
         "knowledge.query" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.reads" => { "reply_offset" => "" }.freeze,
         "knowledge.reports.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -2633,6 +2635,13 @@ module ClickHouse
         # Required: org, namespace, hold_id.
         def legal_hold_update(body = nil, request_options: nil, **fields)
           call_op("knowledge.legal_hold.update", body, fields, request_options)
+        end
+
+        # `knowledge.links.audit` (admin, experimental).
+        # Audit one extractor version of a source: read its label counts and Wilson interval
+        # Required: org, namespace, source, extractor.
+        def links_audit(body = nil, request_options: nil, **fields)
+          call_op("knowledge.links.audit", body, fields, request_options)
         end
 
         # `knowledge.list` (viewer, read-only).

@@ -17580,22 +17580,87 @@ in ClickHouse as before.
      contributor leaves what N wrote and that a build that runs none of the new facet
      kinds digests `facets` as N does. The mixed-version gate does not check this rule:
      it syncs no source that takes a profile.
+750. **Search ranks what is settled and holds here above what does not** (no migration; a new
+     score component): N's `memory.search` and `search.query` move an undecided memory, one
+     that applies only to another session, branch or person than the request's, and one
+     tagged only with other repositories than the request's below the next
+     `memory_search_code_changed_places` rows (`score_components.not_here_places`), and take
+     the settled rows just past a small window in beside it. N-1 serves them by relevance, so
+     the order of the same search, and with a small `top_k` its rows, differ by replica while
+     both serve. Either build reads a page the other parked, in the order it was parked.
+     Clients read `score_components` as an open map. A pack, `memory.ask` and every other op
+     search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
+     rule.
 
-750. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+750. **A frontmatter is read with its hidden passages blanked** (no migration; the spans
+     are rule 266's). N's parse reads a document's frontmatter with the passages a
+     default read leaves out blanked (every one but a hidden slide or sheet, whatever a
+     person shows), and N-1's reads it with them in, so N records no property, link,
+     decision, anchor, switch or repository a line in such a passage declares, and N-1
+     does. Neither the parse version nor the parse inputs (`row_inputs`) change, so
+     neither build parses a record again because the other wrote it, and a record keeps
+     the reading of the build that last parsed it. A hidden `loom-repo:` line is the
+     exception: when it gives the two builds different repository scopes, a write's parse
+     compares the scope it reads with the record's (`anchoring._current`), so each write
+     the other build serves parses the document again and swaps the scope, with the
+     anchors it resolves and the marks they make. The reconcile leg does not compare the
+     scope, so it swaps nothing, and the first write once N serves alone leaves N's scope.
+     N's `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces`
+     from the frontmatter of the text it serves; N-1's reads them from the whole stored
+     frontmatter and the record. A rollback leaves N's records, which N-1 reads as
+     current. `tests/unit/test_anchoring.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+751. **Link target checks** (`381_link_target_checks.sql`: the table
+     `loom.link_target_checks`; `link_checks.LINK_CHECKS_MIGRATION`; the profile field
+     `unresolvable_schemes`; wire change): N's `link_target_check` worker keeps one row per
+     link a source's item asserts, and N's source profile takes the schemes a source never
+     resolves. N-1 knows neither: its erasure has no step for the table, its census does
+     not count it, and it refuses `profile.unresolvable_schemes` on `knowledge.source.add`
+     and `knowledge.source.update` with 422 `VALIDATION_FAILED`, naming the field. So N's
+     worker writes no row until `machines.fleet_at` says every live replica runs migration
+     381, and until then N answers an add of a profile that declares schemes, or an apply
+     that changes them to a non-empty list, 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30): no replica stores a declaration
+     another refuses. An apply that leaves the stored schemes as they are, or removes
+     them, goes through, so a declaration kept across a rollback does not hold back a
+     source's other edits. A profile that declares none is applied as before, and its row
+     and digest stay as they were. N writes the field into the `p_profile` row only when
+     it is set; N-1's decode keeps a key it does not know in the
+     row's `extra` and its apply writes it back, so a stored declaration survives an apply
+     N-1 serves, and N-1's sync skips the profile rows (rule 719). The worker keeps two
+     `loom.code_index_state` rows a namespace under the state namespace
+     `link_target_check`, keyed by the org and namespace as JSON: its cursor, which names
+     the key of the last row each step read, an item address among it, and its fence, the
+     keys of a page's rows, written before its first insert, until the turn ends. N's
+     namespace erasure deletes both rows of the namespace and its org deletion every one of
+     the org's; N-1's deletes none, and needs to delete none, since the worker writes
+     neither before every live replica runs 381. A rollback below 381 after rows were
+     written leaves them unread: an erasure N-1 completes leaves the erased user's or
+     namespace's check rows, which carry the link's identity tuple and target address, and
+     reports no residue. So the table is truncated before the rollback and again once the
+     last process of N has exited, with the worker's cursors, so N checks every namespace's
+     links again when it returns ([upgrades](../operations/upgrades.md)). An org deletion
+     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`), and the
+     worker's rows go with the truncation. `tests/unit/test_link_checks_pass.py` and
+     `tests/unit/test_source_profile.py` check the gates; the mixed-version gate checks the
+     profile field (`link_target_checks_across`).
+
+752. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `381_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `382_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `157_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 381, or
+     replica, in every deployment sharing the database, has a schema version below 382, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 381 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 382 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the
@@ -17901,6 +17966,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
   grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
   (`agent_turn_prompts_across`, rule 508);
+- a source profile that declares unresolvable schemes is refused by this build with a
+  503 `rollout_incomplete` and a 30-second retry while a base build without the link
+  target checks serves, where this build applies a profile that declares none, and by
+  the base build with a 422 naming `profile.unresolvable_schemes`; once the base build
+  stops, this build stores the schemes, and the base build, started again, reads the
+  source (`link_target_checks_across`, rule 751; skipped where the base build has the
+  table or applies no profile);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

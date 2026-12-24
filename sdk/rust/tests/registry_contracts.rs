@@ -8020,6 +8020,40 @@ fn knowledge_legal_hold_get() {
     );
 }
 #[test]
+fn knowledge_links_audit() {
+    let value: clickhouse_loom::KnowledgeLinksAuditInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source\":\"sample\",\"extractor\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLinksAuditOutput = serde_json::from_str("{\"source\":\"sample\",\"extractor\":\"sample\",\"version\":1,\"serving\":\"strong\",\"verdict\":\"passing\",\"labels\":1,\"correct\":1,\"incorrect\":1,\"unlabelled\":1,\"floor\":1.0,\"min_labels\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["origin"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:origin"
+    );
+    assert_eq!(
+        encoded["lower_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:lower_bound"
+    );
+    assert_eq!(
+        encoded["upper_bound"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:upper_bound"
+    );
+    assert_eq!(
+        encoded["labels_to_pass"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.links.audit:labels_to_pass"
+    );
+    assert_eq!(
+        encoded["samples"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.links.audit:samples"
+    );
+}
+#[test]
 fn knowledge_source_held() {
     let value: clickhouse_loom::KnowledgeSourceHeldInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")

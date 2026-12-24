@@ -65,6 +65,7 @@ from server.memory.app.bulk_rows import (
     _bulk_embed_rows,
     _BulkWriteState,
     _Step,
+    advise_branches,
     holds_protected,
     settle_steps,
     write_step_results,
@@ -96,7 +97,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import evidence_stored, hold_mark, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import said_tags, set_peers
+from server.memory.app.set_commit import as_said, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -1733,9 +1734,7 @@ async def handle_memory_bulk_set(
     extraction noted, and answered and counted on its result once its row states its
     facts. A dry run states none, so it reads none."""
     if any(e.stage or e.only_for or any(map(is_reserved, e.tags)) for e in input.entries):
-        said = [
-            e.model_copy(update={"tags": said_tags(e, input.session_id)}) for e in input.entries
-        ]
+        said = [as_said(e, input.session_id) for e in input.entries]
         input = input.model_copy(update={"entries": said})
     notes = [] if dry_run else await _entry_notes(input)
     out = await _write_batch(
@@ -1940,7 +1939,7 @@ async def _bulk_phases(
     _require_whole_append(input, state)
     if dry_run:
         _bulk_clock.finish()
-        return _bulk_output(state, plan, _bulk_work)
+        return _bulk_output(input, state, plan, _bulk_work)
     # After the verdicts: settling the batch moves entries to unchanged or pinned.
     _bulk_log_skips(state)
 
@@ -1982,13 +1981,14 @@ async def _bulk_phases(
     if state.unpublished is not None:
         raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(state, plan, _bulk_work)
+    return _bulk_output(input, state, plan, _bulk_work)
 
 
 def _bulk_output(
-    state: _BulkWriteState, plan: BulkVerdictPlan, work: dict[str, Any]
+    input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan, work: dict[str, Any]
 ) -> MemoryBulkSetOutput:
     """The response: each entry's result, the verdict lists and the write's phase times."""
+    advise_branches(state, input.entries)
     return MemoryBulkSetOutput(
         written=state.results,
         retyped=state.retyped,

@@ -2254,6 +2254,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.legal_hold.update", body, **options),
         )
 
+    async def links_audit(
+        self, body: _ops.KnowledgeLinksAuditBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLinksAuditOutput:
+        """`knowledge.links.audit`."""
+        return cast(
+            "_ops.KnowledgeLinksAuditOutput",
+            await self._agent.call("knowledge.links.audit", body, **options),
+        )
+
     async def list(
         self, body: _ops.KnowledgeListBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeListOutput:

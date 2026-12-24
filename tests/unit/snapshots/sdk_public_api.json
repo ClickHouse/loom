@@ -1394,6 +1394,10 @@
               "body",
               "options"
             ],
+            "links_audit": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"

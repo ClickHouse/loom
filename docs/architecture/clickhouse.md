@@ -1785,7 +1785,7 @@ and no search reads it yet. It shares the document index's build, its state slot
 its checks (`server/core/vectors/index/`); what differs is below.
 
 **One partition per `(org, namespace, embedding_model, scope)`.** A search reads either a
-namespace's private rows or its shared rows, so each scope has its own graph. A row is
+namespace's own rows or its shared rows, so each scope has its own graph. A row is
 the 6-tuple `(scope, agent, user_id, session_id, memory_key, version)`, its `created_at`
 and a copy of its vector. Every version is its own row, so the table needs no `FINAL`.
 
@@ -3789,9 +3789,13 @@ live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
 funnels that do are the erasure residue census, the speaker erasure's census and its read
-of the copies below the head of a passage gone since the preview, the org deletion's
-residue count, the residue count of a released hold's documents and the whole speaker
-release runner, the reads of the legal holds an erasure works beside, which say what its
+of the copies below the head of a passage gone since the preview, its judgement of the
+decisions mined from a document's versions (`_judged_decisions` in
+`server/erasure/app/speaker_saga.py`, which its steps, the release runner and
+`after_mined` share) and the rest of `speaker.decisions`' reads in a namespace
+(`_record_decisions`: the documents it loads, the decisions mined late from a recorded
+document and those read back from the person's changes), the org deletion's residue count,
+the residue count of a released hold's documents and the whole speaker release runner, the reads of the legal holds an erasure works beside, which say what its
 steps keep, its record of held documents writes and a release erases
 (`server/erasure/store/steps_held.py`, where one function sends every ClickHouse
 statement of the module, which `tests/unit/test_ch_decision_settings.py` checks by the

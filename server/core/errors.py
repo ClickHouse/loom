@@ -141,10 +141,11 @@ class ValidationError(LoomServerError):
     `limit`) for more than the deployment runs, `rule_id_shared` for an id a field rule
     has, `profile_key_kind` for a key output's kind longer than 32 characters and
     `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
-    `pattern_too_large` or `template_field` for a rule that does not compile, and
-    `container_invalid` for a container rule that names no container field; an update
-    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
-    nothing was written.
+    `pattern_too_large` or `template_field` for a rule that does not compile,
+    `container_invalid` for a container rule that names no container field, and
+    `extractor_version_reused` for an extractor id and version given to another rule; an
+    update answers `profile_alone` for `profile` sent beside another change than its
+    `dry_run`; nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -158,7 +159,9 @@ class ValidationError(LoomServerError):
     admin raise the setting.
     `knowledge.get` with `links` answers it with `reason` `relation_unknown` and `field`
     `links.relations` for a relation the namespace does not register, naming the ones it
-    does; nothing was read.
+    does; nothing was read. `knowledge.links.audit` answers it with `reason` `audit_args`
+    for `sample_id` or `label` sent with an action other than `label`, and for action
+    `label` sent without both; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -382,11 +385,11 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for`
-    `session` or `branch` and the call names none: a session is the `X-Loom-Lineage`
-    header or the `session_id`, a branch the `X-Loom-Branch` header with `X-Loom-Repo`.
-    Nothing was written. Name it, or leave `only_for` out for a memory that applies
-    everywhere."""
+    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
+    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
+    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
+    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
+    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -1180,6 +1183,11 @@ class PreconditionFailedError(LoomServerError):
     "profile_unreadable"` and the `row` of the source's stored link profile that this
     server cannot read (a later release wrote it): nothing was written; send the change
     from a server of that release.
+    `knowledge.links.audit` answers it with `reason: "extractor_version_not_current"` for a
+    `sample` or a `label` of a version the source's profile no longer runs: audit the
+    current one. It answers a `label` with `reason: "audit_sample_stale"` when the sample's
+    item changed since the sample was drawn: draw samples again, which cuts it again from
+    the item's text while the match is still there. Nothing was written.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1930,7 +1938,10 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
-    nothing was written); a
+    nothing was written); a `knowledge.source.add` whose profile declares
+    `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
+    live replica lacks the link target checks table (the same reason and retry; nothing
+    was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

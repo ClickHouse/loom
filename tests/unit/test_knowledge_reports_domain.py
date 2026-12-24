@@ -245,8 +245,8 @@ def test_every_reference_refusal_has_a_reason() -> None:
         (
             reference_gone(),
             "reference_gone",
-            "nothing at that key is served to the whole namespace: a user's private memory"
-            " and a mirrored document cannot be named",
+            "nothing at that key is served to the whole namespace: a memory saved for one user"
+            " or session and a mirrored document cannot be named",
         ),
     ]
     assert [(e.reason, str(e)) for e, _, _ in refusals] == [(r, m) for _, r, m in refusals]
