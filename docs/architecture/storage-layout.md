@@ -760,7 +760,9 @@ A scrub of either record or its user then leaves none of its text in the job. A 
 row's and a conflict row's `source_class` sit beside the entry's rows (`record_classes`,
 `conflict_classes`, one a row), not in them: the publisher sends many jobs' rows in one
 insert, which refuses rows of different columns, and a build that predates the column reads
-the rows alone and sends them without it, which reads as copied.
+the rows alone and sends them without it, which reads as copied. Such a build's restamp
+copies ClickHouse's row whole, its class in it, which a decode keeps when no class sits
+beside the row.
 
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head it replaces (its writer's, for a requirement, hypothesis or experiment) with

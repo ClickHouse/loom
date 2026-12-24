@@ -46,7 +46,8 @@ _PAIRED_BY = ("incoming_record_id", "field_name")
 # A record row's and a conflict row's class ride beside the rows of their entry, one a row
 # in its order (`record_classes`, `conflict_classes`), not in the rows: a publisher joins
 # many jobs' rows in one insert, which refuses rows of different columns, and a build that
-# predates the column decodes rows without it. A row with no class decodes with ''.
+# predates the column decodes rows without it. A row with no class beside it decodes with
+# the one it holds (an older build's restamp row), else ''.
 _CLASS = "source_class"
 _ENTRY_CLASSES = {"records": "record_classes", "conflicts": "conflict_classes"}
 
@@ -126,12 +127,14 @@ def _put_classed(entry: dict[str, Any], key: str, row: Mapping[str, Any]) -> Non
 
 
 def _classed(entry: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
-    """The rows under the entry's `key`, decoded, each with its class ('' for none)."""
+    """The rows under the entry's `key`, decoded, each with its class: the one beside it,
+    else the one a row of an older build's restamp holds (its rows are `SELECT *`), else
+    ''."""
     classes = entry.get(_ENTRY_CLASSES[key], ())
-    return [
-        _decoded(r) | {_CLASS: classes[i] if i < len(classes) else ""}
-        for i, r in enumerate(entry.get(key, ()))
-    ]
+    rows = [_decoded(r) for r in entry.get(key, ())]
+    for i, row in enumerate(rows):
+        row[_CLASS] = classes[i] if i < len(classes) else str(row.get(_CLASS) or "")
+    return rows
 
 
 def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:

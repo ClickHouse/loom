@@ -19328,9 +19328,12 @@ in ClickHouse as before.
      Under the Postgres authority, N's `record.publish` payload carries each record and
      conflict row's class beside the rows (`record_classes`, `conflict_classes`), not in
      them: N-1 reads the rows alone and publishes N's rows without the column, which N
-     reads as `imported`, and N publishes N-1's rows with '', so the class never gives
-     the rows of a batch that holds jobs of both builds different columns. N's answers
-     of `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
+     reads as `imported`, and N publishes N-1's rows with '', so the class gives the
+     rows of one batch different columns only beside a restamp of each build: N-1's
+     restamp copies ClickHouse's row whole, its class included, so N-1's publisher
+     refuses it in a batch with N's restamp rows and retries the batch, which an N
+     publisher sends, keeping the class N-1's row holds. N's answers of
+     `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
      `memory.record.write` and `memory.recall`, and a finding's record node in a links
      read's `graph`, name a `source_class`; N-1's name none, which a client reads as
      `""`, and N-1 serves that text unfenced, so while both builds serve, the same call

@@ -248,6 +248,13 @@ async def test_a_class_rides_beside_the_rows_so_jobs_of_either_build_share_an_in
     (old_row,), _, _ = pg_records.decode_payload(_jsonb(older))
     assert old_row["source_class"] == ""
 
+    # An older build's restamp writes `SELECT *` rows, which hold the class themselves.
+    restamped = _older_build_payload(pg_records.encode_payload([_record(NEW)]))
+    [entry] = restamped["memories"]["team"]["u1"].values()
+    entry["records"][0]["source_class"] = "external"
+    (row,), _, _ = pg_records.decode_payload(_jsonb(restamped))
+    assert row["source_class"] == "external"
+
 
 # A page of at most two rows: the records, the fields, then the conflict.
 _PAGES = [
