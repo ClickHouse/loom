@@ -1,7 +1,7 @@
 """An entry named after another GitHub repository than its remote, across the upgrade to the
 build that reads by the remote, on a real store: what it holds of the other repository goes
 before its first read, once, and only once no older server is live; nothing else goes
-(`server.code.app.pr_history_source`, rule 749 of docs/architecture/rolling-upgrades.md).
+(`server.code.app.pr_history_source`, rule 750 of docs/architecture/rolling-upgrades.md).
 
 The pass runs in this process against a fake GitHub that holds two repositories, `org/app`
 and its fork `fork/app`, which share the number 7. The rows an older build left are written

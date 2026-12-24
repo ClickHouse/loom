@@ -544,7 +544,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_CPU_THREADS` | `int` | `2` |  | CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in threads at once on one running event loop (one gate per loop; workers multiply that number across processes). More threads do not make a file faster, they only queue the event loop's own steps behind more of them for the interpreter lock. |
 | `LOOM_CODE_INGEST_ROUND_FILES` | `int` | `25` |  | Files per round in the walk, the bootstrap slice and a commit's file list; a round prefetches its per-file resolution reads in two statements. 0 = per-file reads. |
 | `LOOM_CODE_INGEST_LANES` | `int` | `1` |  | Entries whose commits ingest side by side in the commit phase. Each entry's own commits stay one at a time, oldest first (the watermark contract); a lane waits on ClickHouse round trips, not on its capacity, so lanes add throughput. 1 = one commit at a time across all entries. |
-| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process. |
+| `LOOM_CODE_BACKFILL_WORKERS` | `int` | `0` |  | Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A `LOOM_STORAGE=chdb` run always uses one process. |
 
 ### Vector table compaction
 
@@ -1520,7 +1520,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_NEGATIVE_DEMOTE_THRESHOLD` | `int` | `0` |  | Negative memory.outcome signals after which a memory is quarantined (status 'rejected', excluded from search). 0 = off: negatives stay audit-only. |
 | `LOOM_MEMORY_USED_REINFORCEMENT_WEIGHT` | `int` | `2` |  | What one `used` event (run.complete memories_used, memory.outcome "used") adds to a memory's reinforcement count, where a positive memory.outcome adds 1 and being returned adds nothing. 0 = recorded, not reinforcing. |
-| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `harm` event (a relied-on row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
+| `LOOM_MEMORY_HARM_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `harm` event (a used row in a run that ended badly) subtracts. Floored at the write-time base: harm cancels earned reinforcement, never ranks below cosine and never deletes. None = the `used` weight; 0 = counted in memory.health, not charged. |
 | `LOOM_MEMORY_USED_CITED_REINFORCEMENT_WEIGHT` | `int \| None` | `None` |  | What one `used_cited` event (memory.ask crediting the keys its answer cited) adds; `used` stays for labels an agent wrote. None = the `used` weight; 0 = recorded, not ranking. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` | `int` | `14` |  | Days a consumer's closer keeps its run-less reads credited. |
 | `LOOM_MEMORY_REINFORCEMENT_CLOSER_CACHE_SECONDS` | `int` | `300` |  | Seconds one (org, consumer) closer answer is cached per worker. |

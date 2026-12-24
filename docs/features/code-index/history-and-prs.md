@@ -91,7 +91,7 @@ repository it is named after or because the operator moved its remote, has that 
 deleted once, before the next read, and collected again from the window's start. During a
 rolling upgrade this waits until every server runs the new version, and the entry's history
 is not read meanwhile
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 749).
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 750).
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one

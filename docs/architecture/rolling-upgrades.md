@@ -17549,8 +17549,39 @@ in ClickHouse as before.
      checked by `tests/unit/test_notion_source_sync.py` and
      `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
      this rule.
+749. **Source profiles read machine blocks and strip boilerplate** (no migration; rows
+     of kinds `machine_block` and `boilerplate` in `loom.knowledge_source_rules`, the
+     facet rule kinds `block`, `stack_signature` and `dictionary`, and a stored copy's
+     metadata keys `stripped_by`, `strip_profile` and `strip_capped`; wire change): N-1
+     reserves both row kinds (`PROFILE_RULE_KINDS`), so its exclusion readers skip them,
+     and it keeps them and a facet rule of a new kind as stored across its applies, runs
+     none of them and counts such a facet rule `rule_unknown` on each item it derives.
+     Its derive owns no `block:` link, so it keeps N's and retracts them only with their
+     item's deletion or their source's removal. N-1 strips nothing: a copy it writes
+     holds its whole text and no `strip_profile`, and its derivation record no `blocks`
+     digest, so N marks it behind and strips it again from the stored text at its next
+     catch-up, its stored vectors reused. N-1 compares the upstream text whole with a
+     stripped copy's hash, so its fresh read of a copy with no revision to compare
+     answers `changed`. N-1 refuses a profile that sends `blocks`, `boilerplate` or a
+     facet rule of a new kind with 422 `VALIDATION_FAILED`; its dry run answers no
+     `stripped`, `blocks` or `refetch`, and its `knowledge.source.list` and `inspect` no
+     `block_issues`, which its sync turns keep as stored. No gate holds the rollout: N
+     digests the facet rules of the new kinds under the `blocks` class, which N-1 does
+     not know, so both builds digest `facets` alike and N-1 reads N's derivation records
+     and laps as current. N-1's derive keeps the values of the new kinds, which rules it
+     does not read wrote, and gives the item a record with no `blocks` digest, so N
+     derives it once: the cost is one derive by N of each item N-1 derived. A rollback
+     leaves the rows, which the earlier build skips. The stored copies keep their
+     stripped text and metadata until a fetch writes a copy again, the `block:` links
+     stay as they were until their item is deleted or their source removed, and the
+     values of the new facet kinds stay while their rules are stored
+     ([links](links.md#machine-blocks-and-boilerplate)).
+     `tests/unit/test_source_profile_blocks.py` checks that a derive without the blocks
+     contributor leaves what N wrote and that a build that runs none of the new facet
+     kinds digests `facets` as N does. The mixed-version gate does not check this rule:
+     it syncs no source that takes a profile.
 
-749. **A GitHub entry's pull request history comes from the repository its remote names**
+750. **A GitHub entry's pull request history comes from the repository its remote names**
      (`381_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
      issues and review comments from the repository the entry is named after, so an entry

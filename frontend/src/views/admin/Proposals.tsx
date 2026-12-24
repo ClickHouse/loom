@@ -317,7 +317,7 @@ function flaggedTotal(proposal: MemoryProposal): number {
   return proposal.flagged_total ?? (proposal.conflict_with ?? []).length;
 }
 
-/** Facts on trial (written with `proposed=true`) and how the runs that relied on each
+/** Facts on trial (written with `proposed=true`) and how the runs that used each
  *  went: a row's key opens its review, which accepts it to serve it by default or rejects
  *  it to retire it. The address names the proposal under review (`?key=`). The toolbar's
  *  toggle lists the newest or the oldest end of the queue, and Load more under the table
@@ -1308,7 +1308,7 @@ function GradedRuns({ proposal }: { proposal: MemoryProposal }) {
   const ofText = setAside !== undefined;
   const which = ofText
     ? "Graded runs that started after this text was written."
-    : "Graded runs relied on this key, not on this exact text.";
+    : "Graded runs used this key, not this exact text.";
   const none = ofText ? "No graded run started after this text was written." : "No graded run has used this key.";
   return (
     <>

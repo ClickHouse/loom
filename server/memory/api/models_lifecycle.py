@@ -329,8 +329,8 @@ class MemoryRejectOutput(BaseModel):
 class MemoryCrossPromoteInput(BaseModel):
     """Cross-namespace promotion with provenance.
 
-    Crosses the namespace boundary entirely, unlike memory.promote (private →
-    shared within one namespace). Caller must hold ADMIN on both source and
+    Crosses the namespace boundary entirely, unlike memory.promote (one of the
+    namespace's own rows → its shared layer). Caller must hold ADMIN on both source and
     target. The target row stores cross_promoted_from_memory_id +
     cross_promoted_from_namespace for lineage. The source's vector is not copied: the
     copy is embedded in the call under the deployment's embedder, so a search finds it

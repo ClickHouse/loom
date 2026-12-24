@@ -1146,7 +1146,7 @@ async def _judged_decisions(
     `below` (address -> its head's revision; None for an address every revision of which
     goes or has no head) that a decision cites, whether or not the head still holds them.
     The text below a head is not read: a quote names the turn it was said in. One edge
-    read, then PAGE maps at a time."""
+    read, then PAGE maps at a time, all decision reads: the decisions they find go."""
     runs: dict[str, set[tuple[str, ...]]] = {}
     labels: dict[str, frozenset[str]] = {}
     turn_ids: dict[tuple[str, int], frozenset[int]] = {}
@@ -1156,33 +1156,36 @@ async def _judged_decisions(
         if m.turn_ids:
             _matched(runs, labels, turn_ids, d, m)
     uris = sorted({d.source_uri for d, _m in at_heads} | set(below))
-    edges = await speaker_decisions.served_edges(org, ns, uris)
-    pairs: list[tuple[str, int]] = []
-    for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
-        if uri in below:
-            head = below[uri]
-            pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
-    for start in range(0, len(pairs), PAGE):
-        maps = await speaker_documents.turn_maps(org, ns, pairs[start : start + PAGE])
-        for (uri, rev), turn_map in maps.items():
-            mine = frozenset(
-                t.turn_id for t, basis in sm.turn_bases(person, turn_map) if theirs(uri, t, basis)
-            )
-            if mine:
-                turn_ids[(uri, rev)] = mine
-                runs.setdefault(uri, set())
-    if not runs:
-        return []
-    return await speaker_decisions.find_decisions(
-        org,
-        ns,
-        runs,
-        person_labels=labels,
-        person_turn_ids=turn_ids,
-        needles=person.needles,
-        include_naming=include_naming,
-        edges=edges,
-    )
+    with decision_reads():
+        edges = await speaker_decisions.served_edges(org, ns, uris)
+        pairs: list[tuple[str, int]] = []
+        for uri, revs in sorted(speaker_decisions.cited_revisions(edges).items()):
+            if uri in below:
+                head = below[uri]
+                pairs += [(uri, rev) for rev in sorted(revs) if head is None or rev < head]
+        for start in range(0, len(pairs), PAGE):
+            maps = await speaker_documents.turn_maps(org, ns, pairs[start : start + PAGE])
+            for (uri, rev), turn_map in maps.items():
+                mine = frozenset(
+                    t.turn_id
+                    for t, basis in sm.turn_bases(person, turn_map)
+                    if theirs(uri, t, basis)
+                )
+                if mine:
+                    turn_ids[(uri, rev)] = mine
+                    runs.setdefault(uri, set())
+        if not runs:
+            return []
+        return await speaker_decisions.find_decisions(
+            org,
+            ns,
+            runs,
+            person_labels=labels,
+            person_turn_ids=turn_ids,
+            needles=person.needles,
+            include_naming=include_naming,
+            edges=edges,
+        )
 
 
 def _matched(
@@ -1291,28 +1294,29 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
         found = await _saga_decisions(run, ns, sel, loaded, below)
         await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
 
-    if not run.mirror(ns):
-        # The listed documents the live pages found no head of: the deleted pages judge
-        # those with none at all.
-        not_live: set[str] = set()
-        async for page in listed_pages(run, ns):
+    # The step records and purges what these reads answer.
+    with decision_reads():
+        if not run.mirror(ns):
+            # The listed documents the live pages found no head of: the deleted pages
+            # judge those with none at all.
+            not_live: set[str] = set()
+            async for page in listed_pages(run, ns):
+                live = await speaker_documents.load_current(run.org, ns, page)
+                not_live.update(u for u in page if u not in live)
+                await judge(live)
+            async for page in listed_pages(run, ns):
+                gone = await speaker_documents.load_deleted(run.org, ns, page)
+                await judge(gone, [u for u in page if u in not_live and u not in gone])
+        async for page in version_pages(run, ns):
             live = await speaker_documents.load_current(run.org, ns, page)
-            not_live.update(u for u in page if u not in live)
-            await judge(live)
-        async for page in listed_pages(run, ns):
-            gone = await speaker_documents.load_deleted(run.org, ns, page)
-            await judge(gone, [u for u in page if u in not_live and u not in gone])
-    async for page in version_pages(run, ns):
-        live = await speaker_documents.load_current(run.org, ns, page)
-        missing = [u for u in page if u not in live]
-        gone = await speaker_documents.load_deleted(run.org, ns, missing)
-        await judge({**live, **gone}, [u for u in missing if u not in gone])
-    async for rows in run.recorded("document", ns):
-        await record(
-            await speaker_decisions.late_edges(run.org, ns, _revisions(_by_key(rows)), _since(run))
-        )
-    if not run.mirror(ns):
-        await record(await _read_back(run, ns))
+            missing = [u for u in page if u not in live]
+            gone = await speaker_documents.load_deleted(run.org, ns, missing)
+            await judge({**live, **gone}, [u for u in missing if u not in gone])
+        async for rows in run.recorded("document", ns):
+            revisions = _revisions(_by_key(rows))
+            await record(await speaker_decisions.late_edges(run.org, ns, revisions, _since(run)))
+        if not run.mirror(ns):
+            await record(await _read_back(run, ns))
     return outside
 
 
@@ -1368,8 +1372,7 @@ async def step_decisions(run: SpeakerRun) -> int:
         # rows, and its next run purges the recorded keys again by key.
         raise SpeakerPurgeIncomplete(f"{left} decisions wait for a purge to finish")
     if not run.replay:
-        run.counts["decisions_purged"] = purged
-        await _count_outside(run)
+        await _decision_counts(run, purged)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged
@@ -1389,10 +1392,10 @@ async def _hold_waits(
 ) -> None:
     """The held documents of a page listed, and a wait row each that names the entry the
     release erases them by: in an included mirror, which holds no entry, that of the
-    namespace it mirrors."""
+    namespace it mirrors. The wait rows are written before the `held` items, so a caller
+    stopped between the two writes has recorded no address `held` without its wait row."""
     if not held:
         return
-    await run.record([("held", ns, u, "") for u in sorted(held)])
     home = await mirrors.home_of(run.org, ns) if run.mirror(ns) else ns
     await hold_waits.record_waits(
         run.org,
@@ -1406,6 +1409,7 @@ async def _hold_waits(
         source_names=dict(source_names or {}),
         reopen_done=True,
     )
+    await run.record([("held", ns, u, "") for u in sorted(held)])
 
 
 async def step_rewrite(run: SpeakerRun) -> int:
@@ -1633,6 +1637,11 @@ async def _rewrite_retrying(
     run: SpeakerRun, ns: str, sel: Mapping[str, tuple[str, ...]], d: LoadedDoc, p: Plan
 ) -> Rewritten:
     """The rewrite, and once more over a fresh head when the head moved since the load.
+    When the fresh head still has something to change, the second try reads the holds and
+    that head's source tags again before any record or write, and lists and leaves a head a
+    hold covers as `_rewrite_page` does. No hold is read for a fresh head with nothing to
+    change: nothing is written for it, and `speaker.purge_versions` reads the holds before
+    it purges below it.
     When the fresh head has nothing to change, the planned head is recorded again with no
     turn removed: a turn of it the fresh head still holds is kept by its own match (a name
     alone, say), not one the saga removed that came back. The record keeps the planned
@@ -1654,6 +1663,13 @@ async def _rewrite_retrying(
     again = plan_document(run, ns, fresh, sel)
     if again is None or not again.writes():
         await run.record([("document", ns, d.source_uri, _kept_value(d.row.revision, p.new))])
+        return Rewritten(False, False, fresh.row.revision, 0, 0, False)
+    uri = d.source_uri
+    # Read after the load: a head committed since then fails the write's version check.
+    if hold_ids := (await legal_holds.held_documents(run.org, ns, [uri])).get(uri):
+        await _hold_waits(
+            run, ns, {uri: hold_ids}, {uri: len(again.m.turn_ids)}, {uri: fresh.source_name}
+        )
         return Rewritten(False, False, fresh.row.revision, 0, 0, False)
     await run.record([("document", ns, fresh.source_uri, again.value(fresh))])
     r = await speaker_documents.rewrite_document(
@@ -1934,7 +1950,8 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     recorded the document. A mirror's documents are counted on its line, each address
     once (`_purge_namespace`), the scope's in the receipt's counts; `decisions_purged`
     counts every decision the saga recorded, and `decisions_outside_scope` every one it
-    found outside the reach."""
+    found outside the reach. Each count, and each mirror line, is at least what an earlier
+    run reported (`_at_least`)."""
     purged = 0
     totals = dict.fromkeys(_DOCUMENT_COUNTS, 0)
     lines: dict[str, int] = {}
@@ -1955,26 +1972,35 @@ async def step_purge_versions(run: SpeakerRun) -> int:
         namespaces.update(ns for _kind, ns, _key, _value in rows)
         decisions += len(rows)
     await _drop_answer_caches(run.org, namespaces)
-    run.counts.update(totals)
+    run.counts.update(_at_least(run.counts, totals))
     if not run.replay:
-        run.counts["decisions_purged"] = decisions
-        await _count_outside(run)
+        await _decision_counts(run, decisions)
     if lines:
-        run.detail["mirror_lines"] = lines
+        run.detail["mirror_lines"] = _at_least(run.detail.get("mirror_lines") or {}, lines)
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
     return purged
 
 
-async def _count_outside(run: SpeakerRun) -> None:
-    """`decisions_outside_scope`: the `decision_outside` items recorded, each key once,
-    never below the stored count. A step a census reopens finds again only what the purges
-    left, and a build that records no such item set the count alone."""
+def _at_least(stored: Mapping[str, Any], read: Mapping[str, int]) -> dict[str, int]:
+    """Each count of `read`, raised to the `stored` one. A step reads its counts again from
+    the saga's items, which end 90 days after the request (the table's TTL): a step run
+    after that reads less, so what it reads is a floor, never a total, and the receipt keeps
+    at least what an earlier run reported."""
+    return {key: max(int(stored.get(key) or 0), n) for key, n in read.items()}
+
+
+async def _decision_counts(run: SpeakerRun, purged: int) -> None:
+    """The receipt's decision counts, at least the stored ones (`_at_least`):
+    `decisions_purged`, the `decision` items read (`purged`), and
+    `decisions_outside_scope`, the `decision_outside` items, each key once. A step a census
+    reopens finds again only what the purges left, and a build that records no
+    `decision_outside` item set its count alone."""
     outside = 0
     async for rows in run.recorded(speaker_items.OUTSIDE, None):
         outside += len(rows)
-    kept = run.counts.get("decisions_outside_scope", 0)
-    run.counts["decisions_outside_scope"] = max(kept, outside)
+    read = {"decisions_purged": purged, "decisions_outside_scope": outside}
+    run.counts.update(_at_least(run.counts, read))
 
 
 async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], int, int]:
@@ -2513,14 +2539,16 @@ async def _discussion_head(org: str, namespace: str, source_uri: str) -> bool:
 
 async def after_mined(org: str, namespace: str, source_uri: str) -> int:
     """The decisions just mined from a held turn-mapped document (a meeting, a chat or a
-    page whose map names its blocks' authors) that quote a person an entry of the
-    namespace keeps out: memory is not held, so they go now. Their keys are written on the
-    document's wait row first, and the keys that row names already, which an earlier purge
-    left unconfirmed and no read finds again, are purged with them.
-    SpeakerPurgeIncomplete when a key is still unconfirmed: the mining try fails, and the
-    next one, or the release, purges the row's keys again. 0, with one keyed read, in a
-    namespace with no entry; 0 for a head that is absent, deleted or not turn-mapped, also
-    when the entries cannot be read (SuppressionUnreadable only for a turn-mapped head)."""
+    page whose map names its blocks' authors) that quote a person an entry of the namespace
+    keeps out, judged at its head by the entry's match there, and in each version below it a
+    decision cites as the release judges them (`_in_reach`, not a mirror's): memory is not
+    held, so they go now. Their keys are written on the document's wait row first, and the
+    keys that row names already, which an earlier purge left unconfirmed and no read finds
+    again, are purged with them. SpeakerPurgeIncomplete when a key is still unconfirmed: the
+    mining try fails, and the next one, or the release, purges the row's keys again. 0, with
+    one keyed read, in a namespace with no entry; 0 for a head that is absent, deleted or
+    not turn-mapped, also when the entries cannot be read (SuppressionUnreadable only for a
+    turn-mapped head)."""
     try:
         sup = await suppression.suppressor(org, namespace)
     except suppression.SuppressionUnreadable:
@@ -2552,7 +2580,8 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
             return 0
         se = await speaker_entries.entry(org, namespace, hit.entry_id)
         if se is not None:
-            found.append((se, await _in_reach(org, namespace, d, m, se), len(m.turn_ids)))
+            reach = await _in_reach(org, namespace, d, m, se, mirror=False)
+            found.append((se, reach, len(m.turn_ids)))
     keys: set[MemoryKey] = set()
     left: set[MemoryKey] = set()
     for se, mine, turns in found:
@@ -2584,16 +2613,21 @@ async def after_mined(org: str, namespace: str, source_uri: str) -> int:
 
 
 async def _in_reach(
-    org: str,
-    namespace: str,
-    d: LoadedDoc,
-    m: DocMatch,
-    se: SuppressionEntry,
-    *,
-    mirror: bool = False,
+    org: str, namespace: str, d: LoadedDoc, m: DocMatch, se: SuppressionEntry, *, mirror: bool
 ) -> set[MemoryKey]:
-    """The decisions mined from `d` that the entry's erasure purges (`_reached`)."""
-    return _reached(se, await _found_for_entry(org, namespace, d, m, se, mirror=mirror))
+    """The decisions mined from `d` that the entry's erasure purges (`_reached`): judged
+    by `m`, the person's turns at the head, and by their turns in the map of each version
+    below it a decision cites (`_entry_below_the_head`). One edge read."""
+    judged = await _judged_decisions(
+        org,
+        namespace,
+        se.person,
+        include_naming=bool(se.include_naming_decisions),
+        at_heads=[(d, m)],
+        below={d.source_uri: d.row.revision},
+        theirs=_entry_below_the_head(se, mirror),
+    )
+    return _reached(se, judged)
 
 
 async def _headless_reach(
@@ -2620,29 +2654,6 @@ def _reached(
     too, when it asked), each in a namespace of its reach."""
     include_naming = bool(se.include_naming_decisions)
     return {f.key for f in found if _wanted(f, include_naming) and se.reaches(f.key[0])}
-
-
-async def _found_for_entry(
-    org: str,
-    namespace: str,
-    d: LoadedDoc,
-    m: DocMatch,
-    se: SuppressionEntry,
-    *,
-    mirror: bool,
-) -> list[speaker_decisions.FoundDecision]:
-    """The decisions mined from `d` that quote or name the person: judged by `m`, the
-    person's turns at the head, and by their turns in the map of each version below it a
-    decision cites (`_judged_decisions`, by `_entry_below_the_head`). One edge read."""
-    return await _judged_decisions(
-        org,
-        namespace,
-        se.person,
-        include_naming=bool(se.include_naming_decisions),
-        at_heads=[(d, m)],
-        below={d.source_uri: d.row.revision},
-        theirs=_entry_below_the_head(se, mirror),
-    )
 
 
 def _entry_below_the_head(se: SuppressionEntry, mirror: bool) -> TurnFilter:
@@ -2951,7 +2962,8 @@ async def _release_rewrite(
     """The release's rewrite of the live head `d` as `_release_plan` judged it (`m`,
     `retitle_at`), and once more over the head written since its load on a conflict
     (`_release_again`): the keys of the turns the written head left out, or None when it
-    conflicted twice or leaked."""
+    conflicted twice, leaked, found no live head left or found a hold covering the head
+    written since."""
     keys = frozenset(sm.removed_turn_keys(d.turn_map, d.text, m.turn_ids))
     r = await speaker_documents.rewrite_document(
         org,
@@ -2985,11 +2997,15 @@ async def _release_again(
     (`_release_plan`): what it wrote, and the keys of the turns it removed (none when the
     fresh head holds nothing of the person, so a passage the first head held by a stronger
     key is not residue in a head that names them by a name alone). A conflict when no live
-    head is left: a deleted one, or none, is the next try's to judge."""
+    head is left (a deleted one, or none, is the next try's to judge), and when a hold
+    covers the fresh head, read again after the load and before the head is judged."""
     fresh = (await speaker_documents.load_current(org, namespace, [uri])).get(uri)
     if fresh is None:
         # Deleted since the load, or purged whole: the next try judges what is there.
         return Rewritten(False, True, 0, 0, 0, False), frozenset()
+    if (await legal_holds.held_documents(org, namespace, [uri])).get(uri):
+        # A hold covers the head written since: the row waits, as a held one of the page.
+        return Rewritten(False, True, fresh.row.revision, 0, 0, False), frozenset()
     m, retitle_at = _release_plan(se, fresh, mirror=mirror, erased=erased)
     if not (m.turn_ids or m.participants or retitle_at is not None):
         return Rewritten(False, False, fresh.row.revision, 0, 0, False), frozenset()

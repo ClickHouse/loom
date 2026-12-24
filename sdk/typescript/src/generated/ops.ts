@@ -10104,6 +10104,10 @@ export interface KnowledgeFacetExplain {
   entry?: number | null;
   generation?: string | null;
   inputs?: string[] | null;
+  block?: string | null;
+  author?: string | null;
+  dataset?: string | null;
+  snapshot?: string | null;
 }
 
 export interface FetchItemOut {
@@ -12298,6 +12302,8 @@ export interface SourceProfile {
   extractors?: Array<DefaultExtractor | ReferenceRule>;
   container?: ContainerRule | null;
   facets?: FacetRule[];
+  blocks?: BlockRule[];
+  boilerplate?: BoilerplateRule[];
 }
 
 export interface LinkFieldRule {
@@ -12410,7 +12416,7 @@ export interface FacetRule {
   type: "keyword" | "enum" | "number" | "version" | "datetime" | "duration" | "boolean" | "person" | "address";
   values?: string[] | null;
   multi?: boolean;
-  rule: FieldRule | LabelMapRule | PathMapRule | TemplateRule | TitleTagRule | SectionRule | DerivedRule | CaptureRule;
+  rule: FieldRule | LabelMapRule | PathMapRule | TemplateRule | TitleTagRule | SectionRule | DerivedRule | CaptureRule | BlockFacet | StackSignatureFacet | DictionaryFacet;
 }
 
 export interface FieldRule {
@@ -12482,6 +12488,57 @@ export interface CaptureRule {
   pattern: string;
   input?: "text" | "title";
   first?: boolean;
+}
+
+export interface BlockFacet {
+  kind: "block";
+  block: string;
+  key: string;
+}
+
+export interface StackSignatureFacet {
+  kind: "stack_signature";
+  heading?: string | null;
+  fence?: string | null;
+  frames?: number;
+  frame_pattern?: string | null;
+}
+
+export interface DictionaryFacet {
+  kind: "dictionary";
+  input: string;
+  source_uri: string;
+  dataset_id: string;
+  key_column: string;
+  value_column: string;
+}
+
+export interface BlockRule {
+  id: string;
+  version: number;
+  marker: string;
+  format: "kv" | "yaml" | "json";
+  fields: Record<string, BlockFieldDef>;
+  enums?: Record<string, string[]>;
+  required?: string[];
+  authors?: string[];
+}
+
+export interface BlockFieldDef {
+  type: "keyword" | "enum" | "number" | "version" | "datetime" | "duration" | "boolean" | "person" | "address";
+  multi?: boolean;
+  link?: BlockLink | null;
+}
+
+export interface BlockLink {
+  relation: string;
+  extractor: string;
+}
+
+export interface BoilerplateRule {
+  id: string;
+  heading?: string | null;
+  pattern?: string | null;
 }
 
 export interface KnowledgeSourceAddInput {
@@ -12995,6 +13052,8 @@ export interface KnowledgeSourceSync {
   facets_dropped?: number;
   /** Each facet rule's counts over the last sync pass, by rule id: `written` (the values it produced), `dropped`, and `unmatched` (the items no generation of a templ */
   facet_rules?: Record<string, Record<string, number>>;
+  /** The last 20 machine blocks the last sync pass's derives ignored, oldest first. Empty when none was, and for a source whose copies are in a mirror. */
+  block_issues?: KnowledgeSourceBlockIssue[];
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -13057,6 +13116,15 @@ export interface KnowledgeSourceRevocation {
   deferred?: number;
   /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
   hold_ids?: string[] | null;
+}
+
+export interface KnowledgeSourceBlockIssue {
+  /** The address of the item that holds the block. */
+  address: string;
+  /** The id of the profile's block rule. */
+  block: string;
+  /** Why it was ignored: block_malformed (the body did not parse, repeated a key, held a nested value or was past 8 KiB), block_missing_required, block_invalid_enum, */
+  reason: string;
 }
 
 export interface KnowledgeSourceRepositoryState {
@@ -14222,6 +14290,9 @@ export interface PreviewItem {
   keys?: PreviewKey[] | null;
   keys_total?: number | null;
   facets?: PreviewFacet[] | null;
+  stripped?: PreviewStrip[] | null;
+  blocks?: PreviewBlock[] | null;
+  refetch?: boolean | null;
 }
 
 export interface PreviewLink {
@@ -14257,6 +14328,22 @@ export interface PreviewFacet {
   type: string;
   rule_id: string;
   change: "added" | "removed" | "unchanged";
+}
+
+export interface PreviewStrip {
+  rule: string;
+  start: number;
+  end: number;
+  chars: number;
+  excerpt?: string;
+}
+
+export interface PreviewBlock {
+  block: string;
+  author?: string;
+  state: "valid" | "invalid" | "malformed";
+  trusted?: boolean;
+  reason?: string | null;
 }
 
 export interface RuleChanges {
@@ -20163,6 +20250,7 @@ export interface MemorySearchInput {
   tags_every?: boolean;
   /** Rows carrying any of these tags are left out of the results; default none. */
   exclude_tags?: string[];
+  /** `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. A private note */
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | "taken_up" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
@@ -20317,6 +20405,7 @@ export interface MemorySearchTraceInput {
   tags_every?: boolean;
   /** Rows carrying any of these tags are left out of the results; default none. */
   exclude_tags?: string[];
+  /** `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. A private note */
   scope?: "private" | "shared";
   namespace_scope?: "this" | "all_mine" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";

@@ -80,7 +80,7 @@ def parse_credential(text: str) -> AppCredential:
     ValueError with CREDENTIAL_FORM for any other text."""
     try:
         raw = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ValueError(CREDENTIAL_FORM) from None
     if not isinstance(raw, dict) or set(raw) != {"app_id", "installation_id", "private_key"}:
         raise ValueError(CREDENTIAL_FORM)
