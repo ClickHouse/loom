@@ -92,6 +92,8 @@ class _TraceCH:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
             return {"stored": 0, "elsewhere": 0}
+        if "AS verified_at FROM loom.erasure_requests" in sql:  # no apply wrote the head
+            return None
         if " AS v" in sql and "count()" not in sql:  # a step's cut, the server's clock
             return {"v": 1}
         if "count()" not in sql:
