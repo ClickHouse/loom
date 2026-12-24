@@ -2010,7 +2010,7 @@ def test_a_closed_by_the_server_never_writes_is_a_clients_close(env) -> None:
     assert events == []
 
 
-def test_a_run_the_server_closed_takes_its_clients_close_once(env) -> None:
+def test_a_run_the_idle_sweep_closed_takes_its_clients_close_once(env) -> None:
     """The idle sweep's close judged nothing: the client's close after it lands and
     credits, and the row it writes names no server close, so a third close is the second
     of the client's."""

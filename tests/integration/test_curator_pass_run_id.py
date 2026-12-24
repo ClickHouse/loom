@@ -166,12 +166,13 @@ async def test_a_sessions_run_is_not_completed_by_a_caller(
         for supplied in (held, free):
             refused = await _refusal(c, "run.complete", {**complete, "run_id": supplied}, supplied)
             assert refused == absent, supplied
+    # The planted version: any write an op made to the row would have replaced it.
     still = ch_client.query(
-        "SELECT status, goal FROM loom.agent_runs FINAL WHERE org = {org:String} "
+        "SELECT status, goal, version FROM loom.agent_runs FINAL WHERE org = {org:String} "
         "AND namespace = {ns:String} AND run_id = {id:String}",
         parameters={"org": org, "ns": NS, "id": held},
     ).result_rows
-    assert still == [("active", GOAL)]
+    assert still == [("active", GOAL, 1)]
 
 
 @pytest.mark.asyncio

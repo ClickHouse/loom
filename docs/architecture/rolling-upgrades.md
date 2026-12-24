@@ -19115,13 +19115,14 @@ in ClickHouse as before.
 799. **`run.complete` answers the id of an MCP session's run as a run that does not
      exist** (no migration; no stored form, wire field or statement changes): N answers
      a `run.complete` on an id of the shape of an MCP session's run (`mcp-` and 40 hex
-     digits) with 404 `RESOURCE_NOT_FOUND` and leaves the run's row as it is, whether the
-     call names the id in `run_id` or takes it from the `X-Loom-Run-Id` header over MCP,
-     as both builds answer a curator's id
+     digits) with `RESOURCE_NOT_FOUND` (404 over HTTP, an error result with that code
+     over MCP) and leaves the run's row as it is, whether the call names the id in
+     `run_id` or takes it from the `X-Loom-Run-Id` header over MCP, as both builds
+     answer a curator's id
      ([ids the server reserves](../features/runs.md#ids-the-server-reserves)). N-1
      accepts the call as a close of, or a report on, the session's run. A call is
-     answered by the build of the replica it reaches, so while both serve the same call
-     is not found on one replica and lands on another. A run N-1 closed that way is
+     answered by the build of the replica it reaches, so while both serve, the same
+     call is not found on one replica and lands on another. A run N-1 closed that way is
      re-opened by the transport as after any close, and what the call wrote stays. The
      coding plugins and the SDKs complete and claim only runs `run.begin`
      opened, whose ids never have the shape on either build, so both builds answer
