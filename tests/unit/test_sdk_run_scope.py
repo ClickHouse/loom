@@ -337,6 +337,23 @@ async def test_misled_keys_go_in_the_close_that_carries_the_used_ones(agent: Age
     assert done["memories_misled"] == ["both", "hit"]
 
 
+@pytest.mark.parametrize(
+    ("used", "outcome"),
+    [(("bad",), ""), (("bad", "good"), "positive")],
+    ids=["none_left", "one_left"],
+)
+async def test_only_a_used_key_that_did_not_mislead_makes_the_outcome_positive(
+    agent: Agent, used: tuple[str, ...], outcome: str
+) -> None:
+    t: Any = agent.transport
+    async with agent.run_scope(goal="g") as run:
+        run.used(*used)
+        run.misled("bad")
+        run.delivered()  # bounds the credit, not the outcome
+    done = t.payload("/v1/run.complete")
+    assert done["status"] == "completed" and done["outcome"] == outcome
+
+
 async def test_a_scope_nothing_misled_sends_no_field(agent: Agent) -> None:
     t: Any = agent.transport
     async with agent.run_scope(goal="g") as run:

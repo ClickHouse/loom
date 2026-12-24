@@ -1001,10 +1001,11 @@ class RunScope:
     of each where an answer or a hit named one, the keys passed to `misled()`, status
     `completed` (or `run.status` when the block set it), `failed` on an
     exception or `cancelled` on a cancellation (either propagates after the
-    ledger row is written), and outcome `positive` when memories were used on
-    a clean exit, `negative` on failure, unless set explicitly, and
-    `run.summary` when the block set it. Inside the block,
-    writes without a run_id carry the run's, typed or through `Agent.call`
+    ledger row is written), and `run.summary` when the block set it. The outcome
+    is `run.outcome` when the block set it, else `negative` for a failed run and
+    `positive` for a completed one with a used key that `misled()` does not name;
+    otherwise it is left empty, and the server derives it from the status. Inside
+    the block, writes without a run_id carry the run's, typed or through `Agent.call`
     (Session, AgentTools), and every call is labelled with it (`scope_label`).
     The ledger write is best-effort: a failed complete() never masks the
     block's own exception."""
@@ -1308,15 +1309,15 @@ class RunScope:
         status = self.status
         if exc_type is not None:
             status = "cancelled" if issubclass(exc_type, asyncio.CancelledError) else "failed"
+        # A key named both ways is misled only, as the server counts it.
+        misled = {k.strip() for k in self.misled_keys}
+        used, credited = [k for k in self.used_keys if k.strip() not in misled], None
         outcome = self.outcome
         if not outcome:
             if status == "failed":
                 outcome = "negative"
-            elif status == "completed" and self.used_keys:
+            elif status == "completed" and used:
                 outcome = "positive"
-        # A key named both ways is misled only, as the server counts it.
-        misled = {k.strip() for k in self.misled_keys}
-        used, credited = [k for k in self.used_keys if k.strip() not in misled], None
         if self.delivered_keys is not None:
             # Only the used keys among the delivered ones earn credit. Sending just those
             # as memories_used keeps the list within run.complete's bound and needs no
