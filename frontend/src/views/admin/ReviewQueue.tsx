@@ -422,6 +422,58 @@ const GROUPS = [
   { value: "browse", label: "Browse" },
 ];
 
+// A task stays in one place even when its tab moves between Browse and To decide.
+const REVIEW_TASKS: readonly [QueueTab, string][] = [
+  ["curator", "Find what needs attention first"],
+  ["proposals", "Decide whether to share a suggested memory"],
+  ["conflicts", "Compare memories that disagree"],
+  ["exceptions", "Revisit a pair allowed to coexist"],
+  ["duplicates", "Compare copies of the same information"],
+  ["auto", "See why a memory was retired"],
+  ["stewardship", "Schedule a review or see who last checked an item"],
+  ["schema_checks", "Check the tables and columns a saved query uses"],
+  ["definitions", "Clarify a term with several meanings"],
+  ["skills", "Review a teammate’s skill before publication"],
+  ["reports", "Report missing knowledge or investigate an error"],
+  ["corrections", "Check a proposed fix and its evidence"],
+];
+
+function ReviewTasks({ onPick }: { onPick: (tab: QueueTab) => void }) {
+  const [open, setOpen] = useState(false);
+  const guide = useRef<HTMLDetailsElement>(null);
+  return (
+    <details
+      ref={guide}
+      className="min-w-0 text-sm open:w-full"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <Summary>Find a queue by task</Summary>
+      {open && (
+        <nav aria-label="Review tasks" className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-3">
+          {REVIEW_TASKS.map(([destination, task]) => (
+            <div key={destination}>
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                className="whitespace-normal text-left"
+                onClick={() => {
+                  if (guide.current) guide.current.open = false;
+                  onPick(destination);
+                  focusViewHeading();
+                }}
+              >
+                {task}
+              </Link>
+              <div className="text-xs text-text-muted">{QUEUE_TABS[destination]}</div>
+            </div>
+          ))}
+        </nav>
+      )}
+    </details>
+  );
+}
+
 /** The worklist's answer for the page: null until it is read, `failed` when it could not be. */
 type Work = ReviewWork | "failed" | null;
 
@@ -772,7 +824,7 @@ export function ReviewQueue() {
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
-      <div className="mb-4">
+      <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2">
         <ButtonGroup
           aria-label="Review queue"
           options={GROUPS}
@@ -781,6 +833,7 @@ export function ReviewQueue() {
             if (v !== group) pick(v === "browse" ? (browse[0]?.tab ?? "stewardship") : first);
           }}
         />
+        <ReviewTasks key={scopeKey} onPick={pick} />
         <p className="sr-only" aria-live="polite">
           {moved}
         </p>
@@ -1113,6 +1166,45 @@ async function resolverHistory(scope: { org: string; namespace: string }, ids: s
   return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
 }
 
+/** A key can identify more than one writer's memory. */
+function comparisonLabel(row: ConflictRow, other?: ConflictRow): string {
+  if (row.memory_key !== other?.memory_key) return row.memory_key;
+  const preview = (r: ConflictRow) =>
+    r.sensitivity === "high" || r.value == null ? "" : truncate(formatValue(r.value), 54);
+  const text = preview(row);
+  return text && text !== preview(other) ? `${row.memory_key} “${text}”` : `${row.memory_key} (ID ${row.memory_id})`;
+}
+
+/** Only a verified update of the same fact can retire another memory in bulk. */
+function whyReviewPair(
+  target: ConflictRow,
+  peer: ConflictRow,
+  pair: Record<string, unknown>,
+  judgedSha: string,
+  unsettled: boolean,
+): string | null {
+  if (unsettled) return "The last decision needs another look. Check the current memories before deciding.";
+  if (target.pinned || peer.pinned || target.sensitivity === "high" || peer.sensitivity === "high")
+    return "A pinned or sensitive memory needs an individual decision.";
+  if (pair.action !== "flag")
+    return "The last comparison found no update to apply. Check whether both claims can be true.";
+  if (!judgedSha || !target.content_sha256 || !peer.content_sha256 || !pair.memory_sha256 || !pair.peer_sha256)
+    return "Loom cannot verify both versions from the recorded comparison. Read both memories before deciding.";
+  if (
+    judgedSha !== target.content_sha256 ||
+    pair.memory_sha256 !== target.content_sha256 ||
+    pair.peer_sha256 !== peer.content_sha256
+  )
+    return "At least one memory has changed since the comparison. Check the current versions below.";
+  if (pair.verdict === "contradiction")
+    return "The resolver found a contradiction. It could not tell which memory to keep.";
+  if (pair.verdict !== "update" || pair.same_entity !== true || pair.same_attribute !== true)
+    return "The comparison did not establish that one claim updates the same fact. Check the subject, scope and date.";
+  if (pair.reason || typeof pair.confidence !== "number" || !Number.isFinite(pair.confidence))
+    return "The resolver flagged this update for individual review. Check which version still applies.";
+  return null;
+}
+
 function ConflictsPanel() {
   const identity = useIdentity();
   // Each decision stays in view for a role that cannot resolve, with what it needs.
@@ -1134,7 +1226,9 @@ function ConflictsPanel() {
   const [suggestionsAsked, setSuggestionsAsked] = useState(false);
   const [suggestionPage, setSuggestionPage] = useState(0);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
-  const [bulkResults, setBulkResults] = useState<ResolverAcceptResult[] | null>(null);
+  const [bulkResults, setBulkResults] = useState<
+    (ResolverAcceptResult & { targetKey: string; peerKey: string })[] | null
+  >(null);
   // Pairs a bulk accept left stale or failed: sent again they answer the same, so they
   // leave the suggestions until the queue reloads.
   const [unsettled, setUnsettled] = useState<Set<string>>(new Set());
@@ -1276,7 +1370,29 @@ function ConflictsPanel() {
 
   const bulkOutcome = bulkResults && (
     <div role="status" className="mt-3 text-sm">
-      {bulkResults.map((r) => `${r.memory_id.slice(0, 8)}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`).join(" · ")}
+      <ul className="m-0 space-y-1 pl-5">
+        {bulkResults.map((r) => (
+          <li key={`${r.memory_id}/${r.peer_id}`} className="break-words">
+            {r.status === "resolved"
+              ? `Kept ${r.targetKey} and retired ${r.peerKey}.`
+              : `Skipped ${r.targetKey} and ${r.peerKey}. ${r.reason || (r.status === "stale" ? "The conflict changed." : "The update failed.")}`}
+          </li>
+        ))}
+      </ul>
+      {bulkResults.some((r) => r.status !== "resolved") && (
+        <Button
+          htmlType="button"
+          type="secondary"
+          disabled={busy || loadingMore || loadingResolver}
+          onClick={() => {
+            setBulkResults(null);
+            setRows(null);
+            setReload((n) => n + 1);
+          }}
+        >
+          Refresh conflicts
+        </Button>
+      )}
     </div>
   );
 
@@ -1414,12 +1530,6 @@ function ConflictsPanel() {
   const flip = picked.peer !== undefined && swapped === picked.key;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
-  // A decision is about this memory: it settles every conflict the memory is in, so the
-  // other lines that hold it go with it.
-  const alsoWith = queued
-    .filter((q) => q !== picked && [q.row, q.peer].includes(current))
-    .map((q) => (q.row === current ? q.peer : q.row)?.memory_key ?? "");
-
   const byId = new Map(rows.map((r) => [r.memory_id, r]));
   const suggestions = new Map<
     string,
@@ -1431,7 +1541,7 @@ function ConflictsPanel() {
     }
   >();
   const firstByPair = new Map<string, { ts: string; hash: string }>();
-  const contradictions = new Set<string>();
+  const manual = new Map<string, string>();
   for (const event of resolverEvents) {
     if (!event.row_hash) continue;
     const subject = parseAuditSubject(event.subject);
@@ -1447,48 +1557,26 @@ function ConflictsPanel() {
       if (first) {
         if (first.ts === event.ts && first.hash !== event.row_hash) {
           suggestions.delete(pairKey);
-          contradictions.delete(pairKey);
+          manual.set(pairKey, "Two comparisons have the same time. Review the memories before choosing which to keep.");
         }
         continue;
       }
       firstByPair.set(pairKey, { ts: event.ts, hash: event.row_hash });
       const target = byId.get(memoryId);
       const peer = byId.get(peerId);
-      const confidence = Number(p.confidence);
-      if (
-        !target ||
-        !peer ||
-        !judgedSha ||
-        !peer.content_sha256 ||
-        unsettled.has(pairKey) ||
-        target.pinned ||
-        peer.pinned ||
-        target.sensitivity === "high" ||
-        peer.sensitivity === "high" ||
-        !target.conflict_with.includes(peerId) ||
-        !peer.conflict_with.includes(memoryId) ||
-        p.action !== "flag" ||
-        judgedSha !== target.content_sha256 ||
-        p.memory_sha256 !== target.content_sha256 ||
-        p.peer_sha256 !== peer.content_sha256
-      )
+      if (!target || !peer || !target.conflict_with.includes(peerId) || !peer.conflict_with.includes(memoryId))
         continue;
-      if (p.verdict === "contradiction") contradictions.add(pairKey);
-      if (
-        // A flag the resolver chose over a retirement (the peer's standing) is a person's call.
-        Boolean(p.reason) ||
-        p.verdict !== "update" ||
-        p.same_entity !== true ||
-        p.same_attribute !== true ||
-        !Number.isFinite(confidence)
-      )
+      const reason = whyReviewPair(target, peer, p, judgedSha, unsettled.has(pairKey));
+      if (reason) {
+        manual.set(pairKey, reason);
         continue;
+      }
       const key = `${memoryId}/${peerId}/${event.row_hash}`;
       suggestions.set(pairKey, {
         key,
         target,
         peer,
-        confidence,
+        confidence: Number(p.confidence),
         memory_id: memoryId,
         peer_id: peerId,
         memory_sha256: target.content_sha256,
@@ -1559,7 +1647,18 @@ function ConflictsPanel() {
         items.map(({ key: _key, target: _target, peer: _peer, confidence: _confidence, ...item }) => item),
       );
       if (visit.current !== myVisit || queueNow.current !== myQueue) return;
-      setBulkResults(result.results);
+      // Keep the labels the reviewer saw, including for rows about to leave the queue.
+      setBulkResults(
+        result.results.map((r) => {
+          const target = byId.get(r.memory_id);
+          const peer = byId.get(r.peer_id);
+          return {
+            ...r,
+            targetKey: target ? comparisonLabel(target, peer) : r.memory_id,
+            peerKey: peer ? comparisonLabel(peer, target) : r.peer_id,
+          };
+        }),
+      );
       setBulkSelected(new Set());
       const left = result.results.filter((r) => r.status !== "resolved");
       if (left.length)
@@ -1630,6 +1729,10 @@ function ConflictsPanel() {
     open ??
     (cut ? undefined : (current.conflict_with?.find((id) => id !== note?.successorId) ?? current.conflict_with?.[0]));
   const selectedPair = [current.memory_id, peerId].sort().join("/");
+  // The server settles every open conflict of A. A named peer may be on a later
+  // page or already settled, so distinguish references from confirmed conflicts.
+  const alsoWith = [...new Set(current.conflict_with)].filter((id) => id && id !== current.memory_id && id !== peerId);
+  const multiple = !cut && !restate && (alsoWith.length > 0 || current.conflict_with_hidden === true);
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1653,9 +1756,19 @@ function ConflictsPanel() {
         title: `Delete ${current.memory_key}?`,
         // A peer keeps A in its conflict list: a restore brings A back conflicted while a
         // peer then in conflict names it, else active (`_standing` in memory.restore).
-        message: `${peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
+        message: `${multiple ? "This settles all open conflicts involving A. The other memories stay. " : peerKey ? `${peerKey} stays. ` : ""}Memories → Recently deleted can restore ${current.memory_key} for 14 days. It comes back active, unless a memory then in conflict still names it.${resting ? ` ${deleteAdds(resting.n)}` : ""}`,
         confirmLabel: "Delete",
         danger: true,
+      });
+      if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
+    } else if (multiple) {
+      const keep = decision === "revise";
+      const yes = await confirmAction({
+        title: keep ? "Keep A in all its open conflicts?" : "Allow all of A’s open conflicts?",
+        message: keep
+          ? `Keeping ${current.memory_key} retires every memory still flagged against it, including any outside this comparison.`
+          : `This keeps ${current.memory_key} and the other memories. It records exceptions for every active memory A names, including earlier conflicts that are already settled.`,
+        confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
     }
@@ -1741,12 +1854,12 @@ function ConflictsPanel() {
             "Could not check the full resolver history. Review each conflict individually."
           ) : (
             <>
-              <span>The resolver has no suggestion for these conflicts.</span>{" "}
+              <span>No verified updates to review in bulk.</span>{" "}
               {!queued.some((q) => q.peer)
-                ? "No loaded pair has both memories flagged against each other."
+                ? "None of the loaded memories flag each other. Review them one at a time."
                 : resolverEvents.length === 0
-                  ? "No resolver judgement was found for these memory pairs."
-                  : "Only updates that match both current memories can be accepted together. Contradictions need your decision."}
+                  ? "The resolver has no saved comparisons for these pairs."
+                  : "Only confirmed updates to the same fact can be accepted together. Check each pair below."}
               {next !== null && " Load more conflicts to check additional pairs."}
             </>
           )}
@@ -1757,7 +1870,7 @@ function ConflictsPanel() {
           <CountResting keys={retiredKeys} />
           <SectionHeading label="Resolver update suggestions" />
           <p className="m-0 mb-3 text-sm text-text-muted">
-            Each update keeps the first memory and replaces the second. Check both values before accepting.
+            Check each proposed change before accepting. Open a memory to read the full text.
           </p>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <Button
@@ -1790,9 +1903,10 @@ function ConflictsPanel() {
           <ul className="m-0 list-none space-y-3 p-0">
             {selectableSuggestions.map((s) => (
               <li key={s.key} className="border-t border-border-subtle pt-3">
-                <label className="flex items-start gap-2">
+                <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
+                    aria-label={`Keep ${comparisonLabel(s.target, s.peer)} and retire ${comparisonLabel(s.peer, s.target)}`}
                     checked={bulkSelected.has(s.key)}
                     disabled={busy || !!resolveReason}
                     onChange={(e) =>
@@ -1804,44 +1918,58 @@ function ConflictsPanel() {
                       })
                     }
                   />
-                  <span className="min-w-0">
-                    <strong>{s.target.memory_key}</strong> replaces <strong>{s.peer.memory_key}</strong>
-                    <span className="ml-2 text-text-muted">update · {(s.confidence * 100).toFixed(1)}%</span>
-                    <span className="ml-2 text-text-muted">
-                      {s.target.capture_origin || "unknown"} → {s.peer.capture_origin || "unknown"}
-                    </span>
-                    <span className="mt-1 block text-xs text-text-muted">
-                      {truncate(formatValue(s.target.value), 220)} ← {truncate(formatValue(s.peer.value), 220)}
-                    </span>
+                  <span className="text-sm">
+                    Select update · Resolver confidence {(s.confidence * 100).toFixed(1)}%
                   </span>
                 </label>
+                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      ["Keep", s.target],
+                      ["Retire", s.peer],
+                    ] as const
+                  ).map(([action, memory]) => (
+                    <div key={action} className="min-w-0">
+                      <div className="flex flex-wrap items-baseline gap-x-2">
+                        <strong className="text-sm">{action}</strong>
+                        <MemoryKey memoryId={memory.memory_id} memKey={memory.memory_key} />
+                        {memory.capture_origin && (
+                          <span className="break-all text-xs text-text-muted">{memory.capture_origin}</span>
+                        )}
+                      </div>
+                      <p className="m-0 mt-1 break-words text-sm">{truncate(formatValue(memory.value), 220)}</p>
+                    </div>
+                  ))}
+                </div>
               </li>
             ))}
           </ul>
-          <div className="mt-3 flex gap-2">
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={visiblePage === 0 || busy}
-              onClick={() => {
-                setSuggestionPage(visiblePage - 1);
-                setBulkSelected(new Set());
-              }}
-            >
-              Previous suggestions
-            </Button>
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={(visiblePage + 1) * 100 >= uniqueSuggestions.length || busy}
-              onClick={() => {
-                setSuggestionPage(visiblePage + 1);
-                setBulkSelected(new Set());
-              }}
-            >
-              Next suggestions
-            </Button>
-          </div>
+          {uniqueSuggestions.length > 100 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="secondary"
+                htmlType="button"
+                disabled={visiblePage === 0 || busy}
+                onClick={() => {
+                  setSuggestionPage(visiblePage - 1);
+                  setBulkSelected(new Set());
+                }}
+              >
+                Previous suggestions
+              </Button>
+              <Button
+                type="secondary"
+                htmlType="button"
+                disabled={(visiblePage + 1) * 100 >= uniqueSuggestions.length || busy}
+                onClick={() => {
+                  setSuggestionPage(visiblePage + 1);
+                  setBulkSelected(new Set());
+                }}
+              >
+                Next suggestions
+              </Button>
+            </div>
+          )}
         </Panel>
       )}
       {bulkOutcome}
@@ -1857,14 +1985,34 @@ function ConflictsPanel() {
             {cut ? "It names a memory outside your read scope." : "Deciding it here clears that flag too."}
           </p>
         )}
-        {alsoWith.length > 0 && (
-          <p className="m-0 mb-3 text-sm">
-            A decision here settles this memory's conflicts with {alsoWith.join(", ")} too.
-          </p>
+        {multiple && (
+          <div className="mb-3 text-sm">
+            <p className="m-0">
+              This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged
+              against it.
+            </p>
+            {current.conflict_with_hidden && <p className="m-0">Some related memories are outside your access.</p>}
+            {alsoWith.length > 0 && (
+              <details
+                key={JSON.stringify([identity.org, identity.namespace, selectedPair, current.memory_id])}
+                className="mt-2"
+              >
+                <Summary>Other memories named by A ({fmtInt(alsoWith.length)})</Summary>
+                <ul className="m-0 mt-2 space-y-1 pl-5">
+                  {alsoWith.map((id) => (
+                    <li key={id}>
+                      <MemoryKey memoryId={id} memKey={byId.get(id)?.memory_key} />
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
         )}
-        {contradictions.has(selectedPair) && (
+        {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
           <p className="m-0 mb-3 text-sm">
-            The resolver found a contradiction. It could not tell which memory to keep.
+            {manual.get(selectedPair) ??
+              "No recorded comparison was found for this pair. Check both sources before deciding."}
           </p>
         )}
         <section
@@ -1916,6 +2064,7 @@ function ConflictsPanel() {
           <RevisionHint
             key={`${queueKey}/${current.memory_id}/${current.version}/${suggestionsAsked}`}
             memoryId={current.memory_id}
+            multiple={multiple}
             automatic={suggestionsAsked && !suggestions.has(selectedPair)}
           />
         )}
@@ -1957,7 +2106,7 @@ function ConflictsPanel() {
             <>
               <Unavailable reason={decideReason}>
                 <Button type="secondary" htmlType="button" onClick={() => decide("allow")} disabled={busy}>
-                  Allow both
+                  {multiple ? "Allow all" : "Allow both"}
                 </Button>
               </Unavailable>
               <Unavailable reason={decideReason}>
@@ -1979,7 +2128,7 @@ function ConflictsPanel() {
                   onClick={() => decide("revise")}
                   disabled={busy}
                 >
-                  Keep A
+                  {multiple ? "Keep A in all conflicts" : "Keep A"}
                 </Button>
               </Unavailable>
             </>
@@ -2040,8 +2189,8 @@ function sourcesLine(c: ConflictSourceCounts): string {
 /** Why the resolver judges nothing, by the code of the `/v1/health` problem that says so. A
  *  reviewer who does not run the deployment never sees that problem on the banner. */
 const RESOLVER_STOPPED: Record<string, string> = {
-  [`${JOB_KEY_MISSING}conflict_resolver_model`]: ", which is off: its model has no key",
-  [RESOLVER_OFF]: ", which is off",
+  [`${JOB_KEY_MISSING}conflict_resolver_model`]: "The resolver is off because its model has no key.",
+  [RESOLVER_OFF]: "The resolver is off.",
 };
 
 /** The memories in conflict by where they stand with the resolver and where they came from;
@@ -2051,27 +2200,34 @@ function BacklogSummary({ backlog }: { backlog: ConflictBacklog | null }) {
   const stopped = problem ? RESOLVER_STOPPED[problem.code] : "";
   if (!backlog) return null;
   const states = [
-    [`Waiting for the resolver${stopped}`, backlog.pending_judgement],
+    ["Waiting for the resolver", backlog.pending_judgement],
     ["Judged by the resolver, still open", backlog.resolver_judged],
     ["Flagged by similarity alone", backlog.cosine_only],
   ] as const;
   if (states.every(([, c]) => c.plugin_captured + c.caller_written + (c.agent_written ?? 0) + c.unknown === 0))
     return null;
   return (
-    <Panel className="mb-4">
-      <h2 className="m-0 mb-2 text-base">Memories in conflict, by where they stand</h2>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {states.map(([label, counts]) => (
-          <section key={label} aria-label={label}>
-            <h3 className="m-0 text-sm">{label}</h3>
-            <p className="m-0 text-sm text-text-muted tabular">{sourcesLine(counts)}</p>
-          </section>
-        ))}
-      </div>
-      <p className="m-0 mt-2 text-xs text-text-muted">
-        These count memories, not conflicts: a memory can be in more than one conflict.
-      </p>
-    </Panel>
+    <div className="mb-3 text-sm">
+      {stopped && (
+        <p className="m-0 mb-2" role="status">
+          {stopped} Review new conflicts individually.
+        </p>
+      )}
+      <details>
+        <Summary>Resolver status and memory sources</Summary>
+        <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-3">
+          {states.map(([label, counts]) => (
+            <section key={label} aria-label={label}>
+              <h3 className="m-0 text-sm">{label}</h3>
+              <p className="m-0 text-sm text-text-muted tabular">{sourcesLine(counts)}</p>
+            </section>
+          ))}
+        </div>
+        <p className="m-0 mt-2 text-xs text-text-muted">
+          These totals count memories. A memory can appear in several conflicts.
+        </p>
+      </details>
+    </div>
   );
 }
 
@@ -2084,17 +2240,9 @@ export function decidedLine(decision: ResolveDecision, a: string, b: string | un
   return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
 
-/** A suggestion in the words of the buttons above it; every suggestion is about A, the
- *  conflict on screen. */
-const SUGGESTION_LABEL: Record<RevisionSuggestion["decision"], string> = {
-  revise: "Keep A",
-  contract: "Drop A",
-  allow: "Allow both",
-};
-
 /** conflicts.propose_revision, read when asked: which decision fits the conflict, over
  *  every peer. It changes nothing. */
-function RevisionHint({ memoryId, automatic }: { memoryId: string; automatic: boolean }) {
+function RevisionHint({ memoryId, automatic, multiple }: { memoryId: string; automatic: boolean; multiple: boolean }) {
   const identity = useIdentity();
   // null until asked; `gone` when the conflict is no longer open.
   const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
@@ -2130,12 +2278,26 @@ function RevisionHint({ memoryId, automatic }: { memoryId: string; automatic: bo
         {hint === "gone" && "This conflict is no longer open."}
         {Array.isArray(hint) && hint.length === 0 && "No suggestion for this conflict."}
         {Array.isArray(hint) &&
-          hint.map((s) => (
-            <p key={s.decision}>
-              <span className="text-text-muted">Rule-based suggestion for memory A · </span>
-              <strong>{SUGGESTION_LABEL[s.decision]}</strong> — {s.rationale}
-            </p>
-          ))}
+          hint.map((s) =>
+            s.decision === "allow" ? (
+              <p key={s.decision}>
+                <strong>Can these claims coexist?</strong> Different keys can still describe the same fact. Check which
+                project, team or date each claim applies to.
+                {multiple
+                  ? " Choose Allow all only if A can coexist with every related memory."
+                  : " Choose Allow both only if both claims can hold."}
+              </p>
+            ) : (
+              <p key={s.decision}>
+                <span className="text-text-muted">Rule-based suggestion for memory A · </span>
+                <strong>
+                  {s.decision === "contract" ? "Drop A" : multiple ? "Keep A in all conflicts" : "Keep A"}
+                </strong>
+                {" — "}
+                {s.rationale}
+              </p>
+            ),
+          )}
       </div>
     </div>
   );
@@ -2184,7 +2346,7 @@ function QueueTable({
                 aria-disabled={!picking || undefined}
                 onClick={() => picking && onPick(i)}
               >
-                {peer ? `${c.memory_key} and ${peer.memory_key}` : c.memory_key}
+                {peer ? `${comparisonLabel(c, peer)} and ${comparisonLabel(peer, c)}` : c.memory_key}
               </Link>
             ),
           },
@@ -3211,13 +3373,14 @@ function MemoryKey({
   primary?: boolean;
   kind?: "retired" | "replacement";
   memoryId: string;
-  memKey: string;
+  memKey?: string;
   beginLookup?: () => AbortSignal;
 }) {
   const { org, namespace } = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
+  const label = memKey ?? `Related memory ${memoryId.slice(0, 12)}…`;
   const open = async () => {
     const signal = beginLookup?.();
     setOpening(true);
@@ -3231,13 +3394,14 @@ function MemoryKey({
         !row.found ||
         row.namespace !== namespace ||
         row.memory_id !== memoryId ||
-        row.memory_key !== memKey ||
-        !row.agent
+        !row.memory_key ||
+        (memKey !== undefined && row.memory_key !== memKey) ||
+        typeof row.agent !== "string"
       ) {
         toast("This memory is no longer available here.", "error");
         return;
       }
-      inspect(memKey, {
+      inspect(row.memory_key, {
         memoryId,
         agent: row.agent,
         userId: row.user_id,
@@ -3259,14 +3423,14 @@ function MemoryKey({
       weight="mono"
       data-focus-key={focusKey}
       data-row-open={primary ? "" : undefined}
-      aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
+      aria-label={kind ? `Open ${kind} memory ${label}` : memKey ? `Open memory ${label}` : `Open ${label}`}
       aria-disabled={opening || undefined}
       className="max-w-full break-all text-left underline"
       onClick={() => {
         if (!opening) void open();
       }}
     >
-      {memKey}
+      {label}
     </Link>
   );
 }

@@ -388,14 +388,14 @@ describe("ReviewQueue", () => {
     vi.mocked(listSuggestions).mockClear();
   });
 
-  it("opens the exact hint memory with its writer, user and session", async () => {
+  it.each(["bot", ""])("opens the exact hint memory for writer %j, user and session", async (agent) => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("hint:one", "hint:two", 2), next_before_version: null });
     vi.mocked(getMemoryById).mockResolvedValue({
       found: true,
       memory_id: "id-hint:two",
       memory_key: "hint:two",
       namespace: "ns-a",
-      agent: "bot",
+      agent,
       user_id: "user",
       session_id: "session",
       pinned: false,
@@ -410,7 +410,8 @@ describe("ReviewQueue", () => {
     await waitFor(() =>
       expect(useStore.getState()).toMatchObject({
         inspectedMemoryKey: "hint:two",
-        inspectedAgent: "bot",
+        inspectedAgent: agent,
+        inspectedScope: { exact: true, memoryId: "id-hint:two", namespace: "ns-a" },
         inspectedOwner: { user_id: "user", session_id: "session" },
       }),
     );
@@ -478,7 +479,7 @@ describe("ReviewQueue", () => {
     }
     act(() => deadline.abort());
     await user.click(await ask());
-    expect(await screen.findByText(/No resolver judgement was found/)).toBeVisible();
+    expect(await screen.findByText(/no saved comparisons for these pairs/)).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(3);
     expect(listAuditLog).toHaveBeenCalledTimes(1);
   });
@@ -497,7 +498,7 @@ describe("ReviewQueue", () => {
     const ask = () => screen.findByRole("button", { name: "Show resolver suggestions" });
     await user.click(await ask());
     await user.click(await ask());
-    expect(await screen.findByText(/No resolver judgement was found/)).toBeVisible();
+    expect(await screen.findByText(/no saved comparisons for these pairs/)).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(2);
     expect(listAuditLog).toHaveBeenCalledTimes(2);
   });
@@ -563,6 +564,54 @@ describe("ReviewQueue", () => {
     );
   });
 
+  it.each([
+    [null, /No recorded comparison was found for this pair/],
+    [{ action: "clear", verdict: "related" }, /last comparison found no update/],
+    [
+      { memory_sha256: undefined, peer_sha256: undefined, same_entity: undefined, same_attribute: undefined },
+      /cannot verify both versions/,
+    ],
+    [{ peer_sha256: "old text" }, /changed since the comparison/],
+    [{ same_attribute: false }, /updates the same fact/],
+    [{ confidence: null }, /flagged this update for individual review/],
+  ] as const)("explains why a pair needs review (%o)", async (variation, message) => {
+    const rows = pairOf("first", "second", 10).map((r) => ({ ...r, content_sha256: r.memory_key }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    const comparison = {
+      ts: rows[0].created_at,
+      event_type: "memory.conflict_resolver",
+      actor: "process:loom",
+      request_id: "",
+      row_hash: "comparison",
+      subject: JSON.stringify({
+        memory_id: "id-first",
+        content_sha256: "first",
+        pairs: [
+          {
+            peer_id: "id-second",
+            action: "flag",
+            verdict: "update",
+            memory_sha256: "first",
+            peer_sha256: "second",
+            same_entity: true,
+            same_attribute: true,
+            confidence: 0.98,
+            ...variation,
+          },
+        ],
+      }),
+    };
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: variation ? [comparison] : [], next_cursor: null });
+    vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
   it("explains a contradiction and gives a separate rule-based suggestion without settling it", async () => {
     const rows = pairOf("first", "second", 10).map((r) => ({ ...r, content_sha256: r.memory_key }));
     vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
@@ -597,8 +646,10 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
-    expect(await screen.findByText(/Rule-based suggestion/)).toBeVisible();
+    const guidance = await screen.findByText("Can these claims coexist?");
+    expect(guidance.parentElement).toHaveTextContent("Choose Allow both only if both claims can hold.");
     expect(screen.getByText(/The resolver found a contradiction/)).toBeVisible();
+    expect(screen.queryByText(/Different keys can both hold/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
     expect(resolveConflict).not.toHaveBeenCalled();
   });
@@ -616,10 +667,10 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
-    expect(await screen.findByText(/Rule-based suggestion/)).toBeVisible();
+    expect(await screen.findByText("Can these claims coexist?")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByRole("button", { name: "Show resolver suggestions" })).toBeVisible();
-    expect(screen.queryByText(/Rule-based suggestion/)).toBeNull();
+    expect(screen.queryByText("Can these claims coexist?")).toBeNull();
   });
 
   it("stops when a server repeats a cursor and explains the incomplete search", async () => {
@@ -768,6 +819,13 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await screen.findByText("Resolver update suggestions", {}, WAIT);
+    const change = screen.getByRole("checkbox", { name: "Keep a and retire b" }).closest("li")!;
+    expect(within(change).getByText("Keep")).toBeVisible();
+    expect(within(change).getByText("Retire")).toBeVisible();
+    expect(within(change).getByRole("button", { name: "Open memory a" })).toBeVisible();
+    expect(within(change).getByRole("button", { name: "Open memory b" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Next suggestions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Previous suggestions" })).toBeNull();
     const table = screen.getByRole("table", { name: "Conflicts" });
     // b names a back, so the two are one conflict; c names b, which does not name it back,
     // and d, which does.
@@ -786,7 +844,9 @@ describe("ReviewQueue", () => {
       { memory_id: "a", peer_id: "b", memory_sha256: hashA, peer_sha256: hashB },
       { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
     ]);
-    expect(await screen.findByText(/stale/)).toBeInTheDocument();
+    expect(await screen.findByText("Kept a and retired b.")).toBeVisible();
+    expect(screen.getByText("Skipped c and d. Memory revision changed")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Refresh conflicts" })).toBeEnabled();
     // The stale pair would answer stale again: it is no longer offered.
     expect(screen.queryByText("Resolver update suggestions")).not.toBeInTheDocument();
     expect(await screen.findByText("newer", { exact: true })).toBeInTheDocument();
@@ -800,6 +860,21 @@ describe("ReviewQueue", () => {
     expect(listConflicts).toHaveBeenCalledTimes(1);
   }, 20000);
 
+  it("distinguishes same-key memories without including a withheld value", async () => {
+    const rows = pairOf("first", "second", 5).map((r) => ({
+      ...r,
+      memory_key: "style",
+      sensitivity: "high",
+      value: null,
+    }));
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByRole("button", { name: "style (ID id-first) and style (ID id-second)" }, WAIT),
+    ).toBeVisible();
+  });
+
   it.each(["ordered", "tied", "tied across pages"] as const)(
     "handles pair verdicts and review counts when %s",
     async (order) => {
@@ -811,8 +886,8 @@ describe("ReviewQueue", () => {
         .mockResolvedValue({ total: 1 });
       vi.mocked(listConflicts).mockResolvedValue({
         rows: [
-          { ...conflict("a"), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
-          { ...conflict("b"), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+          { ...conflict("style"), memory_id: "a", value: "tabs", conflict_with: ["b"], content_sha256: hashA },
+          { ...conflict("style"), memory_id: "b", value: "spaces", conflict_with: ["a"], content_sha256: hashB },
           { ...conflict("c"), memory_id: "c", conflict_with: [], content_sha256: "c".repeat(64) },
         ],
         next_before_version: null,
@@ -889,6 +964,7 @@ describe("ReviewQueue", () => {
       }
       await screen.findByText("Resolver update suggestions", {}, WAIT);
       expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+      expect(screen.getByRole("checkbox", { name: "Keep style “spaces” and retire style “tabs”" })).toBeVisible();
       await user.click(screen.getByRole("button", { name: "Select this page" }));
       await user.click(screen.getByRole("button", { name: "Accept selected" }));
       await waitFor(
@@ -899,6 +975,7 @@ describe("ReviewQueue", () => {
         WAIT,
       );
       await waitFor(() => expect(screen.getByText("1 of 1 loaded")).toBeInTheDocument(), WAIT);
+      expect(screen.getByText("Kept style “spaces” and retired style “tabs”.")).toBeVisible();
       expect(useStore.getState().reviewDecisions).toBe(previousGeneration + 1);
       expect(countReview).toHaveBeenCalledTimes(2);
       expect(countReview).toHaveBeenLastCalledWith({ org: ORG, namespace: "ns-a" }, { fresh: true });
@@ -1035,7 +1112,7 @@ describe("ReviewQueue", () => {
         results: [{ memory_id: "a", peer_id: "b", status: "resolved" }],
       }),
     );
-    expect(screen.queryByText("a: resolved")).toBeNull();
+    expect(screen.queryByText("Kept a and retired b.")).toBeNull();
   });
   afterEach(() => {
     cleanup();
@@ -1861,7 +1938,9 @@ describe("ReviewQueue", () => {
     });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    expect(await screen.findByText("Memories in conflict, by where they stand", {}, WAIT)).toBeVisible();
+    const summary = await screen.findByText("Resolver status and memory sources", {}, WAIT);
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    await userEvent.click(summary);
     // Fails when an agent's or a service's write is counted as from an unknown source.
     expect(
       screen.getByText(
@@ -1869,19 +1948,17 @@ describe("ReviewQueue", () => {
       ),
     ).toBeVisible();
     expect(screen.getByText("Flagged by similarity alone")).toBeVisible();
-    expect(
-      screen.getByText("These count memories, not conflicts: a memory can be in more than one conflict."),
-    ).toBeVisible();
+    expect(screen.getByText("These totals count memories. A memory can appear in several conflicts.")).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
   });
 
   // Fails when the card says memories wait for a resolver that is not running.
   it.each([
-    ["job_model_key_missing:conflict_resolver_model", "Waiting for the resolver, which is off: its model has no key"],
-    ["conflict_resolver_off", "Waiting for the resolver, which is off"],
-    ["job_model_key_missing:memory_extract_verify_models", "Waiting for the resolver"],
-    ["", "Waiting for the resolver"], // health does not answer
-  ])("heads the waiting memories by what health says of the resolver: %s", async (code, label) => {
+    ["job_model_key_missing:conflict_resolver_model", "The resolver is off because its model has no key."],
+    ["conflict_resolver_off", "The resolver is off."],
+    ["job_model_key_missing:memory_extract_verify_models", ""],
+    ["", ""], // health does not answer
+  ])("keeps the resolver warning visible with the counts closed: %s", async (code, label) => {
     const one = { plugin_captured: 1, caller_written: 0, agent_written: 0, unknown: 0 };
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(countReview).mockResolvedValue({
@@ -1900,10 +1977,14 @@ describe("ReviewQueue", () => {
     });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    const card = await screen.findByRole("region", { name: label }, WAIT);
+    const summary = await screen.findByText("Resolver status and memory sources", {}, WAIT);
     await act(async () => void (await sharedHealth()));
-    expect(within(card).getByRole("heading", { name: label })).toBeVisible();
-    expect(screen.getAllByRole("region", { name: /^Waiting for the resolver/ })).toHaveLength(1);
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    if (label) expect(await screen.findByText(`${label} Review new conflicts individually.`)).toBeVisible();
+    else expect(screen.queryByText(/^The resolver is off/)).toBeNull();
+    await userEvent.click(summary);
+    const card = screen.getByRole("region", { name: "Waiting for the resolver" });
+    expect(within(card).getByRole("heading", { name: "Waiting for the resolver" })).toBeVisible();
   });
 
   // Fails when the label outlives the fix, when a first read that failed is never made again,
@@ -1928,19 +2009,19 @@ describe("ReviewQueue", () => {
       vi.unstubAllGlobals();
       invalidateShared("health");
     });
-    const label = () => screen.getByRole("region", { name: /^Waiting for the resolver/ }).getAttribute("aria-label");
+    const stopped = () => screen.queryByText(/^The resolver is off/) !== null;
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
-    expect(label()).toBe("Waiting for the resolver");
+    expect(stopped()).toBe(false);
     for (const [next, expected] of [
-      [[off], "Waiting for the resolver, which is off"],
-      [null, "Waiting for the resolver, which is off"],
-      [[], "Waiting for the resolver"],
+      [[off], true],
+      [null, true],
+      [[], false],
     ] as const) {
       problems = next;
       await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
-      expect(label()).toBe(expected);
+      expect(stopped()).toBe(expected);
     }
   });
 
@@ -1955,7 +2036,7 @@ describe("ReviewQueue", () => {
     });
     seed("ns-a", "admin");
     render(<ReviewQueue />);
-    expect(await screen.findByText("Memories in conflict, by where they stand", {}, WAIT)).toBeVisible();
+    await userEvent.click(await screen.findByText("Resolver status and memory sources", {}, WAIT));
     expect(
       screen.getAllByText("0 captured in coding sessions · 1 written by a person · 2 from an unknown source"),
     ).toHaveLength(3);
@@ -2067,7 +2148,16 @@ describe("ReviewQueue", () => {
         .getAllByRole("button")
         .map((b) => b.textContent),
     ).toEqual(["t/a and t/b", "t/a and t/c"]);
-    expect(screen.getByText("A decision here settles this memory's conflicts with t/c too.")).toBeInTheDocument();
+    expect(screen.getByText(/This decision applies to all open conflicts involving A/)).toBeVisible();
+    await user.click(screen.getByText("Other memories named by A (1)"));
+    expect(screen.getByRole("button", { name: "Open memory t/c" })).toBeVisible();
+    confirmAction.mockResolvedValueOnce(false);
+    await user.click(screen.getByRole("button", { name: "Keep A in all conflicts" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringContaining("retires every memory still flagged") }),
+    );
+    expect(resolveConflict).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Allow all" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: /Keep A/ }));
     await waitFor(() => expect(resolveConflict).toHaveBeenCalledTimes(1), WAIT);
     expect(vi.mocked(resolveConflict).mock.calls[0]).toEqual([expect.anything(), "id-t/a", "revise", {}]);
@@ -2167,14 +2257,14 @@ describe("ReviewQueue", () => {
   });
 
   // Fails when "Show resolver suggestions" goes away and nothing takes its place.
-  it("says the resolver has no suggestion for these conflicts when it has none", async () => {
+  it("says when there are no verified updates to review in bulk", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("a")], next_before_version: null });
     vi.mocked(listAuditLog).mockResolvedValueOnce({ rows: [], next_cursor: null });
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    expect(await screen.findByText("The resolver has no suggestion for these conflicts.", {}, WAIT)).toBeVisible();
+    expect(await screen.findByText("No verified updates to review in bulk.", {}, WAIT)).toBeVisible();
   });
 
   it("stays on Conflicts while a conflict is open, whatever else waits", async () => {
@@ -3476,7 +3566,8 @@ describe("ReviewQueue", () => {
       const line = await screen.findByText(/This memory also restates the replaced value of/, {}, WAIT);
       expect(line).toHaveTextContent("Deciding it here clears that flag too.");
       expect(screen.getByText("B · conflicting peer")).toBeInTheDocument();
-      for (const name of [/Allow both/, /Drop A/, /Keep A/]) {
+      expect(screen.getByText("Other memories named by A (1)")).toBeInTheDocument();
+      for (const name of [/Allow all/, /Drop A/, /Keep A in all conflicts/]) {
         expect(screen.getByRole("button", { name })).toBeInTheDocument();
       }
       expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();

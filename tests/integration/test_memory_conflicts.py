@@ -112,7 +112,14 @@ async def test_semantic_conflict_flags_both_rows(
             "/v1/conflicts.list",
             {"org": ORG, "namespace": ns, "count_only": True, "fresh": True},
         )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
+        )
         stored = await a.memory.get("style_v2")
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "allow"
+    assert "only if they can all be true" in suggestion["rationale"]
     assert len(result["rows"]) == 2, result
     # The write's answer names the status its row holds once flagged.
     assert (written["conflict_verdict"], written["status"]) == ("conflict", "conflicted")
@@ -157,8 +164,15 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
                 "source_class": "external",
             },
         )
+        advice = await a.transport.post(
+            "/v1/conflicts.propose_revision",
+            {"org": ORG, "namespace": ns, "memory_id": written["memory_id"]},
+        )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+    (suggestion,) = advice["suggestions"]
+    assert suggestion["decision"] == "revise"
+    assert "Compare their sources and dates" in suggestion["rationale"]
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")

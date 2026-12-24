@@ -357,8 +357,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories share a key, so this one, when it is the newer, usually "
-                    "replaces the others."
+                    "These memories share a key. Compare their sources and dates. Keep this "
+                    "memory only if it replaces the other claims."
                 ),
             )
         )
@@ -369,8 +369,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories have different keys and may both hold: allow both if they "
-                    "can stand together."
+                    "Different keys can still describe the same fact. Check the project, team "
+                    "and dates. Allow these claims together only if they can all be true."
                 ),
             )
         )
