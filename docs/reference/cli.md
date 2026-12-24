@@ -343,12 +343,17 @@ retired with `loom revoke-token`. `--read-scope own_user` limits reads to the
 ```bash
 loom install --client cursor --token "$LOOM_API_KEY" --server-url https://loom.example.com
 loom install --client claude-code --toolset coding+tracker --dry-run
+loom install --client cursor --token "$LOOM_API_KEY" --diff
+loom uninstall --all --diff
 loom init --agent triage-bot --server-url https://loom.example.com   # self-signup: a namespace + token
 ```
 
 `loom install` writes the MCP server entry into a client's config (or runs
 `claude mcp add` / `codex mcp add`); with no `--client` it wires every
-supported client it finds. For `cursor`, `copilot`, `gemini` and `opencode` named with
+supported client it finds. Each install records a secret-free receipt at
+`~/.loom/install-receipt.json`; `--diff` previews the redacted changes, and
+`loom uninstall` (or `loom install --remove`) removes the receipt's entries with
+drift checks, `--all`, `--dry-run`, `--diff`, `--force` and `--purge-config`. For `cursor`, `copilot`, `gemini` and `opencode` named with
 `--client` it also installs Loom's [code hook](../guides/code-hook-in-other-clients.md)
 unless `--no-hook`. Without `--client` it asks on a terminal, otherwise prints the command
 that adds the hook, and `--hook` installs it without asking. See
@@ -1153,7 +1158,8 @@ python scripts/codegen/docs_reference.py
 | `loom lexical-postings-status` | Print the state of the postings (each chunk's stored term counts) of every namespace of an org, the largest first: none, filling or complete, the chunks with postings, the last check and a reset… | `--org`, `--namespace` |
 | `loom lexical-postings-reset` | Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. | `--org`, `--namespace` |
 | `loom version` | Print installed Loom version. |  |
-| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--hook`, `--remove`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
+| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--hook`, `--remove`, `--all`, `--purge-config`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--diff`, `--force`, `--record-sessions` |
+| `loom uninstall` | Remove what `loom install` added for one or more clients from the install receipt: MCP entries, env keys, hooks, CLI-managed servers and config files; leaves ~/.loom/token. | `--client`, `--all`, `--name`, `--dry-run`, `--diff`, `--force`, `--purge-config` |
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
 | `loom evaluate` | Run a walkthrough against a Loom server and check each step's claim. |  |
 | `loom evaluate memory` | Team memory: two agents share, change and protect one decision, in a throwaway namespace removed at the end. | `--server`, `--token`, `--profile`, `--org`, `--part-two`, `--keep`, `--json` |

@@ -2821,9 +2821,13 @@ hooks directory, and a plugin directory of its own for OpenCode. The entries are
 command lines naming an absolute Node 18 or newer binary and the bundle, so the hook
 installs on macOS and Linux only. An entry is Loom's when it names a path under
 `~/.loom/code-hook/<version>/` (`_OURS`): install replaces such entries, which moves them
-to a new version, `--remove` deletes exactly those, and a bundle version no configuration
-names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MCP entry,
-and `--remove` deletes only an entry that carries it, since no other writer adds it.
+to a new version, and a bundle version no configuration names is deleted. Each install
+records a secret-free receipt in `~/.loom/install-receipt.json`; `loom uninstall` (or
+`loom install --remove`) removes the entries that receipt names after checking their
+fingerprints, leaving a changed entry with a warning unless `--force` is given. Without a
+receipt entry, removal leaves the client's files alone. Shared entries stay until their
+last recorded owner is removed. Bundle cleanup deletes recorded files individually and
+keeps unrelated files. Install also adds `X-Loom-Client: <client>` to the client's MCP entry.
 
 Cursor blocks a call whose hook output does not match its schema, so
 `HookClient.allow_verified` (`server/code/domain/clients.py`) gates a client's entries:

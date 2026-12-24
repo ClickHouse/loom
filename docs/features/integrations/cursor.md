@@ -187,8 +187,8 @@ below need no Node and no self-test. A first install with a token that names sev
 namespaces adds no capture; a rerun with such a token keeps the installed capture as it
 is. Step 5 below is still yours. `loom install --client cursor --no-record-sessions` takes
 the entry and the wrapper out, and leaves the rest of `~/.cursor/hooks.json` as it is,
-even when the code hook fails. `loom install --remove --client cursor` takes them out too,
-and also removes the MCP entry `loom install` wrote.
+even when the code hook fails. `loom uninstall --client cursor` (or `loom install --remove --client cursor`) takes them
+out too, and also removes the MCP entry `loom install` wrote.
 
 For a custom setup, register the hook by hand:
 

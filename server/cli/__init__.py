@@ -6,6 +6,7 @@
   loom mint-token    # issue a JWT locally (operator-side; needs LOOM_JWT_SECRET)
   loom revoke-token  # revoke one token by jti or subject (writes loom.revoked_tokens)
   loom install       # write the MCP client config (Claude Desktop / Cursor / …)
+  loom uninstall     # remove what loom install wrote, from the install receipt
   loom demo          # ingest this repo's AGENTS.md and ask it a question
   loom doctor        # diagnose common pre-boot misconfigurations
 
@@ -35,6 +36,7 @@ module and registers its own subcommands:
   native_entries the notes `import-native-memory` reads, one entry each
   init           init
   install        install
+  uninstall      uninstall
   instance*      instance export, instance import; its bodies: instance_bundle,
                  instance_export, instance_plan, instance_import; instance_jobs, the
                  instance_transfers worker that runs them for `instance.*`

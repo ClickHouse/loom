@@ -77105,11 +77105,14 @@
         "client",
         "hook",
         "remove",
+        "all",
+        "purge_config",
         "server_url",
         "token",
         "name",
         "toolset",
         "dry_run",
+        "diff",
         "force",
         "record_sessions"
        ]
@@ -77190,7 +77193,37 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Remove what `loom install --client <client>` added for cursor, copilot, gemini or opencode: the code hook entries, the MCP entry it wrote, the Cursor capture wrapper, and the code hook bundles no client uses. ~/.loom/config.json and ~/.loom/token stay.",
+       "help": "Remove what `loom install` added for one or more clients, using the install receipt: MCP entries, env keys, hook entries, CLI-managed servers, captured wrappers and code-hook bundles. ~/.loom/token stays.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--all"
+       ],
+       "dest": "all",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --remove, remove every client recorded in the install receipt.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--purge-config"
+       ],
+       "dest": "purge_config",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --remove, also remove Loom's keys from ~/.loom/config.json even while other clients remain.",
        "metavar": null
       },
       {
@@ -77229,7 +77262,7 @@
        ],
        "dest": "name",
        "action": "_StoreAction",
-       "default": "loom",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
@@ -77270,6 +77303,21 @@
       },
       {
        "option_strings": [
+        "--diff"
+       ],
+       "dest": "diff",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print a redacted unified diff of every file an install would create or change, without writing anything (implies --dry-run).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--force"
        ],
        "dest": "force",
@@ -77280,7 +77328,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "claude-code: add the user-scope MCP entry even when the loom plugin is installed (it mounts the server itself; both = every tool listed twice).",
+       "help": "claude-code: add the user-scope MCP entry even when the loom plugin is installed (it mounts the server itself; both = every tool listed twice). With --remove: remove a receipt-tracked entry the user changed since install.",
        "metavar": null
       },
       {
@@ -77297,6 +77345,177 @@
        "type": null,
        "required": false,
        "help": "Keep full session transcripts in a namespace that is yours alone (record_sessions). claude-code: set in the plugin's option and its settings env; codex: set in ~/.loom/config.json; cursor: installs the transcript capture hook when this run installs Cursor's code hook (named with --client, or chosen with --hook or a yes on auto-detect). Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin install`.",
+       "metavar": null
+      }
+     ]
+    },
+    "uninstall": {
+     "prog": "loom uninstall",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "func": "server.cli.uninstall:_cmd_uninstall"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "client",
+        "all",
+        "name",
+        "dry_run",
+        "diff",
+        "force",
+        "purge_config"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--client"
+       ],
+       "dest": "client",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "claude-desktop",
+        "claude-code",
+        "codex",
+        "cursor",
+        "vscode",
+        "cline",
+        "windsurf",
+        "devin",
+        "zed",
+        "gemini",
+        "opencode",
+        "kiro",
+        "copilot"
+       ],
+       "nargs": "+",
+       "type": null,
+       "required": false,
+       "help": "Client(s) to remove; omit with --all to remove every recorded client.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--all"
+       ],
+       "dest": "all",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Remove every client in the install receipt.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--name"
+       ],
+       "dest": "name",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only remove this server name (default: all).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print what would be removed.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--diff"
+       ],
+       "dest": "diff",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print redacted unified diffs of the changes without writing anything.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--force"
+       ],
+       "dest": "force",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Remove entries the user changed since install (drift).",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--purge-config"
+       ],
+       "dest": "purge_config",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Also remove Loom's keys from ~/.loom/config.json while other clients remain.",
        "metavar": null
       }
      ]
@@ -78916,6 +79135,7 @@
     "lexical-postings-reset": "loom lexical-postings-reset",
     "version": "loom version",
     "install": "loom install",
+    "uninstall": "loom uninstall",
     "demo": "loom demo",
     "evaluate": "loom evaluate",
     "init": "loom init",
@@ -79523,6 +79743,11 @@
      "dest": "install",
      "help": "Wire Loom into a local AI client's config. Writes the MCP server block into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp add`. For Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook (macOS and Linux; Node 18 or newer, except for OpenCode), which answers whole-file reads and one-file symbol searches from the code index. `--remove` takes out what it added. Restart the client afterwards.",
      "metavar": "install"
+    },
+    {
+     "dest": "uninstall",
+     "help": "Remove what `loom install` added for one or more clients from the install receipt: MCP entries, env keys, hooks, CLI-managed servers and config files; leaves ~/.loom/token.",
+     "metavar": "uninstall"
     },
     {
      "dest": "demo",

@@ -144,20 +144,21 @@ what each line means and what to do about it.
 ## Remove the hook
 
 ```bash
-loom install --remove --client gemini
+loom uninstall --client gemini
+loom install --remove --client gemini   # the same command
 ```
 
-The command removes Loom's hook entries (those that name `~/.loom/code-hook/`), Copilot
-CLI's hook file, OpenCode's plugin directory, the MCP entry named `--name` (`loom` by
-default) when it carries the `X-Loom-Client` header install writes, Cursor's capture
-wrapper, and the bundle versions no client names. It prints one line per thing removed,
-or `nothing to remove`. It leaves `~/.loom/config.json` and `~/.loom/token`, which other
-clients read, and an MCP entry without the header, which it names for you to delete by
-hand.
+`loom uninstall` removes what `loom install` wrote for any client recorded in
+`~/.loom/install-receipt.json`, including these four code hooks, the MCP entries, Cursor's
+capture wrapper, and receipt-tracked bundle files no remaining client owns. It checks each recorded entry's
+fingerprint first: a changed entry is left with a warning unless `--force` is given. It
+prints one line per thing removed or `nothing to remove`.
 
-`--remove` takes only these four clients. The Claude Code hook goes with
-`claude plugin uninstall clickhouse-loom@loom`, and the Codex hook with
-`codex plugin remove loom@loom`.
+`--diff` shows redacted unified diffs without writing anything. When the last recorded
+client goes, Loom's keys are removed from `~/.loom/config.json` (the file goes when empty);
+`--purge-config` removes them while other clients remain. `~/.loom/token` always stays.
+The Claude Code hook goes with `claude plugin uninstall clickhouse-loom@loom`, and the
+Codex hook with `codex plugin remove loom@loom`.
 
 ## Related
 

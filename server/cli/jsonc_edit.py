@@ -112,13 +112,22 @@ def load_object(text: str) -> dict[str, Any]:
     return data
 
 
-def remove_nested_key(text: str, sections: tuple[str, ...], name: str) -> tuple[str, Any]:
+def remove_nested_key(
+    text: str,
+    sections: tuple[str, ...],
+    name: str,
+    *,
+    prune_sections: set[tuple[str, ...]] | None = None,
+) -> tuple[str, Any]:
     """Return the text without `sections` + `name`, and the value it held (None when the
     key is absent, and the text is returned as it is).
 
     A section the removal leaves empty goes too, up to the root, so a key that
     `upsert_nested_key` added comes out with the sections it added, and with a section
-    the user had left empty. Taking out a key `upsert_nested_key` added gives the bytes
+    the user had left empty. When `prune_sections` is given, only those parent paths
+    (for example `{("mcp",)}` and `{("mcp", "servers")}`) are pruned, so sections the
+    user already had stay. Sections containing comments stay as well.
+    Taking out a key `upsert_nested_key` added gives the bytes
     back when the object it went into ended in a member with no trailing comma, on a
     line before the closing brace. Otherwise the data comes back, the newline the insert
     put before the brace stays (`{}` comes back with one between its braces), and a
@@ -138,8 +147,21 @@ def remove_nested_key(text: str, sections: tuple[str, ...], name: str) -> tuple[
                 raise JsoncEditError(f"{'.'.join(path[: depth + 1])} is not an object")
             obj = member.value
     removed = _to_data(chain[-1][1].value)
+    member = chain[-1][1]
+    if (
+        prune_sections is not None
+        and tuple(path) in prune_sections
+        and isinstance(member.value, _Object)
+        and not member.value.members
+        and _parent_comments(text, member.value, None, enclosing=member)
+    ):
+        return text, None
     cut = len(chain) - 1
     while cut > 0 and len(chain[cut][0].members) == 1:
+        if prune_sections is not None and tuple(path[:cut]) not in prune_sections:
+            break
+        if _parent_comments(text, *chain[cut], enclosing=chain[cut - 1][1]):
+            break
         cut -= 1
     updated = _cut_member(text, *chain[cut])
     expected = _to_data(_parse_root(text))
@@ -152,6 +174,33 @@ def remove_nested_key(text: str, sections: tuple[str, ...], name: str) -> tuple[
     return updated, removed
 
 
+def _parent_comments(
+    text: str, parent: _Object, member: _Member | None, *, enclosing: _Member | None = None
+) -> bool:
+    trivia = (
+        text[parent.start + 1 : member.key_start] + text[member.value_end : parent.end - 1]
+        if member is not None
+        else text[parent.start + 1 : parent.end - 1]
+    )
+    if enclosing is not None:
+        trivia += text[enclosing.key_start : enclosing.value_start]
+    tokens = re.finditer(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/', trivia, re.DOTALL)
+    return any(token.group().startswith(("//", "/*")) for token in tokens)
+
+
+def _cut_commented_member(text: str, parent: _Object, member: _Member) -> str:
+    ranges = [(member.key_start, member.value_end)]
+    at = parent.members.index(member)
+    comma = member.comma_at
+    if comma is None and at:
+        comma = parent.members[at - 1].comma_at
+    if comma is not None:
+        ranges.append((comma, comma + 1))
+    for start, end in sorted(ranges, reverse=True):
+        text = text[:start] + text[end:]
+    return text
+
+
 def _cut_member(text: str, parent: _Object, member: _Member) -> str:
     """The text without `member`. A member on a line of its own goes with that line,
     so a comment after the previous member stays; a last member takes the previous
@@ -161,6 +210,8 @@ def _cut_member(text: str, parent: _Object, member: _Member) -> str:
     at = parent.members.index(member)
     line = text.rfind("\n", 0, member.key_start)
     own_line = line >= 0 and not text[line + 1 : member.key_start].strip()
+    if not own_line and _parent_comments(text, parent, member):
+        return _cut_commented_member(text, parent, member)
     if own_line and line > 0 and text[line - 1] == "\r":
         line -= 1
     previous = parent.members[at - 1].comma_at if at else None

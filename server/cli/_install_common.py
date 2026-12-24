@@ -16,6 +16,7 @@ from typing import Any
 
 from server.cli._client import server_shown
 from server.cli._paths import write_private
+from server.cli.install_diff import InstallPreview
 from server.code.domain.clients import HOOK_CLIENTS
 from server.identity.app.token_clients import CONFIG_PATHS
 
@@ -75,12 +76,57 @@ CURSOR_RECORD_SESSIONS_COPY = (
 _CAPTURE_COPY = {"codex": RECORD_SESSIONS_COPY, "cursor": CURSOR_RECORD_SESSIONS_COPY}
 
 
+def codex_config_path() -> Path:
+    """The config.toml `codex mcp add` writes: under $CODEX_HOME, else ~/.codex."""
+    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser().absolute() / "config.toml"
+
+
+def claude_settings_path() -> Path:
+    """Claude Code's settings.json, following CLAUDE_CONFIG_DIR."""
+    from server.cli.doctor_client import claude_dir
+
+    return claude_dir(Path.home(), os.environ).expanduser().absolute() / "settings.json"
+
+
+def claude_config_path() -> Path:
+    """Claude Code's user MCP config (`claude mcp add -s user` writes this)."""
+    from server.cli.doctor_client import _claude_config_file
+
+    return _claude_config_file(Path.home(), os.environ, ".claude.json")[0].expanduser().absolute()
+
+
+def loom_config_path() -> Path:
+    return Path("~/.loom/config.json").expanduser().absolute()
+
+
+def object_section(document: dict[str, Any], key: str, path: Path) -> dict[str, Any]:
+    """Missing sections can be created; existing non-objects belong to the user."""
+    value = document.get(key, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: {key} is not an object; the file was not changed")
+    return value
+
+
+def install_cli_environment(client: str) -> dict[str, str]:
+    """Give external clients the same absolute profile used by the file writer."""
+    env = dict(os.environ)
+    if client == "codex":
+        env["CODEX_HOME"] = str(codex_config_path().parent)
+    elif env.get("CLAUDE_CONFIG_DIR"):
+        env["CLAUDE_CONFIG_DIR"] = str(claude_config_path().parent)
+    return env
+
+
 def resolve_install_path(client: str) -> Path:
     """Map (client, current OS) → expanded config file path."""
     if client == "opencode":
         return _opencode_config_path()
+    if client == "codex":
+        return codex_config_path()
+    if client == "claude-code":
+        return claude_settings_path()
     if client == "copilot" and os.environ.get("COPILOT_HOME"):
-        return Path(os.environ["COPILOT_HOME"]) / "mcp-config.json"
+        return Path(os.environ["COPILOT_HOME"]).expanduser().absolute() / "mcp-config.json"
     spec = INSTALL_CLIENTS[client]
     osname = sys.platform
     # Unknown platforms fall back to the linux convention.
@@ -89,7 +135,7 @@ def resolve_install_path(client: str) -> Path:
     # Expand both ~ (home) and %ENV% (Windows) forms regardless of host OS.
     raw = os.path.expanduser(raw)
     raw = os.path.expandvars(raw)
-    return Path(raw)
+    return Path(raw).absolute()
 
 
 # The files OpenCode's `mcp add --global` looks for in its config directory, in its
@@ -105,12 +151,17 @@ _OPENCODE_CONFIG_NAMES = (
 def opencode_config_dir() -> Path:
     """OpenCode's global config directory: $OPENCODE_CONFIG_DIR, else
     $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (Windows too)."""
-    return Path(
-        os.environ.get("OPENCODE_CONFIG_DIR")
-        or os.path.join(
-            os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
-            "opencode",
+    return (
+        Path(
+            os.environ.get("OPENCODE_CONFIG_DIR")
+            or os.path.join(
+                os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"),
+                "opencode",
+            )
         )
+        .expanduser()
+        .absolute()
     )
 
 
@@ -131,9 +182,18 @@ class RecordSessions:
     answers it; else the first of `clients` with no stored answer asks on a terminal, once a
     run. That answer is also every later client's, so the question shows each one's copy."""
 
-    def __init__(self, flag: bool | None, clients: Sequence[str]) -> None:
+    def __init__(
+        self,
+        flag: bool | None,
+        clients: Sequence[str],
+        *,
+        allow_prompt: bool = True,
+        answers: dict[str, bool] | None = None,
+    ) -> None:
         self.flag = flag
         self.clients = [c for c in _CAPTURE_COPY if c in clients]
+        self.allow_prompt = allow_prompt
+        self.answers = answers or {}
 
     def answer(self, client: str, stored: object = None, *, dry_run: bool) -> bool | None:
         """`client`'s answer; None (nothing written) with no flag and no terminal, or when
@@ -141,7 +201,9 @@ class RecordSessions:
         without asking."""
         if self.flag is not None:
             return self.flag
-        if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
+        if client in self.answers:
+            return self.answers[client]
+        if isinstance(stored, bool) or dry_run or not self.allow_prompt or not sys.stdin.isatty():
             return None
         applies = self.clients[self.clients.index(client) :]
         copy = _CAPTURE_COPY[client]
@@ -177,6 +239,7 @@ def write_loom_config(
     label: str,
     dry_run: bool,
     record_sessions: RecordSessions | None = None,
+    preview: InstallPreview | None = None,
 ) -> bool:
     """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
@@ -184,10 +247,11 @@ def write_loom_config(
     one. The file is written, and the line printed, only when its bytes change; a file that
     already holds them is made owner-only when it is not. False, with an `ERROR (<label>)`
     line, when the file cannot be read as a JSON object."""
-    path = Path(os.path.expanduser("~/.loom/config.json"))
+    path = loom_config_path()
     existing: dict[str, Any] = {}
     before = ""
-    if path.exists():
+    existed = path.exists()
+    if existed:
         try:
             before = path.read_text(encoding="utf-8")
             existing = json.loads(before)
@@ -216,6 +280,8 @@ def write_loom_config(
     if answer is not None:
         existing["record_sessions"] = changes["record_sessions"] = answer
     rendered = json.dumps(existing, indent=2) + "\n"
+    if preview is not None:
+        preview.add(path, before if existed else None, rendered, label=label)
     if dry_run:
         print_dry_run(path, changes)
     elif rendered != before:

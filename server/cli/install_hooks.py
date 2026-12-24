@@ -40,6 +40,7 @@ from server.cli._install_common import (
     write_loom_config,
 )
 from server.cli._paths import write_private
+from server.cli.install_diff import InstallPreview
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 from server.code.domain.clients import (
     ALLOW_UNVERIFIED,
@@ -123,7 +124,7 @@ class HookInstallError(Exception):
 
 
 def bundles_dir() -> Path:
-    return Path(os.path.expanduser("~/.loom/code-hook"))
+    return Path("~/.loom/code-hook").expanduser().absolute()
 
 
 def hook_config(client: str) -> Path:
@@ -202,68 +203,130 @@ def bundle_version() -> str:
     return version
 
 
-def install_bundle(*, dry_run: bool) -> tuple[Path, bool]:
-    """(~/.loom/code-hook/<version>/, whether it was written): the shipped bundle copied
-    there unless an identical copy is. The copy is built beside it and renamed into place,
-    so no hook runs a half-copied bundle; a different copy under the same version (a
-    development build) is replaced whole, Cursor's capture wrapper kept."""
-    version = bundle_version()
-    target = bundles_dir() / version
-    names = [p.relative_to(BUNDLE) for p in BUNDLE.rglob("*") if p.is_file()]
-    if all(
-        (target / n).is_file() and (target / n).read_bytes() == (BUNDLE / n).read_bytes()
-        for n in names
-    ):
-        return target, False
-    if dry_run:
-        print(f"would copy the code hook bundle {version} to {tilde(target)}")
-        return target, True
-    try:
-        # ~/.loom also holds the token and config.json: a directory this creates is 0700.
-        bundles_dir().parent.mkdir(mode=0o700, exist_ok=True)
-        target.parent.mkdir(exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f".{version}.", dir=target.parent))
+def _bundle_updates(target: Path) -> list[tuple[Path, str | None, str]]:
+    from server.cli.install_receipt import load_receipt
+    from server.cli.install_resources import owns_resource, resource_records
+
+    records = resource_records(load_receipt())
+    updates: list[tuple[Path, str | None, str]] = []
+    for source in sorted(BUNDLE.rglob("*")):
+        if not source.is_file():
+            continue
+        path = target / source.relative_to(BUNDLE)
+        after = source.read_bytes().decode("utf-8")
         try:
-            shutil.copytree(BUNDLE, staging, dirs_exist_ok=True)
-            for script in staging.rglob("*.sh"):
-                script.chmod(0o755)
-            if (target / _WRAPPER).is_file():
-                shutil.copy2(target / _WRAPPER, staging / _WRAPPER)
-            if target.exists():
-                old = target.rename(target.with_name(f"{staging.name}.old"))
-                staging.rename(target)
-                shutil.rmtree(old)
-            else:
-                staging.rename(target)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-    except OSError as e:
-        raise HookInstallError(f"could not copy the code hook bundle to {target}: {e}") from e
-    return target, True
+            before = path.read_bytes().decode("utf-8") if path.exists() else None
+        except UnicodeError as exc:
+            raise HookInstallError(f"{tilde(path)}: modified bundle file; left as it is") from exc
+        if before == after:
+            continue
+        if path.is_symlink():
+            raise HookInstallError(f"{tilde(path)}: bundle symlink was preserved")
+        if before is not None and not owns_resource(path, before, records.get(path, [])):
+            raise HookInstallError(f"{tilde(path)}: unowned or modified bundle file; left as it is")
+        updates.append((path, before, after))
+    return updates
 
 
-def prune_bundles(*, keep: str = "") -> None:
-    """Remove each installed bundle version but `keep` that no client's hook configuration
-    names. A configuration that cannot be read may name any of them, so then none goes."""
-    root = bundles_dir()
-    if not root.is_dir():
+def _write_bundle_files(
+    root: Path, target: Path, updates: list[tuple[Path, str | None, str]]
+) -> None:
+    for path, _, after in updates:
+        destination = root / path.relative_to(target)
+        write_private(destination, after, newline="")
+        if destination.suffix == ".sh":
+            destination.chmod(0o755)
+
+
+def _publish_bundle(target: Path, updates: list[tuple[Path, str | None, str]]) -> None:
+    # mkdir(parents=True) does not apply its mode to intermediate directories.
+    target.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.exists():
+        _write_bundle_files(target, target, updates)
         return
-    named = {keep}
-    for client in HOOK_INSTALL_CLIENTS:
-        try:
-            named.update(_OURS.findall(_read(hook_config(client))))
-        except HookInstallError as e:
-            print(f"code-hook bundles kept: {e}")
-            return
-    for version in sorted(root.iterdir()):
-        if version.name.startswith(".") or not version.is_dir() or version.name in named:
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+    try:
+        _write_bundle_files(staging, target, updates)
+        staging.rename(target)
+    finally:
+        # Only this invocation's temporary files are recursively cleaned up.
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def install_bundle(*, dry_run: bool, preview: InstallPreview | None = None) -> tuple[Path, bool]:
+    """Write only missing or unchanged receipt-owned files, preserving all other contents."""
+    target = bundles_dir() / bundle_version()
+    updates = _bundle_updates(target)
+    for path, before, after in updates:
+        if preview is not None:
+            preview.add(path, before, after, "code hook bundle")
+    if dry_run:
+        if updates:
+            print(f"would copy the code hook bundle {target.name} to {tilde(target)}")
+        return target, bool(updates)
+    try:
+        if updates:
+            _publish_bundle(target, updates)
+    except OSError as exc:
+        raise HookInstallError(f"could not copy the code hook bundle to {target}: {exc}") from exc
+    return target, bool(updates)
+
+
+def _prune_bundle_files(
+    root: Path,
+    records: dict[Path, list[dict[str, Any]]],
+    texts: list[str],
+    *,
+    dry_run: bool,
+    preview: InstallPreview | None,
+) -> None:
+    from server.cli.install_resources import owns_resource, referenced, remove_empty_directories
+
+    removed = False
+    for path, owners in records.items():
+        if not path.is_relative_to(root) or referenced(path, "bundle_file", texts):
+            continue
+        before = path.read_bytes().decode("utf-8") if path.exists() else None
+        if before is None or not owns_resource(path, before, owners):
+            continue
+        if preview is not None:
+            preview.add(path, before, None, "code hook bundle")
+        if not dry_run:
+            path.unlink()
+            remove_empty_directories(owners)
+        removed = True
+    if removed:
+        verb = "would remove" if dry_run else "removed"
+        print(f"✓ {verb} code-hook bundle {root.name} (no client names it)")
+
+
+def prune_bundles(
+    *, keep: str = "", dry_run: bool = False, preview: InstallPreview | None = None
+) -> None:
+    """Prune unchanged receipt-owned files only; unknown and modified files stay."""
+    from server.cli.install_receipt import load_receipt
+    from server.cli.install_resources import ResourceError, consumer_texts, resource_records
+
+    receipt = load_receipt()
+    try:
+        texts = consumer_texts(receipt, preview=preview)
+    except ResourceError as exc:
+        print(f"code-hook bundles kept: {exc}")
+        return
+    records = resource_records(receipt)
+    roots = {
+        bundles_dir() / path.relative_to(bundles_dir()).parts[0]
+        for path in records
+        if path.is_relative_to(bundles_dir())
+    }
+    for root in sorted(roots):
+        if root.name == keep:
             continue
         try:
-            shutil.rmtree(version)
-        except OSError as e:
-            print(f"could not remove code-hook bundle {version.name} ({e})", file=sys.stderr)
-            continue
-        print(f"✓ removed code-hook bundle {version.name} (no client names it)")
+            _prune_bundle_files(root, records, texts, dry_run=dry_run, preview=preview)
+        except (OSError, UnicodeError) as exc:
+            print(f"could not remove code-hook bundle {root.name} ({exc})", file=sys.stderr)
 
 
 # ---- hook entries ------------------------------------------------------------------
@@ -343,9 +406,40 @@ def _wrappers(text: str) -> list[Path]:
     return sorted({bundles_dir() / m.group(1) / _WRAPPER for m in _CAPTURE.finditer(text)})
 
 
-def _drop_wrappers(before: str, *, dry_run: bool) -> None:
+def _drop_wrappers(before: str, *, dry_run: bool, preview: InstallPreview | None = None) -> None:
     """Remove each capture wrapper `before` (hooks.json's text) names: capture is off."""
+    from server.cli.install_receipt import load_receipt
+    from server.cli.install_resources import (
+        ResourceError,
+        consumer_texts,
+        owns_resource,
+        referenced,
+        resource_records,
+    )
+
+    receipt = load_receipt()
+    records = resource_records(receipt)
+    try:
+        consumers = consumer_texts(receipt, preview=preview)
+    except ResourceError as exc:
+        print(f"capture wrappers kept: {exc}")
+        return
     for wrapper in _wrappers(before):
+        try:
+            content = wrapper.read_bytes().decode("utf-8") if wrapper.exists() else None
+        except (OSError, UnicodeError):
+            print(f"capture wrapper kept: could not read {tilde(wrapper)}")
+            continue
+        if content is None:
+            continue
+        if not owns_resource(wrapper, content, records.get(wrapper, [])):
+            print(f"capture wrapper kept: {tilde(wrapper)} is unowned or modified")
+            continue
+        if referenced(wrapper, "capture_wrapper", consumers):
+            print(f"capture wrapper kept: {tilde(wrapper)} is still referenced")
+            continue
+        if preview is not None:
+            preview.add(wrapper, preview.read(wrapper), None, "cursor capture")
         if dry_run:
             print(f"would remove transcript capture {tilde(wrapper)}")
         else:
@@ -473,14 +567,14 @@ def _render(
     path: Path,
     ours: dict[str, list[dict[str, Any]]],
     pattern: re.Pattern[str] = _OURS,
+    *,
+    before_text: str | None = None,
 ) -> tuple[str, str]:
     """(the hook configuration's text now, its text with `ours` in place of Loom's entries,
     those `pattern` finds: every one, or Cursor's capture alone with `_CAPTURE`); "" for no
-    file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that names no
+    file. Existing root settings and unrelated commands are preserved. A file that names no
     path `pattern` finds and gets none is not parsed."""
-    before = _read(path)
-    if client == "copilot":
-        return before, _dump({"version": 1, "hooks": ours}) if ours else ""
+    before = _read(path) if before_text is None else before_text
     if not ours and not pattern.search(before):
         return before, before
     if ours:
@@ -495,7 +589,7 @@ def _render(
     doc = _load(path, before, hint)
     if not _swap(doc, ours, path, pattern) and not ours:
         return before, before
-    if client == "cursor" and ours and "version" not in doc:
+    if client in ("cursor", "copilot") and ours and "version" not in doc:
         doc = {"version": 1, **doc}
     return before, "" if doc in ({}, {"version": 1}) else _dump(doc)
 
@@ -578,12 +672,14 @@ class _Install:
         record_sessions: RecordSessions,
         config: bool | None,
         name: str = "loom",
+        preview: InstallPreview | None = None,
     ) -> None:
         self.server_url = server_url
         self.token = token
         self.name = name  # the MCP entry's, which the printed removal names
         self.dry_run = dry_run
         self.record_sessions = record_sessions
+        self.preview = preview if preview is not None else InstallPreview() if dry_run else None
         self._node = ""
         self._bundle: tuple[Path, bool] | None = None
         self._bundle_error: HookInstallError | None = None
@@ -606,12 +702,13 @@ class _Install:
             raise self._bundle_error
         if self._bundle is None:
             try:
-                bundle = install_bundle(dry_run=self.dry_run)
+                bundle = install_bundle(dry_run=self.dry_run, preview=self.preview)
                 self.config(label=label)
             except HookInstallError as e:
                 self._bundle_error = e
                 raise
             self._bundle = bundle
+
         return self._bundle
 
     def config(self, *, label: str) -> None:
@@ -620,7 +717,11 @@ class _Install:
         the file this run."""
         if self._config is None:
             self._config = write_loom_config(
-                self.server_url, self.token, label=label, dry_run=self.dry_run
+                self.server_url,
+                self.token,
+                label=label,
+                dry_run=self.dry_run,
+                preview=self.preview,
             )
         if not self._config:
             raise HookInstallError("the hook reads its server and token from that file")
@@ -648,17 +749,30 @@ class _Install:
             ours.setdefault(_EVENTS["cursor"][1], []).append(
                 {"command": _sq(str(capture[0])), "timeout": CAPTURE_TIMEOUT_S}
             )
+        existed = path.exists()
         if client == "opencode":
             before = _read(path)
             after = _opencode_plugin(bundle) if bundle else before
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, client)
         else:
-            before, after = _render(client, path, ours)
+            before, after = _render(
+                client,
+                path,
+                ours,
+                before_text=(self.preview.read(path) or "") if self.preview is not None else None,
+            )
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, client)
         said: list[str] = []
         if capture:
             # The wrapper is written once hooks.json can take its entry, and before it
             # does; the lines print when hooks.json gains the entry or the wrapper changes.
             wrapper, text, lines = capture
-            rewrite = _read(wrapper) != text
+            old_wrapper = _read(wrapper)
+            rewrite = old_wrapper != text
+            if self.preview is not None:
+                self.preview.add(wrapper, old_wrapper or None, text, client)
             if rewrite and not self.dry_run:
                 _put(wrapper, text, dry_run=False)
                 wrapper.chmod(0o700)
@@ -689,13 +803,24 @@ class _Install:
         hooks.json that cannot be parsed or written is named and left as it is; one that
         cannot be read counts as holding no capture."""
         answer = self.record_sessions.flag
+        if answer is None:
+            answer = self.record_sessions.answers.get("cursor")
         if answer is None or answer == cursor_capture_installed():
             return
         if answer:
             print("cursor: transcript capture was not installed: it installs with the code hook")
             return
         try:
-            before, after = _render("cursor", path, {}, _CAPTURE)
+            existed = path.exists()
+            before, after = _render(
+                "cursor",
+                path,
+                {},
+                _CAPTURE,
+                before_text=(self.preview.read(path) or "") if self.preview is not None else None,
+            )
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, "cursor")
             self._write("cursor", path, before, after, {}, _CAPTURE)
         except HookInstallError as e:
             print(f"cursor: transcript capture was not taken out: {e}", file=sys.stderr)
@@ -720,7 +845,7 @@ class _Install:
         if self.dry_run:
             print(_preview(client, path, ours, after, pattern))
         if not _wrappers(after):
-            _drop_wrappers(before, dry_run=self.dry_run)
+            _drop_wrappers(before, dry_run=self.dry_run, preview=self.preview)
 
     def _cursor_capture(self, path: Path) -> tuple[Path, str, list[str]] | None:
         """Cursor's transcript capture when the person keeps it after the record-sessions
@@ -863,7 +988,7 @@ def _report(
         else f"{node} {tilde(bundle / _SHUNT)}"
     )
     # `--remove` reads `--name` alone: the entry it deletes.
-    named = [] if name == "loom" else option("--name", name)
+    named = option("--name", name)
     remove = printed_command(["loom", "install", "--remove", "--client", client], named)
     for line in (
         f"runs {runs}",
@@ -954,6 +1079,7 @@ def install_hooks(
     record_sessions: RecordSessions,
     config: bool | None = None,
     name: str = "loom",
+    preview: InstallPreview | None = None,
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
@@ -969,6 +1095,7 @@ def install_hooks(
         record_sessions=record_sessions,
         config=config,
         name=name,
+        preview=preview,
     )
     failed = []
     kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
@@ -981,8 +1108,8 @@ def install_hooks(
         except (HookInstallError, OSError) as e:
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed.append(client)
-    if chosen and not dry_run:
-        prune_bundles(keep=run.bundle_name)
+    if chosen:
+        prune_bundles(keep=run.bundle_name, dry_run=dry_run, preview=run.preview)
     return failed
 
 
