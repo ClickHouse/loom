@@ -43,7 +43,7 @@ SITES = {
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
     "server/cli/deployment_move.py::_check_no_copy_mark": "a deployment move's own clients",
-    "server/cli/deployment_move.py::_check_unclaimed": "a message",
+    "server/cli/deployment_move.py::_check_unclaimed": "a deployment move's own clients",
     "server/cli/deployment_move.py::_moves": "a deployment move's own clients",
     "server/cli/deployment_move.py::_next_epoch": "a deployment move's own clients",
     "server/cli/deployment_move.py::_recorded_authority": "a deployment move's own clients",
@@ -64,7 +64,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
     "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
     "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
-    "server/cli/instance_absorb.py::write": "a message",
+    "server/cli/instance_absorb.py::write": "an absorb's own clients",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_relaid": "a deployment move's own clients",
@@ -72,7 +72,7 @@ SITES = {
     "server/cli/move_ch.py::_newest_ledger_row": "a deployment move's own clients",
     "server/cli/move_ch.py::_select": "a deployment move's own clients",
     "server/cli/move_ch.py::cost": "a deployment move's own clients",
-    "server/cli/move_ch.py::create_staging": "a deployment move's own clients",
+    "server/cli/move_ch.py::create_staging": "a deployment move's or an absorb's own client",
     "server/cli/move_ch.py::hold_views": "a deployment move's own clients",
     "server/cli/move_ch.py::ledger_marks": "a deployment move's own clients",
     "server/cli/move_ch.py::live_processes": "a deployment move's own clients",
@@ -210,7 +210,9 @@ _NAMED_AT_RUN_TIME = re.compile(
 _STATEMENT_CALL = re.compile(
     r"query(?:_(?!tag$)\w+)?|raw_\w+|execute|insert(?:_df|_arrow)?|create_insert_context|command"
 )
-_CLIENT_PARAMS = {"ch", "client"}
+# `src`, `dst` and `tgt` name the clients a deployment move and an absorb open on the
+# source and target ClickHouse.
+_CLIENT_PARAMS = {"ch", "client", "dst", "src", "tgt"}
 
 
 def _constant(node: ast.expr) -> bool:

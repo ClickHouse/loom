@@ -20,9 +20,10 @@ of team deployments into a central one, with the same data read back after each.
    repository, moves to a fourth ClickHouse and a Postgres in one command.
 8. Two team deployments on ClickHouse are absorbed into a central one that serves an org
    of its own (`loom instance absorb`): one by a pass while it serves and a last one once
-   it stopped, the other, seeded by the base build and upgraded in place, one org at a
-   time, serving its other org in between; then a third is merged in under another org
-   name (`loom instance merge`).
+   it stopped; the other, whose first org the base build seeds, is refused until it is
+   upgraded in place, takes a second org from this build, and is stopped for each of its
+   two absorbs, serving the second org in between, which `instance.absorb` then takes.
+   A third is merged in under another org name (`loom instance merge`).
 9. A team on ClickHouse and Postgres, seeded by the base build, is absorbed into a central
    deployment of that shape, with its originals and context offloads.
 
