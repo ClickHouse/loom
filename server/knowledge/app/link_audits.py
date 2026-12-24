@@ -960,6 +960,7 @@ async def _readable(
 async def _read(cut: _Cut, rows: Sequence[Mapping[str, Any]]) -> _Read:
     """What the caller may read of `rows`' owners and ends, the live text of each owner
     of a row it may read, and the owners deleted since."""
+    # person-only: an admin labels a sample from its span in context; the op is off MCP
     if not rows:
         return _Read({}, {}, {})
     shown = await _readable(cut.scope, cut.owner_namespace, rows)
