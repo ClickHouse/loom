@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient
 from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
+from server.memory.app import for_file
 from server.memory.store import user_corrections
 from server.observability import capture_consent
 from server.operations.registry import ALL_OPERATIONS
@@ -655,9 +656,14 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
-def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, Any]) -> None:
+def test_a_file_read_serves_no_document_while_postgres_is_down(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Fails when memory.for_file serves a covering row from ClickHouse alone: its documents
     # part asks Postgres for the heads of its page, and is dropped when none answers.
+    # The part's time limit is out of the way: on a slow host it ends the part before
+    # Postgres is asked, and the note names the time, not the store.
+    monkeypatch.setattr(for_file, "_DOCUMENTS_SECONDS", 60.0)
     body = {**_IDENT, "path": _FILE, "include_documents": True, "extra_namespaces": [_TRUNK]}
     r = down["client"].post("/v1/memory.for_file", json=body)
     assert r.status_code == 200, r.text
