@@ -134,6 +134,7 @@ _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.access.explain",
         "knowledge.catalog",
+        "knowledge.composite.list",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.covering",

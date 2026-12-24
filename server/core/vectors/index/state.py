@@ -775,23 +775,33 @@ def forget(spec: IndexSpec, org: str) -> None:
     _verified.pop((spec, org), None)
 
 
+async def _read(spec: IndexSpec, org: str, *, fresh: bool) -> _State:
+    """One read of the org's state, kept for the cache period unless the process forgot
+    the org's state meanwhile; the store's error when it cannot be read."""
+    now = time.monotonic()
+    forgets = _forgets.get((spec, org))
+    # A fresh read is of rows another replica may just have written or deleted.
+    with own_write_reads() if fresh else nullcontext():
+        rows = await read_state(spec, org)
+    indexed = indexed_in(rows)
+    width = await declared_width(spec) if indexed else 0
+    state = _State(rows, indexed, width)
+    if _forgets.get((spec, org)) == forgets:
+        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
+    return state
+
+
 async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | None:
     """The org's state, from the cache unless `fresh`; None when it cannot be read."""
-    now = time.monotonic()
     hit = _cache.get((spec, org))
-    if not fresh and hit is not None and hit[0] > now:
+    if not fresh and hit is not None and hit[0] > time.monotonic():
         return hit[1]
-    forgets = _forgets.get((spec, org))
     from server.core.ch import get_client
 
     if getattr(get_client(), "_client", "absent") is None:
         return None  # no connection yet: as unreadable as a failed read
     try:
-        # A fresh read is of rows another replica may just have written or deleted.
-        with own_write_reads() if fresh else nullcontext():
-            rows = await read_state(spec, org)
-        indexed = indexed_in(rows)
-        width = await declared_width(spec) if indexed else 0
+        return await _read(spec, org, fresh=fresh)
     except Exception as e:  # noqa: BLE001 — an unreadable state is "no index", never an error
         log.warning(
             "vector index state unreadable for org %s; no index: %s",
@@ -799,10 +809,6 @@ async def _state(spec: IndexSpec, org: str, *, fresh: bool = False) -> _State | 
             error_summary(e),
         )
         return None
-    state = _State(rows, indexed, width)
-    if _forgets.get((spec, org)) == forgets:
-        _cache[(spec, org)] = (now + STATE_CACHE_SECONDS, state)
-    return state
 
 
 async def state_rows(
@@ -815,15 +821,19 @@ async def state_rows(
     return None if state is None else state.rows
 
 
-async def slot_values(
-    spec: IndexSpec, org: str, *, fresh: bool = False
-) -> dict[tuple[str, str], str] | None:
+async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] | None:
     """The value of each `(namespace, slot)` of `org`'s state, built once for the read
     that is kept; None when the state cannot be read, which no caller may take for a
-    state that turns anything on. `fresh` reads them now, with sequential consistency,
-    for a caller that writes what it read next."""
-    state = await _state(spec, org, fresh=fresh)
+    state that turns anything on."""
+    state = await _state(spec, org)
     return None if state is None else state.values
+
+
+async def fresh_slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str]:
+    """`slot_values` read now, with sequential consistency, for a caller that writes what
+    it read next. A state that cannot be read raises the store's error, so a Postgres
+    that did not answer is 503 POSTGRES_UNAVAILABLE."""
+    return (await _read(spec, org, fresh=True)).values
 
 
 async def namespace_slots(spec: IndexSpec, org: str, namespace: str) -> dict[str, str] | None:
