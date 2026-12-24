@@ -67,9 +67,9 @@ class _AskReader:
         )
 
     def later_kwargs(self, stage: str, raw_evidence: str = "") -> dict[str, Any]:
-        """`first_kwargs` under another stage and with that call's own source turns. The
-        ordering question's turns and their note stay with the first synthesis: no
-        benchmark has measured them in a later one."""
+        """`first_kwargs` for a later call, with its own stage and source turns. It leaves
+        out the ordering question's turns and their note: no benchmark has measured them
+        in a later call."""
         return self.first_kwargs() | {
             "stage": stage,
             "raw_evidence": raw_evidence,

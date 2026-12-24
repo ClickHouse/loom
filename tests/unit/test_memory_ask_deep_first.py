@@ -9,6 +9,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -298,14 +299,11 @@ def tiers(env, monkeypatch) -> SimpleNamespace:
     import server.llm.client as llm_client
     import server.observability.budget as budget
 
-    async def ratio(org: str, ns: str, *, user_id: str = "") -> float:
-        return 0.0
-
     env.cheap = _RecordingLLM(_UNCITED, model="cheap-model")
     env.mid = _RecordingLLM(_UNCITED, model="mid-model")
     clients = {"strong-model": env.llm, "cheap-model": env.cheap, "mid-model": env.mid}
     monkeypatch.setattr(llm_client, "get_llm_client_for_model", clients.__getitem__)
-    monkeypatch.setattr(budget, "namespace_budget_ratio", ratio)
+    monkeypatch.setattr(budget, "namespace_budget_ratio", AsyncMock(return_value=0.0))
     monkeypatch.setattr(env.settings, "memory_ask_synth_model", "strong-model")
     monkeypatch.setattr(env.settings, "memory_ask_synth_model_cheap", "cheap-model")
     monkeypatch.setattr(env.settings, "memory_ask_mid_model", "mid-model")
@@ -328,14 +326,9 @@ async def test_every_call_of_an_ask_reads_the_run_notes_and_the_premise_note(
     from server.memory.app.answer_consistency import PremiseVerdict
     from server.memory.app.ask import pipeline
 
-    async def run_blocks(org: str, ns: str, run_id: str) -> str:
-        return _RUN_NOTES
-
-    async def conflict(*a: Any, **kw: Any) -> tuple[PremiseVerdict, str]:
-        return PremiseVerdict(conflict=True, memory_key="m1"), _PREMISE_NOTE
-
-    monkeypatch.setattr(working_memory, "render_run_blocks", run_blocks)
-    monkeypatch.setattr(pipeline, "_check_premise", conflict)
+    conflict = (PremiseVerdict(conflict=True, memory_key="m1"), _PREMISE_NOTE)
+    monkeypatch.setattr(working_memory, "render_run_blocks", AsyncMock(return_value=_RUN_NOTES))
+    monkeypatch.setattr(pipeline, "_check_premise", AsyncMock(return_value=conflict))
     tiers.signals = signals
     out = await _ask(depth="raw", run_id="run-1")
     assert out.depth == "raw"
@@ -353,18 +346,16 @@ async def test_the_turns_of_an_ordering_question_change_only_the_first_call(
     from server.memory.app.ask import cascade
 
     tiers.signals = _CHEAP_SIGNALS
-    prompts = []
-    for found in (("", ""), (_ORDER_TURNS, _ORDER_NOTE)):
+    monkeypatch.setattr(cascade, "_order_window_turns", AsyncMock(return_value=("", "")))
+    await _ask(depth="raw")
+    plain = tiers.llm.synth_calls()
+    assert len(plain) == 2, "the escalated call and the deep one"
 
-        async def order_turns(*a: Any, found: tuple[str, str] = found) -> tuple[str, str]:
-            return found
-
-        monkeypatch.setattr(cascade, "_order_window_turns", order_turns)
-        tiers.cheap.calls.clear()
-        tiers.llm.calls.clear()
-        await _ask(depth="raw")
-        prompts.append((tiers.cheap.synth_calls(), tiers.llm.synth_calls()))
-    (_, plain_later), ([(system, user)], later) = prompts
+    tiers.cheap.calls.clear()
+    tiers.llm.calls.clear()
+    found = AsyncMock(return_value=(_ORDER_TURNS, _ORDER_NOTE))
+    monkeypatch.setattr(cascade, "_order_window_turns", found)
+    await _ask(depth="raw")
+    [(system, user)] = tiers.cheap.synth_calls()
     assert _ORDER_TURNS in user and _ORDER_NOTE in system
-    assert len(later) == 2, "the escalated call and the deep one"
-    assert later == plain_later
+    assert tiers.llm.synth_calls() == plain
