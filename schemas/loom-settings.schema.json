@@ -9590,6 +9590,13 @@
           "type": "integer",
           "description": "Active parts one vector index table may take, 10 to 10,000, as the part counts check it; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. No build of this release reads it."
         },
+        "vector_index_read_timeout_ms": {
+          "default": 1000,
+          "maximum": 5000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Milliseconds a search's read of an HNSW graph may take, 100 to 5,000. A slower read is answered by the namespace's scan, which its namespace then takes for 30 seconds in this process."
+        },
         "vector_method_default_code": {
           "default": "codes_first",
           "enum": [

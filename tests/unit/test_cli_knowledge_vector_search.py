@@ -165,6 +165,42 @@ def test_status_of_a_serving_index_says_which_searches_it_serves(
     assert lines[1] == "State: ready, serving searches that set only their query"
 
 
+def test_status_prints_one_line_a_replica(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cold replica says searches read the scan; a restart's load time is printed."""
+    calls.answer = _answer(
+        method="hnsw",
+        state="ready",
+        reason="warming",
+        detail="Why.",
+        replicas=[
+            {
+                "replica": "1",
+                "warm": True,
+                "warmed_at": "2026-01-02T03:04:05Z",
+                "warmup_seconds": 12.5,
+            },
+            {
+                "replica": "2",
+                "warm": True,
+                "warmed_at": "2026-01-02T03:04:06Z",
+                "warmup_seconds": None,
+            },
+            {"replica": "3", "warm": False, "warmed_at": None, "warmup_seconds": None},
+        ],
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1] == "State: ready (warming): Why."
+    at = lines.index(
+        "Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
+    )
+    assert lines[at + 1] == "Replica 2: warm since 2026-01-02T03:04:06Z."
+    assert lines[at + 2] == "Replica 3: cold, searches read the scan."
+
+
 @pytest.mark.parametrize(
     ("reason", "limit", "line"),
     [

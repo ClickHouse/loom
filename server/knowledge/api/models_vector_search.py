@@ -75,6 +75,22 @@ class VectorSearchReference(BaseModel):
     p95_brute_force_ms: float
 
 
+class ReplicaWarmth(BaseModel):
+    """One ClickHouse replica and whether it holds the namespace's index loaded."""
+
+    # The replica's host name for a platform admin; for anyone else its place, from 1,
+    # among the replicas in host-name order.
+    replica: str
+    # Whether the replica has loaded the index since it started, with no cache miss
+    # since. Searches read the index only while every replica has.
+    warm: bool
+    # When the index worker found the index loaded on the replica; null before that.
+    warmed_at: datetime | None = None
+    # Seconds from the replica's last restart until the index worker found the index
+    # loaded on it; null when the replica has not restarted since the index was ready.
+    warmup_seconds: float | None = None
+
+
 class VectorClassDefault(BaseModel):
     """One vector class and its default method, a platform setting no search reads."""
 
@@ -101,7 +117,8 @@ class VectorSearchStatusOutput(BaseModel):
     # '' when it serves, else building, merging, page_size, filtered, unverified,
     # erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free
     # build slot), held (its graphs would pass the vector index memory budget, or fit
-    # and its recall check waits for a build slot) or disabled.
+    # and its recall check waits for a build slot), warming (a ClickHouse replica has
+    # not loaded it, or read it too slowly) or disabled.
     reason: Reason = ""
     # One sentence on what `reason` means and what ends it; '' when the index serves.
     detail: str = ""
@@ -132,6 +149,9 @@ class VectorSearchStatusOutput(BaseModel):
     # How memory_bytes was counted: 'observed' (the cache's growth when the build loaded
     # the graphs) or 'block_capacity' (the allocator's block model of their parts).
     memory_counted_by: Literal["observed", "block_capacity"] = "block_capacity"
+    # Each ClickHouse replica and whether it holds the index loaded, for an index a
+    # search may read; empty otherwise.
+    replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The setting that holds or queues the build: vector_index_memory_budget_bytes,
     # vector_index_memory_org_share_max, vector_index_builds_in_flight or
     # vector_index_builds_in_flight_per_org; '' when none does.

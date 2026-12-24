@@ -25670,6 +25670,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
             "queued",
             "held",
             "disabled",
+            "warming",
         ]
     ]
     detail: NotRequired[str]
@@ -25685,6 +25686,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     index_bytes: NotRequired[int]
     memory_bytes: NotRequired[int]
     memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
+    replicas: NotRequired[list["ReplicaWarmth"]]
     budget_limit: NotRequired[str]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]
@@ -25692,6 +25694,15 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
     changed: NotRequired[bool]
+
+
+class ReplicaWarmth(TypedDict, total=False):
+    "One ClickHouse replica and whether it holds the namespace's index loaded."
+
+    replica: Required[str]
+    warm: Required[bool]
+    warmed_at: NotRequired[Optional[str]]
+    warmup_seconds: NotRequired[Optional[float]]
 
 
 class VectorSearchEstimate(TypedDict, total=False):
@@ -25757,6 +25768,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
             "queued",
             "held",
             "disabled",
+            "warming",
         ]
     ]
     detail: NotRequired[str]
@@ -25772,6 +25784,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     index_bytes: NotRequired[int]
     memory_bytes: NotRequired[int]
     memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
+    replicas: NotRequired[list["ReplicaWarmth"]]
     budget_limit: NotRequired[str]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]

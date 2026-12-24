@@ -425,6 +425,35 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(state().nextElementSibling).toBe(index());
   });
 
+  // Fails when a replica that has not loaded the graphs reads as loaded, or a restart's
+  // load time is lost.
+  it("a warming index shows each replica and whether it has loaded the graphs", async () => {
+    const detail =
+      "A ClickHouse replica has not loaded the index since it started, has dropped it from its cache, or read it too slowly. Searches use brute force until the index worker finds it loaded on every replica.";
+    await open({
+      ...built(),
+      serving: false,
+      reason: "warming",
+      detail,
+      replicas: [
+        { replica: "1", warm: true, warmed_at: ago(4), warmup_seconds: 41.6 },
+        { replica: "2", warm: false, warmed_at: null, warmup_seconds: null },
+      ],
+    });
+    expect(state().textContent).toBe(detail);
+    const rows = within(within(block()).getByTestId("vector-search-replicas")).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Replica 1: loaded 4m ago, 42 s after a restart",
+      "Replica 2: not loaded yet, searches use brute force",
+    ]);
+  });
+
+  // Fails when an answer without replicas draws an empty list.
+  it("an answer without replicas shows no replica rows", async () => {
+    await open(built());
+    expect(within(block()).queryByTestId("vector-search-replicas")).toBeNull();
+  });
+
   // Fails when a viewer is offered a set the server refuses, or is shown no state.
   it("a viewer sees the state and no button", async () => {
     await open({ ...READY, state: "failed", serving: false, detail: "The build failed." }, "viewer");

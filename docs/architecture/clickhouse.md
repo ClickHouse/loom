@@ -1226,8 +1226,8 @@ whose index holds none of them yet. So the wait is on the fill starts of every
 namespace of the org, before that read: a statement that began before the
 erasure reached `chunks` has then committed and its namespace is found, and one that
 began later copies no chunk of the user. That is the step's one wait for a fill, 120 s
-at most. Between the first `reset` and the drop the step waits 31 s more, the state
-cache period and a candidate read's time limit: a search that read the state before
+at most. Between the first `reset` and the drop the step waits 35.25 s more, the state
+cache period and a search's longest candidate read: a search that read the state before
 that `reset` may still read the index, and a dropped partition would answer it with
 none of the other users' chunks. The user's own chunks are superseded by then, so no
 search returns one in that time. A
@@ -1307,10 +1307,10 @@ at info when the row first names it:
    ready index, reading its parts into those figures, which writers' parts move on,
    until the build reaches its swap or is an audit period old, whichever comes first.
    Every other build serves the scan.
-2. Once 31 s have passed since that write and 120 s since the last fill start the row
+2. Once 35.25 s have passed since that write and 120 s since the last fill start the row
    holds, drop the namespace's partitions of the staging table, and of the index table
-   all but those of a graph that keeps serving. The 31 s are the state cache period and a
-   candidate read's time limit: a search that read the `ready` row the write replaced
+   all but those of a graph that keeps serving. The 35.25 s are the state cache period and
+   a search's longest candidate read: a search that read the `ready` row the write replaced
    may read the index that long, and a partition dropped sooner would answer it empty or
    half filled.
 3. Fill: copy the namespace's live chunks of the serving model at the index's width
@@ -1374,8 +1374,8 @@ at info when the row first names it:
    pass goes on with those keys while the staging table holds every one of them;
    otherwise the check starts again with a new sample.
 7. Replace: a rebuild that kept a graph serving first writes the row with the scan
-   serving and waits 31 s, the state cache period and a candidate read's time limit: a
-   search that read the row before may read that graph that long, and the staging table
+   serving and waits 35.25 s, the state cache period and a search's longest candidate
+   read: a search that read the row before may read that graph that long, and the staging table
    lacks the rows writers copied into the index table after the fill. Then, with the
    state still asking for the build, write the row with a fill start, so an erasure's
    drop waits the swap out; move each partition of the staging table into the index
@@ -1404,7 +1404,7 @@ at info when the row first names it:
 A build that failed is left as it is until a newer `reset`: the index itself fell short.
 The graph a rebuild kept serving, under way, held or failed, serves for an audit period
 from the build's start: no pass audits it meanwhile, so its searches then turn to the
-scan, and its build swaps only 31 s after that. A held build takes its checks again on
+scan, and its build swaps only 35.25 s after that. A held build takes its checks again on
 every pass that has budget left at its turn, because the room the other namespaces'
 graphs take and the budget change with no reset of this namespace. A pass whose budget
 an earlier turn used, or that could not read the budget, leaves the row as it is. While
@@ -1480,8 +1480,17 @@ live (`loom.instances`, which keeps a stopped process for an hour) the pass writ
 stamp, and an index it beat after is built again once it is gone. A row older than ten
 minutes goes back to the catch-up walk before it says `ready` again. The
 pass then reads the parts and the rescoring estimate and runs one candidate read with a
-stored vector under a 60 s limit, which keeps the graph loaded on the replica it
-reaches, and writes the row. A pass that cannot read the fleet, the state or the parts
+stored vector on every replica of `LOOM_CH_CLUSTER` (`clusterAllReplicas`) under a 60 s
+limit, which loads the graphs on each, and writes the row with each replica that
+answered under `warm` in its `detail`: when, by that replica's clock, and whether a
+search's cache miss marked it cold since. A search reads the graph only while every
+replica has such an entry newer than its own start (`replicas`, read every 5 s from each
+replica's uptime), so a replica that restarts reads cold until a pass warms it again, and
+one that does not answer leaves every graph cold. Each pass first reads which replicas a
+search's read of the index table missed the vector index cache on in the last 160 s, the
+pass interval and its budget (`system.query_log`, leaving out the worker's own reads),
+and marks them cold, and it warms the cold indexes first, the most searched in the last
+hour first. A pass that cannot read the fleet, the state or the parts
 writes no stamp, and neither does one that was stopped or whose process no longer
 holds a fresh worker lease: it writes no `build` row and drops no partition.
 
@@ -1509,7 +1518,7 @@ that finds nothing missing issues no insert.
 **Turning off, and partitions with no owner.** For a namespace whose method is
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
-cache period and a write's time limit, and never less than the 31 s a search that read
+cache period and a write's time limit, and never less than the 35.25 s a search that read
 the method as `hnsw` may still read the index. Once an hour it drops the
 partitions of every namespace that holds index rows and no `method` row, and deletes a
 `build` row that has no `method` row beside it: what a build left that wrote after an
@@ -1543,7 +1552,7 @@ does nothing, and a row two fills both inserted fails the uniqueness check.
 | Bound                                         | Value                    | Where                                  |
 | --------------------------------------------- | ------------------------ | -------------------------------------- |
 | the wait from a fill start to a drop          | 120 s                    | `FILL_TIME_LIMIT_SECONDS`              |
-| the wait from a build's begin to its drop     | 31 s                     | `SEARCH_HOLD_SECONDS`                  |
+| the wait from a build's begin to its drop     | 35.25 s                  | `SEARCH_HOLD_SECONDS`                  |
 | a fill statement's own time limit             | 100 s                    | `FILL_COMMIT_MARGIN_SECONDS`           |
 | rows one fill statement copies                | at most 40,000           | `FILL_BATCH_ROWS`                      |
 | rescoring estimate under which a read goes on | 40,000 rows              | `RESCORING_BOUND_ROWS`                 |
@@ -1673,7 +1682,7 @@ and each org's rows once beside it, and keeps them 30 s
 (`state.verified_states`): the rows are dropped with the beat, so no
 search decides on a state older than that. The rows are read with sequential
 consistency, so a `building` row or a `reset` another replica took before the read is
-in it, which is what the 31 s wait before a drop relies on. Under the Postgres authority
+in it, which is what the 35.25 s wait before a drop relies on. Under the Postgres authority
 the rows and their ages are Postgres's, and a read sees every write committed before it.
 The read is only for an org that has a namespace whose method is `hnsw`: any other
 search costs the state read a write already shares. The rule is one function,
@@ -1777,22 +1786,24 @@ token's org and the namespaces the gate admitted, both partition-key columns, an
 keyed read applies the leg's scope again on `chunks`: only its rows are returned. A
 wrong or stale index row can cost recall or a fallback; it cannot add a row.
 
-| The namespace's method is `hnsw` and                                      | Ranked by | `vector_index_skipped` | `degraded` |
-| ------------------------------------------------------------------------- | --------- | ---------------------- | ---------- |
-| the build is not `ready`, or is of another reset, model or width          | the scan  | `building`             | no         |
-| the indexes' rescoring estimates reach the bound                          | the scan  | `merging`              | no         |
-| the request reads hidden chunks, or a source of the namespace is withheld | the scan  | `filtered`             | no         |
-| the request's filters keep under the share, or their count fails          | the scan  | `filtered`             | no         |
-| a filtered read's page is short at the ceiling                            | the scan  | `filtered`             | no         |
-| the label removals the request does not hold leave under the share        | the scan  | `permission`           | no         |
-| the request asks for more candidates than the ceiling                     | the scan  | `page_size`            | no         |
-| the request reads a past record time                                      | the scan  | `version_resolved`     | no         |
-| the request sent `brute_force`                                            | exact     | `requested`            | no         |
-| the stamp is stale or older than a beat below the migration               | the scan  | `unverified`           | note       |
-| the search's read of the state or of the fleet fails                      | the scan  | `unverified`           | note       |
-| a statement failed or passed its limit, or the page is not whole          | the scan  | `failed`               | note       |
-| this process saw such a failure in the last 30 s                          | the scan  | `failed`               | note       |
-| both statements returned a whole page                                     | the index | none                   | no         |
+| The namespace's method is `hnsw` and                                       | Ranked by | `vector_index_skipped` | `degraded` |
+| -------------------------------------------------------------------------- | --------- | ---------------------- | ---------- |
+| the build is not `ready`, or is of another reset, model or width           | the scan  | `building`             | no         |
+| the indexes' rescoring estimates reach the bound                           | the scan  | `merging`              | no         |
+| the request reads hidden chunks, or a source of the namespace is withheld  | the scan  | `filtered`             | no         |
+| the request's filters keep under the share, or their count fails           | the scan  | `filtered`             | no         |
+| a filtered read's page is short at the ceiling                             | the scan  | `filtered`             | no         |
+| the label removals the request does not hold leave under the share         | the scan  | `permission`           | no         |
+| the request asks for more candidates than the ceiling                      | the scan  | `page_size`            | no         |
+| the request reads a past record time                                       | the scan  | `version_resolved`     | no         |
+| the request sent `brute_force`                                             | exact     | `requested`            | no         |
+| the stamp is stale or older than a beat below the migration                | the scan  | `unverified`           | note       |
+| the search's read of the state or of the fleet fails                       | the scan  | `unverified`           | note       |
+| a replica has not loaded the graphs since it started, or missed them since | the scan  | `cold`                 | no         |
+| the candidate statement passed its time limit                              | the scan  | `cold`                 | no         |
+| a statement failed, or the page is not whole                               | the scan  | `failed`               | note       |
+| this process saw such a failure or time-out in the last 30 s               | the scan  | the same               | the same   |
+| both statements returned a whole page                                      | the index | none                   | no         |
 
 A `brute_force` request names every namespace `requested`, whatever its method. When the
 state read a write shares fails, no namespace's method can be read: the search ranks
@@ -1808,22 +1819,26 @@ over a namespace replaces the earlier one: a search that fetches a deeper page o
 same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
 provider: one namespace's index does not mark the deployment. Another caller of the
-leg gets the same read and keeps no record. A graph that is not loaded on the replica
-a search reaches can pass the one-second limit once: the search is answered by the
-scan, and the build's own read, under its 60 s limit, loads the graph. A process one
-release behind scans every namespace and names `brute_force` in `ignored_args`.
+leg gets the same read and keeps no record. A search reads a graph only once every
+replica has loaded it since it started (`server/core/vectors/index/warm.py`): the build's own read of
+each ready graph on every replica, under its 60 s limit, loads it, and a search that
+missed the cache on a replica makes that replica cold until the next pass. A graph read
+that still passes `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is answered by the scan, named
+`cold` in `vector_index_skipped` and in the leg's `coverage.legs[].tier`, and recorded as
+`out_vector_fallback` on the request's `loom.agent_events` row. A process one release
+behind scans every namespace and names `brute_force` in `ignored_args`.
 
-| Bound                                  | Value          | Where                                                    |
-| -------------------------------------- | -------------- | -------------------------------------------------------- |
-| candidates for each row of the page    | 8, at least 60 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`, `CANDIDATE_FLOOR` |
-| candidates above which a request scans | 1,000          | `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`                    |
-| the graph's candidate list             | 256            | `LOOM_VECTOR_HNSW_EF_SEARCH`                             |
-| share a filtered graph read must keep  | 0.3            | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`                |
-| a filtered read's candidates           | 10 times       | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                    |
-| spare keys the keyed read takes        | 10             | `CANDIDATE_SPARE_KEYS`                                   |
-| the candidate statement's time limit   | 1 s            | `SEARCH_READ_SECONDS`                                    |
-| the filter count's time limit          | 0.25 s         | `FILTER_MATCH_SECONDS`                                   |
-| how long a failed index is left alone  | 30 s           | `INDEX_SKIP_SECONDS`                                     |
+| Bound                                  | Value           | Where                                                          |
+| -------------------------------------- | --------------- | -------------------------------------------------------------- |
+| candidates for each row of the page    | 8, at least 60  | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER`, `CANDIDATE_FLOOR`       |
+| candidates above which a request scans | 1,000           | `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`                          |
+| the graph's candidate list             | 256             | `LOOM_VECTOR_HNSW_EF_SEARCH`                                   |
+| share a filtered graph read must keep  | 0.3             | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`                      |
+| a filtered read's candidates           | 10 times        | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`                          |
+| spare keys the keyed read takes        | 10              | `CANDIDATE_SPARE_KEYS`                                         |
+| the candidate statement's time limit   | 1 s, 0.1 to 5 s | `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`, `SEARCH_READ_MAX_SECONDS` |
+| the filter count's time limit          | 0.25 s          | `FILTER_MATCH_SECONDS`                                         |
+| how long a failed index is left alone  | 30 s            | `INDEX_SKIP_SECONDS`                                           |
 
 The spare keys are provisional, as the rescoring bound is.
 

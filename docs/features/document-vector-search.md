@@ -68,6 +68,7 @@ Class defaults: documents hnsw; memory codes_first; code codes_first (exact: cod
 | `memory_bytes`      | The bytes its graphs take loaded in ClickHouse's vector index cache, as the build counted them for the memory budget, or the block model of their parts before it has.                                   |
 | `memory_counted_by` | How: `observed`, the cache's growth when the build loaded the graphs, or `block_capacity`, the allocator's block model of their parts.                                                                   |
 | `budget_limit`      | The setting that queues or holds the build (`reason` `queued` or `held`); empty otherwise.                                                                                                               |
+| `replicas`          | For an index searches can read: each ClickHouse replica, whether it has loaded the graphs, when, and after a restart how long it took ([warm-up](#warm-up-after-a-restart)). Empty otherwise.            |
 | `estimate`          | For an index of `chunks_live` chunks: `storage_bytes`, `memory_bytes` and `build_seconds`.                                                                                                               |
 | `reference`         | The benchmark row nearest the namespace's size at the deployment's vector width: recall@10 and p95 of both methods for the default search. Null when it has no row.                                      |
 | `eligible`          | Whether `hnsw` may be set now.                                                                                                                                                                           |
@@ -104,6 +105,7 @@ part. A build's time grows with the merges ClickHouse runs before the parts sett
 | `queued`              | the build waits for a free build slot (`budget_limit` names the bound); it starts on its own, oldest first                                                                                                                                       |
 | `held`                | the build filled its index, and its graphs would pass the memory budget or the org's share of it, or fit and its recall check waits for a build slot (`budget_limit` names which); each pass checks again                                        |
 | `disabled`            | every index is turned off for the deployment: `vector_index_memory_budget_bytes` is `0`                                                                                                                                                          |
+| `warming`             | a ClickHouse replica has not loaded the graphs since it started, dropped them from its cache, or read them too slowly ([warm-up](#warm-up-after-a-restart))                                                                                      |
 
 ## Set the method
 
@@ -157,6 +159,39 @@ to `brute_force`, searches stop reading the index within about 30 seconds and th
 drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## Warm-up after a restart
+
+A ClickHouse replica keeps an index's graphs in its vector index cache and loads a graph
+on the first read that needs it, which for a large graph takes longer than a search may
+wait. Loom cannot choose the replica a search runs on, so a search reads the graphs only
+once every replica of `LOOM_CH_CLUSTER` has loaded them since it started; until then it
+is ranked by the scan, and the status answers `warming`. With no cluster set, the one
+server is the only replica. A replica that does not answer, or a replica list that
+cannot be read, leaves every index cold.
+
+The index build loads the graphs. Each pass sends one read of every ready index to every
+replica, records which replicas answered and when, by each replica's own clock, and
+reads the most searched namespaces first, by their searches in the last hour. A replica
+reads as cold within 5 seconds of a restart, from its uptime, and is warm again once a
+pass reads it. A search on a replica that missed the cache on an index's graphs, a graph
+the cache dropped, makes that replica cold for every index of the table until the next
+pass reads them again.
+
+A graph read that takes longer than `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS` is cancelled and
+the search is ranked by the scan; that namespace's searches then read the scan for 30
+seconds in that process. A search the scan answered for either reason names the
+namespace with `cold` in `vector_index_skipped` and in the documents leg's
+`coverage.legs[].tier`, and its `loom.agent_events` row carries `out_vector_fallback`
+= `cold`.
+
+`replicas` in the status names each replica: by host name to a platform administrator,
+and by its place among the replicas (`1`, `2`, ...) to anyone else. `warmup_seconds` is
+the time from the replica's last restart until the build found the graphs loaded on it.
+`loom knowledge vector-search status` prints one line a replica, and the dashboard one
+row a replica. `loom.vector_index.cold_scopes` counts the ready indexes each replica has
+not loaded, and [`LoomVectorIndexCold`](../operations/alerts.md#loomvectorindexcold)
+fires when one stays above zero for 15 minutes.
 
 ## The vector index memory budget
 
@@ -246,6 +281,7 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE`    | `0.3`         | The share of a namespace's rows a search's filters, or the caller's label removals, must keep for the index to serve it.                    |
 | `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER`        | `10.0`        | How many times its candidates a filtered index read asks for.                                                                               |
 | `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`        | `1000`        | The most candidates an index read asks for; a search that needs more is ranked by the scan.                                                 |
+| `LOOM_VECTOR_INDEX_READ_TIMEOUT_MS`          | `1000`        | The milliseconds a search's graph read may take, 100 to 5,000; a slower read is answered by the scan ([warm-up](#warm-up-after-a-restart)). |
 
 With the budget at `0`, no server writes an index row or reads an index, `hnsw` is
 refused, and the index builds drop every index's storage about 90 seconds after they

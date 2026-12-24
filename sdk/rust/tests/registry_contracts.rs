@@ -22666,6 +22666,11 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:memory_counted_by"
     );
     assert_eq!(
+        encoded["replicas"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_status:replicas"
+    );
+    assert_eq!(
         encoded["budget_limit"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_status:budget_limit"
@@ -22751,6 +22756,11 @@ fn knowledge_vector_search_set() {
         encoded["memory_counted_by"],
         serde_json::from_str::<serde_json::Value>("\"block_capacity\"").unwrap(),
         "knowledge.vector_search_set:memory_counted_by"
+    );
+    assert_eq!(
+        encoded["replicas"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_set:replicas"
     );
     assert_eq!(
         encoded["budget_limit"],

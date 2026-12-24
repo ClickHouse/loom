@@ -34,6 +34,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import staging
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index import warm as warm_replicas
 from server.core.vectors.index.budget import switched_off
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
@@ -219,7 +220,6 @@ def _candidates_of_stored(table: str) -> str:
     )
 
 
-CANDIDATES_OF_STORED = _candidates_of_stored(_INDEX)
 # What the recall check keeps of the candidates of a stored vector of the staging
 # table: the nearest `k` rows, without the rows of the key the vector came from. A
 # dead row takes one of the spare keys.
@@ -241,14 +241,30 @@ EXACT_NEIGHBOURS_STAGING = (
     "AND scope = {of_scope:String}) "
     f"ORDER BY distance ASC, {_NAMED_KEY} LIMIT {{k:UInt32}}"
 )
-# The candidate read of a stored vector through the graphs of every staging partition
-# of the namespace, counted on the replica that runs it: it loads them there, which
-# the build measures the cache's growth by.
+
+
+def _every_partition(table: str) -> str:
+    """The candidate read of a stored vector through the graphs of every partition of the
+    namespace in `table`, which loads them on the replica that runs it."""
+    return (
+        f"WITH {_stored_vector(table)} AS q SELECT cosineDistance(embedding, q) AS distance "
+        f"FROM {table} WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}}"
+    )
+
+
+# That read of the staging table, counted on the replica that runs it: the build
+# measures the cache's growth by it.
 LOAD_PROBE_STAGING = (
-    f"SELECT hostName() AS replica, count() AS n FROM (WITH {_stored_vector(_STAGING)} AS q "
-    f"SELECT cosineDistance(embedding, q) AS distance FROM {_STAGING} "
-    f"WHERE {_OF_INDEX} ORDER BY distance ASC LIMIT {{c:UInt32}})"
+    f"SELECT hostName() AS replica, count() AS n FROM ({_every_partition(_STAGING)})"
 )
+# The build's warm-up read (`warm`): that read of the index table, run by every replica
+# (`warm.every_replica`). Each replica that returned candidates answers once, with its
+# own clock's time.
+WARM_EACH = (
+    "SELECT hostName() AS replica, toUnixTimestamp64Milli(now64(3)) / 1000 AS at "
+    f"FROM ({_every_partition(_INDEX)})"
+)
+WARM = "SELECT replica, max(at) AS at FROM {replicas} GROUP BY replica"
 
 # The build's statements that read or fill one table, by whether it is the staging
 # table.
@@ -539,7 +555,7 @@ def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, A
     }
 
 
-async def candidates_of_stored(
+async def warm(
     org: str,
     namespace: str,
     *,
@@ -549,15 +565,20 @@ async def candidates_of_stored(
     candidate_list: int,
     seconds: int,
     ch: _CHClient | None = None,
-) -> list[dict[str, Any]]:
-    """The `count` index rows of the stored vector's partition nearest to it, nearest
-    first, each with its exact distance. The read has `seconds`."""
+) -> dict[str, float]:
+    """Load the graphs of every partition of the namespace on every replica with a
+    candidate read of the stored vector of the key `of`; each replica that returned
+    candidates, with its clock's time then. A replica that does not answer is left out
+    (`skip_unavailable_shards`). The read has `seconds`."""
     with statement_timeout(seconds):
-        return await (ch or _default_client()).query_all(
-            CANDIDATES_OF_STORED,
-            params={**_stored_params(org, namespace, model, of), "c": count},
-            settings=_search_settings(candidate_list, seconds),
+        rows = await warm_replicas.on_every_replica(
+            ch or _default_client(),
+            WARM,
+            WARM_EACH,
+            {**_stored_params(org, namespace, model, of), "c": count},
+            settings=_search_settings(candidate_list, seconds) | {"skip_unavailable_shards": 1},
         )
+    return {str(r["replica"]): float(r["at"]) for r in rows}
 
 
 async def staging_load_probe(

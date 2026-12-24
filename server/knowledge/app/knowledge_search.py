@@ -376,6 +376,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         output._literal, output.results[0].matched_by if output.results else ()
     )
     leg.vector = output._vector or None
+    leg.tier = vector_index_read.leg_tier(output._vector)
     live = output.live.results if output.live is not None else []
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],

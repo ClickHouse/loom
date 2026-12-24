@@ -1,0 +1,237 @@
+"""Whether a vector index's graphs are loaded on every ClickHouse replica
+(`server/core/vectors/index/warm.py`): the replicas' starts and their cache, the read
+sent to every replica, the warm entries a build row keeps, and the counts the gauges
+report.
+
+A defect these fail on: a graph called warm on a replica that restarted since, missed
+it in its cache since, or never answered; a missing replica or an unread replica list
+read as warm; a replica list read on every search or kept past five seconds, or a
+failed read kept; a cluster the server does not know failing the read instead of
+reading the one server; a warm-up that drops another replica's entry or loses a
+restart's load time; and a read time limit the search hold does not cover.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import pytest
+
+from server.core.vectors.index import budget, warm
+from server.core.vectors.index import domain as vi
+from server.settings import Settings, settings
+from tests.unit.clock_fake import ManualClock
+
+ONE = (warm.ReplicaStart("ch-1", 100.0),)
+TWO = (warm.ReplicaStart("ch-1", 100.0), warm.ReplicaStart("ch-2", 300.0))
+
+
+class _CH:
+    """Answers each read with `rows`, or raises the errors queued in `errors` first;
+    records each statement with its parameters."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        self.rows = rows or []
+        self.errors: list[Exception] = []
+        self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        self.calls.append((sql, dict(params or {}), dict(kw.get("settings") or {})))
+        if self.errors:
+            raise self.errors.pop(0)
+        return list(self.rows)
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    warm.reset()
+    yield
+    warm.reset()
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    return clock
+
+
+def _detail(**entries: dict[str, Any]) -> dict[str, Any]:
+    return {vi.WARM: entries}
+
+
+def test_a_read_of_every_replica_runs_on_the_cluster_or_on_the_one_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, params = warm.every_replica("SELECT 1")
+    assert source == "clusterAllReplicas({cluster:String}, view(SELECT 1))"
+    assert params == {"cluster": "default"}
+    monkeypatch.setattr(settings, "ch_cluster", "")
+    assert warm.every_replica("SELECT 1") == ("(SELECT 1)", {})
+
+
+async def test_a_cluster_the_server_does_not_know_reads_the_one_server() -> None:
+    """ClickHouse answers 701 for a cluster missing from its configuration: the read
+    runs again as a subquery. Any other error is the caller's."""
+    ch = _CH([{"replica": "ch-1", "started": 100}])
+    ch.errors = [RuntimeError("Code: 701. DB::Exception: Requested cluster 'x' not found")]
+
+    rows = await warm.on_every_replica(ch, warm.REPLICAS_SQL, warm._STARTS, {})  # type: ignore[arg-type]
+
+    assert rows == [{"replica": "ch-1", "started": 100}]
+    assert "clusterAllReplicas" in ch.calls[0][0] and ch.calls[0][1] == {"cluster": "default"}
+    assert ch.calls[1][0] == warm.REPLICAS_SQL.replace("{replicas}", f"({warm._STARTS})")
+    assert ch.calls[1][1] == {}
+
+    ch.errors = [RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED")]
+    with pytest.raises(RuntimeError):
+        await warm.on_every_replica(ch, warm.REPLICAS_SQL, warm._STARTS, {})  # type: ignore[arg-type]
+
+
+async def test_the_replicas_are_read_at_most_every_five_seconds(clock: ManualClock) -> None:
+    """Every replica answers with its start; the list is kept five seconds, sorted, so
+    a restart is seen within them, and a read that refuses a replica is never kept."""
+    ch = _CH([{"replica": "ch-2", "started": 300}, {"replica": "ch-1", "started": 100.0}])
+
+    assert await warm.replicas(ch=ch) == TWO  # type: ignore[arg-type]
+    assert ch.calls[0][2] == {"max_execution_time": 1}
+    clock.advance(warm.REPLICA_CACHE_SECONDS - 0.1)
+    assert await warm.replicas(ch=ch) == TWO  # type: ignore[arg-type]
+    assert len(ch.calls) == 1
+    clock.advance(0.1)
+    ch.rows = [{"replica": "ch-1", "started": 900}]
+    assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
+
+    # A replica that does not answer fails the read (`skip_unavailable_shards = 0`).
+    assert "skip_unavailable_shards = 0" in warm.REPLICAS_SQL
+    warm.reset()
+    ch.errors = [RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED")]
+    assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+    assert await warm.replicas(ch=ch) == (warm.ReplicaStart("ch-1", 900.0),)  # type: ignore[arg-type]
+    warm.reset()
+    ch.rows = []
+    assert await warm.replicas(ch=ch) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("detail", "reps", "is_warm"),
+    [
+        (_detail(**{"ch-1": {"at": 200.0, "cold": False}}), ONE, True),
+        # warmed before the replica's start: it restarted since
+        (_detail(**{"ch-1": {"at": 100.0, "cold": False}}), ONE, False),
+        # warmed, then a search on it missed the cache
+        (_detail(**{"ch-1": {"at": 200.0, "cold": True}}), ONE, False),
+        # warm on one replica of two
+        (_detail(**{"ch-1": {"at": 200.0, "cold": False}}), TWO, False),
+        (
+            _detail(**{"ch-1": {"at": 200.0, "cold": False}, "ch-2": {"at": 301.0}}),
+            TWO,
+            True,
+        ),
+        # no entry, no replicas read, no replicas at all
+        ({}, ONE, False),
+        (_detail(**{"ch-1": {"at": 200.0, "cold": False}}), None, False),
+        (_detail(**{"ch-1": {"at": 200.0, "cold": False}}), (), False),
+    ],
+)
+def test_a_graph_is_warm_only_on_every_replica_since_its_start(
+    detail: dict[str, Any], reps: tuple[warm.ReplicaStart, ...] | None, is_warm: bool
+) -> None:
+    assert warm.is_warm(detail, reps) is is_warm
+
+
+def test_a_warm_up_records_each_replica_that_answered() -> None:
+    """A replica warm since its start keeps its entry; one that restarted gets a new
+    entry with the time it took from its start; one marked cold by a miss gets a new
+    entry with the load time it had; one that did not answer keeps its entry, cold if a
+    miss marked it; one no longer among the replicas leaves."""
+    detail = _detail(
+        **{
+            "ch-1": {"at": 200.0, "cold": False},
+            "ch-2": {"at": 250.0, "cold": False, "ms": 4000},
+            "ch-3": {"at": 260.0, "cold": False},
+            "gone": {"at": 270.0, "cold": False},
+        }
+    )
+    reps = (
+        warm.ReplicaStart("ch-1", 100.0),
+        warm.ReplicaStart("ch-2", 100.0),
+        warm.ReplicaStart("ch-3", 100.0),
+        warm.ReplicaStart("ch-4", 400.0),
+    )
+    reps_after_restart = (*reps[:2], warm.ReplicaStart("ch-3", 300.0), reps[3])
+
+    out = warm.warmed(
+        detail,
+        {"ch-1": 500.0, "ch-2": 500.0, "ch-3": 312.5, "ch-4": 410.0},
+        reps_after_restart,
+        evicted={"ch-2"},
+    )
+
+    assert out == {
+        "ch-1": {"at": 200.0, "cold": False},
+        "ch-2": {"at": 500.0, "cold": False, "ms": 4000},
+        "ch-3": {"at": 312.5, "cold": False, "ms": 12_500},
+        "ch-4": {"at": 410.0, "cold": False},
+    }
+    # Nobody answered: a miss marks the replica cold, and an unread replica list
+    # keeps every entry.
+    left = warm.warmed(detail, {}, None, evicted={"ch-1"})
+    assert left["ch-1"] == {"at": 200.0, "cold": True} and set(left) == {
+        "ch-1",
+        "ch-2",
+        "ch-3",
+        "gone",
+    }
+    assert warm.cold_replicas(_detail(**out), reps_after_restart) == []
+    assert warm.cold_replicas(_detail(**left), reps) == ["ch-1", "ch-4"]
+
+
+async def test_the_misses_are_read_for_the_physical_table_and_a_failure_marks_none() -> None:
+    ch = _CH([{"replica": "ch-2"}])
+
+    assert await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch) == {"ch-2"}  # type: ignore[arg-type]
+    sql, params, sent = ch.calls[0]
+    assert params == {"s": 160, "table": "loom.chunk_vectors", "cluster": "default"}
+    assert "NOT startsWith(log_comment, 'worker.')" in sql
+    assert "skip_unavailable_shards = 1" in sql and sent == {"max_execution_time": 5}
+
+    ch.errors = [RuntimeError("Code: 60. UNKNOWN_TABLE")]
+    assert await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch) == frozenset()  # type: ignore[arg-type]
+
+
+async def test_the_searches_of_each_namespace_are_read_once_for_the_cold_orgs() -> None:
+    ch = _CH([{"org": "acme", "namespace": "docs", "n": 7}])
+
+    assert await warm.read_shares([], ch=ch) == {}  # type: ignore[arg-type]
+    assert ch.calls == []
+    assert await warm.read_shares({"acme"}, ch=ch) == {("acme", "docs"): 7}  # type: ignore[arg-type]
+    assert ch.calls[0][1] == {"orgs": ["acme"], "ops": list(warm.SEARCH_OPS)}
+    ch.errors = [RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")]
+    assert await warm.read_shares({"acme"}, ch=ch) == {}  # type: ignore[arg-type]
+
+
+def test_the_cold_counts_are_reported_while_the_pass_is_fresh(clock: ManualClock) -> None:
+    warm.record_cold("chunk_vectors", {"ch-1": 2})
+    warm.note_read_timeout("chunk_vectors")
+    assert warm.cold_scopes() == {"chunk_vectors": {"ch-1": 2}}
+    assert warm.read_timeouts() == {"chunk_vectors": 1}
+    clock.advance(budget.LEVELS_FRESH_SECONDS)
+    assert warm.cold_scopes() == {}
+    assert warm.read_timeouts() == {"chunk_vectors": 1}
+
+
+def test_the_search_hold_covers_the_longest_read_the_setting_allows() -> None:
+    """A drop waits `SEARCH_HOLD_SECONDS` after the row a search read: the state cache
+    and the longest graph read `vector_index_read_timeout_ms` may set, with the margin
+    this process adds to it."""
+    field = Settings.model_fields["vector_index_read_timeout_ms"]
+    most = max(m.le for m in field.metadata if getattr(m, "le", None) is not None)
+    assert most == vi.SEARCH_READ_MAX_SECONDS * 1000
+    assert vi.SEARCH_HOLD_SECONDS == (
+        vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_MAX_SECONDS + vi.SEARCH_READ_MARGIN_SECONDS
+    )

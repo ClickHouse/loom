@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
@@ -29,7 +30,7 @@ from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import budget
+from server.core.vectors.index import budget, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -50,8 +51,11 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit._warm_graphs import every_graph_warm
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
+# The real gate, which `every_graph_warm` replaces for the tests not about it.
+_IS_WARM = warm.is_warm
 GIB = 1 << 30
 
 
@@ -112,6 +116,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     w = _World()
+    every_graph_warm(monkeypatch)
 
     async def build_state(spec: vi.IndexSpec, org: str, namespace: str) -> vi.IndexState:
         return vi.index_state(w.row if namespace == NS else {"org": org, "namespace": namespace})
@@ -830,3 +835,83 @@ async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _set(vi.BRUTE_FORCE)).changed is False
     assert world.written == []
+
+
+# -- each replica's hold of the graphs --
+
+_RESTARTED = {"at": 1_700_000_100.0, "cold": False, "ms": 41_500}
+_WARM_ON_TWO = {vi.WARM: {"ch-b": {"at": 1_700_000_000.0, "cold": False}, "ch-a": _RESTARTED}}
+
+
+def _two_replicas(monkeypatch: pytest.MonkeyPatch, reps: Any) -> None:
+    """The real gate, over the replicas `reps` (None: the read failed)."""
+
+    async def replicas(*, ch: Any = None) -> Any:
+        return reps
+
+    monkeypatch.setattr(warm, "replicas", replicas)
+    monkeypatch.setattr(warm, "is_warm", _IS_WARM)
+
+
+async def test_the_status_lists_each_replica_by_place_or_by_host_for_a_platform_admin(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every replica in host-name order, warm with when and its load time after a
+    restart. Host names are the deployment's: a platform admin reads them, anyone else
+    each replica's place."""
+    from tests.unit.principals import acting_as, principal
+
+    reps = (warm.ReplicaStart("ch-a", 1_699_999_000.0), warm.ReplicaStart("ch-b", 1.0))
+    _two_replicas(monkeypatch, reps)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    with acting_as(principal("viewer", org=ORG, namespaces=[NS])):
+        answer = await _status()
+    assert answer.serving and answer.reason == ""
+    assert [(r.replica, r.warm, r.warmup_seconds) for r in answer.replicas] == [
+        ("1", True, 41.5),
+        ("2", True, None),
+    ]
+    assert answer.replicas[0].warmed_at == datetime.fromtimestamp(1_700_000_100, UTC)
+
+    with acting_as(principal("platform_admin", org="*", namespaces=["*"])):
+        answer = await _status()
+    assert [r.replica for r in answer.replicas] == ["ch-a", "ch-b"]
+
+
+@pytest.mark.parametrize(
+    ("reps", "expected"),
+    [
+        # ch-b restarted after its warm-up
+        (("ch-a", 1_699_999_000.0, "ch-b", 1_700_000_050.0), [("1", True), ("2", False)]),
+        # a third replica never warmed
+        (("ch-a", 1.0, "ch-b", 1.0, "ch-c", 1.0), [("1", True), ("2", True), ("3", False)]),
+        # the replicas could not be read: the recorded ones, none of them warm
+        (None, [("1", False), ("2", False)]),
+    ],
+)
+async def test_a_replica_that_has_not_loaded_the_graphs_is_the_status_reason(
+    world: _World, monkeypatch: pytest.MonkeyPatch, reps: Any, expected: list[Any]
+) -> None:
+    """An index a search would read but for a cold replica answers `warming`, with the
+    sentence for it, and names the replica that is not warm."""
+    starts = None
+    if reps is not None:
+        starts = tuple(warm.ReplicaStart(reps[i], reps[i + 1]) for i in range(0, len(reps), 2))
+    _two_replicas(monkeypatch, starts)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+
+    answer = await _status()
+
+    assert not answer.serving and answer.reason == rules.REASON_WARMING
+    assert answer.detail == rules.detail(rules.REASON_WARMING, "")
+    assert answer.state == vi.READY
+    assert [(r.replica, r.warm) for r in answer.replicas] == expected
+
+
+async def test_an_index_no_search_can_read_lists_no_replicas(world: _World) -> None:
+    world.indexed(vi.BUILDING, phase=vi.PHASE_FILL, **_WARM_ON_TWO)
+
+    answer = await _status()
+
+    assert answer.reason == "building" and answer.replicas == []
