@@ -253,6 +253,31 @@ async def test_a_user_erasure_keeps_an_original_another_writer_s_open_job_reads(
     await _end(mine)
 
 
+async def test_a_user_s_release_reads_the_original_the_user_s_open_job_reads(
+    stores: None,
+) -> None:
+    """`steps_pg.users_unstored_originals` on real rows: a user's open job names its
+    original for that user and namespace; another writer's job, the user's job in
+    another namespace and the job once it ended name none."""
+    from server.erasure.store import steps_pg
+    from server.knowledge.store import ingestions, pg_jobs
+
+    org = unique_org("pgjobs-unstored")
+    mine = _job(org, sha256="c" * 64, user_id="alice")
+    theirs = _job(org, sha256="d" * 64, user_id="bob")
+    elsewhere = _job(org, sha256="e" * 64, user_id="alice", namespace="other")
+    for row in (mine, theirs, elsewhere):
+        await pg_jobs.insert(row)
+    named = [{"namespace": "docs", "sha": "c" * 64}]
+    assert await steps_pg.users_unstored_originals(org, "alice", "docs") == named
+    taken = await pg_jobs.take(*_key(mine), ttl_s=60)
+    assert taken is not None
+    await pg_jobs.save(ingestions.ingestion_row(mine, state="ready"), taken.token)
+    await taken.release()
+    assert await steps_pg.users_unstored_originals(org, "alice", "docs") == []
+    await _end(theirs, elsewhere)
+
+
 async def test_a_user_erasure_deletes_the_user_s_jobs_alone(stores: None) -> None:
     from server.erasure.store import steps_pg
     from server.knowledge.store import pg_jobs

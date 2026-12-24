@@ -17452,6 +17452,23 @@ in ClickHouse as before.
      `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
      N's side; the mixed-version gate does not check this rule.
 
+747. **The release of a user's erasure wait keeps each original that a write of the user's
+     not yet stored as a document version names** (`steps_held.release_keys`; no
+     migration, no stored form, no step name). N's release runner of a user reads, once
+     a call and before any stored version, the originals that the user's writes of the
+     runner's namespace name while ClickHouse stores no document version of them: under
+     the ClickHouse authority the user's unexpired uploads and open ingestion jobs, in
+     one ClickHouse statement; under the Postgres authority the user's deliveries not
+     yet settled, open ingestion jobs and unexpired uploads, in one Postgres statement
+     and no ClickHouse one. Each such original stays out of the runner's filter, with
+     the user's upload record of it, its catalog row and its bytes. A server of N-1
+     reads the stored versions alone. Both builds store rows of one form: a wait row
+     either build wrote is a row the other's release leg runs and writes `done`. A
+     rollback needs no step of its own. `tests/unit/test_held_statements.py`,
+     `tests/unit/test_legal_holds_local_ch.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

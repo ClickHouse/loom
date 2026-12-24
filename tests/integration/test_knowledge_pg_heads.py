@@ -1685,6 +1685,44 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     assert sha not in (await blobs.unreferenced(org, ns, 0, 10)).shas  # swept
 
 
+async def test_a_users_unpublished_commit_names_its_original_for_that_users_release(
+    pg_conn: Any, org: str, ns: str
+) -> None:
+    """`steps_pg.users_unstored_originals` on real rows: a commit of a user's whose
+    delivery is not settled answers its original for that user and namespace, and
+    nothing for another user, for another namespace, or once the delivery is deleted."""
+    from server.erasure.store import steps_pg
+    from server.knowledge.store import blobs, pg_documents
+    from server.knowledge.store import documents as documents_repo
+
+    uri = "docs/unstored-original.md"
+    sha = await blobs.put(org, ns, f"unstored {uuid.uuid4()}".encode())
+    row = documents_repo.build_document_row(
+        prior=None,
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content="Its row is still owed.",
+        version=time.time_ns(),
+        blob_path=sha,
+        user_id="bob",
+    )
+    await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
+    await pg_conn.execute(  # owed for the whole test: no worker publishes it meanwhile
+        "UPDATE loom.knowledge_deliveries SET lease_until = now() + interval '1 hour' "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        uri,
+    )
+    named = [{"namespace": ns, "sha": sha}]
+    assert await steps_pg.users_unstored_originals(org, "bob", ns) == named
+    assert await steps_pg.users_unstored_originals(org, "alice", ns) == []
+    assert await steps_pg.users_unstored_originals(org, "bob", f"{ns}-other") == []
+    await pg_documents.complete_own([row])
+    assert await steps_pg.users_unstored_originals(org, "bob", ns) == []
+
+
 async def test_a_settled_delivery_and_an_artifact_alone_are_read_as_the_fragment_says(
     pg_conn: Any, org: str, ns: str
 ) -> None:

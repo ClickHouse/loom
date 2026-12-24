@@ -147,7 +147,7 @@ from server.erasure.store.predicates import (
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import STATE_PUBLISH_KIND, THREAD_PUBLISH_KIND
-from server.knowledge.domain.owed_originals import OWED_SHAS
+from server.knowledge.domain.owed_originals import OPEN_JOB, OWED_SHAS
 from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
 from server.knowledge.domain.sources import SYNC_STATE_CONSUMER, SYNC_STATE_COPY
@@ -1169,6 +1169,31 @@ async def unsettled_originals_at(
         "(SELECT * FROM unnest($2::text[], $3::text[]))",
         org,
         *pairs,
+    )
+    return [dict(r) for r in rows]
+
+
+async def users_unstored_originals(org: str, user_id: str, namespace: str) -> list[dict[str, Any]]:
+    """(namespace, sha) of the originals that the writes of `user_id` in `namespace`
+    name while ClickHouse stores no document version of them: the originals and
+    artifacts of the user's deliveries not yet settled, at any address of the
+    namespace, the originals the user's open ingestion jobs read and those the user's
+    unexpired uploads hold. A user's release runner keeps them out of its filter
+    (`steps_held.release_keys`)."""
+    # No delivery, job or upload holds an org, a user or a namespace Postgres cannot store.
+    if not pg.enabled() or pg.unstorable([org, user_id, namespace]):
+        return []
+    rows = await pg.fetch(
+        f"SELECT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
+        "WHERE org = $1 AND user_id = $2 AND namespace = $3 AND NOT settled "
+        "UNION SELECT namespace, row->>'sha256' FROM loom.knowledge_jobs "
+        f"WHERE org = $1 AND user_id = $2 AND namespace = $3 AND {OPEN_JOB} "
+        "AND row->>'sha256' <> '' "
+        "UNION SELECT namespace, sha256 FROM loom.knowledge_uploads "
+        "WHERE org = $1 AND user_id = $2 AND namespace = $3 AND expires_at > now()",
+        org,
+        user_id,
+        namespace,
     )
     return [dict(r) for r in rows]
 

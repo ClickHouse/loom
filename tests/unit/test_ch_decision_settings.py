@@ -1123,6 +1123,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["doc://held"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A user's runner also reads the user's uploads and jobs not yet stored as a version.
+    "hold release keys of a user": lambda c: steps_held.release_keys(
+        "acme",
+        "legal",
+        ["doc://held"],
+        user_id="ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release vectors": lambda c: steps_held.released_have_vectors(
         "acme",
         "legal",

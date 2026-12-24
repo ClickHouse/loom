@@ -694,7 +694,11 @@ each original a stored version of it names, unless a stored version of another d
 under an active hold names the original, a held head not yet published names it, a
 version stored or not yet settled at such a head's address names it, or a stored version
 of another document the user wrote names it. Another document the user wrote is read
-from the document versions ClickHouse stores. The bytes and the catalog row go with the
+from the document versions ClickHouse stores and, before them, from the user's writes of
+the namespace that are not a stored version yet: an unexpired upload, an open ingestion
+job and, under the Postgres authority, a delivery not yet settled. An original one of
+them names stays, with the user's upload record of it, its catalog row and its bytes.
+The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
 The release leg
@@ -863,7 +867,10 @@ namespace's removal from a `loom authority migrate` pre-copy under the ClickHous
 version of its documents names, but one a stored version of another document under an
 active hold names, one a held head not yet published names or a version stored or not yet
 settled at such a head's address names, and one a stored version of another document the
-user wrote names. Under the filter it deletes the user's upload records of those
+user wrote names, and one a write of the user's in the namespace names that is not a
+stored version yet (an unexpired upload, an open ingestion job, under the Postgres
+authority a delivery not yet settled).
+Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.
 A namespace's runner erases the originals the heads of its documents name and no other

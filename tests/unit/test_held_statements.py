@@ -1817,8 +1817,9 @@ def test_a_release_leaves_out_a_document_with_a_delivery_not_yet_settled_at_its_
     state = {"unread": False}
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.knowledge_deliveries" not in sql:
-            return []  # the mirror registry
+        # The read by address binds its addresses as two lists.
+        if "unnest($2::text[], $3::text[])" not in sql:
+            return []  # the mirror registry, and the user's writes not yet stored
         if state["unread"]:
             raise ConnectionError("connection reset")
         order.append("deliveries")
@@ -1898,3 +1899,108 @@ def test_a_users_release_keeps_what_the_address_of_a_held_head_not_yet_published
     keys = asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=_Recording(stored)))  # type: ignore[arg-type]
     assert asked == []
     assert set(keys.originals) == {(NS, stored_there), (NS, owed_there)}
+
+
+def test_a_users_release_reads_the_users_writes_not_yet_stored_before_any_stored_version() -> None:
+    """A user's release runner reads, once a call and before any statement over
+    `loom.documents`, the originals that the user's unexpired uploads and open ingestion
+    jobs of its namespace name, bound by org, user, namespace and the open states. An
+    original the read answers stays out of the filter. A namespace's runner sends no
+    such read."""
+    docs = [f"doc://{i:05d}.md" for i in range(20)]
+    unstored = f"{10:064d}"  # doc://00010.md's alone, by ClickHouse's rows
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_uploads" in sql:
+            return [{"namespace": NS, "sha": unstored}]
+        return _page_world(sql.replace(_OF_STORED, _OF_HEADS), params)
+
+    ch = _Recording(stored)
+    keys = asyncio.run(steps_held.release_keys(ORG, NS, docs, user_id="ana", ch=ch))  # type: ignore[arg-type]
+    texts = [sql for sql, _ in ch.statements]
+    [at] = [i for i, sql in enumerate(texts) if "FROM loom.knowledge_uploads" in sql]
+    assert texts[at] == steps_held._USERS_UNSTORED
+    assert "FROM loom.knowledge_ingestions FINAL" in texts[at]
+    assert ch.statements[at][1] == {
+        "org": ORG,
+        "uid": "ana",
+        "ns": NS,
+        "open": ["pending", "processing"],
+    }
+    assert at < min(i for i, sql in enumerate(texts) if "loom.documents" in sql)
+    assert keys.originals == {}
+
+    ch = _Recording(_page_world)
+    asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=ch))  # type: ignore[arg-type]
+    assert not any("loom.knowledge_uploads" in sql for sql, _ in ch.statements)
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_under_postgres_a_users_release_reads_the_users_writes_not_yet_stored_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a user's release runner reads the user's writes of
+    its namespace that are no stored version yet in one Postgres statement bound by
+    org, user and namespace: the deliveries not yet settled, the open jobs and the
+    unexpired uploads. It is sent before any ClickHouse statement over `loom.documents`,
+    and no ClickHouse statement reads the uploads or the jobs. An original it answers
+    stays out of the filter. A namespace's runner sends none, and a read that fails is
+    one of holds that cannot be read."""
+    from server.core import pg
+    from server.knowledge.domain import owed_originals
+
+    docs = [f"doc://{i:05d}.md" for i in range(20)]
+    unstored = f"{10:064d}"  # doc://00010.md's alone, by ClickHouse's rows
+    order: list[str] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    state = {"unread": False}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "FROM loom.knowledge_jobs" not in sql:
+            return []  # the mirror registry, and no delivery at the runner's addresses
+        if state["unread"]:
+            raise ConnectionError("connection reset")
+        order.append("unstored")
+        sent.append((sql, args))
+        return [{"namespace": NS, "sha": unstored}]
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([], [])
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "loom.documents" in sql:
+            order.append("stored")
+        return _page_world(sql.replace(_OF_STORED, _OF_HEADS), params)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+
+    def release(**user: Any) -> tuple[steps_held.ReleaseKeys, _Recording]:
+        ch = _Recording(stored)
+        return asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=ch, **user)), ch  # type: ignore[arg-type]
+
+    keys, ch = release(user_id="ana")
+    [(sql, args)] = sent
+    assert args == (ORG, "ana", NS)
+    for part in (
+        "FROM loom.knowledge_deliveries",
+        "FROM loom.knowledge_jobs",
+        "FROM loom.knowledge_uploads",
+        "NOT settled",
+        owed_originals.OPEN_JOB,
+        "expires_at > now()",
+    ):
+        assert part in sql, part
+    assert order[0] == "unstored" and "stored" in order
+    read_in_clickhouse = ("loom.knowledge_uploads", "loom.knowledge_ingestions")
+    assert not any(table in s for s, _ in ch.statements for table in read_in_clickhouse)
+    assert keys.originals == {}
+
+    sent.clear()
+    keys, _ = release()
+    assert sent == [] and keys.originals == {(NS, unstored): ("doc://00010.md",)}
+
+    state["unread"] = True
+    with pytest.raises(steps_held.HoldsUnreadable):
+        release(user_id="ana")
