@@ -75,10 +75,11 @@ takes the label of the document it replaces, which is in the same org and namesp
 build that knows the columns therefore keeps a label a later build wrote through its own
 appends, replacements and deletes.
 
-The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
-memory with a label, a removal or a cited run (`derived_from_run`) refuses with 409
-`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing, so no
-restore writes such a row back without its label.
+The memory snapshot carries no label. `namespace.snapshot` refuses with 409
+`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing when the
+namespace, or its shadow where the caller may read a row, holds a memory with a label, a
+removal or a cited run (`derived_from_run`), under either memory authority, so no restore
+writes such a row back without its label.
 
 The instance export's bundle carries no label either, and the export reads each namespace
 it carries by name. It would leave the namespace's shadow behind: the labelled writes

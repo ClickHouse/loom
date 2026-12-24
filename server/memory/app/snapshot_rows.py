@@ -100,14 +100,16 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     `snapshot_fields` reads. Under Postgres, the heads the authority holds (every
     persisted column): ClickHouse may not have a committed delete yet, or may never (a
     parked delivery). Only the rows the request's label scope admits: a snapshot exports
-    what its caller may read."""
+    what its caller may read. Those include the rows of each shadow of the namespace the
+    scope reads, under either authority, which `snapshot_fields` refuses."""
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
-        after = None
-        while page := await pg_memory.live_heads_in(org, namespace, after=after):
-            heads += [h for h in page if label_scope.admits(h, label)]
-            after = identity_key(page[-1])
+        for name in (namespace, *label_scope.reads_shadows(label, [namespace])):
+            after = None
+            while page := await pg_memory.live_heads_in(org, name, after=after):
+                heads += [h for h in page if label_scope.admits(h, label)]
+                after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
     # `ns` names the namespace of the usage totals joined to the rows.
     params: dict[str, Any] = {"org": org, "ns": namespace}
