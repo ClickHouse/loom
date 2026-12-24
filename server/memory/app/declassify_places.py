@@ -9,12 +9,17 @@ from __future__ import annotations
 import logging
 from typing import Final
 
+import server.memory.store as memory_repo
 from server.core import naming
 from server.core.ch import get_client
 from server.core.errors import ValidationError
-from server.memory.app import labels
+from server.knowledge.app import move
+from server.memory.app import labels, set_chunks, working_memory
+from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store.declassify import Selected
+from server.memory.store.rows import next_version, version_over
 
 log = logging.getLogger(__name__)
 
@@ -39,12 +44,6 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
     the name it is stored in, the version under the other name superseded. A row that
     stays where it is keeps its vectors and chunks, relabelled; a row that moves is queued
     for the embedding worker, as a copy is."""
-    import server.memory.store as memory_repo
-    from server.memory.app import set_chunks
-    from server.memory.app.embed_queue import queue_written
-    from server.memory.domain.redaction_lineage import is_content_hash
-    from server.memory.store.rows import next_version, version_over
-
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -58,13 +57,12 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
         return False
     head = heads.get(keys[0])
     version = version_over(head) if head is not None else next_version()
-    columns = labels.label_columns(label) | {"derived_from_run": row.run}
     new = memory_repo.build_memory_version_row(
         current,
         namespace=store_in,
         version=version,
         updated_at=memory_repo.written_now(),
-        **columns,
+        **labels.label_columns(label),
     )
     await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
     if store_in != namespace:
@@ -95,8 +93,6 @@ async def _memory(org: str, target: str, row: Selected, label: LabelSet) -> bool
 
 async def _block(org: str, target: str, row: Selected, label: LabelSet) -> bool:
     """A working-memory block (`working_memory.relabel_block`)."""
-    from server.memory.app import working_memory
-
     namespace, agent, user_id, session_id, run_id, block_key = row.key
     block = working_memory.BlockAt(
         org=org,
@@ -107,14 +103,7 @@ async def _block(org: str, target: str, row: Selected, label: LabelSet) -> bool:
         run_id=run_id,
         block_key=block_key,
     )
-    relabelled = LabelSet(
-        entries=label.entries,
-        reach_removed=label.reach_removed,
-        writer_rule=label.writer_rule,
-        writer_kind=label.writer_kind,
-        derived_from_run=row.run,
-    )
-    return await working_memory.relabel_block(block, at=(namespace, row.version), label=relabelled)
+    return await working_memory.relabel_block(block, at=(namespace, row.version), label=label)
 
 
 async def _document(org: str, target: str, row: Selected, label: LabelSet) -> bool:
@@ -122,17 +111,14 @@ async def _document(org: str, target: str, row: Selected, label: LabelSet) -> bo
     a namespace, or moved to the target as `knowledge.move` moves one once the label is
     empty (`move.relabel`). A document a source sync owns, or one the move leaves where it
     is, refuses the confirm: nothing of it changed."""
-    from server.knowledge.app import move
-
     namespace, uri = row.key
-    columns = labels.label_columns(label) | {"derived_from_run": row.run}
     reason = await move.relabel(
         org,
         namespace,
         uri,
         version=row.version,
         dst=labels.store_namespace(target, label),
-        label=columns,
+        label=labels.label_columns(label),
     )
     if reason == "busy":
         return False

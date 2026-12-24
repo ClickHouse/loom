@@ -6698,7 +6698,7 @@ export interface GovernanceDeclassifyOutput {
   dropped_namespaces?: string[];
   /** Send it back with dry_run false to confirm. */
   preview_sha256: string;
-  /** A confirm's rows rewritten. */
+  /** A confirm's rows rewritten. A row that changed after the confirm's selection was read is left as it was and not counted: run the dry run again for it. */
   declassified?: number;
   /** A confirm's rows whose label emptied, now rows of the target. */
   moved_to_target?: number;
@@ -6730,7 +6730,7 @@ export interface LabelledNamespace {
   namespace: string;
   /** Why it is listed to you. */
   role: "declassify" | "target_admin" | "target_declassify";
-  /** Its labelled outputs waiting for review; null where none can wait. */
+  /** What waits for your review there: a label namespace's runs of labelled rows, a target's runs of Declared complete writes; null where none can wait. */
   pending?: number | null;
 }
 
@@ -25268,7 +25268,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"audience": "audience"} },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"audience": "audience"} },
   { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "audience": "audience"} },
-  { name: "governance.declassify", group: "governance", method: "declassify", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, clientTimeoutMs: 120000, appliedFields: {"audience": "audience"} },
+  { name: "governance.declassify", group: "governance", method: "declassify", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, clientTimeoutMs: 120000, appliedFields: {"audience": "audience"} },
   { name: "governance.labelled_list", group: "governance", method: "labelledList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

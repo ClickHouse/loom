@@ -1,7 +1,8 @@
 import { render, screen, waitFor } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CHANGED, DeclassifyDialog } from "./DeclassifyDialog";
+import type { DeclassifyAnswer } from "../api/labels";
+import { CHANGED, DeclassifyDialog, doneWords } from "./DeclassifyDialog";
 
 // The declassify dialog: the dry run it reads on open, the confirm it sends with the dry
 // run's hash, the selection that changed since, and the reviewed form. The client is the
@@ -131,5 +132,13 @@ describe("DeclassifyDialog", () => {
       dry_run: false,
       preview_sha256: "a".repeat(64),
     });
+  });
+
+  // Fails if a confirm that left rows which changed after its selection was read says it
+  // declassified the whole selection, or says nothing of them.
+  it("names the rows a confirm left as they were", () => {
+    const done: DeclassifyAnswer = { ...dryRun({ dry_run: false, count: 3, declassified: 2 }), titles: [] };
+    expect(doneWords(done, "eng")).toBe("Declassified 2 rows in eng; 1 row changed since and was left as before");
+    expect(doneWords({ ...done, declassified: 3 }, "eng")).toBe("Declassified 3 rows in eng");
   });
 });

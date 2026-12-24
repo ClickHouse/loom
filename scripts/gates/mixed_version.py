@@ -748,6 +748,7 @@ class Scenario:
         self.decision_schema_across()
         self.withheld_copy_across()
         self.assignment_preview_unknown_to_base()
+        self.labelled_outputs_unknown_to_base()
         self.revoke_dry_run_across()
         self.removal_lapse_across()
         self.qualification_across()
@@ -3062,6 +3063,34 @@ class Scenario:
             all("gate-preview" not in names for names in listed.values()),
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
+
+    def labelled_outputs_unknown_to_base(self) -> None:
+        """The labelled outputs' list and a declassify dry run sent to each build. A base
+        build that does not serve them answers 404, which the dashboard's tab shows as
+        unavailable; N answers both. A base build that serves them is not checked."""
+        scope = {"org": self.org, "namespace": "mixed-labelled"}
+        token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        calls: dict[str, dict[str, Any]] = {
+            "governance.labelled_list": {**scope, "view": "namespaces"},
+            "governance.declassify": {**scope, "filter": {"lapsed": True}, "dry_run": True},
+        }
+        for op, body in calls.items():
+            try:
+                self.call("N-1", op, body, token)
+            except AssertionError as refusal:
+                if not _no_such_op(refusal, op):
+                    print(f"  note  N-1 serves {op}: {str(refusal).partition(chr(10))[0][:200]}")
+                    continue
+            else:
+                print(f"  note  N-1 serves {op}")
+                continue
+            try:
+                self.call("N", op, body, token)
+                served = True
+            except AssertionError as e:
+                print(f"  {e}")
+                served = False
+            self.check(served, f"N-1 answers {op} as an unknown op, and N answers it")
 
     def revoke_dry_run_across(self) -> None:
         """A revoke dry run sent to each build. A build whose revoke has no `dry_run`

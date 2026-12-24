@@ -1,5 +1,6 @@
 """`loom compliance declassify`: the dry run's print ending with the command that applies
-it, a stale confirm refused on standard error, a review of one run, and usage errors."""
+it, a stale confirm refused on standard error, a confirm that names the rows it left, an
+item by the id a dry run shows, a review of one run, and usage errors."""
 
 from __future__ import annotations
 
@@ -89,6 +90,25 @@ def test_a_review_sends_no_drop(
     out = capsys.readouterr().out.splitlines()
     assert out[0] == "3 Declared complete writes of this run"
     assert out[-1].endswith(f"--run r1 --reviewed --confirm {HASH}")
+
+
+def test_a_confirm_says_which_rows_it_left(capsys: pytest.CaptureFixture[str]) -> None:
+    args = _args("--namespace", "team", "--run", "r1", "--drop", "legal", "--confirm", HASH)
+    done = {**ANSWER, "dry_run": False, "declassified": 2, "moved_to_target": 1}
+    assert cli_compliance.render(args, done) == [
+        "declassified 2 of 3 rows (1 moved to the target)",
+        "1 rows changed since the selection was read and were left as they were: run "
+        "--dry-run again",
+    ]
+    assert cli_compliance.render(args, {**done, "declassified": 3}) == [
+        "declassified 3 of 3 rows (1 moved to the target)"
+    ]
+
+
+def test_an_item_takes_the_id_a_dry_run_shows() -> None:
+    item = f"document:{'d' * 64}"
+    args = _args("--namespace", "team", "--item", item, "--drop", "legal", "--dry-run")
+    assert cli_compliance.body(args)["items"] == [{"kind": "document", "id": "d" * 64}]
 
 
 @pytest.mark.parametrize(

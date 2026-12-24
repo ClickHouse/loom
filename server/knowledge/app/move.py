@@ -8,7 +8,6 @@ in docs/architecture/failure-and-recovery.md, "Knowledge move"."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
 import uuid
@@ -26,7 +25,7 @@ from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationE
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
 from server.core.logging_config import request_id_var
-from server.core.naming import present, target_of
+from server.core.naming import present
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
 from server.core.repo_base import _default_client
@@ -338,13 +337,11 @@ async def _move(
         if await _erasing(doc, arrived, dst, started):
             return "erased"
         originals = await _store_originals(doc, dst) if copying else {}
-        # A derived shadow and its target share one claim (`source_claims.claim_name`).
-        async with contextlib.AsyncExitStack() as claims:
-            for name in sorted({target_of(src), target_of(dst)}):
-                claim = source_claims.claim_source(org, name, uri, wait_s=_CLAIM_WAIT_S)
-                if not await claims.enter_async_context(claim):
-                    break
-            else:
+        # Both claims as one hold, taken in one order; a derived shadow and its target
+        # share one (`source_claims.claim_name`).
+        keys = [(src, uri), (dst, uri)]
+        async with source_claims.claim_keys(org, keys, wait_s=_CLAIM_WAIT_S) as held:
+            if held:
                 reason = await _claimed(
                     doc,
                     there,
@@ -668,15 +665,16 @@ async def _copy(
     revision = writes.next_revision(there)
     catalogs = await datasets_repo.at_version(doc.org, doc.namespace, doc.source_uri, doc.version)
     models = await chunks_repo.embedding_models(doc.org, doc.namespace, doc.source_uri)
-    # The mover is the actor of every row the move writes; the author, the content's
-    # class and the ingest time stay, as the move rewrites no content.
+    # The mover is the actor of every row the move writes, but a relabel keeps the
+    # writer, as a declassification's rows rewritten in place do; the author, the
+    # content's class and the ingest time stay, as neither rewrites content.
     row = documents_repo.build_document_row(
         doc,
         namespace=dst,
         doc_id=str(uuid.uuid4()),
         version=version,
         revision=revision,
-        actor=writer_actor(),
+        actor=writer_actor() if label is None else doc.actor,
         **originals,
         **protection.kept(doc, there),
         **(label or {}),

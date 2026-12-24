@@ -3015,7 +3015,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "viewer",
         "experimental",
-        5000,
+        30000,
         False,
         False,
         client_timeout_s=120,

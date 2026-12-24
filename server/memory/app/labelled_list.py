@@ -27,6 +27,7 @@ from server.core import label_scope, naming
 from server.core.datetimes import to_naive_utc
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.label_scope import Removal
+from server.core.logging_config import log_value
 from server.memory.api.models_declassify import (
     LIST_LIMIT_MAX,
     LISTS_DAYS_DEFAULT,
@@ -204,17 +205,16 @@ async def _namespaces(
         if counts[role] < NAMESPACES_MAX:
             counts[role] += 1
             targets.append((target, role))
-    review = [t for t, _ in targets if t in names.review]
-    waiting = await _labelled_entries(org, {*held, *review}, names, reader)
-    declared = await _declared_entries(org, review)
+    # Each role counts the items its segments review: a label namespace its labelled rows'
+    # runs, a target its runs of Declared complete writes.
+    waiting, _ = await _labelled_entries(org, held, names, reader)
+    declared, _ = await _declared_entries(org, [t for t, _ in targets if t in names.review])
     out = [
         LabelledNamespace(namespace=n, role="declassify", pending=len(waiting.get(n, ())))
         for n in held
     ]
     for target, role in targets:
-        pending = None
-        if target in names.review:
-            pending = len(waiting.get(target, ())) + len(declared.get(target, ()))
+        pending = len(declared.get(target, ())) if target in names.review else None
         out.append(LabelledNamespace(namespace=target, role=role, pending=pending))  # type: ignore[arg-type]
     return out
 
@@ -387,16 +387,17 @@ async def _declared(
     )
     more = len(writes) > limit
     writes = writes[:limit]
-
-    def ref(w: store.Declared) -> tuple[str, str, str]:
-        return ("memory" if w.memory_id else "knowledge", target, w.memory_key or w.source_uri)
-
     # The rows as stored, under no label condition: a title is given only below, for a row
     # the caller's own scope admits.
-    heads = await store.heads(org, sorted({ref(w) for w in writes if w.memory_key or w.source_uri}))
+    heads = await store.write_heads(
+        org,
+        target,
+        memory_ids={w.memory_id for w in writes if w.memory_id},
+        uris={w.source_uri for w in writes if not w.memory_id and w.source_uri},
+    )
     out: list[DeclaredRow] = []
     for w in writes:
-        head = heads.get(ref(w))
+        head = heads.get(w.memory_id or w.source_uri)
         title: str | None = None
         droppable: list[str] = []
         if head is not None:
@@ -440,7 +441,8 @@ async def labelled_outputs_waiting(
     rows in each target that asks for review and that the caller reads; as such a target
     whose admin or declassify-role holder the caller is, one per run with a Declared
     complete write since the run's last review. None for a caller under the bot rules,
-    which reviews nothing. An entry holds no count and no title."""
+    which reviews nothing. An entry holds no count and no title. The count is a floor when
+    a read reached its bound (`capped`)."""
     del caller  # the role checks read the request's caller
     if is_bot():
         return 0, False, []
@@ -448,29 +450,33 @@ async def labelled_outputs_waiting(
     if not names.review:
         return 0, False, []
     reader = Reader(org)
-    entries = (await _labelled_entries(org, [namespace], names, reader)).get(namespace, [])
+    labelled, capped = await _labelled_entries(org, [namespace], names, reader)
+    entries = labelled.get(namespace, [])
     if namespace in names.review and await answers_for_target(org, namespace):
-        entries += (await _declared_entries(org, [namespace])).get(namespace, [])
+        declared, cut = await _declared_entries(org, [namespace])
+        entries += declared.get(namespace, [])
+        capped = capped or cut
     entries.sort(key=lambda e: (to_naive_utc(e.waiting_since), e.target_key, e.ref))
-    return len(entries), False, entries[: max(0, limit)]
+    return len(entries), capped, entries[: max(0, limit)]
 
 
 async def _labelled_entries(
     org: str, label_namespaces: Iterable[str], names: namespace_labels.ReviewNames, reader: Reader
-) -> dict[str, list[Entry]]:
+) -> tuple[dict[str, list[Entry]], bool]:
     """The labelled-rows items of each of `label_namespaces` whose declassify role the
     caller holds: one per run and label set of its rows in each target that asks for
-    review and that the caller reads. One label-set read and one statement per table for
-    them all; none while no target asks for review."""
+    review and that the caller reads, and whether the read reached its bound. One
+    label-set read and one statement per table for them all; none while no target asks
+    for review."""
     if not names.review:
-        return {}
+        return {}, False
     held = [
         n
         for n in sorted(set(label_namespaces))
         if n in names.label_namespaces and await reader.declassifies(n)
     ]
     if not held:
-        return {}
+        return {}, False
     facts = await namespace_labels.facts(org, held)
     entry_of = {n: f"{n}#{facts[n].incarnation}" for n in held}
     sets = await store.sets_naming(org, sorted(entry_of.values()))
@@ -479,23 +485,26 @@ async def _labelled_entries(
         target = naming.target_of(shadow)
         if target in names.review and await reader.viewer(target):
             wanted[shadow] = sorted(by_id)
-    waiting = await store.waiting_runs(org, wanted)
+    waiting, capped = await store.waiting_runs(org, wanted)
     out: dict[str, list[Entry]] = {n: [] for n in held}
     for (shadow, run, set_id), since in sorted(waiting.items()):
         for name, entry in entry_of.items():
             if entry in sets[shadow][set_id]:
                 out[name].append(_entry("labelled_rows", naming.target_of(shadow), run, since))
-    return out
+    return out, capped
 
 
-async def _declared_entries(org: str, targets: Collection[str]) -> dict[str, list[Entry]]:
+async def _declared_entries(
+    org: str, targets: Collection[str]
+) -> tuple[dict[str, list[Entry]], bool]:
     """The Declared complete items of each of `targets`: one per run with a Declared
-    complete write since the run's last review, in one statement."""
-    runs = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    complete write since the run's last review, in one statement, and whether a target
+    had more than the read takes."""
+    runs, capped = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
     out: dict[str, list[Entry]] = {}
     for target, run, since in runs:
         out.setdefault(target, []).append(_entry("declared_complete", target, run, since))
-    return out
+    return out, capped
 
 
 def _entry(target_kind: str, target: str, run: str, since: datetime) -> Entry:
@@ -515,17 +524,21 @@ def _entry(target_kind: str, target: str, run: str, since: datetime) -> Entry:
 async def backlog(org: str) -> tuple[int, datetime | None]:
     """The org's `labelled_output` items whoever reviews them, and when the oldest began
     waiting: every run and label set of the shadow rows of a target that asks for review,
-    and every run with a Declared complete write into one since its last review."""
+    and every run with a Declared complete write into one since its last review. Each
+    read takes the longest waiting first, so the oldest is exact; the count is a floor
+    when a read reached its bound, which is logged."""
     names = await namespace_labels.review_names(org)
     targets = sorted(names.review)
     if not targets:
         return 0, None
     shadows = [naming.shadow_of(t) for t in targets]
     sets = await namespace_labels.shadow_sets(org, shadows)
-    waiting = await store.waiting_runs(
+    waiting, capped = await store.waiting_runs(
         org, {s: sorted({set_id for set_id, _ in sets.get(s, ())}) for s in shadows}
     )
-    runs = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    runs, cut = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    if capped or cut:
+        log.info("labelled backlog of %s counted to its read bound", log_value(org))
     since = [*waiting.values(), *(to_naive_utc(at) for _, _, at in runs)]
     return len(since), min(since, default=None)
 

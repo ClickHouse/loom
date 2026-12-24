@@ -46,13 +46,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
         return {"team~derived": {7: ("legal#0",)}}
 
-    async def waiting_runs(org: str, sets: Any) -> dict[Any, datetime]:
+    async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
         assert sets == {"team~derived": [7]}
-        return {("team~derived", run, set_id): at for (run, set_id), at in state["waiting"].items()}
+        found = {
+            ("team~derived", run, set_id): at for (run, set_id), at in state["waiting"].items()
+        }
+        return found, state.get("waiting_capped", False)
 
-    async def declared_runs(org: str, targets: Any, **kw: Any) -> list[Any]:
+    async def declared_runs(org: str, targets: Any, **kw: Any) -> tuple[list[Any], bool]:
         assert list(targets) == ["team"]
-        return [("team", run, at) for run, at in state["declared"]]
+        return [("team", run, at) for run, at in state["declared"]], False
 
     for module in (labelled_list, declassify):
         monkeypatch.setattr(module.authz, "row_reach", row_reach)
@@ -141,13 +144,23 @@ async def test_a_caller_under_the_bot_rules_reviews_nothing(world: dict[str, Any
     assert await _items("team") == [] and await _items("legal") == []
 
 
+async def test_a_waiting_read_at_its_bound_answers_capped(world: dict[str, Any]) -> None:
+    world["reach"].update({("legal", Role.VIEWER): True, ("legal", Role.ADMIN): True})
+    world["reach"][("team", Role.VIEWER)] = True
+    world["waiting"] = {("r1", 7): SINCE}
+    world["waiting_capped"] = True
+    total, capped, entries = await labelled_list.labelled_outputs_waiting("acme", "legal", 50, None)
+    assert (total, capped, len(entries)) == (1, True, 1)
+
+
 class _Client:
-    def __init__(self) -> None:
+    def __init__(self, answer: list[dict[str, Any]] | None = None) -> None:
         self.seen: list[tuple[str, dict[str, Any], bool]] = []
+        self.answer = answer or []
 
     async def query_all(self, sql: str, params: dict[str, Any], **kw: Any) -> list[Any]:
         self.seen.append((sql, params, store.ch.sequential_reads_active()))
-        return []
+        return self.answer
 
 
 async def test_the_runs_statement_reads_by_the_targets_and_sequentially(
@@ -155,12 +168,26 @@ async def test_the_runs_statement_reads_by_the_targets_and_sequentially(
 ) -> None:
     client = _Client()
     monkeypatch.setattr(store.ch, "get_client", lambda: client)
-    await store.declared_runs("acme", ["team", "ops"], bound=SINCE, cap=5)
+    assert await store.declared_runs("acme", ["team", "ops"], bound=SINCE, cap=5) == ([], False)
     ((sql, params, sequential),) = client.seen
     assert "namespace IN {targets:Array(String)}" in sql and "ts >= {bound:DateTime64(3)}" in sql
     assert "JSONExtractBool(subject, 'reviewed')" in sql and "USING (namespace, run)" in sql
-    assert "LIMIT {cap:UInt32} BY target" in sql
+    # One past the cap a target, to tell a target at the cap from one past it.
+    assert "LIMIT {cap:UInt32} BY target" in sql and params["cap"] == 6
     assert (params["targets"], sequential) == (["ops", "team"], True)
+
+
+async def test_a_target_past_the_runs_cap_is_cut_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [{"target": "team", "run": f"r{i}", "since": SINCE} for i in range(3)]
+    rows.append({"target": "ops", "run": "r9", "since": SINCE})
+    monkeypatch.setattr(store.ch, "get_client", lambda: _Client(rows))
+    kept, capped = await store.declared_runs("acme", ["team", "ops"], bound=SINCE, cap=2)
+    assert ([(t, r) for t, r, _ in kept], capped) == (
+        [("team", "r0"), ("team", "r1"), ("ops", "r9")],
+        True,
+    )
 
 
 async def test_the_waiting_runs_of_every_shadow_are_one_statement_a_table(
@@ -169,8 +196,32 @@ async def test_the_waiting_runs_of_every_shadow_are_one_statement_a_table(
     client = _Client()
     monkeypatch.setattr(store.ch, "get_client", lambda: client)
     monkeypatch.setattr(store.pg, "enabled", lambda: False)
-    await store.waiting_runs("acme", {"team~derived": [7], "ops~derived": [9], "hr~derived": []})
+    found = await store.waiting_runs(
+        "acme", {"team~derived": [7], "ops~derived": [9], "hr~derived": []}
+    )
+    assert found == ({}, False)
     assert len(client.seen) == len(store.TABLES)
     for sql, params, sequential in client.seen:
         assert "GROUP BY namespace, run, label_set_id" in sql and sequential
         assert (params["shadows"], params["sets"]) == (["ops~derived", "team~derived"], [7, 9])
+        # The longest waiting first, one past the bound.
+        assert "ORDER BY since, namespace, run, label_set_id LIMIT {cap:UInt32}" in sql
+        assert params["cap"] == store.WAITING_MAX + 1
+
+
+async def test_the_waiting_runs_past_the_bound_keep_the_longest_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "namespace": "team~derived",
+            "run": f"r{i}",
+            "label_set_id": 7,
+            "since": datetime(2026, 1, i + 1),
+        }
+        for i in range(3)
+    ]
+    monkeypatch.setattr(store.ch, "get_client", lambda: _Client(rows))
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    found, capped = await store.waiting_runs("acme", {"team~derived": [7]}, cap=2)
+    assert (sorted(run for _, run, _ in found), capped) == (["r0", "r1"], True)

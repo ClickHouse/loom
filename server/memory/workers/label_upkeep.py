@@ -25,7 +25,9 @@ removal watermark, so every process reads the summary again.
 
 Each pass then counts the labelled outputs waiting for review in every org whose
 namespaces ask for it, and the age of the oldest, for the
-`loom.governance.labelled_awaiting_review` gauges (`backlog_pass`).
+`loom.governance.labelled_awaiting_review` gauges (`backlog_pass`). It starts no org once
+too little of the pass's time is left, and then leaves the gauges at the last pass's
+figures and the pass behind: a part of the orgs would read as a smaller backlog.
 """
 
 from __future__ import annotations
@@ -48,6 +50,8 @@ from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
+from server.memory.app import labelled_list
+from server.memory.store import declassify
 from server.memory.store import label_removals as store
 from server.observability import metrics_gauges
 from server.observability.metrics import record_label_summary_repaired
@@ -64,6 +68,9 @@ ACTOR: Final = "process:label-upkeep"
 # reads and the write around them.
 _TARGET_ROOM_SECONDS: Final = 2.0 * store.COUNT_SECONDS + 60.0
 _DAY: Final = timedelta(days=1)
+# An org's backlog is a few statements over its review targets; an org is started only
+# with room for them.
+_BACKLOG_ORG_ROOM_SECONDS: Final = 30.0
 # How long a target whose count failed, or that an unfinished erasure may reach, is left
 # out of the due read: one more try an hour costs at most one target's room.
 # not a setting: the retry pace of a count that fails
@@ -79,22 +86,21 @@ async def run_pass() -> dict[str, Any]:
     set_query_tag("label_upkeep.recount")
     with record_pass(WORKER) as rec:
         done = rec.outcome = await _pass()
-        done["awaiting_review"] = await backlog_pass()
-        if not done.get("entries"):
+        done["awaiting_review"], backlog_left = await backlog_pass()
+        if not done.get("entries") and not backlog_left:
             pass_context.mark_idle()
-        elif done.get("left"):
+        elif done.get("left") or backlog_left:
             pass_context.mark_behind()
     return done
 
 
-async def backlog_pass() -> int:
+async def backlog_pass() -> tuple[int, bool]:
     """Publish the labelled outputs waiting for review in every org whose namespaces ask
     for it (`labelled_list.backlog`), and the age of the oldest
     (`loom.governance.labelled_awaiting_review`). An org whose backlog cannot be read is
-    left out of this pass's figures. Returns the items counted."""
-    from server.memory.app import labelled_list
-    from server.memory.store import declassify
-
+    left out of this pass's figures. A pass stopped, or left too little time for the next
+    org, publishes nothing. Returns the items counted, and whether orgs were left for the
+    next pass."""
     set_query_tag("label_upkeep.backlog")
     items = 0
     oldest = None
@@ -102,8 +108,16 @@ async def backlog_pass() -> int:
         orgs = await declassify.review_orgs()
     except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait for the next pass
         log.warning("labelled backlog: the orgs could not be read: %s", error_summary(e))
-        return 0
-    for org in orgs:
+        return 0, False
+    for i, org in enumerate(orgs):
+        pass_context.check_stop()
+        if pass_context.time_left() < _BACKLOG_ORG_ROOM_SECONDS:
+            log.info(
+                "labelled backlog: %d of %d orgs not reached; the gauges keep their figures",
+                len(orgs) - i,
+                len(orgs),
+            )
+            return items, True
         try:
             n, first = await labelled_list.backlog(org)
         except Exception as e:  # noqa: BLE001 — one org's backlog never stops the others
@@ -114,7 +128,7 @@ async def backlog_pass() -> int:
             oldest = first if oldest is None else min(oldest, first)
     age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
     metrics_gauges.set_labelled_backlog(items, age)
-    return items
+    return items, False
 
 
 async def _pass() -> dict[str, Any]:

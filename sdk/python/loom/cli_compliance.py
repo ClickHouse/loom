@@ -3,8 +3,9 @@
   loom compliance declassify --namespace C (--item KIND:ID ... | --run RUN | --filter KEY=VALUE ...) [--drop NS ...] [--reviewed] [--reason TEXT] (--dry-run | --confirm HASH) [--json]
 
 declassify removes namespaces (--drop) from the labels of selected rows of the target C:
-rows named by --item (memory:<memory_id>, working_memory:<block_key> or
-document:<source_uri>), the rows one run wrote (--run), or the rows a filter matches
+rows named by --item with the id a dry run or `governance.labelled_list` shows
+(memory:<memory_id>, working_memory:<block id> or document:<address>; neither of the last
+two names the row's content), the rows one run wrote (--run), or the rows a filter matches
 (--filter tags=a,b, source_class=..., writer=..., run=..., since=..., until=...,
 lapsed=true, lapsed_rule=...). A lapsed filter with no --drop drops the lapsed namespaces
 whose declassify role you hold. --run RUN --reviewed marks that run's Declared complete
@@ -77,8 +78,8 @@ def add_parser(sub: Any) -> None:
         action="append",
         default=[],
         metavar="KIND:ID",
-        help="a row: memory:<memory_id>, working_memory:<block_key> or document:<source_uri>"
-        " (repeatable)",
+        help="a row, by the id a dry run or governance.labelled_list shows: memory:<memory_id>,"
+        " working_memory:<block id> or document:<address> (repeatable)",
     )
     d.add_argument("--run", help="the rows this run wrote")
     d.add_argument(
@@ -189,7 +190,13 @@ def render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
             return [f"marked {count} Declared complete writes of run {_line(args.run)} reviewed"]
         moved = int(answer.get("moved_to_target") or 0)
         done = int(answer.get("declassified") or 0)
-        return [f"declassified {done} of {count} rows ({moved} moved to the target)"]
+        lines = [f"declassified {done} of {count} rows ({moved} moved to the target)"]
+        if done < count:
+            lines.append(
+                f"{count - done} rows changed since the selection was read and were left as "
+                "they were: run --dry-run again"
+            )
+        return lines
     lines = [f"{count} Declared complete writes of this run" if args.reviewed else f"{count} rows"]
     for t in answer.get("titles") or []:
         lines.append(f"{t.get('kind')} {_line(t.get('id'))}  {_line(t.get('title'))}")

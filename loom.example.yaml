@@ -1297,8 +1297,10 @@ settings:
   # label_removals_max: 10000
 
   # Most rows one governance.declassify call may select; a larger selection is refused
-  # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. [live]
-  # declassify_rows_max: 10000
+  # 422 SCOPE_TOO_LARGE and is narrowed by run or time range. A confirm rewrites its
+  # rows one at a time, four to seven statements each, so this keeps one request within
+  # its time. [live]
+  # declassify_rows_max: 1000
 
   # Days a run's record of the namespaces it read is kept: a run begun within it may be
   # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry

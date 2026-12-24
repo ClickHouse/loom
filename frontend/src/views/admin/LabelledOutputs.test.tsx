@@ -153,9 +153,12 @@ describe("The Review queue's Labelled outputs tab", () => {
     const groups = await screen.findByRole("list", { name: "External content" });
     expect(within(groups).getByRole("button", { name: "sa:feed · 2026-11-03 · 1,000 writes" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Declassify" })).toBeNull();
-    expect(calls(fetchMock, "governance.labelled_list").find((b) => b.view === "external_content")).toMatchObject({
-      namespace: "eng",
-    });
+    const external = calls(fetchMock, "governance.labelled_list").find((b) => b.view === "external_content");
+    expect(external).toMatchObject({ namespace: "eng" });
+    // The window the worklist counts a run in, not the server's shorter default.
+    const days = (Date.now() - Date.parse(String(external?.since))) / 86_400_000;
+    expect(days).toBeGreaterThan(89.9);
+    expect(days).toBeLessThan(90.1);
     // Back on Rows the label namespace's list reads again.
     await userEvent.click(screen.getByRole("button", { name: "Rows" }));
     expect(await screen.findByText("Label namespace")).toBeInTheDocument();

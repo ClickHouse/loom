@@ -182,7 +182,13 @@ class GovernanceDeclassifyOutput(AudienceEcho):
         default_factory=list, description="The namespaces removed, sorted."
     )
     preview_sha256: str = Field(..., description="Send it back with dry_run false to confirm.")
-    declassified: int = Field(default=0, description="A confirm's rows rewritten.")
+    declassified: int = Field(
+        default=0,
+        description=(
+            "A confirm's rows rewritten. A row that changed after the confirm's selection "
+            "was read is left as it was and not counted: run the dry run again for it."
+        ),
+    )
     moved_to_target: int = Field(
         default=0, description="A confirm's rows whose label emptied, now rows of the target."
     )
@@ -338,7 +344,10 @@ class LabelledNamespace(BaseModel):
     )
     pending: int | None = Field(
         default=None,
-        description="Its labelled outputs waiting for review; null where none can wait.",
+        description=(
+            "What waits for your review there: a label namespace's runs of labelled rows, a "
+            "target's runs of Declared complete writes; null where none can wait."
+        ),
     )
 
 

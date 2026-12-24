@@ -4,6 +4,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Select } from "@clickhouse/click-ui/Select";
 import type { WorklistEntry } from "../../api/assistant";
 import {
+  LISTS_DAYS,
   labelledList,
   labelledWaiting,
   type DeclaredRow,
@@ -371,7 +372,7 @@ function SegmentList({
         {countLine}
         {external.length === 0 ? (
           <p className="m-0 text-sm text-text-muted">
-            No External content writes into {namespace} in the last 90 days.
+            No External content writes into {namespace} in the last {LISTS_DAYS} days.
           </p>
         ) : (
           <ul className="m-0 list-none space-y-1 p-0 text-sm" aria-label="External content">
@@ -398,7 +399,7 @@ function SegmentList({
       {declared.length === 0 ? (
         <p className="m-0 text-sm text-text-muted">
           No {view === "declared_complete" ? "Declared complete" : "External content"} writes into {namespace} in the
-          last 90 days.
+          last {LISTS_DAYS} days.
         </p>
       ) : (
         <ul className="m-0 list-none space-y-2 p-0" aria-label="Declared writes">

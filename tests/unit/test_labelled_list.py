@@ -335,24 +335,27 @@ async def test_the_namespaces_view_counts_what_waits_in_one_read_each(
             "ops~derived": {9: ("hr#0",)},
         }
 
-    async def waiting_runs(org: str, sets: Any) -> dict[Any, datetime]:
+    async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
         calls.append("waiting")
         assert sets == {"ops~derived": [9], "team~derived": [7, 8]}
-        return {
+        found = {
             ("team~derived", "r1", 7): since,
             ("team~derived", "r2", 8): since,
             ("ops~derived", "r3", 9): since,
         }
+        return found, False
 
-    async def declared_runs(org: str, targets: Any, **kw: Any) -> list[Any]:
+    async def declared_runs(org: str, targets: Any, **kw: Any) -> tuple[list[Any], bool]:
         calls.append("declared")
         assert sorted(targets) == ["ops", "team"]
-        return [("team", "r4", since)]
+        return [("team", "r4", since)], False
 
     monkeypatch.setattr(store, "sets_naming", sets_naming)
     monkeypatch.setattr(store, "waiting_runs", waiting_runs)
     monkeypatch.setattr(store, "declared_runs", declared_runs)
     out = await HANDLE(_list("namespaces", namespace="team"))
+    # A label namespace counts its runs of labelled rows, a target its runs of Declared
+    # complete writes: the items each one's segments review, never the same item twice.
     assert [(n.namespace, n.role, n.pending) for n in out.namespaces] == [
         ("hr", "declassify", 2),
         ("legal", "declassify", 2),
@@ -381,17 +384,19 @@ async def test_a_declared_row_names_what_declassify_drops(
         assert (target, declaration, kw["before"]) == ("team", "complete", None)
         return writes
 
-    async def heads(org: str, refs: Any, condition: str = "1", params: Any = None) -> Any:
-        assert condition == "1"  # titled below under the caller's own scope
+    async def write_heads(org: str, target: str, *, memory_ids: Any, uris: Any) -> Any:
+        # The memory by its own id, which names one row of its identity tuple; read under
+        # no label condition and titled below under the caller's own scope.
+        assert (target, memory_ids, uris) == ("team", {"m1"}, {"kb://acme/plan.md"})
         doc = _head("loom.documents", "team~derived", "kb://acme/plan.md", "Plan", "legal#0")
         memory = _head("loom.memory", "team~derived", "k1", "k1", "legal#0", "hr#0")
         return {
-            ("knowledge", "team", "kb://acme/plan.md"): replace(doc, label_set_id=7),
-            ("memory", "team", "k1"): replace(memory, label_set_id=8),
+            "kb://acme/plan.md": replace(doc, label_set_id=7),
+            "m1": replace(memory, label_set_id=8),
         }
 
     monkeypatch.setattr(store, "declared", declared)
-    monkeypatch.setattr(store, "heads", heads)
+    monkeypatch.setattr(store, "write_heads", write_heads)
     out = await HANDLE(_list("declared_complete", namespace="team"))
     doc, memory = out.declared
     assert (doc.kind, doc.id, doc.title, doc.declassifiable) == (

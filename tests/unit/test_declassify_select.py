@@ -1,8 +1,9 @@
 """The selection of a declassification: one decision statement per rewritten table under
 each selector's predicate, read with sequential consistency, the rewritten tables and the
 others together the labelled tables, ids that never name a row's content, a filter field a
-table lacks leaving it out, Postgres's memory heads read from their own table, a cap that
-refuses, and a lapsed rule that narrows the entries a row must carry."""
+table lacks leaving it out, every head read from Postgres under its authority, a
+declared write's head read by the id its audit row names, a cap that refuses, and a lapsed
+rule that narrows the entries a row must carry."""
 
 from __future__ import annotations
 
@@ -131,9 +132,11 @@ async def test_one_decision_statement_per_table(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_postgres_reads_memory_heads_from_their_current_table(
+async def test_postgres_reads_every_head_from_the_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A document's head is read where a relabel reads it: a version ClickHouse has not
+    # been sent yet is the one selected, and the one the rewrite holds the row to.
     client, sent = _Client(), []
 
     async def fetch_rows(sql: str, *args: Any) -> list[Any]:
@@ -143,6 +146,7 @@ async def test_postgres_reads_memory_heads_from_their_current_table(
     monkeypatch.setattr(store.ch, "get_client", lambda: client)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
     await store.select(
         "acme",
         "team",
@@ -151,13 +155,78 @@ async def test_postgres_reads_memory_heads_from_their_current_table(
         removals=["legal#0:public"],
         cap=11,
     )
-    (memory, memory_args), (block, block_args) = sent
+    (memory, memory_args), (block, block_args), (document, document_args) = sent
     assert " FROM loom.memory_current WHERE " in memory and "row->'input_namespaces'" in memory
     assert "memory_id::text = ANY(" in memory and ["m1"] in memory_args
     assert " FROM loom.working_memory WHERE " in block
     assert f"{store.BLOCK_ID_PG} = ANY(" in block and ["b1"] in block_args
-    ((documents, params),) = client.statements
-    assert "FROM loom.documents FINAL" in documents and params["sel_ids"] == ["d1"]
+    assert " FROM loom.knowledge_heads WHERE " in document and "NOT deleted" in document
+    assert "encode(sha256(convert_to(source_uri, 'UTF8')), 'hex') = ANY(" in document
+    assert ["d1"] in document_args and "revision AS revision" in document
+    assert client.statements == []
+    sent.clear()
+    await store.select(
+        "acme",
+        "team",
+        store.Selector(tags=("x",), writer="ana", since=since),
+        entries=["legal#0"],
+        removals=[],
+        cap=11,
+    )
+    # A block has no tags or writer; a document's are in its head's row.
+    ((document, document_args),) = sent[1:]
+    assert "coalesce(row->'tags', '[]'::jsonb) ?& " in document and "row->>'actor' = " in document
+    assert "(row->>'ingested_at')::timestamp >= " in document
+    assert datetime(2026, 1, 1) in document_args  # the naive UTC text the row holds
+
+
+@pytest.mark.asyncio
+async def test_a_declared_writes_heads_are_read_by_the_ids_its_audit_rows_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A memory by its own id, which names one row whatever other agents, users or sessions
+    # hold at its key; one row an id, in a fixed order, at most one an id.
+    memory_id = "6f1c3a52-0b6e-4f63-9d7e-2b8a2f0c4d11"
+    answer = {
+        "namespace": "team~derived",
+        "item_key": "k1",
+        "item_id": memory_id,
+        "title": "k1",
+        "version": 3,
+        "revision": 0,
+        "label_set_id": 7,
+        "input_namespaces": ["legal#0"],
+        "reach_removed": [],
+    }
+    client = _Client([answer])
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    heads = await store.write_heads(
+        "acme", "team", memory_ids={memory_id.upper(), "not-an-id"}, uris={"kb://acme/a.md"}
+    )
+    (memory, memory_params), (document, document_params) = client.statements
+    assert "memory_id IN {ids:Array(UUID)}" in memory and memory_params["ids"] == [memory_id]
+    assert "namespace IN {names:Array(String)}" in memory
+    assert memory_params["names"] == ["team", "team~derived"] and memory_params["cap"] == 1
+    assert "ORDER BY item_id, version DESC LIMIT 1 BY item_id LIMIT {cap:UInt32}" in memory
+    assert "source_uri IN {ids:Array(String)}" in document
+    assert document_params["ids"] == ["kb://acme/a.md"]
+    assert heads[memory_id.upper()].label_set_id == 7
+    assert client.sent == [(None, False)] * 2  # a list decides nothing
+
+
+@pytest.mark.asyncio
+async def test_a_cited_items_head_is_one_row_a_key_in_a_fixed_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Client()
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    await store.heads("acme", [("memory", "cited", "known")], "scoped", {"s": 1})
+    ((sql, params),) = client.statements
+    assert "(namespace, memory_key) IN {pairs:Array(Tuple(String, String))}" in sql
+    assert "AND scoped ORDER BY namespace, item_key, version DESC" in sql
+    assert "LIMIT 1 BY namespace, item_key LIMIT {cap:UInt32}" in sql
+    assert params["pairs"] == [("cited", "known"), ("cited~derived", "known")]
+    assert (params["cap"], params["s"]) == (2, 1)
 
 
 @pytest.mark.asyncio

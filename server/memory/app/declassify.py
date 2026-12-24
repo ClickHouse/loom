@@ -12,10 +12,12 @@ confirm whose selection changed since is refused `preview_changed`.
 
 A confirm rewrites each row through its table's writer, under the name its new label
 selects: the target's derived shadow while the label names a namespace, the target once
-it is empty. It is not atomic across rows: a failure part-way leaves the rows written so
-far declassified, and the next dry run shows the rest under a new hash. The audit row and
-the journal record count the rows written, and are written for those rows even when a
-later row fails.
+it is empty. A rewritten row keeps its writer as its actor. It is not atomic across rows:
+a failure part-way leaves the rows written so far declassified, a row that changed after
+the confirm's selection was read is left as it was (`declassified` then counts fewer
+rows than `count`), and the next dry run shows the rest under a new hash. The audit row
+and the journal record count the rows written, and are written for those rows even when
+a later row fails.
 
 `Reader` and `note_read` are what this op and the labelled lists share: what the caller
 reads, decided once per request, and the read receipt of a row whose title an answer
@@ -34,6 +36,7 @@ from typing import Any, Final, get_args
 from server.auth import authz, namespace_labels
 from server.auth.context import current_auth
 from server.core import ch, governance_journal, label_scope, naming, request_work
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     NotFoundError,
@@ -50,9 +53,10 @@ from server.memory.api.models_declassify import (
     GovernanceDeclassifyOutput,
     UnreadableGroup,
 )
-from server.memory.app import labels, read_receipts, run_reads
+from server.memory.app import declassify_places, labels, read_receipts, run_reads
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import labels as label_rules
+from server.memory.domain.labels import ItemKind
 from server.memory.store import declassify as store
 from server.memory.store import label_removals
 from server.observability import audit
@@ -360,7 +364,7 @@ async def _view(
     return titles, truncated, unreadable
 
 
-def _kind(row: store.Selected) -> Any:
+def _kind(row: store.Selected) -> ItemKind:
     return store.TABLES[row.table].kind
 
 
@@ -415,10 +419,10 @@ async def handle_governance_declassify(
         await _rewrite(org, target, rows, drop_entries, written)
     finally:
         # Every row written widens what its readers are served: its audit row and journal
-        # record are written for it even when a later row refused.
+        # record are written for it even when a later row refused, before the estimate.
         if written:
-            await _lower_summary(org, target, [w.row for w in written], drop_removals)
             await _record(input, preview, drop=drop, written=written)
+            await _lower_summary(org, target, [w.row for w in written], drop_removals)
     return _answer(
         input,
         count=len(rows),
@@ -522,8 +526,6 @@ async def _rewrite(
     """Rewrite each row with the drop applied, each new label set stored first, adding each
     row rewritten to `written` as it lands: a row that moved since the selection is left,
     and a refusal stops at the row it refused."""
-    from server.memory.app import declassify_places
-
     drop = frozenset(drop_entries)
     planned: list[tuple[store.Selected, label_rules.LabelSet]] = []
     for row in rows:
@@ -541,11 +543,9 @@ async def _rewrite(
             )
         )
     actor = writer_actor() or ""
-    stored: set[int] = set()
     for _, label in planned:
-        if labels.carries_label(label) and label.label_set_id not in stored:
-            stored.add(label.label_set_id)
-            await labels.record_write(org, target, label, actor=actor)
+        # A set this process stored already is not written again (`record_write`).
+        await labels.record_write(org, target, label, actor=actor)
     for row, label in planned:
         if await declassify_places.place(org, target, row, label):
             moved = not label.entries and naming.is_shadow(row.namespace)
@@ -556,18 +556,22 @@ async def _lower_summary(
     org: str, target: str, written: Sequence[store.Selected], drop_removals: Sequence[str]
 ) -> None:
     """Lower the estimate of each dropped removal entry by the rows rewritten that carried
-    it. An entry is never cleared here: the label upkeep worker's count clears one."""
+    it. An entry is never cleared here: the label upkeep worker's count clears one. A
+    failure is logged and leaves the estimate: it plans the recount and decides no read."""
     dropped = set(drop_removals)
     carried = Counter(e for r in written for e in r.reach_removed if e in dropped)
     if not carried:
         return
-    entries = await namespace_labels.entries_of(org, [target])
-    lowered = [
-        replace(e, est_rows=max(0, e.est_rows - carried[e.entry]))
-        for e in entries
-        if carried.get(e.entry) and not e.cleared
-    ]
-    await label_removals.write_entries(org, lowered)
+    try:
+        entries = await namespace_labels.entries_of(org, [target])
+        lowered = [
+            replace(e, est_rows=max(0, e.est_rows - carried[e.entry]))
+            for e in entries
+            if carried.get(e.entry) and not e.cleared
+        ]
+        await label_removals.write_entries(org, lowered)
+    except Exception as e:  # noqa: BLE001 — the rows and their audit row stand; the recount corrects the estimate
+        log.warning("declassify: removal estimates left as they were: %s", error_summary(e))
 
 
 async def _audit(

@@ -46,6 +46,16 @@ function bodyOf(s: DeclassifySelection): DeclassifyBody {
 
 const rows = (n: number) => `${fmtInt(n)} row${n === 1 ? "" : "s"}`;
 
+/** A confirm's words: the rows it rewrote, and those that changed after its selection was
+ *  read, which it left as they were for the next dry run. */
+export function doneWords(done: DeclassifyAnswer, target: string): string {
+  const left = done.count - done.declassified;
+  const declassified = `Declassified ${rows(done.declassified)} in ${target}`;
+  return left > 0
+    ? `${declassified}; ${rows(left)} changed since and ${left === 1 ? "was" : "were"} left as before`
+    : declassified;
+}
+
 export function DeclassifyDialog({
   org,
   selection,
@@ -92,9 +102,7 @@ export function DeclassifyDialog({
         preview_sha256: preview.preview_sha256,
       });
       toast(
-        reviewed
-          ? `Marked ${fmtInt(done.count)} Declared complete writes reviewed`
-          : `Declassified ${rows(done.declassified)} in ${selection.target}`,
+        reviewed ? `Marked ${fmtInt(done.count)} Declared complete writes reviewed` : doneWords(done, selection.target),
       );
       onDone();
       onClose();

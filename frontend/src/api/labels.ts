@@ -79,7 +79,8 @@ export interface LabelledNamespace {
   /** `declassify`: a label namespace whose declassify role the caller holds; the two target
    *  roles: a target it administers, or whose declassify role it holds. */
   role: "declassify" | "target_admin" | "target_declassify";
-  /** What waits for the caller's review there; null when nothing is counted. */
+  /** What waits for the caller's review there: a label namespace's runs of labelled rows, a
+   *  target's runs of Declared complete writes; null where nothing can wait. */
   pending: number | null;
 }
 
@@ -147,19 +148,27 @@ export interface LabelledListAnswer {
 
 type Scope = { org: string; namespace: string };
 
+/** The days back the declared lists read: the window the worklist counts a run in and a
+ *  reviewed confirm marks, the server's furthest. */
+export const LISTS_DAYS = 90;
+const DAY_MS = 86_400_000;
+
 /** One page of a labelled list. `namespace` is the label namespace for `rows` and
- *  `removal_lapsed`, the page's namespace for `namespaces`, and the target for the others. */
+ *  `removal_lapsed`, the page's namespace for `namespaces`, and the target for the others.
+ *  The declared views read `LISTS_DAYS` back. */
 export async function labelledList(
   scope: Scope,
   view: LabelledView,
   opts: { cursor?: string | null; writer?: string; day?: string; signal?: AbortSignal } = {},
 ): Promise<LabelledListAnswer> {
+  const declared = view === "declared_complete" || view === "external_content";
   const r = await post<Partial<LabelledListAnswer>>(
     "/v1/governance.labelled_list",
     {
       org: scope.org,
       namespace: scope.namespace,
       view,
+      ...(declared ? { since: new Date(Date.now() - LISTS_DAYS * DAY_MS).toISOString() } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
       ...(opts.writer !== undefined && opts.day !== undefined ? { writer: opts.writer, day: opts.day } : {}),
     },

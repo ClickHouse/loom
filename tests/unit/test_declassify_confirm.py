@@ -1,11 +1,13 @@
 """The confirm of a declassification: it counts the rows it rewrote, a row that moved since
 the selection left out; a refusal part-way still writes the audit row and the journal
-record of the rows already widened, then answers; a reviewed confirm of the writes of no
-run writes its audit row alone; and a row whose title an answer carries is recorded read
-by its whole key and its revision."""
+record of the rows already widened, then answers; the audit row is written before the
+removal estimates are lowered, and a failure of those neither loses it nor hides a
+refusal; a reviewed confirm of the writes of no run writes its audit row alone; and a row
+whose title an answer carries is recorded read by its whole key and its revision."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -104,6 +106,39 @@ async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[st
     ((_, subject),) = world["audit"]
     assert (subject["count"], subject["moved"]) == (1, 1)
     assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+@pytest.fixture
+def estimates_down(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Rows that carry a dropped removal entry, and a summary whose read fails; the audit
+    rows written when the estimates were read, for each read."""
+    world["rows"] = [replace(r, reach_removed=("legal#0:public",)) for r in world["rows"]]
+    audited_at_read: list[int] = []
+
+    async def entries_of(org: str, targets: Any) -> Any:
+        audited_at_read.append(len(world["audit"]))
+        raise RuntimeError("the summary cannot be read")
+
+    monkeypatch.setattr(declassify.namespace_labels, "entries_of", entries_of)
+    return audited_at_read
+
+
+async def test_the_audit_row_stands_before_the_estimates_and_their_failure(
+    world: dict[str, Any], estimates_down: list[int]
+) -> None:
+    world["placed"] = [True, True, True]
+    out = await _confirm()
+    assert (out.declassified, estimates_down) == (3, [1])
+    assert [c.body["count"] for c in world["journal"]] == [3]
+
+
+async def test_a_failed_estimate_does_not_hide_the_refusal(
+    world: dict[str, Any], estimates_down: list[int]
+) -> None:
+    world["placed"] = [True, ValidationError("held")]
+    with pytest.raises(ValidationError, match="held"):
+        await _confirm()
+    assert ([s["count"] for _, s in world["audit"]], estimates_down) == ([1], [1])
 
 
 async def test_a_refusal_before_any_row_writes_no_audit_row(world: dict[str, Any]) -> None:
