@@ -140,6 +140,7 @@ def rebuilt_by(
     known_projects: list[str],
     owner_of: dict[str, str] | None = None,
     parsed: frozenset[str] = frozenset(),
+    keep_unlisted: bool = False,
 ) -> list[str]:
     """The paths whose every preferred owner is one of `rebuilt` and none of `failed`: the
     merge takes a path's document from those owners alone, so when the merged index holds
@@ -154,7 +155,8 @@ def rebuilt_by(
     ran, where each member whose directory holds it has its config read (`parsed`):
     scip-typescript emits a document only for a file of its project's list, so no build
     compiles that path now, and a config that stopped naming it leaves rows that read as
-    current."""
+    current. With `keep_unlisted`, none counts: a failed run's config can give its project
+    files its list at the head lacks, as an `extends` it cannot read does (`unlisted`)."""
     ran = {_member_id(member, known_projects) for member in rebuilt} - {
         _member_id(member, known_projects) for member in failed
     }
@@ -162,15 +164,31 @@ def rebuilt_by(
     for path in paths:
         holders = _preferred_owners(known_projects, path)
         held = (member for member in known_projects if project_owns(member, path))
-        if owner_of is not None and path not in owner_of and all(m in parsed for m in held):
-            out.append(path)
-            continue
+        if owner_of is not None and path not in owner_of:
+            if keep_unlisted:
+                continue
+            if all(m in parsed for m in held):
+                out.append(path)
+                continue
         owners = [_member_id(owner, known_projects) for owner in holders]
         if owner_of and path in owner_of:
             owners.append(owner_of[path])
         if all(owner in ran for owner in owners):
             out.append(path)
     return out
+
+
+def unlisted(paths: list[str], owner_of: dict[str, str] | None, whole: set[str]) -> list[str]:
+    """The paths no compiler file list the tree holds whole holds: those whose owner in
+    `owner_of` (`ownership_of`) is none of `whole` (`listed_whole`), as a project with a
+    config diagnostic owns a file only where no clean list holds it. A failed run's project
+    whose list the tree does not hold whole can own each of them, as an `extends` its
+    config cannot read gives it files its list at the head lacks: the converter keeps the
+    rows of each the index lacks, marked stale (`--failed-unless-indexed`), where a rebuild
+    would retire them."""
+    if owner_of is None:
+        return list(paths)
+    return [path for path in paths if owner_of.get(path) not in whole]
 
 
 def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
@@ -337,6 +355,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
     parser.add_argument(
+        "--unlisted-paths",
+        type=Path,
+        help="with --failed-paths, where the paths no compiler file list the tree holds whole "
+        "holds go (`unlisted`), where a failed project's list is held in part, else none",
+    )
+    parser.add_argument(
         "--rebuilt-project",
         action="append",
         default=[],
@@ -364,17 +388,34 @@ def main(argv: list[str] | None = None) -> int:
     # and the file would lose its record.
     text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
     candidates = [part for part in text.split("\0") if part]
+    # a failed project whose compiler file list the tree does not hold whole can own a file
+    # no whole list holds: such a file stays, marked stale, rather than read as compiled by
+    # no build (`unlisted`, `rebuilt_by`)
+    pool = known or args.failed_project
+    whole = _ts_projects.listed_whole(tree, args.checkout, pool) if tree else set()
+    keep_unlisted = any(
+        _ts_projects.project_identity(p, args.checkout) not in whole for p in args.failed_project
+    )
     if args.failed_paths is not None:
         members = known or args.failed_project
         owner_of = _ts_projects.ownership_of(tree, args.checkout, members) if tree else None
         failed = owned_by(candidates, args.failed_project, members, kept, owner_of)
         _write_paths(args.failed_paths, failed)
+        if args.unlisted_paths is not None:
+            kept_unlisted = unlisted(candidates, owner_of, whole) if keep_unlisted else []
+            _write_paths(args.unlisted_paths, kept_unlisted)
     if args.rebuilt_paths is not None:
         owners = known or args.rebuilt_project
         owner_of = _ts_projects.ownership_of(tree, args.checkout, owners) if tree else None
         parsed = frozenset(_parsed_members(tree, args.checkout, owners)) if tree else frozenset()
         rebuilt = rebuilt_by(
-            candidates, args.rebuilt_project, args.failed_project, owners, owner_of, parsed
+            candidates,
+            args.rebuilt_project,
+            args.failed_project,
+            owners,
+            owner_of,
+            parsed,
+            keep_unlisted,
         )
         _write_paths(args.rebuilt_paths, rebuilt)
     return 0

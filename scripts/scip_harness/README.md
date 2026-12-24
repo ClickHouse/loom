@@ -74,10 +74,16 @@ references, is not one member's to lose, and its failure fails the pass. A run
 whose config does not load (exit 1, nothing on stderr, a TypeScript diagnostic
 on stdout) counts as a failed member's run, shared or not, as every pass fails it
 the same way until the config changes: the files of the project it emits go to
-the converter as failed, even when no other run survived. The pass fails instead
-with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by a signal (exit
-above 128: a heap abort, a SIGKILL), when a shared project fails otherwise, or
-when every member failed otherwise.
+the converter as failed, even when no other run survived. Where a failed run's
+config holds a diagnostic, as one whose `extends` cannot be read does, its list
+can lack files the config would give it, so each tracked file no error-free list
+holds keeps its rows, marked stale, where the index lacks it
+(`--failed-unless-indexed`), and no rebuild retires one. A warning on the
+indexer's stderr, such as node 22's `UNDICI-EHPA` one where it takes a proxy from
+the environment, makes such a run read as a crash. The pass fails instead with
+`SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is killed by a signal (exit above
+128: a heap abort, a SIGKILL), when a shared project fails otherwise, or when
+every member failed and one of them failed otherwise.
 
 ## Requirements
 

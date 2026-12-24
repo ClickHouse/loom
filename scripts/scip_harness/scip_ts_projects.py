@@ -1361,6 +1361,17 @@ def _holder_order(name: str) -> tuple[int, str]:
     return (-scope_specificity(name), posix_path(name))
 
 
+def listed_whole(
+    tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
+) -> set[str]:
+    """The projects of the ownership pool `ownership_of` reads whose compiler file list the
+    tree holds whole: a config it parsed with no diagnostic. One with a diagnostic can lack
+    what an `extends` the compiler could not read gives it (`_errored`)."""
+    names = _ownership_pool(tree, checkout, extra_projects)
+    parsed = {n for n, c in names.items() if (e := tree.entry(c)) is not None and e["parsed"]}
+    return parsed - _errored(tree, names)
+
+
 def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
 ) -> dict[str, str]:
@@ -1427,15 +1438,14 @@ def _residual_files(
 
 
 def _emitting_project(checkout: Path, config: Path, root: str) -> str:
-    """A referenced project that is not a member, named by its config relative
-    to the checkout (a directory member by its directory) for merge tie-breaks."""
+    """A referenced project that is not a member, named by its config relative to the
+    checkout as the ownership map names it (`_config_project_name`): the root's config
+    `.`, a directory's `tsconfig.json` its directory."""
     try:
         rel = config.relative_to(checkout)
     except ValueError:
         return posix_path(str(root))
-    if rel.name == "tsconfig.json" and str(rel.parent) != ".":
-        return posix_path(str(rel.parent))
-    return posix_path(str(rel))
+    return _config_project_name(posix_path(str(rel)))
 
 
 def _is_workspace(root: Path) -> bool:

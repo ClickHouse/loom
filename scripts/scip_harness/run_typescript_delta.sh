@@ -163,8 +163,11 @@ config_not_loaded() {
 # scip-typescript 0.4.0 reports a project whose config does not load: exit 1, no output,
 # nothing on stderr, and a TypeScript diagnostic on stdout (`config_not_loaded`). A
 # process that throws prints its stack on stderr, one killed exits past 128, and neither
-# is read so. A config with a JSON syntax error throws, its diagnostic in the stack on
-# stderr, and reads as a crash.
+# is read so. The config the indexer is handed throws on a JSON syntax error, its
+# diagnostic in the stack on stderr, and reads as a crash; a config it extends is reported
+# on stdout like any other diagnostic. A warning on stderr makes a run read as a crash
+# too, such as the `UNDICI-EHPA` one node 22 prints where it takes a proxy from the
+# environment: the indexer's stderr must hold none for such a run to move the pass on.
 unloaded_run() {
   local part="$WORK/index.part.$1"
   [[ "$2" == 1 && ! -e "$part.scip" && ! -s "$part.err" ]] && config_not_loaded "$part.log"
@@ -367,8 +370,8 @@ JSONEOF
   # member killed by a signal, the pass fails too, and so does a pass whose every member
   # failed, unless each of them failed on a config that does not load (`unloaded_run`):
   # every pass fails such a run until the config changes, so the pass moves on with the
-  # files of the project each such run emits marked stale, as it does beside a member
-  # that ran and as a pass with no member list does.
+  # files of the project each such run emits marked stale, and those no error-free list
+  # holds, as it does beside a member that ran.
   local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=() unloaded_runs=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
@@ -517,6 +520,12 @@ JSONEOF
     done
     merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+    # A failed run's config can give its project files its list at the head lacks, as an
+    # `extends` it cannot read does: each tracked file no error-free list holds keeps its
+    # rows, marked stale, where the index lacks it (`unlisted`), as in a pass with no
+    # member list, and no rebuild retires one (`rebuilt_by`).
+    merge_args+=(--unlisted-paths "$WORK/unlisted.txt")
+    CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unlisted.txt")
   fi
   if [[ "$BASE" != "--full" ]]; then
     # A window rebuilt the selected members whole: a file only those that did not fail

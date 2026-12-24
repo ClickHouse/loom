@@ -1406,8 +1406,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   the watermark past the change, and under an umbrella root the member that extends it
   fails, so its files read stale. A run whose config does not load, a member's or that of
   a project only a member's references reach, is a failed run whose files are marked
-  stale, even when no other run survived, as each later pass would fail it the same way. Any
-  other failure of such a project, or of every member, fails the pass. With no member list (a root tsconfig that references no
+  stale, even when no other run survived, as each later pass would fail it the same way.
+  Its list can lack what its config would give it, so each tracked file no error-free
+  list holds is marked stale too where the index lacks it. Any other failure of such a
+  project fails the pass, as does a pass where every member failed and one of them
+  failed otherwise. With no member list (a root tsconfig that references no
   project, whose files no other config covers, beside no workspace package with a
   `tsconfig.json`, or a pnpm or Yarn workspace without a root tsconfig) the indexer
   indexes every project in one process and skips
