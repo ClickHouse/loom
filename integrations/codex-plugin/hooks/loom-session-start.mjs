@@ -11,7 +11,9 @@
 // line (its code namespace and memory tag), the task inbox line, the recording
 // line where the toolset lists the conversation tools, the switches line where
 // the client applies them, the line that an answered AskUserQuestion is
-// recorded where that capture runs (lib/asked-decisions.mjs), first-session notices,
+// recorded where that capture runs (lib/asked-decisions.mjs), the session to
+// pass with `only_for` where the MCP connection does not name it
+// (`onlyForLine`, lib/run-progress.mjs), first-session notices,
 // and last the "needs attention" section with at most one notice for the
 // person (lib/attention.mjs), among them the agents' questions that wait for
 // the person, which the task inbox read counts (lib/task-inbox.mjs), the
@@ -101,7 +103,7 @@ import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook
 import { writeRunFlags } from "../lib/run-flags.mjs";
 import { presenceNotice } from "../lib/run-presence.mjs";
 import { askedDecisionsLine, askedDecisionsNotice } from "../lib/asked-decisions.mjs";
-import { codexRunLine } from "../lib/run-progress.mjs";
+import { codexRunLine, onlyForLine } from "../lib/run-progress.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { startStoreWrites } from "../lib/store-writes.mjs";
 import { serverVersionLine } from "../lib/server-version.mjs";
@@ -517,6 +519,9 @@ async function main() {
     client === "codex" && planeEnabled("ledger") && runLedgerEnabled() && payload.session_id
       ? codexRunLine(sessionRunId(payload.session_id), { unattended: !interactive() })
       : "";
+  // Claude Code's names another one after a `/clear` and in a fork: a save for this session
+  // would be kept for that one.
+  const sessionLine = memory ? onlyForLine(view, { client, source: payload.source }) : "";
   const primer = renderPrimer({
     notices: [ownsMcpEntry() ? "" : holdout, firstSessionNotice, versionLine, dup, optionNotice, modeNotice, setup],
     project: scope.project,
@@ -526,7 +531,15 @@ async function main() {
     rendered: primerPackText(result),
     codeBlock: codeIndex?.text || "",
     bundle: codeIndex?.bundle || "",
-    lines: [tasks.line, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : "", askedLine, runLine],
+    lines: [
+      tasks.line,
+      briefsLine,
+      collectionsText,
+      memory && switches ? SWITCHES_LINE : "",
+      askedLine,
+      runLine,
+      sessionLine,
+    ],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
     // recording in an own namespace: no toolset lists the call.

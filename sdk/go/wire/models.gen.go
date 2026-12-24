@@ -1122,6 +1122,7 @@ type BulkSetResult struct {
 	Peers           *[]MemorySetPeer `json:"peers,omitempty"`
 	Next            *string          `json:"next,omitempty"`
 	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
+	Advisories      *[]string        `json:"advisories,omitempty"`
 	OntologyNotes   *[]OntologyNote  `json:"ontology_notes,omitempty"`
 }
 

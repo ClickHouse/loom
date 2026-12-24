@@ -4,7 +4,7 @@ every reader reads, and refuse a session or branch the call does not name."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
 import pytest
@@ -15,7 +15,7 @@ from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput
-from server.memory.app import conflicts, pipeline, set_commit
+from server.memory.app import conflicts, pipeline, private_notes, set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.handlers import handle_memory_pin
@@ -30,6 +30,7 @@ from server.memory.domain.request_repo import (
 )
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_candidates import PinnedHolder
+from server.observability import invocation
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
@@ -63,6 +64,15 @@ def on_branch() -> None:
     set_request_lineage("s-abc")
     set_request_repo(f"repo:{REPO}")
     set_request_branch("feat/x")
+
+
+@pytest.fixture
+def by_mcp() -> Iterator[None]:
+    """A save over a coding plugin's MCP connection, which names the conversation it opened
+    with and the repository, and no lineage or branch."""
+    set_request_repo(f"repo:{REPO}")
+    with invocation.bind(invocation.from_headers({"x-loom-conversation-id": "S-ABC"})):
+        yield
 
 
 def _input(**fields: Any) -> MemorySetInput:
@@ -131,6 +141,75 @@ async def test_a_refused_save_writes_nothing(
         await _set(**fields)
     assert refused.value.status_code == 422
     assert store.versions == [] and counted == ["rejected"]
+
+
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize(
+    ("only_for", "sent", "tags", "advisory"),
+    [
+        ("session", [], SESSION, ""),
+        ("branch", [], SESSION, fact_scope.BRANCH_UNKNOWN_ADVISORY),
+        ("branch", ["branch:Feat/X"], BRANCH, ""),
+        ("branch", ["branch:main"], [*SESSION, "branch:main"], fact_scope.BRANCH_UNUSABLE_ADVISORY),
+    ],
+)
+async def test_an_agents_save_is_kept_for_the_conversation_or_the_branch_it_tags(
+    store: MemoryStore, only_for: str, sent: list[str], tags: list[str], advisory: str
+) -> None:
+    out = await _set(only_for=only_for, tags=sent)
+    assert _tags(store) == tags
+    assert out.advisories == ([advisory] if advisory else [])
+
+
+@pytest.mark.usefixtures("by_mcp", "on_branch")
+async def test_the_line_a_request_names_outranks_its_conversation(store: MemoryStore) -> None:
+    set_request_lineage("s-parent")
+    await _set(only_for="session")
+    assert _tags(store) == ["scope:session", "lineage:s-parent"]
+    out = await _set(value="Run CI once.", only_for="branch")
+    assert _tags(store) == BRANCH and out.advisories == []
+
+
+async def test_a_conversation_that_names_no_session_keeps_nothing(store: MemoryStore) -> None:
+    with invocation.bind({"conversation_id": "-"}):
+        for only_for in ("session", "branch"):
+            with pytest.raises(ScopeUnknownError, match="pass session_id"):
+                await _set(only_for=only_for)
+    assert store.versions == []
+
+
+@pytest.mark.usefixtures("by_mcp")
+async def test_a_text_kept_for_a_branch_stays_there_when_no_branch_is_named(
+    store: MemoryStore,
+) -> None:
+    await _set(only_for="branch", tags=["branch:feat/x"])
+    out = await _set(only_for="branch", tags=["ci"])
+    assert _tags(store) == [*BRANCH, "ci"]
+    assert out.advisories == [fact_scope.KEPT_ADVISORY]
+    # Another text under the key is a memory of its own.
+    out = await _set(value="Run CI once.", only_for="branch")
+    assert _tags(store) == SESSION
+    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+
+
+@pytest.mark.usefixtures("by_mcp")
+async def test_a_pin_and_a_private_note_say_that_no_branch_was_named(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = await handle_memory_pin(_input(only_for="branch"))
+    assert _tags(store) == SESSION
+    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    to = private_notes.Addressed("n", "team", "ann@acme.test", "o", "")
+    monkeypatch.setattr(private_notes, "addressed", lambda: to)
+    monkeypatch.setattr(private_notes.store, "heads", nothing)
+    monkeypatch.setattr(private_notes, "_records", nothing)
+    out = await _set(memory_key="note", private=True, only_for="branch")
+    assert _tags(store, "note") == [*SESSION, "private-to:team"]
+    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
 
 
 async def test_a_pin_of_an_undecided_memory_is_refused(store: MemoryStore) -> None:
@@ -317,12 +396,38 @@ async def test_each_bulk_entry_says_its_own(bulk_ch: StubCH) -> None:
     }
 
 
+@pytest.mark.usefixtures("by_mcp")
+async def test_each_bulk_entry_for_a_branch_nobody_named_says_so(bulk_ch: StubCH) -> None:
+    _store_row(bulk_ch, BRANCH)
+    here = {"only_for": "branch"}
+    out = await handle_memory_bulk_set(
+        _bulk(
+            _BulkSetEntry(memory_key="now", value="Skip the slow tests.", **here),
+            _BulkSetEntry(memory_key="x", value="Use X.", tags=["branch:feat/x"], **here),
+            _entry(**here),  # kept for a branch already
+            _entry(sensitivity="medium", **here),
+            _BulkSetEntry(memory_key="rule", value="Never push to main."),
+        )
+    )
+    tags = [(r["memory_key"], r["tags"]) for r in bulk_ch.rows_for("loom.memory")]
+    assert tags == [
+        ("now", ["scope:session", "lineage:s"]),  # the session named, before the conversation
+        ("x", BRANCH),
+        (KEY, [*BRANCH, "sensitivity:medium"]),
+        ("rule", []),
+    ]
+    told = [r.advisories for r in out.written]
+    assert told == [[fact_scope.BRANCH_UNKNOWN_ADVISORY], [], [], [], []]
+    assert ["advisories" in r for r in out.model_dump()["written"]] == [bool(t) for t in told]
+
+
 async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
     with pytest.raises(ScopeUnknownError) as refused:
         await handle_memory_bulk_set(
             _bulk(
                 _BulkSetEntry(memory_key="rule", value="Never push to main."),
                 _BulkSetEntry(memory_key="now", value="Skip the slow tests.", only_for="branch"),
+                session_id="-",
             )
         )
     assert refused.value.extra["memory_key"] == "now"

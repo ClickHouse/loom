@@ -27,6 +27,7 @@ import path from "node:path";
 
 import { askedDecisions } from "./asked-decisions.mjs";
 import { hookClient } from "./hook-client.mjs";
+import { LINEAGE_RE } from "./line-of-work.mjs";
 import {
   FILE_TOOLS,
   checkoutAt,
@@ -420,6 +421,23 @@ export function codexRunLine(runId, { unattended = false } = {}) {
     ? "This run is unattended: ask with question.ask, passing it."
     : "Pass it to question.ask only in a headless run; when your person is in this conversation, ask them here.";
   return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete, run.progress, run.intent and decision.record. ${ask}`;
+}
+
+/** The context line that gives an agent the session to pass with `only_for`,
+ *  "" where its MCP connection already names the one the session's hooks
+ *  recall by (`view.lineage`). Codex's connection names none. Claude Code's
+ *  names the session it opened with, which is not the one a `/clear` starts,
+ *  nor the parent a fork's hooks recall by. A compaction drops the line from
+ *  the context and does not say that a `/clear` came before it, so the line
+ *  is printed after each. None for an id the hooks send no lineage for. */
+export function onlyForLine(view, { client, source }) {
+  const named =
+    client === "claude-code" &&
+    source !== "clear" &&
+    source !== "compact" &&
+    view.lineage === view.session.toLowerCase();
+  if (!["claude-code", "codex"].includes(client) || named || !LINEAGE_RE.test(view.lineage)) return "";
+  return `# Loom: to keep a memory for this session or branch only, pass session_id "${view.lineage}" with only_for.`;
 }
 
 /** Remove the session's live-state files at its end. */

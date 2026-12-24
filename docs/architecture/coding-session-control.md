@@ -579,6 +579,17 @@ on its own branch; the hook surfaces (the startup primer, prompt recall, file co
 `context.pack`) do. The plugin's server instructions tell the agent to pass
 `include_scoped: true` when the user refers to this task, session or branch.
 
+A save with `only_for` needs the line that the connection leaves out. Its session is the
+connection's `X-Loom-Conversation-Id`, which equals the hooks' lineage after a start, a
+resume and a compaction. It does not after a `/clear` on the open connection or in a fork,
+which recalls by its parent's lineage, and Codex's connection names no conversation. There
+the start hook prints the lineage for the agent to pass as `session_id` (`onlyForLine` in
+`lib/run-progress.mjs`), and an agent that ignores the line keeps the memory for the
+session its connection opened with. A compaction gets the line too: it drops the one a
+`/clear` printed. The branch is the save's own `branch:<name>` tag, since the agent knows
+its branch and the connection does not
+([direct saves](memory-architecture.md#scoped-memories)).
+
 **End of a task.** The `loom-memory` skill lists the session's scoped memories, names the
 ones from this task to the person and asks whether any should apply everywhere, which
 `memory.apply_everywhere` does.

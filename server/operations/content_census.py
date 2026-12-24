@@ -1389,6 +1389,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_bulk:MemorySetFromMessagesOutput.skipped_protected": "id",
     "server.memory.api.models_bulk:MemorySetFromMessagesOutput.stage_ms": "count",
     "server.memory.api.models_bulk:MemorySetFromMessagesOutput.stubbed_fields": "config",
+    "server.memory.api.models_bulk:_BulkSetResult.advisories": "server_text",
     "server.memory.api.models_bulk:_BulkSetResult.conflict_verdict": "enum",
     "server.memory.api.models_bulk:_ExtractionQueueRow.last_error": "error",
     "server.memory.api.models_calibration:CalibrationGetOutput.source": "enum",

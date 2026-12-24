@@ -159,10 +159,10 @@ def test_another_call_is_left_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_a_callers_private_tag_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     """Of a plain save every one goes; a private save holds the tag of its own team only."""
-    from server.memory.app.set_commit import said_tags
+    from server.memory.app.set_commit import as_said
 
     sent = ["topic", "private-to:audit"]
-    assert said_tags(_save(tags=sent, private=False), "") == ["topic"]
+    assert as_said(_save(tags=sent, private=False), "").tags == ["topic"]
     _addressed(monkeypatch)
     _held(monkeypatch)
     note, _ = asyncio.run(private_notes.as_note(_save(tags=sent)))

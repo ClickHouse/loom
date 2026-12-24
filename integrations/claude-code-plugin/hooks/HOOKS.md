@@ -898,7 +898,12 @@ in.
   the conversation tools itself); where the client's wiring applies switches
   (every wiring with a prompt hook), the switches line, which tells the agent
   to give a person who asks it not to save or recall something
-  `loom: off-record` or `loom: no-recall` to type; and a once-a-day notice when
+  `loom: off-record` or `loom: no-recall` to type; with the memory plane, the
+  `only_for` line, which gives the agent the `session_id` to pass when it keeps
+  a memory for this session or branch only (in Codex at every start, whose MCP
+  connection names no session; in Claude Code after a `/clear`, after a
+  compaction and in a fork, where the connection may name another one than
+  recall does); and a once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not

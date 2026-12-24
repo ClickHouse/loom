@@ -86713,6 +86713,8 @@ pub struct BulkSetResult {
     pub next: String,
     #[serde(default = "default_bulk_set_result_pinned_blocker_id")]
     pub pinned_blocker_id: String,
+    #[serde(default = "default_bulk_set_result_advisories")]
+    pub advisories: Vec<String>,
     #[serde(default = "default_bulk_set_result_ontology_notes")]
     pub ontology_notes: Vec<OntologyNote>,
 }
@@ -161758,6 +161760,9 @@ fn default_bulk_set_result_next() -> String {
 }
 fn default_bulk_set_result_pinned_blocker_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_bulk_set_result_advisories() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_bulk_set_result_ontology_notes() -> Vec<OntologyNote> {
     serde_json::from_str("[]").expect("schema default")
