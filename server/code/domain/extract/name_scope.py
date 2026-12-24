@@ -42,9 +42,9 @@ NATIVE = "native"
 SCRIPT = "script"
 
 # The name a scope gives the repository's top level. A directory's scope is its path with
-# `/` read as `.`, so no directory's scope holds it: a top-level file of a lane that scopes
-# by file is `/.<stem>` (`lane_units.dotted_scope`: `/.app` for `app.rb`), never the
-# `root.app` of `root/app.rb`.
+# `/` read as `.`, so no directory's scope holds it: HCL's top-level module is `/`
+# (`lang_hcl.hcl_scope`), and a top-level file of a lane that scopes by file is `/.<stem>`
+# (`lane_units.dotted_scope`: `/.app` for `app.rb`), never the `root.app` of `root/app.rb`.
 TOP_LEVEL_SCOPE = "/"
 
 # Characters a script module scope never contains, and native scopes do whenever their

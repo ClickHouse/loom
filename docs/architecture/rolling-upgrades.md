@@ -17838,7 +17838,40 @@ in ClickHouse as before.
      `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
      side; the mixed-version gate does not check this rule.
 
-760. **A top-level file of a lane that scopes by file is named after the top level `/`** (no
+760. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
+     outside the extractor stamp). N names the definitions of a `.tf` or `.hcl` file at
+     the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
+     `root/` directory's files have on both builds, so such a definition has another
+     symbol id, and its chunks other ids, on each build. Neither build re-reads a file
+     because the other indexed it: a top-level file keeps the symbol and chunk rows of
+     the build that indexed it last, and its edges are those of the build that derived
+     them last, which a dependents pass does without indexing the file again. While the
+     two differ, the file's edges name ids its symbol rows do not hold, and `code.callers`
+     and `code.callees` of its definitions can answer empty. Neither scope holds a `.`,
+     so the name gate of both builds keeps these definitions from a reference in another
+     file, as before, and a Markdown code reference holds no `.`: a top-level
+     definition's edges all come from its own file. No memory link names an HCL
+     definition: the linker looks a mention up by its last segment (`region` of
+     `var.region`), which no HCL name is. A vocabulary code ref names one by its
+     qualified name, so a ref written as `<file>#root::<name>` names a definition N does
+     not have; it is written again as `<file>#/::<name>`. On N-1, a top-level file and a
+     file directly in `root/` that hold one definition share its symbol row, since the
+     key of `loom.code_symbols` holds no path, and the row names the file indexed last.
+     When N reads the top-level file while the row names it, by a commit or the re-read,
+     the file no longer holds the key and N tombstones the row: the definition in `root/`
+     then has no live symbol row until its file is read again, and
+     `loom code reconcile --heal` does not re-read that file, whose chunks are current. A
+     later read of the top-level file tombstones nothing once the row names the `root/`
+     file. As soon as N serves alone, re-read the top-level `.tf` and `.hcl` files of each
+     namespace with `loom code backfill --paths-file` and `--embed`, then, once that run
+     has finished, the `.tf` and `.hcl` files directly in `root/` the same way
+     ([after upgrading](../features/code-index/overview.md#language-support)). Rollback:
+     the top-level re-read on N-1 restores its names. `tests/unit/test_code_hcl_lane.py`
+     checks N's names, that they bind as before, and that the `root/` re-read restores
+     the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
+     callee a top-level read names; the mixed-version gate does not check this rule.
+
+761. **A top-level file of a lane that scopes by file is named after the top level `/`** (no
      migration; the lanes are outside the extractor stamp). N names the definitions of a
      Ruby, C#, Kotlin, Swift, PHP or Scala file at the top of a repository whose name holds
      no other `.` under the scope `/.<stem>` (`/.app::run` of `app.rb`), and N-1 under

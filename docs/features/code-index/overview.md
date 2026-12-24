@@ -493,6 +493,18 @@ owed whether or not a cross-repository answer lists the repository under
 `calls_not_extracted`: that cause names only a repository that holds no call, reference or
 import at all, so one that also holds TypeScript, Python, Go or IDL code is not named.
 
+Terraform and HCL definitions are named as Terraform's expressions spell them
+(`var.region`, `local.tags`, `module.vpc`, `aws_s3_bucket.logs`) after their module, the
+file's directory with `.` between its parts: `var.region` of
+`infra/modules/vpc/variables.tf` is `infra.modules.vpc::var.region`. The files at the top
+of the repository are the module `/`, so `var.region` of `main.tf` is `/::var.region` and
+that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
+its own file, else to the one definition of its name in the repository among those whose
+module name holds a `.`: a reference in another file never binds to a definition at the
+top of the repository or in a directory just under it whose name holds no `.`, such as
+`infra/`. A request names the definition of one file as `main.tf:var.region` or
+`main.tf:/::var.region`.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
@@ -513,12 +525,28 @@ the repository under `calls_not_extracted`, unless the step above ran after ever
 ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
-build that resolves Scala imports, run `--languages scala` again.
-
-After upgrading to a build that names the files at the top of a repository after the top
-level `/` (`/.app::run` of `app.rb`), re-read the Ruby, C#, Kotlin, Swift, PHP and Scala files
-at the top of the repository once per namespace with `loom code backfill --paths-file` and
+build that resolves Scala imports, run `--languages scala` again. After upgrading to a
+build that names the top-level Terraform module `/`, re-read the `.tf` and `.hcl` files at
+the top of the repository once per namespace with `loom code backfill --paths-file` and
 `--embed` at the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with
+`grep -E '^[^/]+\.(tf|hcl)$'`, as soon as every replica runs the build. Once that run has
+finished, re-read the `.tf` and `.hcl` files directly in a `root/` directory the same way,
+listed with `grep -E '^root/[^/]+\.(tf|hcl)$'`. Until the first run, a top-level file keeps
+its `root::` definitions, but a pass that derives its edges again gives them `/::` ids, so
+`code.callers` and `code.callees` of its definitions can answer empty. On an earlier build,
+a top-level file and a file directly in `root/` that hold one definition, such as
+`root::var.region`, share its row, which names the file indexed last. When the new build
+reads the top-level file while that row names it, by a commit or the first run, it
+tombstones the row, and the definition in `root/` has none until the second run:
+`code.symbol` does not find it, and `loom code reconcile --heal` does not re-read the file,
+whose chunks are current. A [vocabulary code ref](../team-vocabulary.md#code-refs) written as
+`main.tf#root::var.region` is written again as `main.tf#/::var.region`.
+
+After upgrading to a build that names the definitions of a top-level Ruby, C#, Kotlin,
+Swift, PHP or Scala file after the top level `/` (`/.app::run` of `app.rb`), re-read the files
+of these languages at the top of the repository once per namespace with
+`loom code backfill --paths-file` and `--embed` at the indexed commit, listed as in
 [repairs](../../operations/code-index-operations.md#repairs) with
 `grep -iE '^([^/.]+\.(rb|rake|gemspec|cs|kt|kts|swift|php|scala|sc)|gemfile|rakefile)$'`, as
 soon as every replica runs the build. Once that run has finished, re-read the same way every
