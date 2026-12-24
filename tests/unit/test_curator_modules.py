@@ -266,8 +266,8 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     # The handlers the module docstring gives as not found inside a longer text.
     plain = {n for n in handlers if "_" not in n}
     assert plain == {"decide", "suggest"}, (
-        "keep this set and the list in this module's docstring equal to the handlers "
-        "with no underscore in their name"
+        "list each handler with no underscore in its name in this set and, after "
+        "`handler`, in this module's docstring"
     )
     words = ", ".join(f"`{word}`" for word in sorted({"handler", *plain}))
     assert {path.name for path in MODULES} >= {
