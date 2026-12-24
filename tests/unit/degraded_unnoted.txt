@@ -618,8 +618,8 @@ server/memory/app/entity_suggest_pass.py::_attempted::1                         
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/evidence_turns.py::_reach::1                                         noted_by_caller  # returns the error: evidence_rows notes memory.evidence: turn_links_unread through _unlinked if a row names a thread
 server/memory/app/expiry.py::_after_expiry::1                                          write
-server/memory/app/expiry.py::_record_mirror_failures::1                                write
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
+server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
