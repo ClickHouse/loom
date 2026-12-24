@@ -292,6 +292,11 @@ test("the notice names what was not stored, the setting and the cause, once per 
   // A new session on this machine refused the same way hears nothing more.
   noteDerivationRefused("s2", NOTE, { namespace: "team" }, codex, where);
   assert.equal(derivationNotice("s2", { systemMessage: false, ...where }), null);
+  // The same namespace of another org, or on another server, is told on its own.
+  noteDerivationRefused("o1", NOTE, { org: "globex", namespace: "team" }, codex, where);
+  assert.match(derivationNotice("o1", { systemMessage: false, ...where }).line, /in team:/);
+  noteDerivationRefused("v1", NOTE, { namespace: "team" }, codex, { ...where, serverUrl: "https://other.example.com" });
+  assert.match(derivationNotice("v1", { systemMessage: false, ...where }).line, /in team:/);
   // Another namespace, or another cause, is told on its own.
   noteDerivationRefused("s2", NOTE, { namespace: "docs" }, codex, where);
   assert.match(derivationNotice("s2", { systemMessage: false, ...where }).line, /in docs:/);

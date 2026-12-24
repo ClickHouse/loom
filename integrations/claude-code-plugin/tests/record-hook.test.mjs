@@ -679,6 +679,30 @@ test("a prompt's memory recall reads under the run the session's writes cite", a
   }
 });
 
+test("the first prompt's recall is read before the copy that begins the run is started, so it labels no write", async () => {
+  const box = sandbox();
+  indexed(box);
+  const loom = await heldLoom({ replies: { "context.pack": PACK, "run.begin": { run_id: `cc-${SESSION}` } } });
+  loom.release();
+  const copy = heldCopy(box);
+  try {
+    const r = await prompt(box, loom.url, PROMPT.prompt, { ...POINTERS, ...copy.env });
+    assert.equal(r.code, 0, r.stderr);
+    // The hook is back with the recall's answer and its copy has asked nothing: the read went
+    // under the run's id before any begin, and the server records a read only once a run began.
+    await arrived(loom, ["context.pack"]);
+    assert.equal(loom.bodies.find((b) => b.op === "context.pack").headers["x-loom-run-id"], `cc-${SESSION}`);
+    assert.equal(loom.ops.includes("run.begin"), false);
+    copy.go();
+    await arrived(loom, ["run.begin"]);
+    await quiet(box);
+  } finally {
+    copy.go();
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("PostToolUse notes a store write", async () => {
   // The log the session's start began (lib/store-writes.mjs): the launcher
   // appends a Loom save to it itself, and a failed save is not counted.

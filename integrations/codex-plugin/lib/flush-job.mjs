@@ -25,12 +25,13 @@
 //   any of these with derivation ({session_id, cause, why?}, derivationOf)
 //       the session whose writes these are and why a body that cites no run
 //       cites none (runCitation, lib/run-hook.mjs). Every post and append goes
-//       through sendCited: one whose cited run the server has no record of
-//       (`derivation_unknown`) goes once more without it, and one the server
-//       refuses for want of a run (`derivation_required` naming
-//       label_person_writes) is final in every job: its cursor is moved past it
-//       (no rollback; appends advance) and it is never resent. With
-//       `derivation` both are noted for the session.
+//       through sendCited (appends through appendCited, as the conversation
+//       hook's own sends do when no flusher starts): one whose cited run the
+//       server has no record of (`derivation_unknown`) goes once more without
+//       it, and one the server refuses for want of a run
+//       (`derivation_required` naming label_person_writes) is final in every
+//       job: its cursor is moved past it (no rollback; appends advance) and it
+//       is never resent. With `derivation` both are noted for the session.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -143,6 +144,25 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
     replies.push(reply);
   }
   return replies;
+}
+
+/** appendInOrder with each append sent through sendCited (lib/run-hook.mjs) for the
+ *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
+ *  Resolves to {replies, refused}, `refused` when the server refused an append for want
+ *  of a run. */
+export async function appendCited(appends, post, derivation, startBy = Infinity) {
+  const { session_id: sid = "", cause = "", why = "" } = derivation ?? {};
+  let refused = false;
+  const replies = await appendInOrder(
+    appends,
+    async (op, body) => {
+      const answer = await sendCited(post, op, body, sid, { cause, why });
+      refused ||= answer.refused;
+      return bodyOf(answer.res);
+    },
+    startBy,
+  );
+  return { replies, refused };
 }
 
 /** @typedef {"ok"|"refused"|"unreached"|"unknown"} Outcome
@@ -279,16 +299,7 @@ export async function runFlushJob(
 
   let appendsOk = false;
   if (appends.length) {
-    let refused = false;
-    const replies = await appendInOrder(
-      appends,
-      async (op, body) => {
-        const answer = await sendCited(post, op, body, sid, noRun);
-        refused ||= answer.refused;
-        return bodyOf(answer.res);
-      },
-      appendsStartBy,
-    );
+    const { replies, refused } = await appendCited(appends, post, job.derivation, appendsStartBy);
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
     // The cursor moves only when every turn landed, or past turns refused for

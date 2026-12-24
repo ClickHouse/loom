@@ -155,8 +155,10 @@ async function main() {
   const state = readJsonFile(sp);
   const prev = state.fp || "";
   const post = { token, serverUrl: resolveServerUrl(), timeoutMs: 1500 };
-  // Fire-and-forget: what the answer says of the run is settled if it comes before the exit.
-  const send = (op, body) => void sendCited((o, b) => postFireAndForget(o, b, post), op, body, sessionId, citation);
+  // Fire-and-forget: what the answer says of the run is settled if it comes before the
+  // exit. A send that throws before its request (an endpoint that is not valid) fails silently.
+  const send = (op, body) =>
+    sendCited((o, b) => postFireAndForget(o, b, post), op, body, sessionId, citation).catch(() => {});
 
   // Run scratchpad: the turn's conclusion, once per distinct last text.
   let lastFp = state.lastFp || "";

@@ -8,7 +8,7 @@
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
 //     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels
-//     [--branch <name>] [--readns <ns> --readkey <key>] --report <file>
+//     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
 // Scenario `ledger`: a prompt, a permission
@@ -41,9 +41,11 @@
 // report's `helper`); a prompt; the memory `--readkey` of `--readns`, read as
 // the agent reads it through its connection, under the run the helper names
 // (`read`, memory.get's answer); a reply; a second prompt and a second reply
-// that changes the working-memory note. The report's `prompts` holds, for each
-// prompt, what each of its hooks printed ([{script, stdout}]). A request the
-// server refused carries its `status` and `answer` in `requests`.
+// that changes the working-memory note; with `--said`, a last prompt that is
+// only `loom: save "<text>"`, a rule the person keeps as typed. The report's
+// `prompts` holds, for each prompt, what each of its hooks printed ([{script,
+// stdout}]). Each request carries the `status` the server answered, and one
+// it refused its `answer`, in `requests`.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -66,7 +68,7 @@ const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels"];
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
   "--scenario ledger|overlap-a|overlap-b|questions|labels [--branch <name>] [--readns <ns> --readkey <key>] " +
-  "--report <file>";
+  "[--said <text>] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -369,6 +371,12 @@ async function main() {
       await reply("The release plan follows the train in the notes.");
       await turn("and the rollback steps");
       await reply("Rollback reverts the last train.");
+      if (opts.said) {
+        // A prompt that is only the switch: the hook answers it, and the model never sees it.
+        await fire("UserPromptSubmit", { prompt: `loom: save "${opts.said}"` });
+        prompts.push(printed);
+        await drained(box, rec);
+      }
       return;
     }
     if (opts.scenario === "questions") {

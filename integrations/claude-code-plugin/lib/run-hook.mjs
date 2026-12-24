@@ -206,7 +206,7 @@ export function derivationUnknown(res) {
   return refusalReason(res) === "derivation_unknown";
 }
 
-/** The session's derivation state: {refused: [{op, namespace, cause, why?}], unknown: [run]}. */
+/** The session's derivation state: {refused: [{op, namespace, org, server, cause, why?}], unknown: [run]}. */
 function derivationState(sessionId, tmp) {
   return readSessionState(DERIVATION_STATE, sessionId, { tmp });
 }
@@ -222,17 +222,24 @@ function unknownOf(state) {
   return Array.isArray(state.unknown) ? state.unknown : [];
 }
 
-/** Note that the server refused this session's write `body` of `op` for want of a run,
- *  with why it cited none (`noRun`, runCitation's {cause, why}), once per op, namespace
- *  and cause. Prints nothing: the writers run where no host reads their output, so the
- *  next prompt says it (derivationNotice). True when it was noted now. */
-export function noteDerivationRefused(sessionId, op, body, { cause, why = "" } = {}, { tmp = os.tmpdir() } = {}) {
+/** Note that the server `serverUrl` refused this session's write `body` of `op` for want
+ *  of a run, with why it cited none (`noRun`, runCitation's {cause, why}), once per op,
+ *  namespace and cause. The org and the server go with it, for the notice's marker. Prints
+ *  nothing: the writers run where no host reads their output, so the next prompt says it
+ *  (derivationNotice). True when it was noted now. */
+export function noteDerivationRefused(
+  sessionId,
+  op,
+  body,
+  { cause, why = "" } = {},
+  { tmp = os.tmpdir(), serverUrl = resolveServerUrl() } = {},
+) {
   const namespace = String(body?.namespace || "");
   if (!String(sessionId || "").trim() || !namespace || !NO_RUN_TEXT[cause]) return false;
   const state = derivationState(sessionId, tmp);
   const refused = refusalsOf(state);
   if (refused.some((r) => r.op === op && r.namespace === namespace && r.cause === cause)) return false;
-  const row = { op, namespace, cause, ...(why ? { why } : {}) };
+  const row = { op, namespace, org: String(body.org || ""), server: String(serverUrl), cause, ...(why ? { why } : {}) };
   return writeSessionState(DERIVATION_STATE, sessionId, { ...state, refused: [...refused, row] }, { tmp });
 }
 
@@ -264,12 +271,12 @@ export function derivationRefusedIn(sessionId, op, namespace, citation, { tmp = 
  */
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
   const run = body?.derived_from_run;
-  const known = Boolean(run) && unknownOf(derivationState(sessionId, tmp)).includes(run);
+  const markedUnknown = Boolean(run) && unknownOf(derivationState(sessionId, tmp)).includes(run);
   let sent = body;
   let why = noRun;
-  let res = known ? null : await post(op, sent);
-  if (run && (known || derivationUnknown(res))) {
-    if (!known) noteRunUnknown(sessionId, run, tmp);
+  let res = markedUnknown ? null : await post(op, sent);
+  if (run && (markedUnknown || derivationUnknown(res))) {
+    if (!markedUnknown) noteRunUnknown(sessionId, run, tmp);
     const { derived_from_run: _cited, ...uncited } = body;
     [sent, why] = [uncited, { cause: "run_unknown" }];
     res = await post(op, sent);
@@ -296,14 +303,14 @@ function spoken(words) {
 }
 
 /** The notice of this session's first refusal not yet told on this machine, once per
- *  namespace and cause (onceNotice), naming what the session's hooks did not store there
- *  and why: {systemMessage} where the hook's answer shows the person a systemMessage
- *  (`systemMessage`), else {line: "Tell the user once: …"} for the agent to relay. Null
- *  when none is due. */
+ *  server, org, namespace and cause (onceNotice), naming what the session's hooks did not
+ *  store there and why: {systemMessage} where the hook's answer shows the person a
+ *  systemMessage (`systemMessage`), else {line: "Tell the user once: …"} for the agent to
+ *  relay. Null when none is due. */
 export function derivationNotice(sessionId, { systemMessage, tmp = os.tmpdir(), durable } = {}) {
   const due = new Map();
   for (const r of refusalsOf(derivationState(sessionId, tmp))) {
-    const key = `derivation-refused:${r.namespace}:${r.cause}`;
+    const key = `derivation-refused:${r.server}|${r.org}|${r.namespace}:${r.cause}`;
     const group = due.get(key) ?? { ...r, words: new Set() };
     group.words.add(WRITE_WORDS[r.op] ?? "writes");
     due.set(key, group);

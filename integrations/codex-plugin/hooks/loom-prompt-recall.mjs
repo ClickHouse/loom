@@ -19,7 +19,9 @@
 // cue) also asks for the past-session turns that hold its words, on at most
 // three prompts a session, the first included; they follow the memories. The
 // read goes under the session's run (recallHeaders), so a hook write that
-// restates what it served carries its label.
+// restates what it served carries its label. The server records it there only
+// once the run began: the first prompt's read goes out before the run's begin,
+// which the prompt's detached copy sends, and labels no write.
 //
 // Before the records, the team vocabulary terms the prompt names that this
 // agent context was not told yet (lib/vocabulary.mjs): matched on this machine

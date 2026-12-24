@@ -306,22 +306,25 @@ server's operator can read it
 
 Each hook write (the working-memory note and scratchpad, the session brief, the
 observations, the chat turns, the memory windows) cites as `derived_from_run`
-the run Claude Code's Loom connection reads under, once that run began, so a
-namespace that labels writes from the reads they derive from labels them from
-what the session read, and only readers of those namespaces read them. After a
-`/clear` the connection, and so the cited run, is the cleared session's. The
-reads that label a write are the connection's tool calls and the hooks' memory
-reads once the run began; the session-start primer labels none.
+the run Claude Code's Loom connection reads under, once that run began. A
+namespace that labels writes from the reads they derive from labels the
+working-memory note and scratchpad from what the session read, and only
+readers of those namespaces read them; the other writes are labelled once
+their ops read the field. After a `/clear` the connection, and so the cited
+run, is the cleared session's. The reads that label a write are the
+connection's tool calls and the hooks' memory reads once the run began; the
+session-start primer and the reads at the session's first prompt, which go
+out before the run's begin, label none.
 `LOOM_RUN_LEDGER=off` sends no run. Codex's hooks send none and follow their
 token's rule by declaration. A namespace whose `label_person_writes` setting is
 on refuses a write that cites no run: the plugin drops it, sends that namespace
-no more of that kind of write while the cause holds, and says so once per
-namespace and cause on the machine, naming the cause (under Codex, the setting,
-which an admin turns off in Namespace settings → Governance). The rows the test
-report, command conventions and command cost store declare `labels: []`,
-content from outside Loom. On a self-signup token, a session that read nothing
-has its labelled writes listed under **External content** in the dashboard's
-Review queue.
+no more of that kind of write while the cause holds, and says so once on the
+machine per server, org, namespace and cause, naming the cause (under Codex,
+the setting, which an admin turns off in Namespace settings → Governance). The
+rows the test report, command conventions and command cost store declare
+`labels: []`, content from outside Loom. On a self-signup token, a session that
+read nothing has its labelled writes listed under **External content** in the
+dashboard's Review queue.
 
 Every text a hook hands the session, at its start, at a prompt, around a tool
 call or at a Stop, shows each character that is not drawn (one that renders as

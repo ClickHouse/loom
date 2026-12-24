@@ -1795,9 +1795,10 @@ A namespace can label each write with the namespaces of what it was derived from
 readers of all of them read it ([labelling a write from its run](../runs.md#labelling-a-write-from-its-run)).
 Each hook write cites the run Claude Code's Loom connection reads under: the working-memory
 note and scratchpad lines, the session brief, the observations, a crystallize, the
-conversation turns and the memory windows send it as `derived_from_run`, and are labelled
-from the reads recorded under it. A server that does not label an op ignores the field and
-names it in `ignored_args`.
+conversation turns and the memory windows send it as `derived_from_run`. The server labels
+the working-memory note and scratchpad lines from the reads recorded under it. The other
+writes are not labelled yet: their ops name the field in `ignored_args` and store the write
+as before, and are labelled from the same run once they read it.
 
 - **The run.** The connection's headers helper names the session's run, `cc-<session id>`,
   and notes it for the session's hooks. A `/clear` or a resume inside Claude Code keeps the
@@ -1805,8 +1806,11 @@ names it in `ignored_args`.
   once its begin was answered, and still after the session ends.
 - **The reads.** The reads recorded under the run label its writes: the connection's tool
   calls, and the hooks' memory reads (prompt and subagent recall, the prompt rows, the file
-  lookups), which send it as `X-Loom-Run-Id`, once the run began. The SessionStart primer is
-  read before the run begins and labels no write.
+  lookups), which send it as `X-Loom-Run-Id`. The server records a read under a run only
+  once the run began, so the SessionStart primer and the hooks' reads at the session's first
+  prompt, which go out before the run's begin, label no write. With the default
+  `LOOM_PROMPT_RECALL=first`, the one recall is made at the first prompt that qualifies, so
+  what it served labels a write only when that is a later prompt.
 - **No run.** A write cites none with `LOOM_RUN_LEDGER=off`, before the run's begin was
   answered, after the server refused the begin, or when the connection reads under no run of
   the session (its helper missed the session's start; restarting Claude Code opens a new
@@ -1820,11 +1824,11 @@ names it in `ignored_args`.
   more writes of the same op; a flusher moves its cursor past the window. A run that begins
   later lifts a refusal noted before its begin. A memory save asked for with `loom: save` is
   still sent, and its report says why it was refused. A `derivation_required` that names no
-  setting refuses that write alone. The next prompt the model answers says so once per
-  namespace and cause on the machine, naming what was not stored, the setting and the
-  cause: under Claude Code a system message, under Codex a `Tell the user once:` line for
-  the agent to pass on, which names Namespace settings → Governance, where a namespace admin
-  turns the setting off.
+  setting refuses that write alone. The next prompt the model answers says so once on the
+  machine per server, org, namespace and cause, naming what was not stored, the setting
+  and the cause: under Claude Code a system message, under Codex a `Tell the user once:`
+  line for the agent to pass on, which names Namespace settings → Governance, where a
+  namespace admin turns the setting off.
 - Before every replica runs the release that labels writes, a write whose label names
   another namespace is answered 503 `rollout_incomplete`: the working-memory note is
   written again at the next Stop that changes it, and the brief and conversation flushers

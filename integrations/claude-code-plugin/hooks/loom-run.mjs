@@ -48,7 +48,6 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
-import { reasonOf } from "../lib/flush-job.mjs";
 import { likelyUsedLib, recallRecord } from "../lib/recall-gate.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { endChecks, fitChecks, sessionChecks, withoutRefusedChecks } from "../lib/run-checks.mjs";
@@ -291,19 +290,22 @@ async function begin(kept, payload, view, opts) {
   const facts = view.off ? null : checkoutFacts(payload.cwd);
   const body = { ...markedBegin(kept.body, view), ...facts };
   const res = await postBoundedResult("run.begin", body, opts);
+  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
+  const begun = typeof runId === "string" && runId;
+  // 408, 429 and a 2xx with no usable id may still have opened the run.
+  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
+  // A refusal keeps the server's reason, which the notice of a write that could cite no
+  // run gives. Its library is loaded for a refusal alone: this script runs at every prompt.
+  const why = begun || transient ? "" : (await import("../lib/flush-job.mjs")).reasonOf(res);
   // A SessionEnd or a later prompt that came before the answer has written its own
   // state: marked begun now, a run SessionEnd closed would keep a resumed session's
   // next prompt from opening one.
   if (readRunState(sessionId).at !== at) return false;
-  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
-  // 408, 429 and a 2xx with no usable id may still have opened the run.
-  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
   // The begin's HEAD is where the session's commits start.
-  if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
+  if (begun) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
   else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-  // A refusal keeps the server's reason, which the notice of a write that could cite no run gives.
-  else if (kept.retry) writeJsonFile(sp, { refused: true, why: reasonOf(res), attempted: true, body, at: Date.now() });
-  else writeJsonFile(sp, { refused: true, why: reasonOf(res), at: Date.now() });
+  else if (kept.retry) writeJsonFile(sp, { refused: true, why, attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, why, at: Date.now() });
   return true;
 }
 

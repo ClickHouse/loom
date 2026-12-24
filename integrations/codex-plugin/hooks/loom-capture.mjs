@@ -510,10 +510,11 @@ async function main() {
 
   const citation = runCitation(payload.session_id);
   // An op the namespace refused for want of a run sends it nothing while that holds; a
-  // refusal or an unknown run that comes before the exit is settled (sendCited).
+  // refusal or an unknown run that comes before the exit is settled (sendCited). A send
+  // that throws before its request (an endpoint that is not valid) fails silently.
   const send = (op, body) => {
     if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
-    void sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation);
+    sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation).catch(() => {});
   };
   if (resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") {
     // Crystallize: ask the server to run its deferred extraction over the

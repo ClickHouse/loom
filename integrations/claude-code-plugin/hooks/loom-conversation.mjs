@@ -28,7 +28,7 @@ import {
   envNumber,
   envSwitch,
   planeEnabled,
-  postBounded,
+  postBoundedResult,
   readStdinJson,
   redactHead,
   resolveScope,
@@ -40,7 +40,7 @@ import {
   truncate,
   userRowText,
 } from "../lib/loom-client.mjs";
-import { appendInOrder, dispatchFlush } from "../lib/flush-job.mjs";
+import { appendCited, dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
 import { derivationOf, derivationRefusedIn, runCitation } from "../lib/run-hook.mjs";
 import {
@@ -131,10 +131,11 @@ function switchEcho(obj) {
 /** Hand appends to the DETACHED flusher (see the transcript path below for
  *  why): it outlives this hook, sends the turns one at a time in transcript
  *  order, and advances the cursor only when all land. Falls back to sending
- *  them from this process, in the same order, without advancing the cursor:
- *  only what fits in this hook's exit grace is sent, and the next Stop
- *  re-sends the rest from the same cursor. `citation` is the run the turns
- *  cite (runCitation), or why they cite none. */
+ *  them from this process, in the same order and cited as the flusher sends
+ *  them (appendCited), without advancing the cursor: only what fits in this
+ *  hook's exit grace is sent, and the next Stop re-sends the rest from the
+ *  same cursor, or passes them once a refusal for want of a run was noted.
+ *  `citation` is the run the turns cite (runCitation), or why they cite none. */
 function dispatch(appends, cursorFile, advanceTo, sessionId, citation) {
   // The owner switched recording off for this namespace (the
   // server said so on a recent append), or the namespace refused this
@@ -151,7 +152,7 @@ function dispatch(appends, cursorFile, advanceTo, sessionId, citation) {
   }
   const derivation = derivationOf(sessionId, citation);
   if (!dispatchFlush({ appends, cursorPath: cursorFile, advanceTo, derivation })) {
-    void appendInOrder(appends, postBounded);
+    void appendCited(appends, postBoundedResult, derivation);
   }
 }
 

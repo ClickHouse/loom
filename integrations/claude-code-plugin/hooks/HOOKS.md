@@ -192,18 +192,20 @@ is JSON on stdin.
   working-memory note and scratchpad lines, the session brief, the
   observations, a crystallize, the conversation turns and the memory windows
   send as `derived_from_run` the run Claude Code's MCP connection reads under
-  (`runCitation` in `lib/run-hook.mjs`), so a namespace that labels writes
-  from their reads labels them from what the session read. The headers
-  helper notes that run under the session it opens the connection for
-  (`noteConnectionRun`); a `/clear` or a resume inside the client keeps the
-  connection, so SessionStart hands the note to the new session
-  (`startConnectionRun`), which then cites the run of the session it
+  (`runCitation` in `lib/run-hook.mjs`). The server labels the working-memory
+  note and scratchpad lines from the reads recorded under that run; the other
+  ops name the field in `ignored_args` and store the write as before until
+  they read it. The headers helper notes that run under the session it opens
+  the connection for (`noteConnectionRun`); a `/clear` or a resume inside the
+  client keeps the connection, so SessionStart hands the note to the new
+  session (`startConnectionRun`), which then cites the run of the session it
   cleared. The run is cited once its begin was answered, and still after the
   session ends. The reads recorded under it are the connection's tool calls
   and the hooks' memory reads that send it as `X-Loom-Run-Id` (prompt and
   subagent recall, the prompt rows, the file lookups), from the run's begin
-  on: the SessionStart primer is read before the run begins and labels no
-  write. A server that does not label an op ignores the field.
+  on: the SessionStart primer and the reads at the session's first prompt go
+  out before the begin, which the prompt's detached copy sends, and label no
+  write.
   No run is cited, each for its own cause, with `LOOM_RUN_LEDGER=off`, before
   the run's begin was answered, after the server refused it, when the
   connection reads under no run of the session (its helper missed the
@@ -219,10 +221,10 @@ is JSON on stdin.
   the window, and a run that begins later lifts a refusal noted before it. A
   `derivation_required` that names no setting refuses that write alone. A
   memory save the person asked for is still sent, and its report says why it
-  was not stored. The next prompt the model answers says so once per
-  namespace and cause on the machine, naming what was not stored, the setting
-  and the cause: under Claude Code a system message, under Codex a
-  `Tell the user once:` line in the prompt's context, which also names
+  was not stored. The next prompt the model answers says so once on the
+  machine per server, org, namespace and cause, naming what was not stored,
+  the setting and the cause: under Claude Code a system message, under Codex
+  a `Tell the user once:` line in the prompt's context, which also names
   Namespace settings → Governance, where an admin turns the setting off. A
   repository row (the test report, command conventions, command cost)
   declares `labels: []`: it holds what the hooks measured in the checkout.

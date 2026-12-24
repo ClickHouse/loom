@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { assertMode } from "./host-env.mjs";
 import {
+  appendCited,
   bodyOf,
   dispatchFlush,
   jobPath,
@@ -404,6 +405,21 @@ test("turns that cite a run the server has no record of land without it, and the
     const r = await runFlushJob(job, { post, cursor });
     // The second turn is not sent with the run again: the session cites it no more.
     assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, [`a:cc-${sid}`, "a:", "b:"], "9"]);
+  });
+});
+
+test("the conversation hook's own sends, when no flusher starts, settle each answer as the flusher's do", async () => {
+  await inSession(async (sid) => {
+    const sent = [];
+    const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id, derived_from_run: `cc-${sid}` }));
+    const post = async (_op, body) => {
+      sent.push(`${body.msg_id}:${body.derived_from_run ?? ""}`);
+      return body.derived_from_run ? unknownRun : noRun;
+    };
+    const out = await appendCited(appends, post, { session_id: sid, cause: "" });
+    // Sent once more without the run the server has no record of, then refused for want of one: the batch ends.
+    assert.deepEqual([out, sent], [{ replies: [], refused: true }, [`a:cc-${sid}`, "a:"]]);
+    assert.equal(derivationRefusedIn(sid, "conversation.append", "team", { run: "", cause: "run_unknown" }), true);
   });
 });
 
