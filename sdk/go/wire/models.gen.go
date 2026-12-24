@@ -12295,6 +12295,7 @@ type KnowledgeLegalHoldUpdateOutput struct {
 
 // KnowledgeLinksAuditInput is the request to knowledge.links.audit.
 type KnowledgeLinksAuditInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
 	Org            string           `json:"org"`
 	Namespace      string           `json:"namespace"`
 	Action         *string          `json:"action,omitempty"`
@@ -12314,6 +12315,7 @@ type KnowledgeLinksAuditOutput struct {
 	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored     *bool              `json:"mirrored,omitempty"`
 	Degraded     *[]string          `json:"degraded,omitempty"`
+	Audience     Optional[string]   `json:"audience,omitempty"`
 	Source       string             `json:"source"`
 	Extractor    string             `json:"extractor"`
 	Version      int64              `json:"version"`

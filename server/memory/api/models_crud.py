@@ -635,8 +635,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # that names no session either is refused (422 SCOPE_UNKNOWN). Never who can read it.
     only_for: OnlyFor = Field(
         default="",
-        description="Keep a one-off ('for now') to this `session` or `branch` (tag it "
-        "`branch:<name>`), under a new key, not a rule's. Default everywhere.",
+        description="Keep a one-off ('for now') to this `session` or `branch` (tag "
+        "`branch:<name>`), under a key no rule has. Default everywhere.",
     )
     # The memory is stored in the person's own namespace, which the answer names, and never
     # in the team's. A token that is not the person's is refused (403 PRIVATE_UNAVAILABLE),

@@ -20,7 +20,7 @@ from server.memory.domain.pr_block_select import SHOWABLE_SQL
 from server.memory.domain.record_kinds import NOT_CURRENT_SQL
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.code_links import LinkedMemory
-from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
+from server.memory.store.sql import FILE_LISTING_VISIBLE
 
 
 async def served_excerpts(
@@ -59,8 +59,7 @@ async def served_excerpts(
                if(startsWith(value, '"'), JSONExtractString(value), value) AS excerpt,
                pinned, confidence, conflict_with, CAST(status AS String) AS status_text,
                source_trace, source_class, source_resource_id, requires_review,
-               verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at,
-               {PROCEDURE_GUIDANCE_FIELDS}
+               verified_by, verified_sha256, verified_at, confirmed_at, content_sha256, created_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
           AND (namespace, agent, user_id, session_id, memory_key, memory_id)

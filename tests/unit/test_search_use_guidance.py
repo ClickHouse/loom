@@ -150,9 +150,13 @@ async def test_a_parked_hit_that_names_a_file_and_shows_no_link_reads_unlinked(
 @pytest.mark.asyncio
 async def test_search_guidance_classifies_the_served_quarantined_procedure(monkeypatch):
     async def heads(keys):
-        return {_KEY: _head(procedure_fields='{"quarantined": {}}')}
+        return {_KEY: _head()}
+
+    async def fields(versions):
+        return dict.fromkeys(versions, '{"quarantined": {}}')
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "procedure_fields", fields)
     hit = _hit()
     hit.memory_type = "procedural"
     assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]

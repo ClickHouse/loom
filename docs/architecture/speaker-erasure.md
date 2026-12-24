@@ -473,8 +473,9 @@ head (S9) takes at most 64 rows an address and the whole characters within a row
 1,000,000 bytes, and adds up the rows' byte lengths from `content.size` before it reads
 any text, so it reads the text of a page of 20 addresses only up to 8,000,000 bytes; a
 read that stopped short counts as held. It runs as a decision statement, with the query
-condition cache off, and the saga hashes the text it read away from the event loop, a
-window at a time, until every run of the address's passages is found. A
+condition cache off, as do the saga's reads of the passages the preview recorded for those
+addresses, and the saga hashes the text it read away from the event loop, a window at a
+time, until every run of the address's passages is found. A
 change to other people's turns, a reply or another author's edit, never refuses: the
 document is erased as it reads at the confirmation. The ledger stores the scope hashed (`speaker:v1`:
 each identifier as `person_hash`, the narrowed labels as name hashes), and a requester who

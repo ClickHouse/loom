@@ -62891,6 +62891,8 @@ pub struct LinkAuditSample {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeLinksAuditOutput {
+    #[serde(default = "default_knowledge_links_audit_output_audience")]
+    pub audience: Option<String>,
     pub source: String,
     pub extractor: String,
     pub version: Integer,
@@ -62937,6 +62939,12 @@ pub enum KnowledgeLinksAuditInputLabel {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeLinksAuditInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62997,6 +63005,7 @@ pub struct KnowledgeLinksAuditInput {
 impl KnowledgeLinksAuditInput {
     pub fn new(source: impl Into<String>, extractor: impl Into<String>) -> Self {
         Self {
+            audience: None,
             org: None,
             namespace: None,
             action: None,
@@ -63009,6 +63018,14 @@ impl KnowledgeLinksAuditInput {
             context_chars: None,
             include_per_item: None,
         }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -159016,6 +159033,9 @@ fn default_knowledge_legal_hold_update_output_audience() -> Option<String> {
 }
 fn default_knowledge_legal_hold_update_output_warnings() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_links_audit_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_links_audit_output_origin() -> Option<KnowledgeLinksAuditOutputOrigin> {
     serde_json::from_str("null").expect("schema default")

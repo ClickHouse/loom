@@ -121,9 +121,11 @@ PASS_PAGES: Final = 50  # not a setting: pages per pass, over every namespace
 # not a setting: a link row younger than this waits for a later pass, so a write that
 # lands late never falls behind the tail's cursor
 SETTLE_NS: Final = 300 * 10**9
-_MARGIN_S: Final = 5.0  # no page starts with less than this left of the pass
+# not a setting: no page starts with less than this left of the pass, so the deadline
+# rarely cuts one; a cut page is repeated whole, so the margin only saves that work
+_MARGIN_S: Final = 5.0
 _ATTEMPTS: Final = 3  # not a setting: tries of one namespace on a transient store error
-_BACKOFF_S: Final = 1.0
+_BACKOFF_S: Final = 1.0  # not a setting: the pause before each further try grows by it
 
 
 def _now_s() -> float:
