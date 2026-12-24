@@ -1,17 +1,23 @@
-"""Restricted namespaces: a read needs a token that names the
-namespace AND a live direct grant. Every widening rule — org-readable code,
+"""Restricted namespaces: a read needs a token that names the namespace, or the person's
+own sign-in, AND a live direct grant. Every widening rule — org-readable code,
 visibility=public, wildcard claims and service-account inheritance — is off
 there. Platform authority admits only registered repository reads; the
 directory lookup fails closed."""
 
 from __future__ import annotations
 
+import dataclasses
+from types import SimpleNamespace
+
 import pytest
 
 import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
+import server.identity.app.namespace_kinds as namespace_kinds
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
+from server.code.app.repos import _unreadable_reason
+from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 
 ORG = "clickhouse"
@@ -53,6 +59,8 @@ def restricted(monkeypatch: pytest.MonkeyPatch):
         "org_readable": False,
         "unavailable": False,
         "serve": True,
+        "deleted": frozenset(),  # the namespaces `namespace.delete` soft-deleted
+        "kinds_unreadable": False,
     }
 
     class _Cfg:
@@ -74,6 +82,13 @@ def restricted(monkeypatch: pytest.MonkeyPatch):
         return state["directory"] if org == ORG else frozenset()
 
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+
+    async def _deleted(org, *, fail_closed=False):
+        if state["kinds_unreadable"]:
+            raise BackendUnavailableError("ch down")
+        return state["deleted"] if org == ORG else frozenset()
+
+    monkeypatch.setattr(namespace_kinds, "deleted", _deleted)
 
     async def _grant(org, ns, subject):
         return state["grants"].get((org, ns, subject))
@@ -232,3 +247,141 @@ def test_names_namespace_is_literal() -> None:
     assert authz.names_namespace(_scoped(namespaces=()), ORG, NS)  # ns_roles names it
     assert not authz.names_namespace(_flat(namespaces=("*",)), ORG, NS)
     assert not authz.names_namespace(_flat(namespaces=(NS,), org="acme"), ORG, NS)
+
+
+# --- a person's own sign-in ---------------------------------------------------
+
+
+def _dashboard(roles=(Role.WRITER,)) -> AuthInfo:
+    """The dashboard's sign-in: it names the person's own namespace alone."""
+    return dataclasses.replace(
+        _flat(namespaces=("alice",), roles=roles), sign_in_client="dashboard"
+    )
+
+
+def _cli_login(roles=(Role.WRITER,)) -> AuthInfo:
+    """A `loom login` session: first party, naming the person's own namespace alone."""
+    return dataclasses.replace(
+        _flat(namespaces=("alice",), roles=roles), session_id="family-1", first_party=True
+    )
+
+
+SIGN_INS = pytest.mark.parametrize("sign_in", [_dashboard, _cli_login], ids=["dashboard", "cli"])
+
+
+async def _gate_refuses(auth, role=Role.VIEWER) -> str:
+    with pytest.raises(PermissionError) as ei:
+        await authz._check_restricted(auth, role, ORG, NS)
+    return str(ei.value)
+
+
+@SIGN_INS
+@pytest.mark.asyncio
+async def test_a_sign_in_reads_on_its_grant_without_naming_the_namespace(
+    restricted, sign_in
+) -> None:
+    auth = sign_in()
+    assert auth.own_sign_in and not authz.names_namespace(auth, ORG, NS)
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    await authz._check_restricted(auth, Role.VIEWER, ORG, NS)
+    await authz.check_authorized(auth, Role.VIEWER, org=ORG, namespace=NS)
+
+
+@SIGN_INS
+@pytest.mark.asyncio
+async def test_a_sign_in_writes_on_a_writer_grant_with_no_write_claim(restricted, sign_in) -> None:
+    auth = sign_in()
+    assert not auth.write_namespaces
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    await authz._check_restricted(auth, Role.WRITER, ORG, NS)
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.VIEWER
+    words = await _gate_refuses(auth, Role.WRITER)
+    # It holds a grant there, so it knows the name: the generic words, never "no grant".
+    assert "cannot access" in words and "grant" not in words
+
+
+@SIGN_INS
+@pytest.mark.asyncio
+async def test_a_sign_in_without_the_grant_is_refused_as_a_missing_name(
+    restricted, sign_in
+) -> None:
+    auth = sign_in()
+    assert await _gate_refuses(auth) == authz._unnamed_message(auth, Role.VIEWER, ORG, NS)
+    restricted["grants"][(ORG, NS, "alice@x")] = None  # a revoked grant reads as none
+    await _gate_refuses(auth, Role.WRITER)
+
+
+@SIGN_INS
+@pytest.mark.asyncio
+async def test_a_sign_in_of_another_org_is_refused(restricted, sign_in) -> None:
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.ADMIN
+    await _gate_refuses(dataclasses.replace(sign_in(), org="acme"))
+
+
+# Each still has to name the namespace: none is its person's own sign-in.
+NOT_SIGN_INS = {
+    "minted": _flat(namespaces=("alice",), roles=(Role.WRITER,)),
+    "scoped": dataclasses.replace(_dashboard(), ns_roles=(("alice", "writer"),)),
+    "delegated": dataclasses.replace(_dashboard(), creator="alice@x", parents=("parent-jti",)),
+    "impersonated": dataclasses.replace(_dashboard(), impersonated_by="gateway"),
+    "third_party": dataclasses.replace(_cli_login(), first_party=False),
+}
+
+
+@pytest.mark.parametrize("name", list(NOT_SIGN_INS))
+@pytest.mark.asyncio
+async def test_other_tokens_still_have_to_name_the_namespace(restricted, name) -> None:
+    auth = NOT_SIGN_INS[name]
+    assert not auth.own_sign_in
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    await _gate_refuses(auth)  # the naming step
+    await _gate_refuses(auth, Role.WRITER)  # the write step
+    # Named the way its kind names a namespace, the same token passes on the same grant.
+    named = dataclasses.replace(auth, namespaces=(NS,))
+    if auth.ns_roles:
+        named = dataclasses.replace(named, ns_roles=((NS, "writer"),))
+    await authz._check_restricted(named, Role.VIEWER, ORG, NS)
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_sign_in_reads_and_writes_after_its_self_grant(restricted) -> None:
+    auth = _dashboard(roles=(Role.ORG_ADMIN,))
+    words = await _gate_refuses(auth)
+    assert authz.ORG_ADMIN_GRANTS_ITSELF in words
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    await authz._check_restricted(auth, Role.VIEWER, ORG, NS)
+    await authz._check_restricted(auth, Role.WRITER, ORG, NS)
+
+
+@pytest.mark.asyncio
+async def test_a_soft_deleted_namespace_counts_for_a_sign_in_only_at_admin(restricted) -> None:
+    restricted["deleted"] = frozenset({NS})
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    await _gate_refuses(_dashboard())
+    # A token that names it still reaches it on the grant, as before the delete.
+    await authz._check_restricted(_flat(roles=(Role.WRITER,)), Role.VIEWER, ORG, NS)
+    # Its admin decides whether it comes back: an admin-reaching sign-in takes it back.
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.ADMIN
+    await authz._check_restricted(_dashboard(roles=(Role.ORG_ADMIN,)), Role.ADMIN, ORG, NS)
+    await _gate_refuses(_dashboard(), Role.ADMIN)  # a writer sign-in's own role stays below
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_namespace_directory_refuses_a_sign_in_below_admin(
+    restricted,
+) -> None:
+    restricted["kinds_unreadable"] = True
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.WRITER
+    with pytest.raises(PermissionError) as refused:
+        await authz._check_restricted(_dashboard(), Role.VIEWER, ORG, NS)
+    assert getattr(refused.value, "unverified", False)  # the server's failure, not the caller's
+    # An admin grant counts on a deleted namespace too: nothing is read for it.
+    restricted["grants"][(ORG, NS, "alice@x")] = Role.ADMIN
+    await authz._check_restricted(_dashboard(), Role.VIEWER, ORG, NS)
+
+
+def test_the_repository_listing_tells_a_minted_token_to_name_a_restricted_entry() -> None:
+    entry = SimpleNamespace(org=ORG, namespace=NS)
+    assert _unreadable_reason(_dashboard(), entry, True, "viewer") == "closed"
+    assert _unreadable_reason(NOT_SIGN_INS["minted"], entry, True, "viewer") == "token_scope"
+    assert _unreadable_reason(_flat(), entry, True, "viewer") == "closed"

@@ -728,7 +728,7 @@ each such act on a restricted namespace writes its `namespace.restricted_access`
 beside the op's own audit row and the governance journal's grant rows, and a classification
 that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
 after `grants.create` to itself the org admin reads a restricted namespace as any grantee
-does, from a token that names it, such as a new sign-in. A personal collection is one
+does, from its own sign-in at once or a token that names it. A personal collection is one
 person's, and no org admin grants itself into it. Every other token, a delegated or
 third-party session of an org admin's included, keeps the gate as it is. Why: no namespace
 is ever left without anyone who can administer it, and reading is gated exactly as for
@@ -1438,7 +1438,8 @@ restricts) uses `_check_restricted` in `server/auth/authz.py`. Except for the re
 read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
-- the token names the namespace literally;
+- the token names the namespace literally, or is its person's own sign-in, which counts as
+  naming it (below);
 - the token's own role reaches the op's;
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
@@ -1486,8 +1487,8 @@ exist:
 
 - The gate refuses a token whose claim does not cover it in the words a name that does
   not exist gets (`authz._unnamed_message`: the uncovered claim's, a scoped token's or a
-  delegated token's). One whose claim covers it, by name or `*`, gets the generic
-  "cannot access". An org admin's own token of the org gets the generic words, then that
+  delegated token's). One whose claim covers it, by name or `*`, and a sign-in whose
+  person holds a grant there get the generic "cannot access". An org admin's own token of the org gets the generic words, then that
   the namespace is restricted and that a role it gives itself with `grants.create` opens
   it (`authz.ORG_ADMIN_GRANTS_ITSELF`).
 - The listings (`code.repos`, `namespace.browse`) leave it out unless it is a repository
@@ -1666,25 +1667,36 @@ earlier tokens, delegation tokens included, and is refused when it would drop a 
 row attribute the bot carries unless it names it again or clears the flags
 (`clear_flags`).
 
-A person's sign-in names, besides their own namespaces, each restricted namespace they hold
-a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
-approved readers need no second token. A soft-deleted one is named only where the grant is
-`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
-to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
-`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
-gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
-sign-in's own role stays below admin there, as on a live restricted namespace, and a
-delegated token never holds a grant above `writer` on one
-(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
-an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
-a role change alone never changes the names. The name serves calls that address it: no `all_mine`
-fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
-names none lands in one (the default namespace, `memory.instructions_sync` without
-namespaces), and `namespace.list_mine` does not list one, so once that list answers the
-dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
-without its memories reaching an agent's recall. These read the namespace-kind directory
-(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
-cached, nothing counts as deleted. A delete or a claim release reaches the server process
+A person's own sign-in reaches each restricted namespace of its org they hold a live direct
+grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
+`cl` claim) or a session of Loom's own sign-in (`first_party`: `loom login`, the dashboard),
+used by its person, with no `ns_roles`, impersonation, creator or parents. The gate counts
+it as naming the namespace, and as writable there, since a sign-in carries no `ns_write`;
+its own role and the live direct grant, read on every request, then decide as for any token.
+So a grant made after the sign-in reaches from it at once, and a revoked one ends it. The
+sign-in itself names only the person's own namespaces, so no name on a 365-day token
+outlives a grant. A minted, scoped, delegated or impersonated token and a third-party
+client's session still have to name the namespace, and a third-party session names only the
+person's own. A sign-in whose person holds a grant there is refused in the generic "cannot
+access", one with none in the words a missing name gets.
+
+On a soft-deleted restricted namespace a sign-in counts only where the grant is `admin`: its
+admins decide whether it comes back, and its readers and writers reach it only through a
+token that names it. The gate reads that from the namespace-kind directory
+(`NamespaceDirectory.is_deleted`), and refuses while it cannot be read. Every op that brings
+a soft-deleted namespace back (`namespace.register` with `active: true`, `code.repo.add`,
+`code.repo.add_branch`, `tracker.source.add`) asks this gate at admin, so of those sign-ins
+an org admin's or platform admin's can; a `writer` sign-in's own role stays below admin
+there, as on a live restricted namespace, and a delegated token never holds a grant above
+`writer` on one (`token_grants.restricted_grant_role`). A call reaches a soft-deleted
+namespace only by addressing it: no `all_mine` fan-out or `tracker.duplicate_check` sweep
+reads one, no call that names none lands in one (the default namespace,
+`memory.instructions_sync` without namespaces), and `namespace.list_mine` does not list one,
+so once that list answers the dashboard neither offers it nor lands on it unless a link
+names it. Its admin can review it and bring it back without its memories reaching an agent's
+recall. Those fan-outs and listings read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open there: while it cannot be read and no snapshot
+is cached, nothing counts as deleted. A delete or a claim release reaches the server process
 that served it at once and every other process within 30 seconds, as a namespace brought
 back does.
 `code.search`'s tie-break still reads the file paths of the caller's recent memories in

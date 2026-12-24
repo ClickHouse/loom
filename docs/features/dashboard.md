@@ -2992,8 +2992,8 @@ shows the same namespace.
   repository before its first index pass has no namespace row yet), deleted, or refused (a
   restricted namespace, or a repository, which an org admin's reach does not cover), the
   page above opens. Where a request is waiting, it says so. Otherwise it says Loom finds no
-  namespace by that name that the role reaches, that a restricted namespace needs a grant
-  and a token that names it, and that a repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. The
+  namespace by that name that the role reaches, and that a restricted namespace or a
+  repository needs a grant, from one of its admins. A token of org `*` reaches no org this way: whoami answers `reads_org: false`. The
   dashboard opens such a token's own space `*`, so its denied link's page says the token is
   of no one org: it works across orgs over the API, and the dashboard opens one org at a
   time. It names the next step: sign in, or use a token, of the org that holds the
@@ -3012,7 +3012,7 @@ shows the same namespace.
   page then opens on none and says so. An account that reaches no namespace but reads a
   shared collection (as `collection.list` says, or by a grant of its own when that cannot
   be read) lands on the Documents page; a person's own collection alone does not count. A claim
-  `namespace.list_mine` leaves out (a soft-deleted namespace a sign-in names for its
+  `namespace.list_mine` leaves out (a soft-deleted namespace a claim names for its
   take-back, one a revoked grant caps) is neither landed on nor offered in the picker; the
   token's claims stand in for the list only when it could not be read.
 - **With no namespace selected**, the memory pages and Skills, Graph, the Review queue,

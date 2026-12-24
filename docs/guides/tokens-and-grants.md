@@ -468,11 +468,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
   their own kind again only for a caller the gate admits there at admin, as
   `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
-  as its data keeps that kind's rules. On a restricted name that is a token that names it,
-  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
-  restricted namespace only where the person holds a live direct `admin` grant there, so
-  the sign-in of an org admin or platform admin who administers it takes it back; a
-  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  as its data keeps that kind's rules. On a restricted name that is a token that names it
+  or a sign-in, its own role at admin and a direct admin grant. A sign-in counts on a
+  soft-deleted restricted namespace only where the person holds a live direct `admin`
+  grant there, so the sign-in of an org admin or platform admin who administers it takes
+  it back; a `writer` sign-in's own role stays below admin, as on a live restricted
+  namespace.
   The name comes back live, registered as the add asks, with the retention, review rule,
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
@@ -958,7 +959,9 @@ read or write passes only when **all** hold:
 
 1. the token belongs to the namespace's org (`org="*"` does not count);
 2. the token names the namespace literally, in `namespaces` or `ns_roles`
-   (`namespaces=["*"]` does not count);
+   (`namespaces=["*"]` does not count), or is your own sign-in (the dashboard's or
+   `loom login`'s), which counts as naming every restricted namespace of its org: a grant
+   you get after signing in reaches from that sign-in at once;
 3. the token's own role there reaches the op's role;
 4. a live **direct** grant for the token's own subject reaches it (a service account does
    not inherit its creator's grant).
@@ -973,8 +976,9 @@ not repositories
 No org-readable rule, `visibility=public` or `org_admin` opens it to a read. A token
 whose claim does not cover the namespace is refused in the words a name that does not
 exist gets, so the refusal does not reveal whether the namespace exists; one whose claim
-covers it gets the generic "cannot access" message, and an org admin's own token of the
-org that message and how to grant itself a role there
+covers it, and a sign-in of a person who holds a grant there, gets the generic "cannot
+access" message, and an org admin's own token of the org that message and how to grant
+itself a role there
 ([restricted namespaces](../architecture/security.md#restricted-namespaces)). If the
 classification cannot be read, access is denied.
 
@@ -1047,8 +1051,8 @@ classification cannot be read, access is denied.
   `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release`. An invitation link
   to an address no account holds still stands on its maker's own admin grant there, so an
   org admin grants itself admin before it makes one. Reading still takes a grant: an org
-  admin gives itself one with `grants.create`, then reads from a token that names the
-  namespace, such as a new sign-in. Its refusal of a read names that way in
+  admin gives itself one with `grants.create`, and its sign-in reaches the namespace from
+  then on. Its refusal of a read names that way in
   ([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
 - `POST /v1/admin/namespace.adopt` and `POST /v1/admin/claim_release` answer anyone else
   `NAMESPACE_NOT_FOUND` on a restricted namespace the restricted gate refuses them at admin

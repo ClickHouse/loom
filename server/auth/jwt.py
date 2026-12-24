@@ -24,6 +24,7 @@ from server.auth import bot_flags, org_host
 from server.auth.authz import Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
+from server.auth.sign_in_client import DASHBOARD as DASHBOARD_SIGN_IN
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
 from server.core.principals import BLANK_SUBJECT, subject_refusal
@@ -346,6 +347,15 @@ class AuthorizationClaims:
         return not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
             not self.session_id or self.first_party
         )
+
+    @property
+    def own_sign_in(self) -> bool:
+        """Whether this token is a person's own sign-in: the dashboard's (`cl`) or a session
+        of Loom's own sign-in (`first_party`: `loom login`, the dashboard), used by its
+        principal itself (`principal_own`). The restricted gate counts it as naming every
+        restricted namespace of its org, so the person's live grant decides there
+        (`authz._check_restricted`)."""
+        return self.principal_own and (self.sign_in_client == DASHBOARD_SIGN_IN or self.first_party)
 
     def has_ns_roles(self) -> bool:
         """True when this token carries an authoritative per-namespace role map

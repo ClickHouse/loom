@@ -97,10 +97,10 @@ async def kind_map(org: str, *, fail_closed: bool = False) -> dict[str, str]:
     return (await _read(org, fail_closed=fail_closed)).kinds
 
 
-async def deleted(org: str) -> frozenset[str]:
+async def deleted(org: str, *, fail_closed: bool = False) -> frozenset[str]:
     """The namespaces soft-deleted in `org`, from `kind_map`'s cached read; none when the
-    directory is unreadable."""
-    return (await _read(org)).deleted
+    directory is unreadable, or, with `fail_closed`, BackendUnavailableError."""
+    return (await _read(org, fail_closed=fail_closed)).deleted
 
 
 async def _head_kinds(org: str, names: list[str] | None = None) -> dict[str, tuple[str, bool]]:
