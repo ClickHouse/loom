@@ -95,27 +95,41 @@ RunReadsUnavailable = store.RunReadsUnavailable
 
 Gate = Literal["open", "closed", "lost"]
 
+# How long a process takes a row it stored under a run as still held: once an erasure
+# deletes the row, a later read stores it again within this time.
+_REWRITE_S: Final = 300
 # The rows a process stored, so a second reply over the same namespaces writes nothing.
 # Put only once an insert is acknowledged.
 _seen: TtlCache[tuple[str, str, str, str, int, str], bool] = TtlCache(
-    300, name="run_reads_seen", maxsize=200_000
+    _REWRITE_S, name="run_reads_seen", maxsize=200_000
 )
 
 
-def _item_rewrite_s() -> int:
-    """How long after storing an item entry a process stores it again at the earliest: an
-    eighth of the writer identity window, so the newest read a key holds is never older."""
+def _identity_rewrite_s() -> int:
+    """How long after storing an item entry under a writer identity key a process stores it
+    again at the earliest: an eighth of the window, so the newest read the key holds is
+    never older than that."""
     return max(1, int(settings.labels_token_run_window_s) // 8)
+
+
+def _item_rewrite_s(key: str) -> int:
+    """How long after storing an item entry under run key `key` a process stores it again
+    at the earliest: under a writer identity key `_identity_rewrite_s`, under a run, whose
+    entries count at any age, `_REWRITE_S`, as for its namespace rows."""
+    return _identity_rewrite_s() if key.startswith(WRITER_KEY_PREFIX) else _REWRITE_S
 
 
 # An item entry as a process stored it: the org, the run key, the mirror, the item, the
 # context it was read in (the person read as, the delegator, the audience), and the end
 # user and session it was read for, each of which an erasure scope holds apart.
 _ItemSeen = tuple[str, str, str, str, str, str, str, str, str]
-# The monotonic time a process stored each item entry, compared with `_item_rewrite_s` as
-# the setting stands at each lookup. Put only once an insert is acknowledged.
+# The monotonic time a process stored each item entry, compared with `_item_rewrite_s` of
+# its key as the setting stands at each lookup, and kept for the longer of the two bounds.
+# Put only once an insert is acknowledged.
 _items_seen: TtlCache[_ItemSeen, float] = TtlCache(
-    _item_rewrite_s, name="memory.run_reads_items_seen", maxsize=200_000
+    lambda: max(_REWRITE_S, _identity_rewrite_s()),
+    name="memory.run_reads_items_seen",
+    maxsize=200_000,
 )
 # Each run's earliest begin row, once read: a run's family never changes.
 _families: TtlCache[tuple[str, str], BeginRow] = TtlCache(
@@ -593,7 +607,7 @@ def _item_rows(
 ) -> list[dict[str, Any]]:
     """One `item` row per key and item, in the context it was read in (the person read
     as, the delegator and the audience); none for one this process stored, for the same
-    end user and session, within an eighth of the writer identity window."""
+    end user and session, within its key's `_item_rewrite_s`."""
     person, delegator, audience = context
     now = time.monotonic()
     return [
@@ -619,10 +633,10 @@ def _item_rows(
 
 
 def _stored_lately(key: _ItemSeen, now: float) -> bool:
-    """Whether this process stored the item entry `key` less than `_item_rewrite_s` before
-    `now`."""
+    """Whether this process stored the item entry `key` less than `_item_rewrite_s` of its
+    run key before `now`."""
     at = _items_seen.get(key)
-    return at is not None and now - at < _item_rewrite_s()
+    return at is not None and now - at < _item_rewrite_s(key[1])
 
 
 def _served_entry(entry: str) -> ServedEntry:
@@ -813,8 +827,9 @@ async def begin(
 async def reads_of(
     org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
 ) -> RunReads:
-    """A run's record: its begin row, every namespace it and the runs it continues read,
-    each item they read, and whether any of them lost reads. Follows `parent` rows up to
+    """A run's record: its begin row, every namespace it and the runs it continues read
+    (each mirror among them with the run key that read it), each item they read, and
+    whether any of them lost reads. Follows `parent` rows up to
     `PARENT_CHAIN_MAX` runs, each once. `extra_keys` (the MCP session's run, the writer
     identity key) join the first level's statement: their namespace rows join the
     entries and their item entries and item markers count. An extra key a `parent` row
@@ -834,6 +849,7 @@ async def reads_of(
     entries: set[str] = set()
     audiences: set[str] = set()
     items: list[ItemEntry] = []
+    mirror_reads: set[tuple[str, str]] = set()
     read_runs: set[str] = set()
     marked_runs: set[str] = set()
     items_incomplete = truncated = items_truncated = False
@@ -849,9 +865,12 @@ async def reads_of(
         for r in rows:
             kind = str(r["kind"])
             if kind == READ:
-                entries.add(entry_text(ServedEntry(str(r["namespace"]), int(r["incarnation"]))))
+                namespace, run_key = str(r["namespace"]), str(r["run_key"])
+                entries.add(entry_text(ServedEntry(namespace, int(r["incarnation"]))))
                 audiences.add(str(r["audience"]))
-                read_runs.add(str(r["run_key"]))
+                read_runs.add(run_key)
+                if naming.is_mirror_name(namespace):
+                    mirror_reads.add((run_key, namespace))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
             elif kind == ITEM_INCOMPLETE:
@@ -887,17 +906,19 @@ async def reads_of(
         items=tuple(items),
         items_incomplete=items_incomplete,
         items_truncated=items_truncated,
+        mirror_reads=frozenset(mirror_reads),
     )
 
 
 def _item_entry(r: Mapping[str, Any]) -> ItemEntry:
-    """An `item` row of a chain read: its read time is its newest read."""
+    """An `item` row of a chain read: its read time is its newest read, in naive UTC
+    under either memory authority."""
     return ItemEntry(
         item=ItemRef(str(r["namespace"]), str(r["item"])),
         reader_person=str(r["reader_person"]),
         delegator=str(r["delegator"]),
         audience=str(r["audience"]),
-        read_at=r["last_at"],
+        read_at=to_naive_utc(r["last_at"]),
         key=str(r["run_key"]),
     )
 

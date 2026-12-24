@@ -1,8 +1,8 @@
 """What attributes a write to per-item reads (`labels.item_evidence`): every item entry of
-its record, and for a bot that keeps contexts apart, an entry under its writer identity
-key only when it was read for the write's delegator and audience; an `item_incomplete`
-marker; and each mirror a namespace row names with no item entry. The bot's flags are
-read only when such an entry is there."""
+its records, the cited run's included, and for a bot that keeps contexts apart, an entry
+under its writer identity key only when it was read for the write's delegator and
+audience; an `item_incomplete` marker; and each mirror a run read with no item entry under
+that run. The bot's flags are read only when such an entry is there."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def test_a_context_keeps_the_identity_entries_of_its_own_and_every_run_entry() -
 def test_a_mirror_read_with_no_item_entry_is_named() -> None:
     got = rules.item_evidence(
         (_entry("run:r1"),),
-        (f"{MIRROR}#3", f"{SECOND}#1", "team#2", "user:ana@example.com"),
+        {("run:r1", MIRROR), ("run:r1", SECOND)},
         incomplete=False,
         writer_key=WID,
         context=None,
@@ -65,35 +65,38 @@ def test_a_mirror_read_with_no_item_entry_is_named() -> None:
     assert got.mirror_without_items == (SECOND,)
 
 
-def test_a_mirror_whose_only_item_entry_is_another_contexts_is_named() -> None:
-    """An entry dropped for its context covers no mirror: the namespace row that names
-    the mirror is a read no kept item entry records."""
-    other = _entry(WID, "bo@example.com", "g1")
+@pytest.mark.parametrize("key", [WID, "run:r2"])
+def test_an_item_read_outside_the_run_covers_no_mirror_the_run_read(key: str) -> None:
+    """A run that read a mirror while no item was recorded keeps it named when its writer
+    identity, in this run or another, or another run read an item of that mirror: that
+    item says nothing of what the run read."""
+    elsewhere = _entry(key)
     got = rules.item_evidence(
-        (other,),
-        (f"{MIRROR}#0",),
+        (elsewhere,), {("run:r1", MIRROR)}, incomplete=False, writer_key=WID, context=None
+    )
+    assert got.entries == (elsewhere,) and got.mirror_without_items == (MIRROR,)
+    covered = rules.item_evidence(
+        (elsewhere, _entry("run:r1")),
+        {("run:r1", MIRROR)},
         incomplete=False,
         writer_key=WID,
-        context=("ana@example.com", "g1"),
+        context=None,
     )
-    assert got.entries == () and got.mirror_without_items == (MIRROR,)
-    kept = rules.item_evidence(
-        (other,), (f"{MIRROR}#0",), incomplete=False, writer_key=WID, context=None
-    )
-    assert kept.entries == (other,) and kept.mirror_without_items == ()
+    assert covered.mirror_without_items == ()
 
 
-def _reads(*items: ItemEntry) -> RunReads:
+def _reads(*items: ItemEntry, key: str = "run:r1", **more: Any) -> RunReads:
     return RunReads(
-        run_key="run:r1",
+        run_key=key,
         begin=None,
         entries=frozenset(),
         audiences=frozenset(),
-        chain=("run:r1",),
+        chain=(key,),
         recorded=False,
         incomplete=False,
         truncated=False,
         items=items,
+        **more,
     )
 
 
@@ -184,3 +187,21 @@ async def test_a_person_is_never_isolated() -> None:
     )
     entry = _entry("wid:tok:jti-4", "", "g1")
     assert (await labels.item_evidence(_ctx(auth), _reads(entry))).entries == (entry,)
+
+
+async def test_a_cited_runs_items_attribute_and_its_mirrors_are_named() -> None:
+    """The run the write cites holds item entries as a run of the write does: each
+    attributes whatever its context, its markers count, and each mirror it read with no
+    item entry under it is named."""
+    read = _entry("run:c1", "bo@example.com", "g9")
+    cited = _reads(
+        read,
+        key="run:c1",
+        mirror_reads=frozenset({("run:c1", MIRROR), ("run:c1", SECOND)}),
+        items_incomplete=True,
+    )
+    run = _reads(mirror_reads=frozenset({("run:r1", MIRROR)}))
+    got = await labels.item_evidence(_ctx(_own_token(True), audience="g2"), run, cited=cited)
+    assert got.entries == (read,) and got.incomplete
+    # The cited run's item covers its own read of the mirror, not the write's run's.
+    assert got.mirror_without_items == (MIRROR, SECOND)

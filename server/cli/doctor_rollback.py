@@ -14,8 +14,10 @@ label set carries items, and under the Postgres memory authority while any label
 carries items. Below the release that records per-item reads
 (`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
 purged document, and under the Postgres memory authority its erasures and retention sweep
-leave every item read, so the check warns while any exists. Every line reads ClickHouse
-with the deployment's credentials, except the label sets and the item reads, which it
+leave every item read, so the check warns while any exists; that build also refuses the
+tokens of a bot that keeps contexts apart, so the check names each such bot with the
+commands that restore it. Every line reads ClickHouse with the deployment's credentials,
+except the label sets, the item reads and the bots that keep contexts apart, which it
 reads from Postgres under that memory authority; none needs a running server
 (docs/operations/upgrades.md).
 """
@@ -50,6 +52,20 @@ FROM loom.machine_identities FINAL
 WHERE active = 1 AND arrayExists(r -> r.2 IN ('writer', 'admin'), ns_roles)
 ORDER BY org, name
 LIMIT 100"""
+
+# Active registered bots that keep contexts apart, a flag their tokens carry.
+_ISOLATING_BOTS = """
+SELECT org, name, ns_roles, companion_writer, declares_derivation, isolates_contexts
+FROM loom.machine_identities FINAL
+WHERE active = 1 AND isolates_contexts = 1
+ORDER BY org, name
+LIMIT 100"""
+# The same, in the Postgres twin.
+_PG_ISOLATING_BOTS = (
+    "SELECT org, name, ns_roles, companion_writer, declares_derivation, isolates_contexts "
+    "FROM loom.machine_identities WHERE active AND isolates_contexts ORDER BY org, name "
+    "LIMIT 100"
+)
 
 # Writers under the bot rule, from the request ledger.
 _LEDGER_WRITERS = """
@@ -322,6 +338,36 @@ def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     return ("rollback_per_item_reads", WARN, detail)
 
 
+def _isolating_line(query: Query, pg_query: Query | None) -> Line:
+    """WARN while an active bot keeps contexts apart: the tokens this build mints for it
+    carry the flag, which an older build cannot read, so it refuses them until they
+    expire. Read from Postgres under its memory authority (`pg_query`), which holds the
+    bots there."""
+    try:
+        bots = (
+            pg_query(_PG_ISOLATING_BOTS, {}) if pg_query is not None else query(_ISOLATING_BOTS, {})
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_isolating_bots", WARN, f"could not read the bots' context flag: {e}")
+    if not bots:
+        return ("rollback_isolating_bots", PASS, "no bot keeps contexts apart")
+    each = [f"{b['name']}: `{_recreate(b)}`" for b in bots[:NAMES_SHOWN]]
+    more = len(bots) - NAMES_SHOWN
+    tail = f"; and {more} more" if more > 0 else ""
+    return (
+        "rollback_isolating_bots",
+        WARN,
+        f"{len(bots)} bot(s) keep contexts apart; the tokens this build minted for them carry "
+        f"the flag, which a build below migration {PER_ITEM_MIGRATION} refuses (503 "
+        "bot_flags_pending) until they expire. On the older build, restart each one's jobs "
+        "so they mint new tokens from their proofs, which carry no flag, or re-create the "
+        "bot there with `loom bot create --replace`, which ends its earlier tokens. After "
+        "the roll-forward, where `loom bot list` no longer shows the flag, re-create it with "
+        "the flag, plus the trust flags it was made with: "
+        f"{'; '.join(each)}{tail}",
+    )
+
+
 def rollback_checks(
     target_schema: int,
     *,
@@ -333,9 +379,10 @@ def rollback_checks(
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
     statement reads with sequential consistency; a line whose read fails FAILs (the
-    registered bots' and the per-item reads' WARNs say they could not read them), so the
-    check never passes on an unread store. `query` and `now_ms` stand in for ClickHouse
-    and the clock in tests, `pg_query` for Postgres under its authority."""
+    registered bots', the per-item reads' and the context flag's WARNs say they could not
+    read them), so the check never passes on an unread store. `query` and `now_ms` stand
+    in for ClickHouse and the clock in tests, `pg_query` for Postgres under its
+    authority."""
     import time
 
     run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
@@ -353,4 +400,5 @@ def rollback_checks(
         if target_schema < PER_ITEM_LABEL_MIGRATION:
             lines.append(_per_item_line(run, pg_read))
         lines.append(_item_reads_line(run, pg_read))
+        lines.append(_isolating_line(run, pg_read))
     return lines

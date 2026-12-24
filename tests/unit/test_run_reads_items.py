@@ -1,8 +1,8 @@
 """A content reply's mirrored documents are recorded as item reads before it leaves
 (`server.memory.app.run_reads.record_reply`): one row per hold and one under the reader's
-writer identity key, written again only after an eighth of the window, an
-`item_incomplete` marker per key when the record fails, and a refusal for a person too
-when the marker fails as well."""
+writer identity key, written again under a run as soon as its namespace rows are and under
+the identity key only after an eighth of the window, an `item_incomplete` marker per key
+when the record fails, and a refusal for a person too when the marker fails as well."""
 
 from __future__ import annotations
 
@@ -207,6 +207,21 @@ async def test_an_item_is_recorded_again_after_an_eighth_of_the_window(
     clock.now += settings.labels_token_run_window_s // 8 + 1
     await _record(_person(), _served(DOC))
     assert len(_item_rows(store)) == 2
+
+
+async def test_an_item_under_a_run_is_recorded_again_as_soon_as_its_namespace_rows_are(
+    store: _CH, clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An erasure that deleted a run's entry leaves a later read unrecorded there no longer
+    than it does the run's namespace rows; the writer identity key's entry waits for its
+    eighth of the window."""
+    _session_run(monkeypatch, store, "ana@example.com", "s-1")
+    await _record(_person(), _served(DOC))
+    store.inserts.clear()
+    clock.now += run_reads._REWRITE_S + 1
+    await _record(_person(), _served(DOC))
+    assert [r["run_key"] for r in _item_rows(store)] == ["run:s-1"]
+    assert {r["run_key"] for r in store.rows() if r["kind"] == "read"} == {"run:s-1"}
 
 
 async def test_a_new_context_records_the_item_again(

@@ -5,7 +5,7 @@ when it fails, a marker for a person's run instead."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -523,8 +523,9 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     store: _CH,
 ) -> None:
     """The keys beside the run join its first level's statement: the chain read sends as
-    many statements with them as without, and answers their item entries and item markers,
-    while their incomplete markers leave the run complete."""
+    many statements with them as without, and answers their item entries, each read time
+    in naive UTC as the other rows' times are, and item markers, while their incomplete
+    markers leave the run complete."""
     store.begin = [{"family": "ana@example.com", "first_read_at": datetime(2026, 1, 1)}]
     store.levels["run:r1"] = [
         {"run_key": "run:r1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
@@ -533,7 +534,8 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     alone = len(store.reads)
     store.reads.clear()
     store.params.clear()
-    read_at = datetime(2026, 1, 2, 3, 4, 5)
+    # Postgres answers an aware time, ClickHouse a naive one.
+    read_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     store.levels["wid:tok:jti-2"] = [
         {
             "run_key": "wid:tok:jti-2",
@@ -558,7 +560,7 @@ async def test_a_writer_identity_and_session_key_add_no_statement_to_a_chain_rea
     assert (item.item.source_uri, item.key, item.read_at) == (
         "https://docs.example.com/plan",
         "wid:tok:jti-2",
-        read_at,
+        datetime(2026, 1, 2, 3, 4, 5),
     )
     assert got.items_incomplete and not got.incomplete
     # Both reads bind the start of the writer identity window.
@@ -610,6 +612,20 @@ async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of
     store.levels["run:r1"] = [_parent("run:r1", "run:s-1")]
     got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
     assert got.entries == frozenset({"a#0"}) and got.recorded
+
+
+async def test_each_mirror_read_is_answered_with_the_run_that_read_it(store: _CH) -> None:
+    """A read row of a mirror, the session run's included, is kept with its run key, so a
+    write tells a run that read a mirror without recording an item of it; a read row of
+    any other namespace is not."""
+    mirror = "acl-" + "ab" * 12
+    for key, names in (("run:r1", (mirror, "team")), ("run:s-1", (mirror,))):
+        store.levels[key] = [
+            {"run_key": key, "kind": "read", "namespace": ns, "incarnation": 0, "audience": ""}
+            for ns in names
+        ]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.mirror_reads == frozenset({("run:r1", mirror), ("run:s-1", mirror)})
 
 
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:

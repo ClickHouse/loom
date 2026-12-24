@@ -472,22 +472,25 @@ async def _bot_flag(
 
 
 async def item_evidence(
-    ctx: WriteContext, run: RunReads, token: RunReads = _NO_READS
+    ctx: WriteContext, run: RunReads, token: RunReads = _NO_READS, cited: RunReads = _NO_READS
 ) -> rules.ItemEvidence:
     """The per-item reads that attribute the write, from the records its label computation
     loads: `run`, the request run's chain read, which also reads the MCP session's run
-    and, for a writer without a token run, the writer identity key; and `token`, a bot's
-    token run read, which reads its writer identity key. Every item entry under a run
-    attributes. One under the writer identity key, which the statements bound to
-    `labels_token_run_window_s`, attributes too, but for a bot that keeps contexts apart
-    only when it was read for the write's delegator and audience (the bot's flags are
-    read only when such an entry is there). The mirrors without item entries are taken
-    from `run`'s namespace rows alone: a token run's outlive the window that bounds its
-    writer identity's item entries, so they cannot tell a mirror an older build served
-    from one whose item entries aged out, and a bot's write in no run names none."""
+    and, for a writer without a token run, the writer identity key; `token`, a bot's token
+    run read, which reads its writer identity key; and `cited`, the chain read of the run
+    the write cites. Every item entry under a run attributes. One under the writer
+    identity key, which the statements bound to `labels_token_run_window_s`, attributes
+    too, but for a bot that keeps contexts apart only when it was read for the write's
+    delegator and audience (the bot's flags are read only when such an entry is there).
+    The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
+    entry under the same run. A token run's are left out: its namespace rows outlive the
+    window that bounds its writer identity's item entries, so they cannot tell a mirror an
+    older build served from one whose item entries aged out, and a bot's write in no run
+    names none."""
     p = ctx.principal
     key = run_reads.writer_key(p, ctx.auth)
-    items = (*run.items, *token.items)
+    records = (run, token, cited)
+    items = tuple(e for r in records for e in r.items)
     context: tuple[str, str] | None = None
     if (
         p is not None
@@ -498,9 +501,9 @@ async def item_evidence(
         context = (p.delegator, ctx.audience)
     return rules.item_evidence(
         items,
-        run.entries,
-        incomplete=run.items_incomplete or token.items_incomplete,
-        truncated=run.items_truncated or token.items_truncated,
+        run.mirror_reads | cited.mirror_reads,
+        incomplete=any(r.items_incomplete for r in records),
+        truncated=any(r.items_truncated for r in records),
         writer_key=key,
         context=context,
     )

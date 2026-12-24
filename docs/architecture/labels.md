@@ -1013,9 +1013,15 @@ A row names the person the read was made as (`reader_person`: the caller's own p
 the person a delegated or strict acting-for read reads as, `''` for a bot reading under its
 own roles), the person a delegated or acting-for read was made for (`delegator`), and the
 audience; `subjects` holds both people, so a user erasure finds the row. A process writes
-an item row under a key, for one context, end user and session, again once an eighth of
-`labels_token_run_window_s`, as the setting stands at the read, has passed, so the newest
-read a key holds is never older than that. ClickHouse keeps every row, and a read takes an
+an item row under a key, for one context, end user and session, again once 300 seconds
+have passed under a run, as it writes the run's namespace rows again, and once an eighth
+of `labels_token_run_window_s`, as the setting stands at the read, has passed under a
+writer identity key, so the newest read that key holds is never older than that. A
+process does not learn of an erasure that deletes an item row it stored: a read after the
+erasure, in the same context and for the same end user and session, is left out of the
+record until that interval has passed in the process that serves it, for up to 300
+seconds under a run, as a namespace row is, and for up to an eighth of the window under a
+writer identity key. ClickHouse keeps every row, and a read takes an
 entry's newest `first_read_at` across its end users and sessions. Under the Postgres memory
 authority the item rows go to `run_read_items`, whose primary key holds the item, the
 person, the delegator, the end user and the session, in the transaction of the namespace
@@ -1060,11 +1066,14 @@ run's rows count at any age while they are kept. One level reads at most 20,000 
 entries and, apart from them, 20,000 other rows: item entries past their bound mark the
 items truncated (`items_truncated`) and never the namespaces, so a bot whose writer
 identity read many documents across its users is not refused `label_too_wide` for them.
-`labels.item_evidence` gathers what attributes a write from its run's and its token run's
-records: each item entry, whether an `item_incomplete` marker was read, whether item
-entries were truncated, and each mirror a namespace row of the run's record names that no
-item entry it keeps covers, a read a build that records no items served. A bot's token run
-is not read for those mirrors: its namespace rows outlive the writer identity window that
+`labels.item_evidence` gathers what attributes a write from the records its label
+computation loads, its run's, its token run's and its cited run's (`derived_from_run`):
+each item entry, whether an `item_incomplete` marker was read, whether item entries were
+truncated, and each mirror that a run of the run's or the cited run's record read with no
+item entry of that mirror under the same run, a read a build that records no items
+served. An item read in another run, or under the writer identity key alone, does not
+cover that mirror, since a read records its items under the run that holds its read
+rows. A bot's token run is not read for those mirrors: its namespace rows outlive the writer identity window that
 bounds its item entries, so they cannot tell a mirror an older build served from one
 whose item entries aged out of the window. A bot's write in no run therefore names no
 mirror its token run read while no item was recorded, and only its item entries within
@@ -1076,9 +1085,11 @@ identity key attributes a write only when it was read for the write's own delega
 person and audience, while an entry under a run attributes whatever its context. Declare
 it only for a bot whose host keeps those contexts apart, so that what it read for one
 person never reaches a write for another. It narrows which reads label the bot's writes,
-so more readers read them: the governance journal records setting it as a widening. Only
-a person may register it, and only once every live process runs `PER_ITEM_MIGRATION`;
-until then the request is refused 503 `OVERLOADED`, reason `rollout_incomplete`.
+so more readers read them: the governance journal records setting it as a widening. A
+platform admin signed in as a person registers it (a service account's token is refused
+403), or `loom bot create` on the host, and only once every live process runs
+`PER_ITEM_MIGRATION`; until then the request is refused 503 `OVERLOADED`, reason
+`rollout_incomplete`.
 
 ## One current version per key
 
@@ -1231,10 +1242,12 @@ shadow row's label set carries items, and under the Postgres memory authority wh
 label set carries items.
 
 A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
-process runs it, no process records one. A mirror that a write's run read, with no item
-entry of that mirror, is named in `mirror_without_items`; one only a bot's token run read
-is not ([per-item reads](#per-item-reads-and-attribution)). `isolates_contexts` is refused
-until then.
+process runs it, no process records one. A mirror that a write's run or cited run read,
+with no item entry of that mirror under that run, is named in `mirror_without_items`; one
+only a bot's token run read is not ([per-item reads](#per-item-reads-and-attribution)).
+`isolates_contexts` is refused until then, and the tokens of a bot registered with it are
+refused by that build until they expire (`loom doctor --rollback-to` names each such
+bot).
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

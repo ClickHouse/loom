@@ -64,7 +64,8 @@ class RunReads:
     incomplete (a key read beside it marks only its items); `truncated` whether a level
     held more than `READS_MAX` rows besides its item entries; `items` the item entries;
     `items_incomplete` whether a key lost item reads; `items_truncated` whether a level
-    held more than `READS_MAX` item entries."""
+    held more than `READS_MAX` item entries; `mirror_reads` the `(run key, mirror)` of each
+    read row of a mirror."""
 
     run_key: str
     begin: BeginRow | None
@@ -77,6 +78,7 @@ class RunReads:
     items: tuple[ItemEntry, ...] = ()
     items_incomplete: bool = False
     items_truncated: bool = False
+    mirror_reads: frozenset[tuple[str, str]] = frozenset()
 
 
 def entry_text(e: ServedEntry) -> str:

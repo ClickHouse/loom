@@ -125,7 +125,7 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
         got = await run_reads.reads_of(ORG, "run:r9", extra_keys=(WID_B,))
         kept = rules.item_evidence(
             got.items,
-            got.entries,
+            got.mirror_reads,
             incomplete=got.items_incomplete,
             writer_key=WID_B,
             context=("z@example.com", ""),

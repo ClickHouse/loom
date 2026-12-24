@@ -309,11 +309,11 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     A bot with `companion_writer` or `declares_derivation` is registered once every
     replica records a run's reads, and answers 503 `OVERLOADED`, reason
     `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
-    the org answers 422. A bot with `isolates_contexts` is registered by a person (403
-    `AUTH_INSUFFICIENT` for a service account's token) once every replica records
-    per-item reads, and answers 503 `rollout_incomplete` before: its writes are then
-    attributed to the per-item reads made for their own delegating person and audience
-    alone, which lets more readers read them."""
+    the org answers 422. A bot with `isolates_contexts` is registered by a platform admin
+    signed in as a person (403 `AUTH_INSUFFICIENT` for a service account's token) once
+    every replica records per-item reads, and answers 503 `rollout_incomplete` before:
+    its writes are then attributed to the per-item reads made for their own delegating
+    person and audience alone, which lets more readers read them."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:

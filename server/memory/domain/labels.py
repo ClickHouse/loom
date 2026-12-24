@@ -251,9 +251,9 @@ class ItemEntry:
 @dataclass(frozen=True, slots=True)
 class ItemEvidence:
     """The per-item reads that attribute a write (`entries`), whether a key they were
-    gathered under lost item reads (`incomplete`), each mirror a namespace entry of the
-    same reads names with no item entry of it (`mirror_without_items`: a read a build that
-    records no items served), and whether a level held more item entries than were read
+    gathered under lost item reads (`incomplete`), each mirror a run read with no item
+    entry of it under that run (`mirror_without_items`: a read a build that records no
+    items served), and whether a level held more item entries than were read
     (`truncated`)."""
 
     entries: tuple[ItemEntry, ...] = ()
@@ -264,27 +264,30 @@ class ItemEvidence:
 
 def item_evidence(
     items: Iterable[ItemEntry],
-    entries: Iterable[str],
+    mirror_reads: Iterable[tuple[str, str]],
     *,
     incomplete: bool,
     writer_key: str,
     context: tuple[str, str] | None,
     truncated: bool = False,
 ) -> ItemEvidence:
-    """The item evidence of a run record's item entries and namespace `entries`. An entry
-    under the writer identity key `writer_key` attributes only when its (delegator,
-    audience) is `context`, the write's own, for a writer that keeps contexts apart (None
-    for any other); an entry under a hold key attributes whatever its context. A mirror a
-    namespace entry names is without items unless a kept entry is of it. `truncated`:
-    whether a level of those reads held more item entries than it returned."""
+    """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
+    mirror)` of each read row of a mirror its run records hold. An entry under the writer
+    identity key `writer_key` attributes only when its (delegator, audience) is `context`,
+    the write's own, for a writer that keeps contexts apart (None for any other); an entry
+    under a run attributes whatever its context. A mirror a run read is without items
+    unless a kept entry of it is recorded under that run: the item a read records goes
+    under the run that holds its read row, so one read in another run, or under the writer
+    identity key alone, says nothing of what that run read. `truncated`: whether a level of
+    those reads held more item entries than it returned."""
     kept = tuple(
         e
         for e in items
         if context is None or e.key != writer_key or (e.delegator, e.audience) == context
     )
-    named = {ns for e in entries if naming.is_mirror_name(ns := ns_of(e))}
-    held = {e.item.mirror for e in kept}
-    return ItemEvidence(kept, incomplete, tuple(sorted(named - held)), truncated)
+    held = {(e.key, e.item.mirror) for e in kept}
+    bare = {mirror for key, mirror in mirror_reads if (key, mirror) not in held}
+    return ItemEvidence(kept, incomplete, tuple(sorted(bare)), truncated)
 
 
 @dataclass(frozen=True, slots=True)
