@@ -616,7 +616,7 @@ def _gate_bot(monkeypatch: pytest.MonkeyPatch, subject: str) -> str:
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={}, held=())
 
-    monkeypatch.setattr(authz, "_remembered", remembered)
+    monkeypatch.setattr(authz, "remembered", remembered)
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(revocation, "revoked_outright_any_case", lambda subject, org="": False)
     acting = AuthInfo(

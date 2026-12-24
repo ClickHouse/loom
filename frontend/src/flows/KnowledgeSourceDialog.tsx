@@ -71,6 +71,7 @@ import {
   KIND_OPTIONS,
   linearTeams,
   missingScopeLine,
+  missingScopesLines,
   normalisedName,
   NOTHING_CHANGED,
   notionWorkspace,
@@ -183,6 +184,12 @@ function ProbeResult({
         </ul>
       )}
       {!connected && missingScopeLine(probe) && <p className="text-xs text-text-muted">{missingScopeLine(probe)}</p>}
+      {!connected &&
+        missingScopesLines(probe).map((line) => (
+          <p key={line} className="text-xs text-text-muted">
+            {line}
+          </p>
+        ))}
       {children}
     </div>
   );

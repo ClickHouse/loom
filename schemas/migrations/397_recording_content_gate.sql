@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- reads a `recording` source's `transcripts` and `summaries` options
+-- (`RECORDING_CONTENT_MIGRATION` in server/knowledge/domain/recording_scope.py).
+-- knowledge.source.add and knowledge.source.update write a `recording` config that sends
+-- either option with a value other than its default only once every live process runs
+-- this version (`machines.fleet_at`): an older build would read such a source's config
+-- as one it does not read.

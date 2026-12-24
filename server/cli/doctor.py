@@ -661,6 +661,7 @@ _SEQUENTIAL_TABLES = (
     "blob_uploads",
     "documents",
     "skills",
+    "skill_reviews",
     "chunk_vector_state",
     "audit_log",
 )

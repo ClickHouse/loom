@@ -54,6 +54,7 @@ import {
   databaseIds,
   meetingIds,
   missingScopeLine,
+  missingScopesLines,
   notionExclusionProblems,
   pageIds,
   pageStoreDashedId,
@@ -941,6 +942,31 @@ describe("the add form's other kinds", () => {
       "People outside your Zoom account may be asked for the recording's passcode.",
     );
     expect(RECORDING_LINKS_HELP).toContain("The link opens the recording at its start.");
+  });
+
+  it("words each option scope a recording credential lacks, apart from the participants scope", () => {
+    const transcripts = "cloud_recording:read:meeting_transcript:admin";
+    const summaries = "meeting:read:summary:admin";
+    expect(
+      missingScopesLines({
+        missing_scopes: [
+          { feature: "meeting_transcripts", scope: transcripts },
+          { feature: "summaries", scope: summaries },
+        ],
+      }),
+    ).toEqual([
+      `Without ${transcripts}, meetings with no cloud recording are not copied (counted as no transcript yet).`,
+      `Without ${summaries}, meeting summaries are not read.`,
+    ]);
+    expect(missingScopesLines({})).toEqual([]);
+    // A summary scope never reads as the participants sentence.
+    expect(
+      missingScopeLine({
+        participants: "available",
+        missing_scope: "",
+        missing_scopes: [{ feature: "summaries", scope: summaries }],
+      } as Parameters<typeof missingScopeLine>[0]),
+    ).toBe("");
   });
 
   it("sends only the chosen kind's config, so switching kinds keeps the other kinds' ids out of the body", () => {

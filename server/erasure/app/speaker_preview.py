@@ -637,8 +637,11 @@ async def speaker_preview(
     logins = _logins(input)
     # Only an entry whose history is read from the code host names its authors by login;
     # another's block says its history was not searched.
-    repositories = person_rows.login_repositories(org) if logins else {}
-    elsewhere = person_rows.histories_elsewhere(org) if logins else {}
+    repositories, elsewhere = (
+        (person_rows.login_repositories(org), person_rows.histories_elsewhere(org))
+        if logins
+        else ({}, {})
+    )
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
     _check_named(input, namespaces)

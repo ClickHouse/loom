@@ -16,6 +16,11 @@ meetings of people who did not choose the source, so writing one needs a person'
 statement that the notice (`notice_text`) was given to them (`participants_notified`,
 never stored). Every config key a build before RECORDING_SCOPE_MIGRATION does not read
 waits for the whole fleet (`gate_of`).
+
+Two options apply to every scope: `transcripts` (`all` reads the store's meeting
+transcript of an instance with no cloud transcript, `cloud` reads cloud transcripts
+alone) and `summaries` (the store's summary of each meeting is copied beside its
+transcript). A build before RECORDING_CONTENT_MIGRATION reads neither.
 """
 
 from __future__ import annotations
@@ -50,6 +55,8 @@ INCREMENTAL_BATCH = 50  # not a setting: sized to the store's listing pace, on e
 # below is accepted only once every live process runs it (`machines.fleet_at`), since an
 # older build would read such a source as an id list.
 RECORDING_SCOPE_MIGRATION = 334
+# The marker migration whose build first reads the `transcripts` and `summaries` options.
+RECORDING_CONTENT_MIGRATION = 397
 # Each config key's marker migration, which an add or update that sends the key with a
 # value other than its default waits for.
 GATES: Mapping[str, int] = {
@@ -58,6 +65,8 @@ GATES: Mapping[str, int] = {
     "exclude_users": RECORDING_SCOPE_MIGRATION,
     "backfill_days": RECORDING_SCOPE_MIGRATION,
     "participants_notified": RECORDING_SCOPE_MIGRATION,
+    "transcripts": RECORDING_CONTENT_MIGRATION,
+    "summaries": RECORDING_CONTENT_MIGRATION,
 }
 # The config keys this build reads.
 KEYS = frozenset({"provider", "ids", *GATES})
@@ -88,6 +97,10 @@ _EMAIL_MAX = 254  # not a setting: the longest address the mail standards allow
 
 Scope = Literal["ids", "users"]
 SCOPES: tuple[Scope, ...] = get_args(Scope)
+# Which transcripts a source reads: `all` adds the meeting transcript of an instance with
+# no cloud transcript, `cloud` reads cloud transcripts alone.
+Transcripts = Literal["all", "cloud"]
+TRANSCRIPTS: tuple[Transcripts, ...] = get_args(Transcripts)
 Phase = Literal["full", "incremental"]
 WindowPhase = Literal["backfill", "full", "incremental"]
 
@@ -103,6 +116,8 @@ class RecordingScope:
     users: tuple[str, ...] = ()
     exclude_users: frozenset[str] = frozenset()
     backfill_days: int = DEFAULT_BACKFILL_DAYS
+    transcripts: Transcripts = "all"
+    summaries: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +180,7 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     """The scope a recording config asks for, and whether it states that the notice was
     given (`participants_notified`). BadConfigError naming the field, in this order: an
     unknown key, the provider, the scope, the ids, the users, the excluded users, the
-    backfill window, the statement."""
+    backfill window, the statement, the transcripts, the summaries."""
     if unknown := sorted(set(config) - KEYS):
         raise BadConfigError(f"unknown config {unknown_keys(unknown)}")
     provider = config.get("provider")
@@ -196,7 +211,14 @@ def parse(config: Mapping[str, Any]) -> tuple[RecordingScope, bool]:
     notified = config.get("participants_notified", False)
     if not isinstance(notified, bool):
         raise BadConfigError("config.participants_notified: true or false")
-    return RecordingScope(provider, scope, ids, users, exclude, days), notified
+    transcripts = config.get("transcripts", "all")
+    if transcripts not in TRANSCRIPTS:
+        raise BadConfigError("config.transcripts: one of " + ", ".join(TRANSCRIPTS))
+    summaries = config.get("summaries", False)
+    if not isinstance(summaries, bool):
+        raise BadConfigError("config.summaries: true or false")
+    scoped = RecordingScope(provider, scope, ids, users, exclude, days, transcripts, summaries)
+    return scoped, notified
 
 
 def _ids(provider: str, raw: object) -> tuple[str, ...]:
@@ -253,14 +275,21 @@ def _person(raw: object) -> str | None:
 def stored(rs: RecordingScope) -> dict[str, Any]:
     """The config a row keeps: every key at its default left out, the people sorted, so the
     same people sent in another order change nothing, and the statement never kept. An ids
-    scope is exactly `{provider, ids}`, which a build before the scope reads."""
+    scope with both options at their defaults is exactly `{provider, ids}`, which a build
+    before the scope reads."""
+    out: dict[str, Any] = {"provider": rs.provider}
     if rs.scope == "ids":
-        return {"provider": rs.provider, "ids": list(rs.ids)}
-    out: dict[str, Any] = {"provider": rs.provider, "scope": rs.scope, "users": sorted(rs.users)}
-    if rs.exclude_users:
-        out["exclude_users"] = sorted(rs.exclude_users)
-    if rs.backfill_days != DEFAULT_BACKFILL_DAYS:
-        out["backfill_days"] = rs.backfill_days
+        out["ids"] = list(rs.ids)
+    else:
+        out |= {"scope": rs.scope, "users": sorted(rs.users)}
+        if rs.exclude_users:
+            out["exclude_users"] = sorted(rs.exclude_users)
+        if rs.backfill_days != DEFAULT_BACKFILL_DAYS:
+            out["backfill_days"] = rs.backfill_days
+    if rs.transcripts != "all":
+        out["transcripts"] = rs.transcripts
+    if rs.summaries:
+        out["summaries"] = True
     return out
 
 
@@ -280,21 +309,22 @@ def is_id_list(config: Mapping[str, Any]) -> bool:
 def gate_of(config: Mapping[str, Any]) -> int:
     """The highest marker migration of the keys `config` sends with a value other than
     the default; 0 for an id list."""
-    defaults = {"scope": "ids", "backfill_days": DEFAULT_BACKFILL_DAYS}
+    defaults = {"scope": "ids", "backfill_days": DEFAULT_BACKFILL_DAYS, "transcripts": "all"}
     sent = [k for k, v in config.items() if k in GATES and v not in (defaults.get(k), [], False)]
     return max((GATES[k] for k in sent), default=0)
 
 
 def widens(before: RecordingScope | None, after: RecordingScope) -> bool:
     """Whether `after` reads meetings of people, or more of them, than the notice of
-    `before` said: a scope wider than ids, a user added, an excluded user taken back, or
-    a longer window. Asked only when `after` is not an ids scope."""
+    `before` said: a scope wider than ids, a user added, an excluded user taken back, a
+    longer window, or summaries turned on. Asked only when `after` is not an ids scope."""
     if before is None or before.scope == "ids":
         return True
     return (
         bool(set(after.users) - set(before.users))
         or bool(before.exclude_users - after.exclude_users)
         or after.backfill_days > before.backfill_days
+        or (after.summaries and not before.summaries)
     )
 
 
@@ -412,6 +442,11 @@ def notice_text(rs: RecordingScope, *, namespace_title: str) -> str:
             f'the Loom namespace "{namespace_title}": their transcripts from the last '
             f"{rs.backfill_days} days and from now on, with each speaker's name as the meeting "
             "store gives it.",
+            *(
+                ("The meeting store's AI-written summary of each meeting is copied too.",)
+                if rs.summaries
+                else ()
+            ),
             "Every reader of the namespace can read the copies.",
             "To leave a meeting out or stop being named, ask the namespace's administrators.",
         )
@@ -432,13 +467,16 @@ __all__ = [
     "MAX_WINDOW_PAGES",
     "PAGE_RESTARTS",
     "PEOPLE_KEYS",
+    "RECORDING_CONTENT_MIGRATION",
     "RECORDING_SCOPE_MIGRATION",
     "SCOPES",
     "SETTLE_S",
+    "TRANSCRIPTS",
     "WALK_KEYS",
     "WINDOW_DAYS",
     "RecordingScope",
     "Scope",
+    "Transcripts",
     "WindowCursor",
     "audit_config",
     "config_sha256",

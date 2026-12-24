@@ -719,6 +719,9 @@ export interface KnowledgeSource {
    *  "unavailable", the scope it lacks; "" for any other source. */
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option its credential cannot serve, with the scope it
+   *  lacks, as its last sync pass found; absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** Active exclusion rules by kind, and the items they kept out of the store's current
    *  listing window by rule kind: served to every reader, absent from an older server. */
   rule_counts?: Record<string, number>;
@@ -1494,6 +1497,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source: each option the token cannot serve, with the scope it lacks;
+   *  the participant scope stays in `missing_scope`. Absent from an older server. */
+  missing_scopes?: KnowledgeSourceMissingScope[];
   /** A recording source read by scope: the people whose meetings it reads; `documents`
    *  then counts the newest month of the first of them. Null otherwise. */
   users?: number | null;
@@ -1602,6 +1608,13 @@ export function unattestedRepositories(e: unknown): string[] | null {
   if (!(e instanceof ApiError) || e.detail.reason !== "private_not_attested") return null;
   const named = e.detail.repositories;
   return Array.isArray(named) ? named.map(String) : [];
+}
+
+/** A recording source's option its credential cannot serve, and the first scope it
+ *  lacks for it. */
+export interface KnowledgeSourceMissingScope {
+  feature: "meeting_transcripts" | "summaries";
+  scope: string;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -4611,6 +4624,16 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
   if (probe.missing_scope?.startsWith("meeting:"))
     return `Without ${probe.missing_scope}, meetings are stored with no participants.`;
   return "";
+}
+
+/** What a recording source's credential cannot do for the options it was given, a line
+ *  for each `missing_scopes` entry; [] when it serves them all. */
+export function missingScopesLines(source: { missing_scopes?: KnowledgeSourceMissingScope[] }): string[] {
+  return (source.missing_scopes ?? []).map((m) =>
+    m.feature === "meeting_transcripts"
+      ? `Without ${m.scope}, meetings with no cloud recording are not copied (counted as no transcript yet).`
+      : `Without ${m.scope}, meeting summaries are not read.`,
+  );
 }
 
 /** A slack source's channel items as the list answered them; from its items, with no

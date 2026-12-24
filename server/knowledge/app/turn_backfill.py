@@ -34,6 +34,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from server.auth import machines
 from server.clients import recording
 from server.code.app.index.pass_budget import rotate_to
 from server.core import leases, org_registry, upstream_budget
@@ -43,6 +44,7 @@ from server.knowledge.app import legal_holds, mirrors, private_sync, source_draw
 from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
@@ -485,7 +487,16 @@ async def _zoom_maps(
     if session is None:
         walk.stopped = True
         return walk
-    source = zoom.ZoomDiscussionSource(src, session, recording_links=await _links(src))
+    source = zoom.ZoomDiscussionSource(
+        src,
+        session,
+        recording_links=await _links(src),
+        # A meeting transcript is read as the sync turn reads it: not while a process
+        # older than the option runs.
+        fleet_reads_options=await machines.fleet_at_cached(
+            recording_scope.RECORDING_CONTENT_MIGRATION
+        ),
+    )
     for row in rows:
         pass_context.check_stop()
         found, step = await _zoom_one(src, source, row, state, result)
