@@ -221,7 +221,7 @@ class EntitySuggestionsInput(PerItemInput, AudienceInput):
     cursor: str | None = Field(None, max_length=16384)
 
 
-class EntitySuggestionsOutput(Envelope):
+class EntitySuggestionsOutput(Envelope, AudienceEcho):
     # The page of suggestions in the requested state, oldest first.
     pairs: list[SuggestedPair] = Field(default_factory=list)
     # The namespace's open suggestions no decision in force holds (of `kind` when sent).

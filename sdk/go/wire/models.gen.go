@@ -8773,6 +8773,7 @@ type EntitySuggestionsOutput struct {
 	DidYouMean            *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored              *bool              `json:"mirrored,omitempty"`
 	Degraded              *[]string          `json:"degraded,omitempty"`
+	Audience              Optional[string]   `json:"audience,omitempty"`
 	Coverage              Optional[Coverage] `json:"coverage,omitempty"`
 	Applied               *[]Applied         `json:"applied,omitempty"`
 	Truncated             *bool              `json:"truncated,omitempty"`

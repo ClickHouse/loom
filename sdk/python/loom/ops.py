@@ -19485,6 +19485,7 @@ class EntitySuggestionsBody(TypedDict, total=False):
 
 
 class EntitySuggestionsOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     coverage: NotRequired[Optional["Coverage"]]
     applied: NotRequired[list["Applied"]]
     truncated: NotRequired[bool]

@@ -24,6 +24,7 @@ is decided before every replica holds the pairs table and writes links.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -283,8 +284,8 @@ async def _decide(input: EntityDecideInput, kind: str, left: str, right: str) ->
         # its retry writes the alias and the suggestion row the decision still needs.
         answer.decision_id = repeat.decision_id
         answer.address_decision = address_decision_view(repeat)
-        if not input.dry_run:
-            await _write(org, ns, [], repeat, suggestion)
+        if not input.dry_run and await _write(org, ns, [], repeat, suggestion):
+            metrics.record_entity_suggestions("decided", 1)
         answer.next = (
             f"already in force as {repeat.decision_id}; revoke with decision_id "
             f"{repeat.decision_id}"
@@ -351,8 +352,8 @@ async def _revoke(
         address_decision=address_decision_view(target),
     )
     if target.revoked_at is not None:
-        if not input.dry_run:
-            await _write(org, ns, [], target, suggestion, revoked=True)
+        if not input.dry_run and await _write(org, ns, [], target, suggestion, revoked=True):
+            metrics.record_entity_suggestions("reopened", 1)
         answer.next = f"already revoked on {target.revoked_at:%Y-%m-%d}; nothing to revoke"
         return answer
     affected = await _affected(org, ns, target)
@@ -394,14 +395,16 @@ async def _write(
 ) -> bool:
     """The namespace's identity key, the decision row's new version `rows` (none when a
     retry writes what a landed one still needs), then `_settle`: True when the suggestion
-    row moved. Any failure answers 503 with `outcome_unknown`."""
+    row moved. Each statement after the key is bounded by `DECIDE_INSERT_S`, so its rows
+    land inside the read-your-writes window the key opened. Any failure answers 503 with
+    `outcome_unknown`."""
 
     async def write() -> bool:
         await namespace_write_marks.land_identity_key(org, namespace)
-        if rows:
-            with statement_timeout(DECIDE_INSERT_S):
+        with statement_timeout(DECIDE_INSERT_S):
+            if rows:
                 await entity_pairs.insert(rows)
-        return await _settle(org, namespace, decision, suggestion, revoked=revoked)
+            return await _settle(org, namespace, decision, suggestion, revoked=revoked)
 
     return await landed(write)
 
@@ -418,7 +421,8 @@ async def _settle(
     `revoked`): True when the suggestion row moved. The alias write is a diff, so writing a
     live alias again, or a tombstone that is there, writes nothing."""
     if decision.state == "same" and decision.pair_kind == "mention_record":
-        alias = AssumedDecision(decision, revoked).alias(org)
+        assumed = AssumedDecision(decision, revoked=revoked)
+        alias = assumed.alias(org)
         owned = (
             [AliasAssertion(alias.alias_address, alias.canonical_address, AliasReason.LOOKUP_FORM)]
             if alias is not None
@@ -427,7 +431,7 @@ async def _settle(
         await item_links_write.assert_aliases(
             org,
             namespace,
-            {AssumedDecision(decision).owner: owned},
+            {assumed.owner: owned},
             writer=DECISION_WRITER,
             reasons=_ALIAS_REASONS,
         )
@@ -561,7 +565,7 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
     decided: dict[PairKey, PairRow] = {}
     fresh = await identity_app.decisions_in_window(org, ns)
     with sequential_reads() if fresh else nullcontext():
-        rows = await entity_pairs.history_rows(
+        history = entity_pairs.history_rows(
             org,
             ns,
             ref.kind,
@@ -571,12 +575,15 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
             limit=input.limit + 1,
         )
         if admin:
-            suggestions = await entity_pairs.suggestions_naming(
-                org, ns, ref.kind, address, limit=input.limit
+            rows, suggestions = await asyncio.gather(
+                history,
+                entity_pairs.suggestions_naming(org, ns, ref.kind, address, limit=input.limit),
             )
             decided = await decisions_in_force(
                 org, ns, [r for r in suggestions if r.state != "dropped"]
             )
+        else:
+            rows = await history
     page = rows[: input.limit]
     out = EntityHistoryOutput(address_decisions=[address_decision_view(r) for r in page])
     if len(rows) > input.limit:

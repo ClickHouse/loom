@@ -12,7 +12,8 @@ each kind's open suggestions, oldest first; and the mention read binds the reada
 namespaces and reads in the link table's key order, stopping at its limit; the example
 read stops each key at its own bound, however many items mention the key before it; and
 a name-only end's example is named as the links read names it, a mirrored copy by its
-registration and its address.
+registration and its address; and an audience narrows the example to an item it reads
+too, and is echoed.
 
 The reads of `entity.decide` and `entity.history` on addresses run here on the real
 statements: a decision finds its pair by its key however many pairs name its record, a
@@ -31,8 +32,11 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import reach as auth_reach
 from server.core import cursor_envelope
 from server.core.errors import CursorFiltersChangedError, ValidationError
+from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness, item_links_read
 from server.knowledge.domain.addresses import (
     ENTITY_ADDRESS_CHARS_MAX,
     ENTITY_KEY_CHARS_MAX,
@@ -50,6 +54,8 @@ from server.memory.domain.entity_kinds import pair_ends
 from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.domain.worklist import ENTITY_SUGGESTION, Caller
 from server.memory.store import entity_pairs
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import gates
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
@@ -83,6 +89,8 @@ STORED = {
     )
 }
 OLD = "entity:service/old"
+# The links read's own visibility check, which the desk replaces with a list of hidden items.
+VISIBLE = item_links_read.visible
 
 
 class Shelf:
@@ -229,6 +237,54 @@ async def test_a_mention_end_names_a_mirrored_copy_as_the_links_read_names_it(
         "kb://docs/a.md",
         "docs",
     )
+
+
+async def test_an_audience_narrows_the_example_item_and_is_echoed(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a name-only end's example is an item of a namespace the admin reads and
+    the call's audience does not, or when the answer does not echo the audience: the
+    example is the first item both of them may read, none when there is no such item."""
+    await shelf.suggest(PAY, BILLING)
+    desk = shelf.desk
+    desk.mention(PAY, "kb://docs/a.md")
+    desk.mention(PAY, "kb://hr/b.md", ns="hr")
+    monkeypatch.setattr(desk.scope, "labels", LabelScope(targets=None), raising=False)
+    monkeypatch.setattr(desk.scope, "owner_namespaces", lambda: ["docs", NS, "hr"])
+    monkeypatch.setattr(item_links_read, "visible", VISIBLE)
+    reads = {NS, "hr"}
+
+    async def audience_namespaces(org: str, audience: auth_reach.Audience) -> frozenset[str]:
+        return frozenset(reads)
+
+    async def served(org: str, ns: str, uris: Any, **_: Any) -> list[str]:
+        return list(uris)
+
+    monkeypatch.setattr(auth_reach, "_namespaces", audience_namespaces)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    op = OPERATIONS_BY_NAME["entity.suggestions"]
+    admin = principal(
+        "admin", namespaces=(NS, "docs", "hr"), subject="ana@example.com", service_account=False
+    )
+
+    async def for_group() -> Any:
+        # One request: the audience's namespaces are read once per bound request.
+        group = auth_reach.Reach(org=ORG, audience=auth_reach.parse_audience("group:g"))
+        with auth_reach.bound(group):
+            return gates.echoed(op, await shelf.page(audience="group:g"))
+
+    with acting_as(admin):
+        alone = gates.echoed(op, await shelf.page())
+        kept = await for_group()
+        reads.discard("hr")
+        none = await for_group()
+    shown = [
+        (got.pairs[0].right_view.example_namespace, got.pairs[0].right_view.example_item)
+        for got in (alone, kept, none)
+    ]
+    assert shown == [("docs", "kb://docs/a.md"), ("hr", "kb://hr/b.md"), (None, None)]
+    assert (alone.audience, kept.audience, none.audience) == (None, "group:g", "group:g")
+    assert "audience" not in alone.model_dump()
 
 
 async def test_a_decided_pair_lists_with_the_decision_in_force_on_it(shelf: Shelf) -> None:

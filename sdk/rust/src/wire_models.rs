@@ -47903,6 +47903,8 @@ impl EntityHistoryInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct EntitySuggestionsOutput {
+    #[serde(default = "default_entity_suggestions_output_audience")]
+    pub audience: Option<String>,
     #[serde(default = "default_entity_suggestions_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_entity_suggestions_output_applied")]
@@ -156384,6 +156386,9 @@ fn default_entity_history_output_address_suggestions() -> Option<Vec<SuggestedPa
     serde_json::from_str("null").expect("schema default")
 }
 fn default_entity_history_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_suggestions_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_entity_suggestions_output_coverage() -> Option<Coverage> {

@@ -323,9 +323,10 @@ records, the decisions in force on it are all read.
 
 The decision's id is `entity_identity.decision_id` over the namespace, the kind, both addresses,
 the kept address and the count of revoked decisions of that kind and kept address on the pair, so
-a retry, or two admins deciding at once, make one decision, and one revoked and made again is the
-next. Another decision in force on the pair refuses the call (409 `blocking_decisions`). A commit
-writes, in this order and each fatal:
+a retry, or two admins sending the same decision at once, make one decision, and one revoked and
+made again is the next. Another decision in force on the pair refuses the call (409
+`blocking_decisions`); the check is not a compare-and-set, so two different decisions sent at once
+both land and stay in force until one is revoked. A commit writes, in this order and each fatal:
 
 1. the audit row, strictly (`audit.emit_strict`); a failure answers 503 and writes nothing;
 2. the namespace's identity key (`namespace_write_marks.land_identity_key`), so a read on any
@@ -486,9 +487,11 @@ runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that pre
 answers links without `entity` and never reads `loom.entity_pairs`; no suggestion or decision on
 entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build without the entity suggestions list answers
-`entity.suggestions` as an unknown op, which the dashboard reads as the rollout. What it does
-with decisions, and what an erasure it runs leaves, while it serves beside this one is in
-[rolling upgrades](rolling-upgrades.md).
+`entity.suggestions` as an unknown op, which the dashboard reads as the rollout. One that refuses
+entity addresses answers `entity.decide` and `entity.history` on an `entity:` address with 422
+`entity_address_unsupported`, `detail.field` naming the field, and writes nothing; the call
+succeeds on a replica of this build. What an older build does with decisions, and what an erasure
+it runs leaves, while it serves beside this one is in [rolling upgrades](rolling-upgrades.md).
 
 ## Related
 

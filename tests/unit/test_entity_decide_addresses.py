@@ -5,9 +5,10 @@ it resolves again, now and with the decision, named as the links read names them
 them up to one past its list, says its read was cut only when the caller may read every
 row of it, and writes nothing; a commit that writes the audit row, the identity key, the
 decision row, the alias and the suggestion row in that order, each fatal, whose retry
-writes the same decision; a repeat that writes no audit row or decision row; another
-decision in force that blocks; a revoke that tombstones the alias and opens the
-suggestion again, a decision made again after it that is the next one, and a stale
+writes the same decision and counts the suggestion it settles once; a repeat that writes
+no audit row or decision row; another decision in force that blocks; a revoke that
+tombstones the alias and opens the suggestion again, whose retry after its row landed
+finishes and counts it, a decision made again after it that is the next one, and a stale
 revoke that leaves the suggestion another decision settled; a record of another
 namespace the caller holds, read as no record; a `same` on two records that joins those
 two only, never through a third, and only while the record read serves the partner, and
@@ -531,6 +532,7 @@ async def test_each_commit_step_is_fatal_and_a_retry_writes_the_same_decision(
     assert desk.steps == (["mark", "alias", "pair:decided"] if landed else STEPS)
     assert desk.suggestion(PAY, BILLING).state == "decided"
     assert len([a for a in desk.world.aliases if a.owner_uri.startswith("decision:")]) == 1
+    assert desk.counted == [("decided", 1)]
 
 
 async def test_a_decision_in_force_made_again_writes_no_audit_or_decision_row(
@@ -592,6 +594,30 @@ async def test_a_revoke_tombstones_the_alias_and_opens_the_suggestion_again(desk
         await entity_decide.handle_entity_decide(
             _commit("revoke", entity=A, other="entity:service/zz")
         )
+
+
+@pytest.mark.parametrize("failing", ["alias", "pair:open"])
+async def test_a_revoke_that_failed_after_its_row_landed_is_finished_by_its_retry(
+    desk: Desk, failing: str
+) -> None:
+    """Fails when the retry of a revoke whose revoked row landed before a later step failed
+    leaves the decision's alias live or the suggestion settled, or does not count the
+    suggestion it opens again."""
+    desk.suggest(PAY, BILLING)
+    desk.mention(PAY, "kb://docs/a.md")
+    first = await entity_decide.handle_entity_decide(_commit())
+    desk.failing = failing
+    with pytest.raises(BackendUnavailableError) as e:
+        await entity_decide.handle_entity_decide(_commit("revoke"))
+    assert e.value.extra.get("outcome_unknown") is True
+    desk.failing, desk.steps = "", []
+    again = await entity_decide.handle_entity_decide(_commit("revoke"))
+    assert (again.applied, "already revoked" in again.next) == (False, True)
+    assert desk.steps == ["mark", "alias", "pair:open"]
+    assert desk.alias_writes[-1][0] == {f"decision:{first.decision_id}": []}
+    assert desk.suggestion(PAY, BILLING).state == "open"
+    assert (await entity_read.resolve(ORG, [PAY]))[PAY].rule != f"decision:{first.decision_id}"
+    assert desk.counted == [("decided", 1), ("reopened", 1)]
 
 
 async def test_a_different_on_a_mention_previews_what_the_read_answers_after_it(

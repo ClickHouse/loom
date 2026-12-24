@@ -20,6 +20,7 @@ from itertools import batched
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
+from server.core.background import bounded_gather
 from server.core.datetimes import to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.entity_suggest import PAIRS_PER_END_PAGE, PairCut, PairEvidence, PairRow
@@ -33,6 +34,7 @@ PAIRS_READ_MAX: Final = 2_000  # not a setting: the pairs one read of known pair
 PAIR_ROWS_MAX: Final = 1_000
 DECISIONS_READ_MAX: Final = 1_000  # not a setting: the decisions one page of a read serves
 FORMS_READ_MAX: Final = 1_000  # not a setting: the addresses one suggestion probe serves
+NAMESPACES_AT_ONCE: Final = 4  # not a setting: the namespaces one decision read reads at once
 
 # Every column of a pair row, as `pair_row` builds it.
 COLUMNS: Final = (
@@ -633,14 +635,15 @@ async def record_decisions_naming(
 ) -> list[PairRow]:
     """The decisions in force on two records of the kind that name, in a namespace of
     `groups`, one of its record addresses: per namespace, read by ends in pages
-    (`_by_ends`)."""
-    out: list[PairRow] = []
-    for namespace, ends in groups.items():
-        rows = await _by_ends(
-            RECORD_DECISIONS_NAMING, org, namespace, kind, ends, PAIRS_PER_END_PAGE, ch
-        )
-        out += map(_row, rows)
-    return out
+    (`_by_ends`), `NAMESPACES_AT_ONCE` namespaces at once."""
+    pages = await bounded_gather(
+        NAMESPACES_AT_ONCE,
+        (
+            _by_ends(RECORD_DECISIONS_NAMING, org, ns, kind, ends, PAIRS_PER_END_PAGE, ch)
+            for ns, ends in groups.items()
+        ),
+    )
+    return [_row(r) for rows in pages for r in rows]
 
 
 async def by_decision_id(

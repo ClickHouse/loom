@@ -7052,6 +7052,7 @@ export interface EntitySuggestionsInput {
 }
 
 export interface EntitySuggestionsOutput {
+  audience?: string | null;
   coverage?: Coverage | null;
   applied?: Applied[];
   truncated?: boolean;
