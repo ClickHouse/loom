@@ -124,26 +124,26 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
-A personal token reads by default what its creator reads, save their MCP worker sources
-(below), and the person narrows it. With
-no namespaces named, or with `*` among them, its claim covers `*` at the role of the
-sign-in that minted it, as any delegated `*` token's is: `writer` for a person who
-administers no org, `admin` for an org or platform admin. The gate's creator cap
-(`_check_delegated`) holds it to the creator's live grant in each namespace on every
-request, so it reads and writes where the creator does, and covers a namespace the creator
-gains later. A person who administers no org gets a token that administers a namespace
-only where they name that namespace at `admin` at mint, so a default token of theirs that
-leaks, or that a prompt injection steers, grants, deletes and erases nothing; an org
-admin's default token administers where they hold an admin grant, unless they name a
-narrower list. A listing counts a delegated token's flat `admin` only where its creator
-holds an admin grant in the org (`authz.lists_as_flat_admin`), and memory search caps a
-delegated token's `top_k` at the lower of its role and its creator's grant. A named list
-keeps the roles asked for, each capped by the creator's grant at mint and on every
-request. A restricted namespace still needs the token's own grant there, which the mint
-caps at `writer` (`viewer` on a repository) and the restricted gate's two factors check,
-and a collection still needs its name in the claim (a child token reaches a collection as
-far as its creator does, below), so what an admin restricted stays restricted. A Standard
-token takes the same roles.
+A personal token reads by default what its creator reads, save what only their sign-in
+session reads (below), and the person narrows it. With no namespaces named, or with `*`
+among them, its claim covers `*` at the role of the sign-in that minted it, as any
+delegated `*` token's is: `writer` for a person who administers no org, `admin` for an
+org or platform admin. The gate's creator cap (`_check_delegated`) holds it to the
+creator's live grant in each namespace on every request, so it reads and writes where
+the creator does, and covers a namespace the creator gains later. A person who
+administers no org gets a token that administers a namespace only where they name that
+namespace at `admin` at mint, so a default token of theirs that leaks, or that a prompt
+injection steers, grants, deletes and erases nothing; an org admin's default token
+administers where they hold an admin grant, unless they name a narrower list. A listing
+counts a delegated token's flat `admin` only where its creator holds an admin grant in
+the org (`authz.lists_as_flat_admin`), and memory search caps a delegated token's
+`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
+asked for, each capped by the creator's grant at mint and on every request. A restricted
+namespace still needs the token's own grant there, which the mint caps at `writer`
+(`viewer` on a repository) and the restricted gate's two factors check, and a collection
+still needs its name in the claim (a child token reaches a collection as far as its
+creator does, below), so what an admin restricted stays restricted. A Standard token
+takes the same roles.
 
 The same token reads the person's connected accounts live, and the live sources that read
 upstream as a person, as that person, through the signed Boolean `live_accounts` claim
@@ -158,8 +158,9 @@ it keeps `reads_as_creator`, from a caller that carries it. The connected accoun
 run as they run for the person's session (`connected_accounts.reading_subject`): the
 creator's standing, a disconnected or replaced account, and the token's revocation each
 refuse. Connecting an account, and adding, changing the items of, probing and retiring
-its sources, stay with the person's own session, as do the person's MCP worker sources:
-their live reads and their copies (`connected_accounts.own_subject`).
+its sources, stay with the person's own session, as do their MCP worker sources' live
+reads and copies, and the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect` (`connected_accounts.own_subject`).
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root

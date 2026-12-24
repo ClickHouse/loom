@@ -874,17 +874,17 @@ after `loom login`, or with `create_token(personal=True)` on the session `loom.l
 stores. A token from `LOOM_API_KEY`, a file or a `/me#token=` link cannot make one.
 
 By default it reads what you read. With no namespaces named, or `*` among them (the
-dashboard's **Everything you belong to**), it covers every namespace you hold a grant on,
-now and later, at your sign-in's role (`writer` unless you are an org or platform
+dashboard's **Everything you belong to**), it covers every namespace you hold a grant
+on, now and later, at your sign-in's role (`writer` unless you are an org or platform
 admin), capped by your grant in each: it reads where you read and writes where you
 write, and the server rechecks your live grant on every request, so a grant you lose
-ends its reach there and one you gain extends it. It also searches your
-[connected accounts](../architecture/document-sources.md#connected-accounts) live as you,
-and reads the live sources that read upstream as a person
-([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)). Your own MCP
-worker sources are the exception: their live reads and their copies need your sign-in
-session. Narrow it as
-any token: name namespaces and a role for each, set an expiry, and turn off **Search my
+ends its reach there and one you gain extends it. It also searches your [connected
+accounts](../architecture/document-sources.md#connected-accounts) live as you, and reads
+the live sources that read upstream as a person ([whom a leg runs
+as](../architecture/live-broker.md#whom-a-leg-runs-as)). Your sign-in session alone
+reads your own MCP worker sources live, their copies, and the owner's details of your
+sources in `knowledge.source.list` and `knowledge.source.inspect`. Narrow it as any
+token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
 account live. When it was asked on, the default, a server a release behind answers no

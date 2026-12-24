@@ -18480,10 +18480,13 @@ in ClickHouse as before.
      and permission rechecks of the creator's connected sources for a token that carries
      the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
      them for that token and answers it as before (`owner` or `identity` skips,
-     `not_permitted`, and a live search whose live section fails as unavailable where N
-     answers it `not_served`): a mixed fleet fails closed. A token N-1 mints carries no claim, and
-     N reads a missing claim as false, so it keeps what it had until the person mints
-     another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     `not_permitted`, and a live search whose live section fails as unavailable, where N
+     searches it): a mixed fleet fails closed. N answers a live search from a token that
+     names no person (a Standard token, or a personal token without the claim)
+     `not_served`, which unified search skips as `not_permitted` while it keeps its
+     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
+     no claim, and N reads a missing claim as false, so it keeps what it had until the
+     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
      when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
      prints the token and says so, and the dashboard notes that such a token does not
      search connected accounts live. N also counts a delegated token's flat `admin` in
