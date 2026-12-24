@@ -25,7 +25,8 @@ export function RefusalLine({ error, subject }: { error: unknown; subject: Setti
  * which sends the dry run's hash. A subject that changed since the dry run refuses the
  * confirm; the step then says so and offers the dry run again in place of Confirm. Cancel
  * sends nothing. `nothing`: the dry run found nothing to change, and Confirm stays disabled.
- * `locked`: a save is out, and Confirm and the dry run wait for it.
+ * `locked`: a save is out, and Confirm and the dry run wait for it. `changedLine`: the
+ * control's own words for a changed subject, in place of the subject kind's.
  */
 export function DryRunConfirm({
   subject,
@@ -34,6 +35,7 @@ export function DryRunConfirm({
   body,
   nothing = false,
   locked = false,
+  changedLine,
   confirm,
   rerun,
   cancel,
@@ -45,6 +47,7 @@ export function DryRunConfirm({
   body?: ReactNode;
   nothing?: boolean;
   locked?: boolean;
+  changedLine?: string;
   /** Sends the change with the dry run's hash; the step closes when it resolves. */
   confirm: (hash: string) => Promise<void>;
   /** Runs the dry run again, answering a new preview. */
@@ -75,7 +78,7 @@ export function DryRunConfirm({
   return (
     <fieldset aria-label="Dry run" className="m-0 min-w-0 space-y-2 rounded border border-border p-3">
       {changed ? (
-        <Alert role="alert" state="warning" text={previewChangedLine(subject)} />
+        <Alert role="alert" state="warning" text={changedLine ?? previewChangedLine(subject)} />
       ) : line ? (
         <p className="m-0 text-sm">{line}</p>
       ) : body ? (

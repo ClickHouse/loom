@@ -1105,6 +1105,28 @@ describe("RepositoryCard: the tracker line", () => {
   });
 });
 
+describe("RepositoryCard: the trunk's audience grants, for every reader", () => {
+  it("lists the trunk's grants outside Settings, and none from a branch row", () => {
+    const trunk = { primary_namespace: "code-clickhouse", my_status: "member", my_role: "viewer" } as const;
+    mount(
+      [
+        branch({ ...trunk, audience_grants: ["group:eng"], audience_grants_source: "op" }),
+        branch({ ...trunk, namespace: "code-clickhouse-26-8", branch: "26.8", audience_grants: ["group:ops"] }),
+      ],
+      [],
+    );
+    const grants = screen.getByRole("group", { name: "Audience grants" });
+    expect(within(grants).getByText("group:eng")).toBeInTheDocument();
+    expect(within(grants).queryByText("group:ops")).toBeNull();
+    expect(screen.queryByText("Settings")).toBeNull();
+  });
+
+  it("shows no section where the server sends no grants", () => {
+    mount([branch({ primary_namespace: "code-clickhouse", my_status: "member", my_role: "viewer" })], []);
+    expect(screen.queryByRole("group", { name: "Audience grants" })).toBeNull();
+  });
+});
+
 describe("RepositoryCard: Settings, for maintainers", () => {
   it("is folded; opened it holds the access and the details — source, host, database, origin, branch namespaces — and passes axe", async () => {
     const user = userEvent.setup();

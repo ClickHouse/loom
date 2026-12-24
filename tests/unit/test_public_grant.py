@@ -638,12 +638,14 @@ def test_public_is_a_field_only_a_person_gives(subject: str) -> None:
 
 async def test_a_grant_to_public_over_mcp_names_the_cli_pair() -> None:
     """Fails when an agent's grant to public reaches the handler over MCP, or its refusal
-    does not name the dry run and its confirm; a grant to a group stays callable."""
+    does not name the dashboard's control, the dry run and its confirm; a grant to a group
+    stays callable."""
     op = OPERATIONS_BY_NAME["grants.create"]
     refused = await mcp_call._person_field_refusal(1, op, _ask(), {}, "req-1")
     assert refused is not None
     shown = refused["result"]["structuredContent"]
     assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["subject"])
+    assert "Share → Grant readable outside the org…" in shown["instead"]
     assert "loom call grants.create" in shown["instead"]
     assert "dry_run" in shown["instead"] and "preview_sha256" in shown["instead"]
     assert shown["instead"] == mcp_op.person_field_refusal(op.name, ("subject",))["instead"]

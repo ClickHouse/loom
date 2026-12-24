@@ -7,6 +7,7 @@ import {
   hasPlatformAdminClaim,
   hasOwnReach,
   isNamespaceAdmin,
+  publicGrantAllowed,
   readsOrg,
   wieldedRoles,
 } from "./role";
@@ -99,6 +100,22 @@ describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*,
 
   it("treats LOOM_AUTH_REQUIRED=false as the operator", () => {
     expect(hasPlatformAdminClaim(authOff)).toBe(true);
+  });
+});
+
+describe("publicGrantAllowed (a grant to public: an admin of the target who is also an org admin)", () => {
+  const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"] };
+  it.each([
+    ["a platform admin, admin on the target", platform, true, true],
+    ["a platform admin, not admin on the target", platform, false, true],
+    ["an org admin, admin on the target", orgAdmin, true, true],
+    ["an org admin, not admin on the target", orgAdmin, false, false],
+    ["an admin on the target with no org admin claim", adminJwt, true, false],
+    ["a viewer", viewerJwt, false, false],
+    ["a platform admin the token does not wield", heldOnly, true, false],
+    ["an unknown whoami", null, true, false],
+  ] as const)("%s", (_case, whoami, adminOnTarget, allowed) => {
+    expect(publicGrantAllowed(whoami, adminOnTarget)).toBe(allowed);
   });
 });
 

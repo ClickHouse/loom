@@ -425,7 +425,9 @@ server for these rows, and the confirm names each place you read that holds them
 Handbook see them." A document counts as one row with its chunks. A place where some of
 these rows were not counted yet reads "At least 4 rows", or "Some rows" before any count.
 A place you cannot read is not named. When the count fails, the confirm says the rows
-could not be counted, and the revoke can still go ahead.
+could not be counted, and the revoke can still go ahead. A server a release behind has no
+such count, and the confirm says it cannot count them yet. **Remove** on a public grant
+asks the same, titled "Stop making Handbook readable outside the org?".
 
 A SQL grant is not a membership: it gives a ClickHouse user the
 [SQL views](../reference/sql-surface.md) over the namespace and no role on it, so
@@ -519,13 +521,23 @@ covers the removal entries of places the caller reads, and a reader could test a
 place against it. A rotation of the root secret refuses the confirm of a dry run made
 before it with `preview_required`.
 
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
+**Grant readable outside the org…** to an admin of the collection who is also an org admin,
+and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry run
+and shows its counts: the items and rows that become readable outside the org, the sources
+that write into it, and the places whose rows stay withheld. **Confirm** sends the dry run's
+hash. A confirm refused with `preview_changed` reads "Access changed since the dry run. Run
+it again.", and **Dry run** takes it again. The members list shows the grant as **Public:
+readable outside the org**, with no role to change.
+
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
-`OP_NOT_ON_MCP`. A person runs the pair from a terminal. An agent's shell may hold the
-person's `loom login` session, so `loom call` asks before it sends either call, and from
-a shell with no terminal it sends nothing and exits 2:
+`OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
+person runs the pair from a terminal. An agent's shell may hold the person's `loom login`
+session, so `loom call` asks before it sends either call, and from a shell with no terminal
+it sends nothing and exits 2:
 
 ```bash
-loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run:=true
+loom call grants.create org=acme namespace=col-handbook subject=public role=viewer dry_run=true
 loom call grants.create org=acme namespace=col-handbook subject=public role=viewer preview_sha256=<hash>
 ```
 

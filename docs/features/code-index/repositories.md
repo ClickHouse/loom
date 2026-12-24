@@ -1468,6 +1468,39 @@ counts. The log names the entry and why (`audience_grants_spelling` for a value 
 not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 `audience_grants_too_many` for more than 16 entries, or `public` on a restricted entry).
 
+### Audience grants on the card
+
+An opened repository's card lists its trunk's **Audience grants** to everyone who reads
+the repository: each group, and **Public: readable outside the org**, each marked **Set
+here** or **Configuration**. A list an operator entry sets is shown and never changed
+there.
+
+- A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
+- **Grant readable outside the org…** is offered to a maintainer who is also an org admin,
+  and to a platform admin; anyone else sees it disabled, with the reason. It runs the dry
+  run and shows the code chunks, files and rows written for no one user that become
+  readable outside the org, and the namespaces that hold them. **Confirm** sends the dry
+  run's hash. A confirm refused with `preview_changed` reads "Access changed since the dry
+  run. Run it again.", and **Dry run** takes it again.
+- On a restricted repository, only an org admin with a direct admin grant on it adds a
+  group, its maintainers remove entries, and nobody makes it readable outside the org.
+
+A server that does not apply `audience_grants` answers the call with the field in
+`ignored_args`, and the card says the change was not applied. From the command line, the
+call sends the whole new list, one token per entry:
+
+```bash
+loom call code.repo.set_access org=acme namespace=code-app audience_grants=group:eng
+# adding public to a trunk that holds group:eng: the dry run, then the confirm with its hash
+loom call code.repo.set_access org=acme namespace=code-app \
+  audience_grants=group:eng audience_grants=public dry_run=true
+loom call code.repo.set_access org=acme namespace=code-app \
+  audience_grants=group:eng audience_grants=public preview_sha256=<hash>
+```
+
+`audience_grants='["group:eng"]'` sends one entry that holds that JSON text, which the
+server refuses; `audience_grants:='["group:eng"]'` sends the list.
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold

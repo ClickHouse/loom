@@ -778,11 +778,13 @@ _BOT_THREADS = (
     f"keep. {_NO_WORKAROUND}"
 )
 _PUBLIC_GRANT = (
-    "A collection admin who is also an org admin grants a collection to public, as viewer, "
-    "after a dry run, with the SDK CLI: `loom call grants.create org=<org> "
-    "namespace=<collection> subject=public role=viewer dry_run:=true` prints what the grant "
-    "opens and its preview_sha256, then the same call with `preview_sha256=<hash>` in place "
-    f"of `dry_run:=true` grants it. Tell the user which collection to open. {_NO_WORKAROUND}"
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run:=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run:=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
 )
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {

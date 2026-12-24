@@ -6,6 +6,7 @@ import { fireEvent, render, screen, waitFor } from "../test/rtl";
 import * as api from "../api";
 import * as sources from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ApiError } from "../lib/errors";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { MembersDialog } from "./MembersDialog";
@@ -128,6 +129,27 @@ describe("MembersDialog and the rows a revoke withholds", () => {
     render(dialog());
     const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
     expect(message).toContain("The rows this hides could not be counted.");
+  });
+
+  it("says a server a release behind cannot count them yet, and revokes plainly on Confirm", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(true);
+    vi.mocked(api.revokeGrant)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "UNKNOWN_ARGUMENT",
+          message: "This server does not know `dry_run` on grants.revoke; nothing was changed.",
+          detail: { code: "UNKNOWN_ARGUMENT", ignored_args: ["dry_run"] },
+        }),
+      )
+      .mockResolvedValueOnce({ revoked: true });
+    render(dialog());
+    const message = await removeMessage(`Stop sharing with everyone in ${ORG}`);
+    expect(message).toContain("This server cannot count the rows this hides yet.");
+    expect(message).not.toContain("could not be counted");
+    expect(message).not.toMatch(/\d+ rows?/);
+    await waitFor(() => expect(api.revokeGrant).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.revokeGrant).mock.calls[1]).toEqual([{ org: ORG, namespace: PLACE }, "everyone"]);
   });
 
   it("asks for no count when a person is removed", async () => {
