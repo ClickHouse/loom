@@ -3,6 +3,7 @@ identity's highest version (`fact_sql.head_rows_sql`) in place of FINAL."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -71,32 +72,51 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
     assert "FROM loom.memory_embeddings AS e\n" in sql
     assert "memory_embeddings AS e FINAL" not in sql
     assert sql.count("max(e.version)") == 1
+    # grouped by the columns: two identities whose hashes are equal keep an entry each
+    assert f"GROUP BY {fact_sql._ROW_IDENTITY})" in sql
+
+
+def _head_set_prewhere(sql: str) -> str:
+    """The PREWHERE of the fact read's head set."""
+    start = sql.index("max(e.version)")
+    return sql[sql.index("PREWHERE", start) : sql.index("GROUP BY", start)]
+
+
+_NARROWED: tuple[tuple[dict[str, Any], tuple[str, ...]], ...] = (
+    (
+        {"user_id": "u", "session_id": "s"},
+        (
+            "e.agent = {agent:String}",
+            "e.user_id = {user_id:String}",
+            "e.session_id = {session_id:String}",
+        ),
+    ),
+    ({"session_id": "s"}, ("e.session_id = {session_id:String}",)),
+    ({"session_ids": ["s1", "s2"]}, ("e.session_id IN {session_ids:Array(String)}",)),
+)
 
 
 @pytest.mark.asyncio
 async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows() -> None:
     """The set tests the read's agent, user, session and model, the same for every version
     of a row, so a read narrowed to them groups its own rows, not the namespace's."""
-    for narrowed, tests in (
-        (
-            {"user_id": "u", "session_id": "s"},
-            ("e.agent = {agent:String}", "e.user_id = {user_id:String}"),
-        ),
-        ({"session_id": "s"}, ("e.session_id = {session_id:String}",)),
-        ({"session_ids": ["s1", "s2"]}, ("e.session_id IN {session_ids:Array(String)}",)),
-    ):
+    for narrowed, tests in _NARROWED:
         ch = _CH()
         await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
-        sql = _fact_leg(ch)
-        head_set = sql[sql.index("max(e.version)") : sql.index("GROUP BY identity_hash")]
+        head_set = _head_set_prewhere(_fact_leg(ch))
         for test in (*tests, "e.embedding_model = {model:String}"):
             assert test in head_set, (narrowed, test)
 
 
-def test_the_head_set_tests_identity_columns_alone() -> None:
+@pytest.mark.asyncio
+async def test_the_head_set_tests_identity_columns_alone() -> None:
     """A test of a row's state in the set would make an older version the head."""
-    identity = {c.strip() for c in fact_sql._ROW_IDENTITY.split(",")}
-    assert {test.split()[0] for test in fact_sql._NARROWING} <= identity
+    identity = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
+    for narrowed in ({}, *(n for n, _ in _NARROWED)):
+        ch = _CH()
+        await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
+        columns = set(re.findall(r"\be\.(\w+)", _head_set_prewhere(_fact_leg(ch))))
+        assert columns and columns <= {"org", *identity}, (narrowed, columns - identity)
 
 
 def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:
@@ -147,7 +167,7 @@ async def test_a_search_serves_each_row_s_head_whatever_parts_hold_its_versions(
         _version("kept", 1),
     )
 
-    hits = await vector_search(_q(query_vec=[0.1] * 3072), ch=ch)  # type: ignore[arg-type]
+    hits = await vector_search(_q(query_vec=[0.1] * 3072), ch=ch)
 
     parts = await ch.query_all(
         "SELECT count() AS n, uniqExact(partition) AS months FROM system.parts WHERE active"

@@ -797,9 +797,7 @@ async def test_vector_leg_keeps_its_distance_read(ch_client) -> None:
         q = _q(execution_planes=["fact"])
         await vector_search(q, ch=ch)
         today = next(
-            (sql, params)
-            for sql, params in ch.query_all_calls
-            if "FROM loom.memory_embeddings AS e FINAL" in sql
+            (sql, params) for sql, params in ch.query_all_calls if "{internal_limit:UInt32}" in sql
         )
         sql, params = store.vector_leg(
             _as_of(),

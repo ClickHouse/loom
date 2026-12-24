@@ -962,16 +962,18 @@ with the highest version of its rows, read over the identity columns the read te
 The set and the outer read each take the table's parts as the statement is planned, so a
 revision written between the two is in one of them alone: the read serves the version it
 replaced, as a read planned a moment earlier would, or leaves the key out of that one
-search. A row passes only as its identity's newest version in the set's parts. Two
-identities whose hashes are equal count as one, so only the newer of their heads is read.
-Rows that tie on the newest version, two metadata copies of one read row written at once,
-all pass until a merge folds them, where `FINAL` keeps the later insert: the `WHERE` tests
-each copy and the leg keeps the better ranked hit. A retire or a status mirror is written
-above any such copy, so it never ties. On 340k keys of 3,072-dim vectors, the read took 279
-ms where `FINAL` took 860 ms with a fifth of the rows superseded in 360 parts, and 165 ms
-against 167 ms once each partition was merged; the rows were the same.
-`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
-parts of their own.
+search. A row passes only as its identity's newest version in the set's parts. The set is
+grouped by the identity columns, so two identities whose hashes are equal each keep their
+own entry and neither hides the other's head. Rows that tie on the newest version all pass
+until a merge folds them, where `FINAL` keeps the later insert: the `WHERE` tests each copy
+and the leg keeps the better ranked hit. Two metadata copies of one read row written at once
+tie, and so can a status mirror that serves a row again, written at read + 1 too; a retire,
+or a mirror that hides a row, is written above any such copy and never ties. On 113,447 keys
+of 3,072-dim vectors with a quarter of the rows superseded, in 520 parts, the read took a
+median of 245 ms where `FINAL` took 548 ms, in 42 MiB of memory against 922 MiB, and
+returned the same rows; on 80,000 keys in 14 parts with none superseded it took 84 to 88 ms
+against 125 to 142 ms. `tests/unit/test_fact_leg_dedup.py` runs the statement on
+clickhouse-local over versions in parts of their own.
 
 ### Vector classes
 

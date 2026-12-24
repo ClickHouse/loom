@@ -812,9 +812,7 @@ async def test_main_fact_leg_with_the_codes_flag_passes_the_analyzer(ch_client) 
         ch = _CH()
         q = _q(embedding_model="text-embedding-3-small", execution_planes=["fact"])
         await vector_search(q, ch=ch)
-        sql, params = next(
-            (s, p) for s, p in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s
-        )
+        sql, params = next((s, p) for s, p in ch.query_all_calls if "{internal_limit:UInt32}" in s)
         assert "e.reinforcement_count AS reinforcement_base" in sql
         assert "vector_search_use_quantized_codes = 1" in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
