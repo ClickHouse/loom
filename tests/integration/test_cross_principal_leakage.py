@@ -14008,7 +14008,7 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
     `knowledge.inspect` names neither the job nor its source. The control: the job is in
     the mirror, at the source's job address."""
     from server.auth import machines
-    from server.knowledge.app import extractors, ingest_jobs, media_sources, mirrors
+    from server.knowledge.app import ingest_jobs, media_sources, mirrors
     from server.knowledge.domain import media
     from server.knowledge.store import sources
     from tests.integration._consolidation import process_stores
@@ -14019,11 +14019,7 @@ async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
     async def current(migration: int) -> bool:
         return True
 
-    async def routed(fmt: str, media_type: str = "") -> object:
-        return object()
-
     monkeypatch.setattr(machines, "fleet_at_cached", current)
-    monkeypatch.setattr(extractors, "media_route", routed)
     async with process_stores(control_plane_url):
         held = await sources.get_source(t.org, t.ns, "meeting-calls")
         assert held is not None

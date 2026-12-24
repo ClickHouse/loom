@@ -352,7 +352,7 @@ def test_a_held_source_job_stores_a_fixed_text(
 ) -> None:
     if down == "ledger":
         stt.ledger_fails = len(app_media.LEDGER_TRIES)
-        text = ingest_run._SOURCE_TEXT["dependency_hold"]
+        text = ingest_run._SOURCE_HELD_TEXT
     else:
         asyncio.run(extractors.capabilities("http://stt"))  # the route, read while it answered
         cast(Any, extractors.transport).apps.pop("stt")
@@ -524,7 +524,9 @@ def test_a_copy_a_required_suite_holds_ends_the_job_and_reaches_the_sources_stat
         f = {"id": "abc", "modifiedTime": "r1"}
         assert record.source is not None
         return asyncio.run(
-            media_sources.queue_item(_source(), record.source, fmt="audio", f=f, turn=turn)
+            media_sources.queue_item(
+                _source(), record.source, fmt="audio", media_type="audio/mpeg", f=f, turn=turn
+            )
         )
 
     turn = source_sync.TurnResult()

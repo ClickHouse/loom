@@ -236,7 +236,7 @@ def queued(monkeypatch: pytest.MonkeyPatch) -> list[Queued]:
     real = media_sources.submit
     found: list[Queued] = []
 
-    async def submit(src: Any, ref: Any, *, fmt: str, media_type: str = "") -> str | None:
+    async def submit(src: Any, ref: Any, *, fmt: str, media_type: str) -> str | None:
         job_id = await real(src, ref, fmt=fmt, media_type=media_type)
         if job_id is not None:
             found.append(Queued(src.org, home(src)[0], job_id, ref))

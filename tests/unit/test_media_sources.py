@@ -353,11 +353,20 @@ def test_a_failed_job_with_no_transcriber_now_counts_no_extractor(world: dict[st
     assert turn.reasons == {"no_extractor": 1}
 
 
+# Fails when an item no transcriber takes is counted as the fleet gate's skip, so the
+# source never says no_extractor for it.
+def test_a_new_item_with_no_transcriber_counts_no_extractor(world: dict[str, Any]) -> None:
+    world["route"] = None
+    turn = source_sync.TurnResult()
+    assert _queue(turn) == "skipped"
+    assert (turn.reasons, turn.skipped, world["submitted"]) == ({"no_extractor": 1}, 0, [])
+
+
 def test_below_the_fleet_gate_nothing_is_queued(world: dict[str, Any]) -> None:
     world["gate"] = False
     turn = source_sync.TurnResult()
     assert _queue(turn) == "skipped"
-    assert (turn.skipped, _pending(turn), world["submitted"]) == (1, 0, [])
+    assert (turn.skipped, turn.reasons, _pending(turn), world["submitted"]) == (1, {}, 0, [])
 
 
 @pytest.mark.parametrize(

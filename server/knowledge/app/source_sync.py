@@ -849,14 +849,17 @@ class LegTime:
 
 @dataclass
 class Pass:
-    """What every turn of one pass shares: the time budget, per uploaded format whether an
-    extractor serves it (None: its service could not be read this pass, yet answered its
-    check), and the source workers that gave a watch call no answer. `left` is a turn's own
-    document budget (`_turn_pass`), or the pass's for its retirements and mining."""
+    """What every turn of one pass shares: the time budget, per uploaded format and the
+    service it is routed to whether that service serves it (None: the service could not
+    be read this pass, yet answered its check), and the source workers that gave a watch
+    call no answer. `left` is a turn's own document budget (`_turn_pass`), or the pass's
+    for its retirements and mining."""
 
     budget: PassBudget
     left: int
-    formats: dict[str, bool | None] = field(default_factory=dict)
+    # Keyed by (format, service URL): a route of a media type sends one format's files to
+    # more than one service, or to none (`extractors.endpoint_for`).
+    formats: dict[tuple[str, str], bool | None] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
     # The source workers that gave a watch call no answer in this pass, by the channel's
@@ -3413,19 +3416,19 @@ async def _settled_before_fetch(f: dict[str, Any], run: Pass, turn: TurnResult) 
             _forget_held(turn, str(f["id"]))
             return "settled"
     except extractors.ExtractorUnavailable as e:
-        # The service its format is routed to cannot be read: the whole format waits,
-        # the turn's, not this file's. The file whose read failed asks its check
-        # (`_servable` names the service for that read alone). One confirmed down is held
-        # in this process, as a failed extraction holds it (`_resolve_services`), so the
-        # files routed to it wait out the hold and the turn ends `dependency_hold`; the
-        # failed read is not kept, so a file the pass reaches once the hold ended (it ran
-        # out, or the service answered another caller) reads the capabilities again. One
-        # that answers fails the turn, and the pass keeps that read's failure for the
-        # format. A released file keeps its record, so the turn after lists every file
-        # and reaches it again.
+        # The service its format is routed to cannot be read: every file of the format
+        # routed there waits, the turn's, not this file's. The file whose read failed asks
+        # its check (`_servable` names the service for that read alone). One confirmed down
+        # is held in this process, as a failed extraction holds it (`_resolve_services`),
+        # so the files routed to it wait out the hold and the turn ends `dependency_hold`;
+        # the failed read is not kept, so a file the pass reaches once the hold ended (it
+        # ran out, or the service answered another caller) reads the capabilities again.
+        # One that answers fails the turn, and the pass keeps that read's failure for the
+        # format and that service. A released file keeps its record, so the turn after
+        # lists every file and reaches it again.
         fmt = _extracted_as(f)[0] or ""
         if e.url and e.url in await dependency_checks.services_down((e.url,)):
-            run.formats.pop(fmt, None)
+            run.formats.pop((fmt, e.url), None)
             hold = dependency_holds.hold_service(e.url)  # logged once where it starts
             turn.set_dependency_hold(hold.record(), stops=False)
         else:
@@ -3768,29 +3771,29 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     file whose kind a transcriber's media route takes. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format. It names the service (`url`) for the read that
-    failed alone, which `_settled_before_fetch` checks; a later file of the format whose
-    read's failure the pass kept (its service answered that check) finds it with no
-    service named."""
+    failed alone, which `_settled_before_fetch` checks; a later file of the format routed
+    to that service, whose read's failure the pass kept (it answered that check), finds it
+    with no service named."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
     fmt, media_type = _extracted_as(f)
     if fmt is None:
         return False
-    if fmt not in run.formats:
-        url = extractors.endpoint_for(fmt, media_type)
-        if not url:
-            run.formats[fmt] = False
-        else:
-            try:
-                if fmt in MEDIA_FORMATS:  # a transcriber's media route, as the job reads it
-                    run.formats[fmt] = await extractors.media_route(fmt, media_type) is not None
-                else:
-                    run.formats[fmt] = fmt in (await extractors.capabilities(url)).formats
-            except extractors.ExtractorUnavailable:
-                run.formats[fmt] = None
-                raise  # it names the service (`ExtractorUnavailable.url`)
-    supported = run.formats[fmt]
+    url = extractors.endpoint_for(fmt, media_type)
+    if not url:
+        return False
+    key = (fmt, url)
+    if key not in run.formats:
+        try:
+            if fmt in MEDIA_FORMATS:  # a transcriber's media route, as the job reads it
+                run.formats[key] = await extractors.media_route(fmt, media_type) is not None
+            else:
+                run.formats[key] = fmt in (await extractors.capabilities(url)).formats
+        except extractors.ExtractorUnavailable:
+            run.formats[key] = None
+            raise  # it names the service (`ExtractorUnavailable.url`)
+    supported = run.formats[key]
     if supported is None:
         raise extractors.ExtractorUnavailable("the extractor's capabilities could not be read")
     return supported

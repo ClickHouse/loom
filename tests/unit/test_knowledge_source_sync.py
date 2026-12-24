@@ -6335,6 +6335,42 @@ def test_a_listed_audio_file_is_queued_for_transcription_and_not_fetched(
     assert detail["pending_transcription"] == 1
 
 
+# Fails when the pass decides once per format whether a transcriber takes it: the first
+# listed file's media type would then decide for every audio file of the turn.
+@pytest.mark.parametrize("routed_first", [True, False])
+def test_each_audio_file_is_judged_by_the_route_of_its_own_media_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, routed_first: bool
+) -> None:
+    queued: list[str] = []
+    routes = {"audio/mpeg": "http://stt"}  # a media-type route alone: audio/wav has none
+
+    async def media_route(fmt: str, media_type: str = "") -> object | None:
+        return object() if media_type in routes else None
+
+    async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
+        queued.append(kw["media_type"])
+        return "queued"
+
+    async def open_items(org: str, namespace: str, source_id: str) -> int:
+        return len(queued)
+
+    monkeypatch.setattr(
+        source_sync.extractors, "endpoint_for", lambda fmt, mt="": routes.get(mt, "")
+    )
+    monkeypatch.setattr(source_sync.extractors, "media_route", media_route)
+    monkeypatch.setattr(source_sync.media_sources, "queue_item", queue_item)
+    monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
+    world.sources = [_source(config={"folder_ids": [FOLDER], "include": ["audio"]})]
+    files = [
+        _file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z", size="2048"),
+        _file("aud2", "audio/wav", "2026-01-01T00:00:00.000Z", size="2048"),
+    ]
+    world.files = files if routed_first else files[::-1]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert queued == ["audio/mpeg"]
+    assert _detail(world)["unconverted_reasons"] == {"no_extractor": 1}
+
+
 def test_a_source_whose_credential_a_job_cannot_open_gives_its_media_up() -> None:
     turn = source_sync.TurnResult()
     f = _file("aud1", "audio/mpeg", "2026-01-01T00:00:00.000Z")

@@ -51,8 +51,8 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "dependency_checks.down with no source to probe; _vendor's errors",
     ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
-    "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",

@@ -432,13 +432,15 @@ async def _end(
 
 # A source media job's message for a code with no text of its own (`_told`).
 _SOURCE_TEXT = {
-    "dependency_hold": "a service the job needs is unavailable; the job waits for it",
     "retrying": "a read or a service failed; the job is tried again",
     "retries_exhausted": "the job failed on each of its attempts",
     "cancelled": "the job was cancelled",
     "internal": "the job failed on an unexpected error",
 }
 _SOURCE_FAILED_TEXT = "the job failed; its code says why"
+# A held source media job's message when the service it waits for is not its extractor
+# (`_hold`): a hold is no end, so `_told` never serves it.
+_SOURCE_HELD_TEXT = "a service the job needs is unavailable; the job waits for it"
 
 
 def _source_ref(job: dict[str, Any]) -> media.MediaSourceRef | None:
@@ -1689,7 +1691,7 @@ async def _hold(
     the one inspect reads as the extractor's."""
     if _source_ref(job) is not None:
         extractor = hold.dependency == "extractor"
-        message = _HELD_ROUTE_TEXT if extractor else _SOURCE_TEXT["dependency_hold"]
+        message = _HELD_ROUTE_TEXT if extractor else _SOURCE_HELD_TEXT
     await _retire_unpublished(job)
     until = to_naive_utc(hold.until)
     await _save(

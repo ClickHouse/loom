@@ -597,18 +597,17 @@ async def write_job(job: Mapping[str, Any], stored: Callable[[], Awaitable[bytes
 
 
 async def submit(
-    src: KnowledgeSource, ref: MediaSourceRef, *, fmt: str, media_type: str = ""
+    src: KnowledgeSource, ref: MediaSourceRef, *, fmt: str, media_type: str
 ) -> str | None:
     """Queue a source media job for the item at `ref.address`, in `home(src)` (the
     namespace, or a mirrored source's mirror: `src` names it), and answer its id; None
     before every live replica transcribes a source's media (a config stored at the gate's
-    edge) or when no route takes `fmt`. The caller checked that no job of this revision is
-    open there; one of an older revision still open runs first, since the queue runs an
-    address's jobs one at a time, and ends `source_changed` or `superseded`. The row names
-    neither the item nor its address outside its media record."""
+    edge). The caller checked that a route takes `fmt` and `media_type`
+    (`extractors.media_route`) and that no job of this revision is open there; one of an
+    older revision still open runs first, since the queue runs an address's jobs one at a
+    time, and ends `source_changed` or `superseded`. The row names neither the item nor its
+    address outside its media record."""
     if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
-        return None
-    if await extractors.media_route(fmt, media_type) is None:
         return None
     job_id = str(uuid.uuid4())
     row = ingestions.ingestion_row(
@@ -636,7 +635,7 @@ async def queue_item(
     ref: MediaSourceRef,
     *,
     fmt: str,
-    media_type: str = "",
+    media_type: str,
     f: dict[str, Any],
     turn: TurnResult,
 ) -> str:
@@ -651,12 +650,15 @@ async def queue_item(
     when `media.resubmits` says so, else the item is given up with
     `transcription_failed:<code>` until a full listing grants it a retry. Anything else
     (no job, one that ended ready, one of another revision, open or not) is submitted.
-    A submit refused (the fleet gate, no route) skips the item."""
+    An item that would be resubmitted or submitted is `skipped` instead when no route
+    takes it, counted `no_extractor`, or when the fleet gate refuses it, counted in
+    `turn.skipped`."""
     from server.knowledge.app import source_sync  # it imports this module
 
     uri = media.job_uri(src.source_id, ref.address)
     jobs = await _jobs(src, turn, home(src)[0], uri)
     latest = jobs.get(uri)
+    ended: dict[str, Any] | None = None  # failed or cancelled at this revision
     if latest is not None and (record := _at(latest, ref)) is not None:
         if latest["state"] in OPEN_STATES:
             return "queued"  # its job writes the copy
@@ -666,20 +668,22 @@ async def queue_item(
             if str(f["id"]) not in turn.checks_released:
                 return source_sync.hold_entry(f, turn, record.held)
         elif latest["state"] in ("failed", "cancelled"):
-            route = await extractors.media_route(fmt, media_type)
-            if route is None:
-                turn.unconverted_for("no_extractor")
-                return "skipped"
-            max_s = media.effective_max_seconds(settings.knowledge_stt_max_media_seconds, route)
-            if not media.resubmits(
-                latest,
-                full=turn.full,
-                now=datetime.now(UTC).replace(tzinfo=None),
-                max_seconds=max_s,
-                max_bytes=settings.knowledge_stt_max_media_bytes,
-            ):
-                code = str(latest["error_code"] or "failed")
-                return source_sync.give_up(f, turn, media.transcription_failed(code))
+            ended = latest
+    route = await extractors.media_route(fmt, media_type)
+    if route is None:
+        turn.unconverted_for("no_extractor")
+        return "skipped"
+    if ended is not None:
+        max_s = media.effective_max_seconds(settings.knowledge_stt_max_media_seconds, route)
+        if not media.resubmits(
+            ended,
+            full=turn.full,
+            now=datetime.now(UTC).replace(tzinfo=None),
+            max_seconds=max_s,
+            max_bytes=settings.knowledge_stt_max_media_bytes,
+        ):
+            code = str(ended["error_code"] or "failed")
+            return source_sync.give_up(f, turn, media.transcription_failed(code))
     job_id = await submit(src, ref, fmt=fmt, media_type=media_type)
     if job_id is None:
         turn.skipped += 1
