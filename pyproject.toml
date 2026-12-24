@@ -209,6 +209,8 @@ local-embedder = [
   # 0.9.1 is the first to allow pillow 13, which fixes critical CVEs in 12.x. 0.10 reads
   # passages several batches ahead of the scores the local reranker reads, which leaves the
   # reranker no point between batches to stop at its deadline (server/embedding/local_rerank.py).
+  # The local_model cases of tests/unit/test_local_models.py, run by CI's local models job, are
+  # the check: a release above the cap passes them first.
   "fastembed>=0.9.1,<0.10",
   "onnxruntime>=1.23",      # the first to run local:qwen3-0.6b's 8-bit weights (MatMulNBits)
   "pillow>13.0.0",
