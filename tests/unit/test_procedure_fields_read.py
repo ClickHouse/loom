@@ -157,6 +157,24 @@ async def test_procedure_fields_of_a_head_that_moved_on_are_left_out(
     assert moved["use_guidance"].lifecycle.procedure_status == "unknown"
 
 
+async def test_file_rows_match_a_version_that_reached_the_row_as_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A UInt64 can reach a row as text: its fields still match the revision it names."""
+
+    async def sliced(_ch: Any, sql: str, params: dict[str, Any], name: str) -> list[dict[str, Any]]:
+        if "procedure_fields" not in sql:
+            return []
+        return [{"org": "o", **_identity("k"), "version": 2, "procedure_fields": QUARANTINED}]
+
+    monkeypatch.setattr(reads, "query_all_sliced", sliced)
+    row = _row("k", "procedural", version="2")
+
+    await mff.guided_file_rows("o", [row])
+
+    assert row["use_guidance"].lifecycle.procedure_status == "quarantined"
+
+
 async def test_file_rows_read_procedure_fields_for_each_procedure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

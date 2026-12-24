@@ -1739,7 +1739,9 @@ async def _set_procedure_fields(org: str, rows: list[dict[str, Any]]) -> None:
         if r.get("memory_type") == "procedural"
     ]
     try:
-        fields = await memory_reads.procedure_fields({key: row["version"] for key, row in wanted})
+        # a UInt64 can reach a row as text
+        versions = {key: int(row["version"]) for key, row in wanted}
+        fields = await memory_reads.procedure_fields(versions)
     except Exception as e:  # noqa: BLE001 — an unread procedure leaves its status unknown
         degradations.partial("use_guidance", "procedure_state_unknown", e)
         log.debug("procedure fields unavailable: %s", type(e).__name__)
