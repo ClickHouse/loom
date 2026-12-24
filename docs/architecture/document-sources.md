@@ -396,7 +396,9 @@ A `github` source's count is the installation's token, one page of the repositor
 installation reaches and one page of issues updated since the last turn for each
 repository: two more than its repositories while that page of 100 names every one of
 them, and one more for each further page of the listing or each repository a listing
-that stops early leaves to be looked up. The token request has no documented rate.
+that stops early leaves to be looked up. The token request has no documented rate. A
+source with an item that reads pull requests also ends the turn with its
+[revalidation](#revalidation) pass, which reads each stored open pull request due again.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).

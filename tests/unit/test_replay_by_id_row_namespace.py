@@ -490,9 +490,10 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     check that passes `files_row=True`, or by one that asks another role than the op's
     own, which is the role a repeat is checked at; or when one is served to a token
     narrowed below the namespace. `memory.instructions_sync`, `credentials.list` and
-    `delegation.revoke` decide per row whom they answer and note no single namespace a
-    repeat could be checked on, so they keep no stored answer. Whoever adds an op
-    addressed by a row's id that stores an answer decides what its repeat is checked on."""
+    `delegation.revoke` are admitted by their handler's own checks, on several namespaces
+    or on none, and note no single namespace a repeat could be checked on, so they keep no
+    stored answer. Whoever adds an op addressed by a row's id that stores an answer
+    decides what its repeat is checked on."""
     keeps = [
         op
         for op in ALL_OPERATIONS
