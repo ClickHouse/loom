@@ -1838,7 +1838,7 @@ def _history_row(row: Mapping[str, Any]) -> dict[str, Any]:
     from server.memory.store.history import HistoryVersion
 
     guard = HistoryGuard(str(row["memory_key"]), frozenset(), {}, frozenset())
-    return history_row(HistoryVersion.from_row(row), guard).model_dump(mode="json")
+    return history_row(HistoryVersion.from_row(row), guard, set()).model_dump(mode="json")
 
 
 def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_history() -> None:
@@ -1958,7 +1958,7 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     key = ("a", "-", "-", "deploy/order")
     guard = HistoryGuard("deploy/order", frozenset(), {key: (2, now)}, frozenset())
     rows = [
-        history_row(HistoryVersion.from_row(r), guard).model_dump(mode="json")
+        history_row(HistoryVersion.from_row(r), guard, set()).model_dump(mode="json")
         for r in (marker, earlier)
     ]
     reason = f"{expiry.ANONYMIZED_REASON}|{_SAID}"

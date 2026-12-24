@@ -414,9 +414,11 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(set_commit, "get_embedder", lambda: Placed())
-        await _set(org, "s2", "pet_new", "The user also has a cat named Tom")
-        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi")
-        await _set(org, "s2", "car", "The user drives a blue car")
+        # Judged before each answers, so the marks are in when the write returns.
+        judged = {"wait_for_verdict": True}
+        await _set(org, "s2", "pet_new", "The user also has a cat named Tom", **judged)
+        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi", **judged)
+        await _set(org, "s2", "car", "The user drives a blue car", **judged)
     marks = await _marks(ch, org)
     assert marks["pet_new"] == 1 and marks["bird"] is None and marks["car"] is None
 

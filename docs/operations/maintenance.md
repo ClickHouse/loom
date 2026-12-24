@@ -176,7 +176,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's

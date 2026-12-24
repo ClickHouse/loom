@@ -342,11 +342,13 @@ _EXPAND_OPTION: dict[str, Any] = {
 
 
 # The fields a tier's listing leaves out, by tool or op name, since the listing sits at its
-# ceiling; a call that sends one is still served. The coding and tasks tiers both leave
-# out loom_search's tag, section, shaping and facet options, its live deadline and its
-# linked items, and the coding tier its date window and the `labels` of memory.set and
-# working_memory.set too: there a bot's write that declares nothing after reading nothing
-# is stored unchecked, and the one refusal that names `labels` answers a call that sent it.
+# ceiling; a call that sends one is still served. The coding and tasks tiers both leave out
+# loom_search's tag, section, shaping and facet options, its live deadline and its linked
+# items, and the coding tier its date window, the `labels` of memory.set and
+# working_memory.set and memory.set's `wait_for_verdict` too: there a bot's write that
+# declares nothing after reading nothing is stored unchecked, and the one refusal that names
+# `labels` answers a call that sent it; a new key answers `pending`, and its verdict lands
+# on the row.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -360,7 +362,7 @@ _UNLISTED_BY_BOTH_TIERS = frozenset(
 _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
-        "memory.set": frozenset({"labels"}),
+        "memory.set": frozenset({"labels", "wait_for_verdict"}),
         "working_memory.set": frozenset({"labels"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},

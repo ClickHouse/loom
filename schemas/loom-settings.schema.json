@@ -7482,6 +7482,12 @@
           "type": "integer",
           "description": "Max chunks per memory.set value (48 ≈ 34 KB); the tail is recorded in loom.memory_drops as chunk.split/truncated."
         },
+        "memory_set_verdict_steps_max": {
+          "default": 64,
+          "minimum": 0,
+          "type": "integer",
+          "description": "New keys a process judges at once after their answer under ClickHouse alone; a write past it waits for its verdict, so a writer faster than the steps is slowed. 0: every write waits."
+        },
         "memory_shared_definitions_max": {
           "default": 500,
           "minimum": 1,

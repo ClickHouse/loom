@@ -46,6 +46,7 @@ from server.memory.app import (
     pin_guard,
     private_notes,
     scan_ceiling,
+    set_after_answer,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -1288,6 +1289,11 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
+    if set_after_answer.answers_before_verdict(w):
+        # An ordinary new memory under ClickHouse alone: its vectors and verdict follow the
+        # answer.
+        await _store_label_state(w)
+        return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 
     deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000

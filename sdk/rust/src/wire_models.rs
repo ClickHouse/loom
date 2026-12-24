@@ -14767,6 +14767,12 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub wait_for_verdict: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub proposed: Option<bool>,
     #[serde(
         default,
@@ -14827,6 +14833,7 @@ impl MemorySetInput {
             char_limit: None,
             sensitivity: None,
             dry_run: None,
+            wait_for_verdict: None,
             proposed: None,
             citations: None,
             derived_from: None,
@@ -15003,6 +15010,10 @@ impl MemorySetInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn wait_for_verdict(mut self, wait_for_verdict: bool) -> Self {
+        self.wait_for_verdict = Some(wait_for_verdict);
         self
     }
     pub fn proposed(mut self, proposed: bool) -> Self {
@@ -107355,6 +107366,12 @@ pub struct MemoryPinInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub wait_for_verdict: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub proposed: Option<bool>,
     #[serde(
         default,
@@ -107415,6 +107432,7 @@ impl MemoryPinInput {
             char_limit: None,
             sensitivity: None,
             dry_run: None,
+            wait_for_verdict: None,
             proposed: None,
             citations: None,
             derived_from: None,
@@ -107591,6 +107609,10 @@ impl MemoryPinInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn wait_for_verdict(mut self, wait_for_verdict: bool) -> Self {
+        self.wait_for_verdict = Some(wait_for_verdict);
         self
     }
     pub fn proposed(mut self, proposed: bool) -> Self {

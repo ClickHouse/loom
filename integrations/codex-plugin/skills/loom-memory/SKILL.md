@@ -82,7 +82,9 @@ you one.
 ## Writing, reading, reviewing
 
 - Read the receipt: `noop: true` wrote nothing (`merged_into_key` holds the
-  fact); `status: duplicate`: leave both rows; a conflict: revise as `next` says.
+  fact); `status: duplicate`: leave both rows; a conflict: revise as `next` says;
+  `conflict_verdict: pending`: stored, checked after the answer, its verdict landing on the
+  row's `status`.
 - `private: true` on `memory.set` keeps a note for this person (a guess, a local
   quirk), never what the team should follow. Check that the answer says
   `private: true`. If refused, tell the user; do not save it to the team.

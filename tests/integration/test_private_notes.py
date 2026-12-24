@@ -417,12 +417,13 @@ async def test_a_note_is_judged_beside_its_own_teams_notes_only(team: _Team) -> 
     await team.ok("ann", "memory.set", **_note(private=False, namespace=HOME, memory_key="own"))
     at = {"namespace": HOME, "owner_email": ANN, "conflict_threshold": 0.5}
     await team.ok("ann", "namespace.register", **at)
-    same = await team.note(memory_key="for-payments")
-    other = await team.note(memory_key="for-audit", value=CLOSE, namespace="audit")
+    judged = {"wait_for_verdict": True}
+    same = await team.note(memory_key="for-payments", **judged)
+    other = await team.note(memory_key="for-audit", value=CLOSE, namespace="audit", **judged)
     assert (same["conflict_verdict"], other["conflict_verdict"]) == ("clear", "clear")
     for key in ("own", "for-payments", "for-audit"):
         assert (await team.head(HOME, key)).status == "active"
-    beside = await team.note(memory_key="also-payments", value=CLOSE)
+    beside = await team.note(memory_key="also-payments", value=CLOSE, **judged)
     assert beside["conflict_verdict"] == "conflict"
 
 

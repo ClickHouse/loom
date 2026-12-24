@@ -20206,6 +20206,7 @@ type MemorySetInput struct {
 	CharLimit           Optional[int64]    `json:"char_limit,omitempty"`
 	Sensitivity         *string            `json:"sensitivity,omitempty"`
 	DryRun              *bool              `json:"dry_run,omitempty"`
+	WaitForVerdict      *bool              `json:"wait_for_verdict,omitempty"`
 	Proposed            *bool              `json:"proposed,omitempty"`
 	Citations           *[]Citation        `json:"citations,omitempty"`
 	DerivedFrom         Optional[[]string] `json:"derived_from,omitempty"`

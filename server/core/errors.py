@@ -2615,7 +2615,8 @@ class ProviderUnavailableError(LoomServerError):
     last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
     `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
-    write, so they have stored nothing, and `memory.ask` has no answer without its
+    write, so they have stored nothing (a new memory that answers before its embed raises
+    none: the embedding worker embeds it), and `memory.ask` has no answer without its
     synthesis. `provider` and `model` name the call; the message names the last failure's
     status and any error code the body adds to it, never the provider's answer body. A
     request the provider refused (another 4xx) keeps its own error, and a leg that can do

@@ -204,6 +204,8 @@ def _input(**kw: Any) -> MemorySetInput:
         "memory_key": "release_day",
         "value": "Deploys happen on Thursday",
         "classify": False,
+        # These tests read the verdict in the answer.
+        "wait_for_verdict": True,
     }
     base.update(kw)
     return MemorySetInput(**base)
