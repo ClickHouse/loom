@@ -150,13 +150,19 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "files",
     "kept_tags",
     # a search hit's explanation, which names the source its writer gave; the source and
-    # the provenance pointer `memory.set` stores as sent, with no format; the reason its
-    # request gave for the expiry it set; and its type, which a request names freely
+    # the provenance pointer `memory.set` stores as sent, with no format; the reasons a
+    # version stores for its expiry, redaction, lock and rejection: a write that declares
+    # its class sends the expiry's, the expiry sweep's anonymize marker repeats it in the
+    # redaction's (`expiry.plan`), and a restore, an import, writes each as its payload
+    # holds it (`snapshot_rows.restore_rows`); and its type, which a request names freely
     # (`MemoryType`), so a copied row's type is its writer's text
     "explanation",
     "source_resource_id",
     "source_trace",
     "expire_reason",
+    "redaction_reason",
+    "lock_reason",
+    "rejection_reason",
     "memory_type",
     "metadata",
     "properties",
@@ -272,7 +278,16 @@ _DECISION_TEXT: Final = frozenset(
 # shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
 # its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
 # read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`).
+# (`ReviewEntry.before`, `.after`); the start of a copied memory's text a briefing's
+# anchor and an inspection's newest row show (`BriefEvidence.excerpt` under `evidence`,
+# `InspectRow.excerpt` under `newest`); the evidence of a link a copied memory's
+# provenance lists (`MemoryProvenanceLink.evidence`, under `links`), which a decision's
+# record writes from its scenario, as it writes the link's explanation from its outcome;
+# and a copied definition's names and scope as its value writes them, on a claim of a
+# dispute (`DefinitionClaim.term`, `.aliases`, `.applies_to`, under `claims`), another
+# claim a dispute's detail lists (`OtherClaim.term`, `.applies_to`, under `others`) and
+# the definition that detail is of (`DefinitionDisputeDetail.applies_to`, under
+# `definition_dispute`), whose folded `names` address the dispute as a key does.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -296,6 +311,12 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),
+    "evidence": frozenset({"excerpt"}),
+    "newest": frozenset({"excerpt"}),
+    "links": frozenset({"evidence"}),
+    "claims": frozenset({"term", "aliases", "applies_to"}),
+    "others": frozenset({"term", "applies_to"}),
+    "definition_dispute": frozenset({"applies_to"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

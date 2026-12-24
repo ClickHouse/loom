@@ -18837,6 +18837,22 @@ in ClickHouse as before.
      `tests/unit/test_tracker_source_add.py` checks N's gate; the mixed-version gate does
      not check this rule.
 
+789. **What the memory reads fence of a copied record** (no migration, no stored form, no
+     wire model change). On a record whose `source_class` is `imported` or `external`, N
+     fences the start of a memory's text on `memory.brief`'s evidence anchors and
+     `memory.inspect`'s newest rows (`excerpt`), a link's `evidence` on
+     `memory.provenance`, a definition's term, aliases and scope on a claim of
+     `memory.definitions.disputes` and in `use_guidance.definition_dispute`, and the
+     reasons a version stores for its lock, rejection and redaction on the memory reads
+     and `run.reliance`: in an MCP answer's text block, in its `structuredContent` for a
+     client whose model reads it, and in the assistant's tool results. N-1 serves those
+     fields unfenced, so while both builds serve, the same call reads them fenced from N
+     and unfenced from N-1; over HTTP both serve them as stored. N's reply budget counts
+     the markers for a client whose model reads `structuredContent`, so a reply near its
+     budget can be cut sooner on N than on N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
