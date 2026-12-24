@@ -150,7 +150,6 @@ async def get_by_key(
     scope: ReadFilters,
     ch: _CHClient | None = None,
     include_tombstoned: bool = False,
-    include_usage_totals: bool = False,
     fresh: bool = False,
     strong: bool = False,
     include_expired: bool = True,
@@ -188,7 +187,6 @@ async def get_by_key(
         scope=scope,
         ch=ch,
         include_tombstoned=include_tombstoned,
-        include_usage_totals=include_usage_totals,
         fresh=fresh,
         strong=strong,
         include_expired=include_expired,
@@ -233,7 +231,6 @@ async def _get_by_key(
     include_tombstoned: bool,
     fresh: bool,
     strong: bool,
-    include_usage_totals: bool = False,
     include_expired: bool = True,
 ) -> MemoryRow | None:
     """`get_by_key`'s read; `for_write` leaves out no row (`get_by_key_for_write`)."""
@@ -255,8 +252,7 @@ async def _get_by_key(
         )
         if head is None:
             return None
-        hydrated = _hydrate(head)
-        return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+        return _hydrate(head)
     if for_write:
         label = label_scope.every_row(identity.namespace)
     else:
@@ -321,8 +317,7 @@ async def _get_by_key(
     )
     if row is None:
         return None
-    hydrated = _hydrate(row)
-    return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
+    return _hydrate(row)
 
 
 async def live_heads_of_key(
