@@ -2344,10 +2344,10 @@ async def test_a_retried_module_the_window_takes_out_outlives_a_stop_after_the_m
     again, and the root, which the window hands the file on to, fails: the pass's move
     lands, and the pass stops at the end of the unbuilt marks, before its write of the key,
     which still owes `svc` from `a` beside the root from `b`. The next pass, at `c` too,
-    reads that entry as one another pass wrote: no window from the moved watermark takes
-    `svc/go.mod` out, so the root, which holds the file marked from `a` and which the key
-    owes from `b`, runs in full in `svc`'s place. Its delta applies the file, which ends
-    the mark, the key is left empty, and the pass after it finds the tier current."""
+    reads that entry as one no window from the moved watermark takes out (`_known_retry`):
+    the root, which holds the file marked from `a` and which the key owes from `b`, runs
+    in full in `svc`'s place. Its delta applies the file, which ends the mark, the key is
+    left empty, and the pass after it finds the tier current."""
     a, b, c = (n * 40 for n in "abc")
     state = {"git_head": b, "scip_commit_go": a}
     rows = {"main.go", "svc/old.go"}
@@ -4627,6 +4627,42 @@ async def test_a_refused_delta_puts_back_the_base_another_pass_wrote_for_a_modul
     )
     assert await _native_pass(_versioned_repo(state), _Cfg()) == "FileRefused"
     assert json.loads(state[w.RETRY]) == {"svc": a} and state[w.WATERMARK] == b
+
+
+@pytest.mark.asyncio
+async def test_a_refused_delta_puts_back_the_key_with_the_entry_of_a_module_the_checkout_lacks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The watermark is at `b`, the key owes `svc` from `a` and the root from `b`, and the
+    target holds no `svc/go.mod`: the pass runs the root from `b` alone. The run owes the
+    root in full before its apply, and its delta is refused (over the node cap): the key
+    the refusal puts back owes the root from `b` again and still holds `svc` from `a`, as
+    every write of the key before the pass's move does (`_absorb`)."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"svc": a, ".": b})}
+    monkeypatch.setattr(w.settings, "code_scip_delta_max_nodes", 10)
+    calls: list[tuple[str, list[str]]] = []
+
+    async def harness(co, base, head, out, modules, cfg_):
+        calls.append((base, list(modules)))
+        files = [{"path": f"z{i}.go", "symbols": [], "edges": []} for i in range(5)]
+        (out / ".json").write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
+        return Unmasked(b"done .\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=[""]))
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    assert await _native_pass(_versioned_repo(state), _Cfg()) == "FileRefused"
+    assert calls == [(b, ["."])]
+    assert json.loads(state[w.RETRY]) == {".": b, "svc": a} and state[w.WATERMARK] == b
 
 
 @pytest.mark.asyncio

@@ -55,14 +55,14 @@ after its move (`_owe_after_move`), and each module holding one of its files mar
 from the entry's base, or from any base where the entry owes it in full, is owed in
 its place from the entry's base, or in full where the pass's map owes the holder from
 another commit, whether the pass read the entry or another pass wrote it since
-(`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window from the
-watermark hands on or deletes with it, which that window's runs answer for. A pass
-that stops before its move leaves that window to the next pass, whose target can put
-the `go.mod` back, so the key keeps the entry until that write; where a pass stops
-between its move and that write, the next pass reads the entry as another pass's
-(`_absorb`). A module whose delta applied is built, whatever line of the output
-names it failed. A module noted `unavailable` runs again when a window changes
-it, or with a module that failed or was held beside it. A module failure that no retry
+(`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window from the watermark
+hands on or deletes with it, which that window's runs answer for. A pass that stops
+before its move leaves that window to the next pass, whose target can put the `go.mod`
+back, so the key keeps the entry until that write; where a pass stops between its move
+and that write, the next pass reads it as an entry no window from the moved watermark
+takes out (`_known_retry`). A module whose delta applied is built, whatever line of the
+output names it failed. A module noted `unavailable` runs again when a window changes it,
+or with a module that failed or was held beside it. A module failure that no retry
 key names clears the watermark, so every module runs until a run gets as far as naming
 the modules that failed; the commit it clears is kept first (`DELETED_SINCE`), so the
 full run, in that pass or a later one, still retires the Go files the branch deleted
@@ -787,8 +787,8 @@ async def _absorb(
     was, and the next pass's window from there, to a target that puts the module's
     `go.mod` back, neither hands on nor deletes those files, which the module's run from
     the entry's base then answers for. A pass that stops after its move and before that
-    write leaves the entry, which the next pass, whose window from the moved watermark
-    does not take that `go.mod` out, reads as one another pass wrote (`_of_checkout`)."""
+    write leaves the entry, which the next pass reads as an entry no window from the
+    moved watermark takes out (`_known_retry`)."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     with own_write_reads():
         stored = await _retry(repo, cfg)

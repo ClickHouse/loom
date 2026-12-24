@@ -3667,8 +3667,8 @@ the move unless a run of the pass built them from its base or in full.
 
 Such a module stays in the key until the pass's write after its move: a pass that stops
 before its move leaves the watermark where it was, and the next pass's window from
-there, to a branch head that puts the `go.mod` back, names none of the files the module
-marked, so the module runs from its base again. A pass that stops after its move and
+there, to a branch head that puts the `go.mod` back, hands none of the files the module
+marked on, so the module runs from its base again. A pass that stops after its move and
 before that write leaves the entry there, and the next pass reads it as one no window
 from the watermark takes out: the module that holds each such file runs from the entry's
 base in its place, or in full where the key names that module from another commit.
