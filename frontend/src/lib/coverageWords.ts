@@ -62,7 +62,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   credential: "its stored key could not be read",
   upstream_error: "the source answered with an error",
   mapping_changed: "its tool changed and needs approval",
-  owner: "a connected account read only in its owner's own session",
+  owner: "a connected account read only as its owner",
   kind: "its kind is not searched live",
   source_limit: "past the live source limit",
   access_lists: "too many access lists to check",

@@ -124,7 +124,7 @@ class DocumentRow(BaseModel):
     change_note: str = ""
     published_by: str = ""
     # The row's label (docs/architecture/labels.md, `label_scope.HEAD_COLUMNS`), sticky:
-    # every write takes it from the row it replaces; this build writes no other value.
+    # the one knowledge.upsert computed, else taken from the row a write replaces.
     input_namespaces: list[str] = Field(default_factory=list)
     label_set_id: int = 0
     reach_removed: list[str] = Field(default_factory=list)
@@ -2195,8 +2195,9 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "protected_by",
     "protected_at",
     "protected_channel",
-    # The row's label: a write in a shadow is a derived row's, whose label this build
-    # cannot compute, so it keeps the one it replaces.
+    # The row's label: `knowledge.upsert` sets the one it computed, and every other write
+    # (a sync, a mirror pass, a metadata edit, a delete) computes none, so it keeps the
+    # one of the row it replaces.
     *label_scope.HEAD_COLUMNS,
 )
 # Columns of one revision's text write: a rewrite of the same text (a metadata edit, a

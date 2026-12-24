@@ -229,7 +229,7 @@ async def _write(
         nonlocal landed
         landed = True
 
-    with governance_journal.not_journalled(OP):
+    with governance_journal.not_journalled("memory.move_to_team"):
         try:
             await memory_repo.insert_versions_over_heads(
                 rows, read, ch=get_client(), exact=True, on_commit=on_commit, **insert

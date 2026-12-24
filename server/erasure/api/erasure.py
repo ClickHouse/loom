@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -31,6 +32,7 @@ from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.erasure.domain.receipts import store_label
 from server.erasure.domain.scopes import (
+    IdentifiedHashes,
     parse_namespace_list,
     parse_session_scope,
     parse_speaker_scope,
@@ -115,6 +117,10 @@ class ErasureRequestInput(BaseModel):
         "reads taken until the erasure finishes. Refused for every other scope.",
         json_schema_extra=MCP_HIDDEN,
     )
+    # The hashes of the upstream ids a speaker request's preview found by the person's
+    # stored identity, set by `speaker_saga.prepare` once it has read them: the ledger's
+    # stored scope holds them beside the request's, and so does the audit row.
+    _identified: IdentifiedHashes = PrivateAttr(default_factory=IdentifiedHashes)
 
     @model_validator(mode="after")
     def _speaker_scope_is_valid(self) -> ErasureRequestInput:

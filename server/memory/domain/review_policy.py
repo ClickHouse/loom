@@ -53,6 +53,13 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a write derived from other namespaces that would be held for review: it
+# is stored apart from the namespace, where none of its reviewers may read it.
+HELD_APART = (
+    "This write is derived from namespaces the reviewers of this namespace may not read, so "
+    "it cannot be held as a proposal for them: send it without proposed, into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 

@@ -6757,6 +6757,8 @@ in ClickHouse as before.
      `table_copied:audit_keys`, which copies every audit key into Postgres and deletes the
      copied rows from ClickHouse (rule 653), `heads_copied:working_memory`, which copies
      the live working-memory blocks and keeps the ClickHouse table (rule 410),
+     `heads_copied:label_sets` and `heads_copied:label_removals`, which copy the label
+     sets and removal entries labelled writes stored and keep the ClickHouse tables,
      `queue_carried:code_scip_batches`, which carries the
      compiler-tier batches still to apply (rule 408), `table_copied:service_accounts` and
      `table_copied:machine_identities`, which copy every service-account token and bot into
@@ -18408,12 +18410,13 @@ in ClickHouse as before.
      the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
      of segments and `errors_more` as the count left out on both builds, and a client
      that compares a `loc` with the keys it sent finds a long key whole on N and cut on
-     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
-     key or name segment that would take it past that, or that the 200-character bound
-     would change, ends the field at its parent with ` (at a name that is not shown)`, a
-     note that ends a listed `msg` moves to after the field, and the later errors follow
-     in order while each fits whole. N-1's rows join every error and cut the text at 200
-     characters, which can cut a key or drop the message. The code, the class and the
+     N-1. N's rows write `<field>: <message>`: a key or name segment that would take the
+     field past 100 characters, or that the 200-character bound would change, ends the
+     field at its parent with ` (at a name that is not shown)`; an index never ends it,
+     so the indexes after its last name can take it past 100; a note that ends a listed
+     `msg` moves to after the field; and the later errors follow in order while each
+     fits whole. N-1's rows join every error and cut the text at 200 characters, which
+     can cut a key or drop the message. The code, the class and the
      200-character bound are the same on both builds. Each build writes the rows of the
      calls it serves and no build rewrites one, so the rows of a rollout hold both forms
      for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
@@ -18472,6 +18475,108 @@ in ClickHouse as before.
      write of `[]`, N-1's `ignored_args`, N's write of a class once N-1 stops and its
      role change that keeps it, and that a grant N-1 revokes and writes again lists no
      class.
+778. **Writes are labelled once every replica stores labelled rows**
+     (`394_write_labels_gate.sql`, no statement; `label_scope.WRITE_LABELS_MIGRATION`): N
+     stores a `memory.set`, `memory.pin` or `knowledge.upsert` whose label names a
+     namespace in the target's derived shadow once every live process runs
+     `373_run_reads.sql` (`label_scope.LABEL_MIGRATION`), which N-1 runs too. N-1 serves no
+     shadow row, so a row N stored labelled stays hidden from it, but it computes no label:
+     it stores the same write unlabelled in the target and names the label fields in
+     `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
+     `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
+     label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
+     until `machines.fleet_at` says every live process runs the gate migration, and a
+     client built with `require_write_labels` holds those writes until then
+     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
+     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
+
+779. **Turn-map participants can hold person keys** (`395_person_identities.sql`: the
+     column `person_keys` of `loom.discussion_turns`, default `[]`, and its index
+     `idx_person_keys`; `person_identity.PERSON_IDENTITY_MIGRATION`): N's speaker preview
+     reads the upstream ids of the participants whose stored person identity holds the
+     person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
+     ids) and records each as a `preview_identified` row of its record, and N's
+     confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
+     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
+     says every live replica runs migration 395, and N itself writes none: while N-1
+     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
+     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
+     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
+     request's are. The index is metadata N-1 never reads, and no row holds a key before
+     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
+     stamps keys linked through an upstream id only on a participant S10 reads by that id,
+     and another participant's keys only from its own email, which it also stores and an
+     erasure by that email matches: a participant holding keys and no id or email an
+     erasure path finds would outlive the person's erasure.
+     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
+     does not check this rule.
+
+780. **Identity turns and the per-reader group cap** (no migration; `kinds` on
+     `knowledge.source.worker.claim` and `turn_kind` in its answer; the op
+     `knowledge.source.worker.put_identities`; `identity_stream` and `identity_kind` on
+     `knowledge.source.worker_assign` and its preview, and in the answer of
+     `knowledge.source.inspect`; `identities` in an assigned source's sync answer; the
+     explanation codes `group_cap_exceeded` and `group_cap_unknown`; the stored option
+     keys of the same names, the sync state key `identities` and a source's over-cap row,
+     the group `''` of `loom.knowledge_group_members`). A dashboard of N-1 shows a code
+     it has no words for as such. N-1 names `kinds` in `ignored_args` and offers
+     document turns only, and its claim answer carries no `turn_kind`, which N's worker
+     reads as a document turn. A worker of N-1 sends no `kinds`, so N offers it document
+     turns only and the source's groups, which no identity turn wrote, admit nobody. N-1
+     names `identity_stream` and `identity_kind` in `ignored_args` and stores neither,
+     and each assignment, pause or resume of an assigned source it writes stores the
+     options without them, which ends the source's identity turns, and its groups admit
+     nobody, until the stream is assigned again; its update of the source's
+     `discover_org_wide` or `reads_as` keeps every other stored option. No new field is a
+     close match of a field N-1 declares on the op that takes it, so none is refused as
+     a misspelling. While both builds serve, an N-1 replica refuses an identity turn's
+     `renew` as `CLAIM_LOST`, since it does not parse the claim, and answers its
+     `put_identities` 404, after which the worker stops the turn without its last put;
+     the source's turn lease then runs out within
+     `knowledge_source_sync_max_pass_seconds`, as after a document turn an N-1 answer
+     stopped, the identity turn then waits as a failed one (its claim recorded that
+     wait), and the memberships keep the `read_at` of the last whole turn.
+     N-1 copies the sync state's other keys when it writes one, so it keeps
+     `identities`. N-1 reads no membership of an assigned source, so a group entry of
+     one admits nobody on an N-1 replica, and it never reads the over-cap row: it
+     applies no per-reader cap, and its crawl publication tombstones a crawl source's
+     over-cap row, which leaves that source uncapped until N's next publication. N-1
+     journals that tombstone by a group row's rules, as a restriction, although it lifts
+     the cap, so no widening record is written for a restore to make again. A
+     rollback leaves the option keys, which N-1 ignores, the memberships, which it reads
+     for no assigned source, and the entity records of origin `stream:<source name>`.
+     `tests/unit/test_source_worker_identities.py` and
+     `tests/unit/test_crawl_group_membership.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+781. **A personal agent token reads its creator's connected accounts live** (no
+     migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
+     signs the optional Boolean `live_accounts` claim into a personal agent token unless
+     the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
+     and permission rechecks of the creator's connected sources for a token that carries
+     the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
+     them for that token and answers it as before (`owner` or `identity` skips,
+     `not_permitted`, and a live search whose live section fails as unavailable, where N
+     searches it): a mixed fleet fails closed. N answers a live search from a token that
+     names no person (a Standard token, or a personal token without the claim)
+     `not_served`, which unified search skips as `not_permitted` while it keeps its
+     service legs; N-1 fails that live section as unavailable. A token N-1 mints carries
+     no claim, and N reads a missing claim as false, so it keeps what it had until the
+     person mints another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
+     when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
+     prints the token and says so, and the dashboard notes that such a token does not
+     search connected accounts live. N also counts a delegated token's flat `admin` in
+     the closed rows of `namespace.browse` and `code.repos` only where its creator holds
+     an admin grant in the org, and caps a delegated token's memory search `top_k` at its
+     creator's grant, where N-1 goes by the token's own role: each replica answers by its
+     own rule, and neither stores anything. The principal digest
+     (`context.principal_of`) counts the claim on N alone, so a page parked for such a
+     token on one build is not served to it by the other, which answers the page as
+     expired. Nothing is stored, so a rollback needs no step: a token keeps the claim and
+     N-1 ignores it. The mixed-version gate does not check it;
+     `tests/unit/test_live_leg_identity.py`,
+     `tests/unit/test_mirror_reader_identity.py` and `tests/unit/test_token_mint.py`
+     check N's side.
 
 ## What checks them
 

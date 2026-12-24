@@ -687,7 +687,8 @@ async def test_a_postings_page_counts_the_cut_namespace_beside_a_ranking_of_its_
     assert rankings and not any("loom.chunks" in sql for sql in rankings)
     assert [params["nss"] for params in ch.rankings()] == [["n"]]
     [count] = [params for sql, params in ch.sent if " AS aud_held" in sql]
-    assert count["nss"] == ["s"] and count["aud_wh"] == ["s"], "the cut namespace alone"
+    assert count["nss"] == ["s"], "the cut namespace alone"
+    assert count["aud_wh"] == ["s", "s~derived"]
 
 
 async def test_a_namespace_the_label_condition_narrows_ranks_its_postings_from_a_key_set(
