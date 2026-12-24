@@ -129,7 +129,8 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
 
 
 def repositories_of(src: KnowledgeSource) -> dict[str, Mapping[str, Any]]:
-    """Each `repository` item of the source by its id, `owner/name` lower-cased."""
+    """Each `repository` item of the source by its id, `owner/name` lower-cased, in the
+    source's order."""
     return {
         str(item["id"]): item
         for item in src.items
@@ -346,6 +347,19 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
+    """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
+    reads them: its last turn found it public, or the stored attestation covers its id
+    (`attested_ids`). None otherwise, for an entry that records no privacy too: a
+    repository made private, or made again as private, after a person's statement is
+    never read."""
+    repo_id = repo_id_in(detail, key)
+    if repo_id is None:
+        return None
+    public = detail["github_repositories"][key].get("private") is False
+    return repo_id if public or repo_id in attested_ids(kind_options) else None
+
+
 # A person's statement that the namespace's readers are the intended audience of the
 # source's private repositories, without which a private repository is not read.
 PRIVATE_REPOSITORIES_ATTESTED = OptionSpec(
@@ -413,6 +427,7 @@ __all__ = [
     "non_human",
     "parse_attested",
     "parse_credential",
+    "readable_id",
     "record_of",
     "repo_id_in",
     "repo_id_of",

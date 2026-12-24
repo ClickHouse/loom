@@ -458,6 +458,12 @@ describe("a GitHub source's edit", () => {
     });
   });
 
+  it("names the kind's default author tags", () => {
+    open({ ...GITHUB, kind_options: { author_tags: null } });
+    expect(screen.getByLabelText("Author tags")).toHaveTextContent("Kind default (on for issues)");
+    expect(screen.getByText(/Kind default: on for issues\.$/)).toBeInTheDocument();
+  });
+
   it("asks again once the repositories change", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
     vi.mocked(updateKnowledgeSource).mockRejectedValue(unattested());

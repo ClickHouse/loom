@@ -4462,8 +4462,9 @@ installation of a GitHub App that the deployment's operator creates and installs
     is no evidence: each repository it did not name is looked up, and no withdrawal is
     counted. The probe asks each page once, so a check never waits on the retries.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
-  reason, the end of a rate limit's pause, the start of its last listing that reached its
+  repository, its id, whether it was private when a turn last found it (`private`), its
+  status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`), reason, the end of
+  a rate limit's pause, the start of its last listing that reached its
   end (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
   cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
   last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
@@ -4553,20 +4554,23 @@ installation of a GitHub App that the deployment's operator creates and installs
 - **A live read.** `knowledge.get` with `fresh` reads a cited issue's own lookup now
   through the source's installation (`read_item_github.read_github_item`), its redirect
   never followed. The address must name an issue of one of the source's repositories,
-  and the sync state must hold GitHub's id of that repository, before any request goes
-  out: an address outside them, or a repository no turn has listed, reads `no_access`
-  with nothing sent, since the id is what tells a transfer (`moved`) from a rename of
-  its own repository (`unknown`). A present issue answers its state, `#<number> <title>`,
-  its link and its revision as the turn stamps the copy, ignore lists' digest included,
-  so an unchanged issue reads unchanged; its text, body and comments composed as a turn
-  composes them, is read only when the copy has no revision and the issue changed. A
-  404 or 410 reads `gone` and a transfer `moved`, which ask the source's sync to run;
-  only the sync's own lookup retires a copy. A 403 that is no rate limit reads
-  `no_access`. A rate limit answers `fresh_unavailable: rate_limited`; a refused
-  credential, an installation that holds more than reads and any other failure answer
-  `unavailable`, and the copy is served as stored. A read costs the lookup, and the comment
-  query when the text is read; the installation's token is minted at most once a
-  30 minutes for each org and credential in a process, and a refused credential drops
+  and the sync state must hold GitHub's id of that repository and show it readable as a
+  turn reads it, public as its last turn found it or private under a statement that
+  covers its id, before any request goes out. An address outside them, a repository no
+  turn has listed and a private one no statement covers read `no_access` with nothing
+  sent: the credential reads nothing past what a turn reads, and the id is what tells a
+  transfer (`moved`) from a rename of its own repository (`unknown`). A present issue
+  answers its state, `#<number> <title>`, its link and its revision as the turn stamps
+  the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
+  text, body and comments composed as a turn composes them, is read only when the copy
+  has no revision and the issue changed. A 404 or 410 reads `gone` and a transfer
+  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
+  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
+  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
+  more than reads and any other failure answer `unavailable`, and the copy is served as
+  stored. A read costs the lookup, and the comment query when the text is read; the
+  installation's token is minted at most once every 30 minutes for each org and
+  credential in a process and kept only in its memory, and a refused credential drops
   it, so the next read mints the token again and checks the permissions again. Nothing
   is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a

@@ -39,6 +39,7 @@ describe("checkLines", () => {
     expect(checkLines(new Error("boom"))).toBeNull();
     expect(checkLines({ documents: 0, more: false, sample: [] })).toBeNull();
     expect(checkLines({ checks: [{ name: "x", outcome: "unknown" }] })).toBeNull();
+    expect(checkLines({ checks: [{ name: "x", outcome: "toString" }] })).toBeNull();
     expect(checkLines(null)).toBeNull();
   });
 });

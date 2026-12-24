@@ -658,16 +658,11 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         missing_scope=found.missing_scope,
         users=found.users,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
-        checks=_checks(found.checks),
+        checks=[
+            KnowledgeSourceCheck(name=c.name, outcome=c.outcome, detail=c.detail)
+            for c in found.checks
+        ],
     )
-
-
-def _checks(lines: Sequence[source_probes.CheckLine]) -> list[KnowledgeSourceCheck]:
-    return [KnowledgeSourceCheck(name=c.name, outcome=c.outcome, detail=c.detail) for c in lines]
-
-
-# The mode line of a github check, by the rung its source reads at.
-_MODE_LINES = {"index": "Index: every issue is copied and kept current"}
 
 
 def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
@@ -675,8 +670,9 @@ def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
     words and its terms allow (`modes.mode`), before any choice of an admin's."""
     standing = contract_view.standing(src, {}, CardContract())
     rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
-    if line := _MODE_LINES.get(rung.name):
-        return KnowledgeSourceCheck(name="mode", outcome="passed", detail=line)
+    if rung.name == "index":
+        detail = "Index: every issue is copied and kept current"
+        return KnowledgeSourceCheck(name="mode", outcome="passed", detail=detail)
     shown = catalog_card.rung_text(rung).capitalize()
     detail = f"{shown}: below index, so issues are not all copied and kept current"
     return KnowledgeSourceCheck(name="mode", outcome="attention", detail=detail)
@@ -699,7 +695,7 @@ def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
 def _require_attested(
     attested: bool,
     private: Sequence[KnowledgeSourceRepository],
-    checks: Sequence[KnowledgeSourceCheck] = (),
+    checks: Sequence[KnowledgeSourceCheck],
 ) -> None:
     """BAD_CONFIG (reason private_not_attested) naming each of `private`, unless a person
     `attested` in this call that the namespace's readers are their intended audience. Its

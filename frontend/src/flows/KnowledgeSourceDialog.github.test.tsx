@@ -121,6 +121,8 @@ describe("a GitHub add", () => {
     fill();
     expect(screen.getByLabelText(/^App private key/)).toHaveAttribute("type", "password");
     expect(screen.getByLabelText("Author tags")).toHaveTextContent("Kind default (on for issues)");
+    expect(screen.getByText(/Kind default: on for issues\.$/)).toBeInTheDocument();
+    expect(screen.queryByText(/no author tag/)).toBeNull();
     const add = screen.getByRole("button", { name: "Add source" });
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     const lines = within(await screen.findByRole("list", { name: "Checks" })).getAllByRole("listitem");

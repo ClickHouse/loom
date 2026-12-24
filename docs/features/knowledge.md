@@ -7183,11 +7183,11 @@ loom docs cat https://docs.example.com/d/plan --fresh
   stored with `fresh_unavailable: "unavailable"`. A copy any reader of the namespace
   reads, whose source's own credential lost access, is served with
   `fresh.state: "no_access"`.
-- **Never stored.** Nothing the source returns is written: not the copy, not a cache, not
-  the request ledger, which counts each outcome alone (`out_fresh`). A document found
-  changed, gone or moved asks its source's sync to run. Each source read leaves one
-  `live.leg` row in the audit log naming the source, its credential mode and, outside
-  private work, the document's address
+- **Never stored.** Nothing the source returns of the document is written: not the copy,
+  not a cache, not the request ledger, which counts each outcome alone (`out_fresh`). A
+  document found changed, gone or moved asks its source's sync to run. Each source read
+  leaves one `live.leg` row in the audit log naming the source, its credential mode and,
+  outside private work, the document's address
   ([live broker](../architecture/live-broker.md#spans-and-audit-rows)); a document with
   no binding leaves none.
 - **Once a document.** Under a reply budget, the first page answers `fresh`; its
@@ -7207,7 +7207,9 @@ loom docs cat https://docs.example.com/d/plan --fresh
 - **A GitHub issue** is read by its own lookup through the source's App installation,
   which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
   `gone` and one transferred to another repository `moved`; a repository no sync of the
-  source has listed yet reads `no_access` with nothing sent
+  source has listed yet, and a private one no person's statement covers, read
+  `no_access` with nothing sent. The installation's token, minted from the App's key, is
+  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send

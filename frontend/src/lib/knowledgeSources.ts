@@ -903,20 +903,27 @@ export type PrivateAccess = "members" | "namespace";
  *  the kind's default applies. */
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
-/** The kind default's label on a github add: its issue threads are tagged unless set off. */
-export const AUTHOR_TAGS_ISSUES_DEFAULT = "Kind default (on for issues)";
-export const AUTHOR_TAGS_HELP =
-  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
-const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
-  { value: "default", label: "Kind default" },
+const AUTHOR_TAGS_ON =
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged.";
+const AUTHOR_TAGS_SET: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
 ];
 
+/** The kind default's label and help: a github source's issue threads are tagged unless set
+ *  off, any other kind's documents only when set on. */
+export function authorTagsDefault(kind: string): { label: string; help: string } {
+  return kind === "github"
+    ? { label: "Kind default (on for issues)", help: `${AUTHOR_TAGS_ON} Kind default: on for issues.` }
+    : { label: "Kind default", help: `${AUTHOR_TAGS_ON} Kind default: no author tag.` };
+}
+
 /** The choices offered: a stored value cannot be set back to the kind's default (an
  *  update keeps what it does not send), so only a source with none offers it. */
-export function authorTagsChoices(stored: AuthorTagsChoice = "default") {
-  return AUTHOR_TAGS_CHOICES.filter((c) => c.value !== "default" || stored === "default");
+export function authorTagsChoices(kind: string, stored: AuthorTagsChoice = "default") {
+  return stored === "default"
+    ? [{ value: "default" as const, label: authorTagsDefault(kind).label }, ...AUTHOR_TAGS_SET]
+    : [...AUTHOR_TAGS_SET];
 }
 
 export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
@@ -1350,7 +1357,7 @@ export const CHECK_OUTCOMES: Record<KnowledgeSourceCheckLine["outcome"], string>
 function checkLine(value: unknown): KnowledgeSourceCheckLine | null {
   if (typeof value !== "object" || value === null) return null;
   const { name, outcome, detail } = value as Record<string, unknown>;
-  if (typeof name !== "string" || !(typeof outcome === "string" && outcome in CHECK_OUTCOMES)) return null;
+  if (typeof name !== "string" || !(typeof outcome === "string" && Object.hasOwn(CHECK_OUTCOMES, outcome))) return null;
   return {
     name,
     outcome: outcome as KnowledgeSourceCheckLine["outcome"],
@@ -2875,7 +2882,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
 
 /** What a github add says under the App's fields. */
 export const GITHUB_INSTALLATION_HELP =
-  "An installation with read-only access to issues and metadata, and nothing more. Loom mints the installation's token for each read and never stores it.";
+  "An installation with read-only access to issues and metadata, and nothing more. Loom mints a short-lived token from the key when it reads and keeps it only in memory.";
 
 /** A private slack source's description, in place of `KIND_FORM.slack.about`. */
 export const SLACK_PRIVATE_ABOUT =

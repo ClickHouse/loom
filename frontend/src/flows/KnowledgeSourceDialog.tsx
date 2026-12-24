@@ -909,6 +909,7 @@ export function CheckSourceDialog({
     [org, namespace, name, nonce],
   );
   const running = result === null && error === null;
+  const lines = checkLines(result);
   return (
     <DialogFrame
       open={open}
@@ -934,7 +935,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {result && checkLines(result) && <SourceChecklist lines={checkLines(result) ?? []} />}
+      {lines && <SourceChecklist lines={lines} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

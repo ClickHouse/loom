@@ -888,7 +888,13 @@ function EditSourceItems({
           </div>
         )}
         {tags !== null && storedTags !== null && (
-          <SourceAuthorTags value={tags} onChange={setTags} stored={storedTags} id="source-author-tags" />
+          <SourceAuthorTags
+            value={tags}
+            onChange={setTags}
+            stored={storedTags}
+            id="source-author-tags"
+            kind={source.kind}
+          />
         )}
         {mining === null &&
           source.credential_mode === "shared" &&

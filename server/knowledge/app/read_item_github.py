@@ -2,16 +2,18 @@
 App installation, its redirect never followed, registered with `read_item` when this
 module is imported.
 
-The order is fixed. The address must name an issue of one of the source's repositories,
-and the source's sync state must hold GitHub's id of that repository, before any request
-goes out: an address outside them, or a repository no turn has listed yet, reads
-`no_access` with nothing sent, since the source's credential reads nothing past its own
-repositories and the id is what tells an issue moved to another repository (`moved`) from
+The order is fixed. Before any request goes out, the address must name an issue of one of
+the source's repositories, and the source's sync state must hold GitHub's id of that
+repository and show it readable as a turn reads it: public as its last turn found it, or
+private under a person's statement that covers its id (`github.readable_id`). An address
+outside them, a repository no turn has listed yet and a private one no statement covers
+read `no_access` with nothing sent: the source's credential reads nothing past what its
+turn reads, and the id is what tells an issue moved to another repository (`moved`) from
 a rename of its own repository (`unknown`), as the sync's retirement tells them. A read
 costs the lookup alone, and the comment query when the text is asked for. The
-installation's token is minted at most once a TOKEN_TTL_S for each org and credential in
-a process; a refused credential drops it, so the next read mints the token again and
-checks the installation's permissions again.
+installation's token is minted at most once every TOKEN_TTL_S for each org and credential
+in a process and kept only in its memory; a refused credential drops it, so the next read
+mints the token again and checks the installation's permissions again.
 
 A 404 or 410 reads `gone`, which asks the source's sync to run; only the sync's own
 lookup, after it checked that the installation still reads the repository, retires a
@@ -96,7 +98,7 @@ async def read_github_item(
         log.debug("github read_item %s: state unread: %s", src.source_id, type(e).__name__)
         return _UNAVAILABLE
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
-    repo_id = github.repo_id_in(detail, key)
+    repo_id = github.readable_id(detail, key, src.kind_options)
     if repo_id is None:
         return _NO_ACCESS
     credential = opts.credential if isinstance(opts.credential, str) else ""

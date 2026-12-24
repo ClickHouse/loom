@@ -55,6 +55,11 @@ def _source(*, org: str = "acme", items: list[dict[str, Any]] | None = None) -> 
     )
 
 
+def _attested(*covered: tuple[int, str]) -> dict[str, Any]:
+    """The kind options of a source whose stored statement covers `covered` (id, name)."""
+    return {"private_repositories_attested": github.attestation({"at": at(0)}, covered)}
+
+
 @pytest.fixture(scope="module")
 def key() -> tuple[str, Any]:
     return pem()
@@ -70,7 +75,8 @@ def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch, draw_scope: DrawS
 
 class _States:
     """The source's sync state as the reader reads it: GitHub's id of each repository a
-    turn listed. `down` makes the read raise; `reads` counts the reads."""
+    turn listed and whether it found it private. `down` makes the read raise; `reads`
+    counts the reads."""
 
     def __init__(self, repositories: dict[str, Any]) -> None:
         self.repositories = repositories
@@ -89,7 +95,7 @@ class _States:
 
 @pytest.fixture
 def states(monkeypatch: pytest.MonkeyPatch, hub: FakeGitHub) -> _States:
-    held = _States({key: {"repo_id": r.repo_id} for key, r in hub.repos.items()})
+    held = _States({k: {"repo_id": r.repo_id, "private": r.private} for k, r in hub.repos.items()})
     monkeypatch.setattr(source_store, "read_states", held.read_states)
     return held
 
@@ -143,6 +149,33 @@ async def test_an_ignore_list_moves_the_revision_as_the_turn_stamps_it(
     assert got.revision == f"{at(10)}#{github.ignore_digest(item)}"
 
 
+def _turned(world: _World, key: tuple[str, Any], item: dict[str, Any]) -> KnowledgeSource:
+    """A github source holding the repository `item`, once a sync turn wrote its copies and
+    its state."""
+    src = dataclasses.replace(
+        _sync_source(),
+        kind="github",
+        config={},
+        items=[item],
+        credential_enc=seal("knowledge_sources.credential", credential(key[0])),
+    )
+    world.sources = [src]
+    asyncio.run(source_sync.run_sync())
+    return src
+
+
+def _live_read(src: KnowledgeSource, key: tuple[str, Any]) -> Any:
+    """The fresh read of ISSUE in the draw scope a live leg opens."""
+
+    async def read() -> Any:
+        with upstream_draw.scope(
+            src.org, "live", credential_id="source:test", upstream="test", principal="live"
+        ):
+            return await read_github_item(src, ISSUE, _opts(key[0]))
+
+    return asyncio.run(read())
+
+
 @pytest.mark.parametrize("ignore", [{}, {"ignore_labels": ["wontfix"]}])
 def test_the_revision_equals_the_one_the_sync_turn_stored(
     world: _World, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch, ignore: dict[str, Any]
@@ -152,27 +185,30 @@ def test_the_revision_equals_the_one_the_sync_turn_stored(
     hub = FakeGitHub(key[1]).install(monkeypatch)
     hub.repo(API)
     hub.issue(API, 1, updated=10, labels=("bug", "p1"), state="closed")
-    src = dataclasses.replace(
-        _sync_source(),
-        kind="github",
-        config={},
-        items=[_item(API, **ignore)],
-        credential_enc=seal("knowledge_sources.credential", credential(key[0])),
-    )
-    world.sources = [src]
-    asyncio.run(source_sync.run_sync())
+    src = _turned(world, key, _item(API, **ignore))
     stored = world.docs[ISSUE]["metadata"]["source_revision"]
-
-    async def fresh_read() -> Any:
-        with upstream_draw.scope(
-            src.org, "live", credential_id="source:test", upstream="test", principal="live"
-        ):
-            return await read_github_item(src, ISSUE, _opts(key[0]))
-
-    got = asyncio.run(fresh_read())
+    got = _live_read(src, key)
     assert isinstance(got, ItemRead) and got.state == "present"
     assert got.revision == stored
     assert ("#" in stored) == bool(ignore)
+
+
+def test_a_repository_made_private_since_its_add_reads_no_access_unsent(
+    world: _World, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its turn keeps the copies it made while the repository was public and reads it no
+    more; the fresh read of such a copy sends nothing either."""
+    hub = FakeGitHub(key[1]).install(monkeypatch)
+    hub.repo(API)
+    hub.issue(API, 1, updated=10)
+    src = _turned(world, key, _item(API))
+    assert ISSUE in world.docs
+    hub.repos[API].private = True
+    asyncio.run(source_sync.run_sync())
+    assert ISSUE in world.docs
+    hub.requests.clear()
+    assert _live_read(src, key) == ItemRead(state="no_access")
+    assert hub.requests == []
 
 
 @pytest.mark.parametrize("status", [404, 410])
@@ -336,6 +372,35 @@ async def test_a_repository_no_turn_listed_reads_no_access_unsent(
     assert hub.requests == [] and _draws(upstream_budgets) == {}
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"private": True, "status": "no_access", "status_reason": "private_unattested"},
+        {"private": True, "status": "rate_limited"},
+        {"status": "ok"},  # no privacy recorded
+    ],
+)
+async def test_a_private_repository_no_statement_covers_reads_no_access_unsent(
+    hub: FakeGitHub,
+    states: _States,
+    key: tuple[str, Any],
+    upstream_budgets: FakeBudgets,
+    entry: dict[str, Any],
+) -> None:
+    hub.issue(API, 1, updated=10)
+    repo_id = hub.repos[API].repo_id
+    states.repositories = {API: {"repo_id": repo_id, **entry}}
+    assert await _read(key) == ItemRead(state="no_access")
+    # A statement given for another id, of a repository deleted and made again since.
+    other = dataclasses.replace(_source(), kind_options=_attested((repo_id + 1, API)))
+    assert await _read(key, src=other) == ItemRead(state="no_access")
+    assert hub.requests == [] and _draws(upstream_budgets) == {}
+    # The statement that covers its id reads it, as its turn does.
+    covered = dataclasses.replace(_source(), kind_options=_attested((repo_id, API)))
+    got = await _read(key, src=covered)
+    assert isinstance(got, ItemRead) and got.state == "present"
+
+
 async def test_a_sync_state_that_cannot_be_read_reads_nothing_unsent(
     hub: FakeGitHub, states: _States, key: tuple[str, Any]
 ) -> None:
@@ -354,6 +419,27 @@ def test_repo_id_in_takes_only_a_positive_id(value: Any, expected: int | None) -
     assert github.repo_id_in(detail, API) == expected
     assert github.repo_id_in({"github_repositories": {}}, API) is None
     assert github.repo_id_in({}, API) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "covered", "expected"),
+    [
+        ({"repo_id": 7, "private": False}, (), 7),
+        ({"repo_id": 7, "private": True}, (7,), 7),
+        ({"repo_id": 7, "private": True}, (), None),
+        ({"repo_id": 7, "private": True}, (8,), None),
+        ({"repo_id": 7, "private": "false"}, (), None),
+        ({"repo_id": 7}, (), None),
+        ({"repo_id": 7}, (7,), 7),
+        ({"private": False}, (), None),
+    ],
+)
+def test_readable_id_reads_a_private_repository_only_under_a_statement_of_its_id(
+    entry: dict[str, Any], covered: tuple[int, ...], expected: int | None
+) -> None:
+    detail = {"github_repositories": {API: entry}}
+    options = _attested(*((i, API) for i in covered)) if covered else {}
+    assert github.readable_id(detail, API, options) == expected
 
 
 # --- what a read costs and writes --------------------------------------------------------
@@ -412,7 +498,22 @@ async def test_one_token_serves_the_reads_of_one_org_and_credential(
     assert isinstance(await _read((rotated, public)), ItemRead) and mints() == 4
 
 
-# --- registration and older replicas ------------------------------------------------------
+# --- registration, scope and older replicas -----------------------------------------------
+
+
+def _fresh_item() -> FreshItem:
+    """The cited copy of ISSUE, as `knowledge.get` hands it to the fresh read."""
+    return FreshItem(
+        org="acme",
+        namespace="team",
+        source_name="issues",
+        kind="github",
+        upstream_id="1",
+        stored_revision=at(10),
+        stored_sha256="ab" * 32,
+        mirrored=False,
+        source_uri=ISSUE,
+    )
 
 
 def test_the_reader_is_registered_on_a_fresh_import() -> None:
@@ -441,20 +542,30 @@ async def test_no_binding_is_not_gone(
     is served as stored and nothing is asked upstream."""
     assert read_item.reader_for("github") is not None
     monkeypatch.delitem(read_item.READERS, "github")
-    item = FreshItem(
-        org="acme",
-        namespace="team",
-        source_name="issues",
-        kind="github",
-        upstream_id="1",
-        stored_revision=at(10),
-        stored_sha256="ab" * 32,
-        mirrored=False,
-        source_uri=ISSUE,
-    )
-    got = await fresh.verify(item, reach(), deadline=time.monotonic() + 5)
+    got = await fresh.verify(_fresh_item(), reach(), deadline=time.monotonic() + 5)
     assert got == FreshUnavailable(reason="no_binding")
     assert hub.requests == [] and states.reads == 0
+
+
+async def test_a_caller_outside_the_sources_scope_never_reaches_the_reader(
+    hub: FakeGitHub, states: _States, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another org's caller, and one that may not read the source's namespace, are refused
+    before the registered reader runs: nothing of the source's state is read and nothing
+    goes upstream, though the reader binds the address."""
+    entry = read_item.reader_for("github")
+    assert entry is not None and entry.binds(ISSUE)
+    calls: list[str] = []
+
+    async def counted(src: KnowledgeSource, address: str, opts: ReadOptions) -> Any:
+        calls.append(address)
+        return await entry.reader(src, address, opts)
+
+    monkeypatch.setitem(read_item.READERS, "github", dataclasses.replace(entry, reader=counted))
+    for over in ({"org": "globex"}, {"team": False}):
+        got = await fresh.verify(_fresh_item(), reach(**over), deadline=time.monotonic() + 5)
+        assert got == FreshUnavailable(reason="not_permitted")
+    assert calls == [] and hub.requests == [] and states.reads == 0
 
 
 def test_the_reader_module_registers_the_github_kind() -> None:

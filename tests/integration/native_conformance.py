@@ -621,8 +621,9 @@ class GithubReader(_Replayed):
 async def _github_states(
     org: str, namespace: str, sources: Mapping[str, str], **_: Any
 ) -> dict[str, dict[str, str]]:
-    """Each source's sync state as a github turn records the repository's id."""
-    detail = {"github_repositories": {GITHUB_REPOSITORY: {"repo_id": GITHUB_REPOSITORY_ID}}}
+    """Each source's sync state as a github turn records the public repository it read."""
+    entry = {"repo_id": GITHUB_REPOSITORY_ID, "private": False}
+    detail = {"github_repositories": {GITHUB_REPOSITORY: entry}}
     return {name: {"state_value": "", "detail": json.dumps(detail)} for name in sources}
 
 

@@ -19,7 +19,6 @@ import {
   addFileType,
   allDocumentsOnly,
   ASSIGN_WORDS,
-  AUTHOR_TAGS_ISSUES_DEFAULT,
   credentialLabel,
   DEFAULT_FILE_TYPES,
   FILE_TYPES,
@@ -880,7 +879,7 @@ export function SourceRegistrationFields({
             value={form.authorTags}
             onChange={(v) => set("authorTags", v)}
             id="ksrc-author-tags"
-            defaultLabel={form.kind === "github" ? AUTHOR_TAGS_ISSUES_DEFAULT : undefined}
+            kind={form.kind}
           />
         )}
         {form.credentialMode === "shared" && form.kind === "gdrive" && (
