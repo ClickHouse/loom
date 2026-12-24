@@ -175,7 +175,6 @@ def slices(
         "server.code.app.index.denylist.load_denylist", AsyncMock(return_value=None)
     )
     monkeypatch.setattr("server.code.app.index.ingest.ingest_file", ingest_file)
-    monkeypatch.setattr(bootstrap, "_repair_slice_bindings", AsyncMock())
     monkeypatch.setattr(bootstrap, "_note_embed_outcome", lambda *_: None)
     monkeypatch.setattr(bootstrap, "_finish", AsyncMock(return_value="ready"))
     monkeypatch.setattr(
