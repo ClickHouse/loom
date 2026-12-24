@@ -34,6 +34,8 @@ export interface Place {
   /** The user and session it was read under; null for the caller's own. */
   inspectedOwner: InspectedOwner | null;
   inspectedScope?: InspectedScope | null;
+  /** The page whose steps it was opened from. */
+  inspectedFrom?: "session";
 }
 
 /** How long a restore waits for the page to draw what it restores (a lazy chunk, a list
@@ -63,7 +65,13 @@ function mainElement(): HTMLElement | null {
  *  Back should focus when the focused one is not it (a popover link that opened the jump,
  *  where Back should land on the chip that opened the popover). */
 export function rememberPlace(
-  inspected: { key: string | null; agent: string; owner?: InspectedOwner | null; scope?: InspectedScope | null },
+  inspected: {
+    key: string | null;
+    agent: string;
+    owner?: InspectedOwner | null;
+    scope?: InspectedScope | null;
+    from?: Place["inspectedFrom"];
+  },
   focusKey?: string | null,
 ): void {
   if (typeof window === "undefined") return;
@@ -76,6 +84,7 @@ export function rememberPlace(
     inspectedAgent: inspected.agent,
     inspectedOwner: inspected.owner ?? null,
     inspectedScope: inspected.scope ?? null,
+    inspectedFrom: inspected.from,
   };
   patchEntry({ loomPlace: place });
 }
@@ -93,6 +102,7 @@ export function readPlace(state: unknown): Place | null {
     inspectedAgent: text(r.inspectedAgent) ?? "",
     inspectedOwner: owner(r.inspectedOwner),
     inspectedScope: inspectionScope(r.inspectedScope),
+    inspectedFrom: r.inspectedFrom === "session" ? "session" : undefined,
   };
 }
 

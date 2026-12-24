@@ -743,6 +743,9 @@
  "knowledge_entity_suggestions_max": 10000,
  "knowledge_extractor_matches_per_item_max": 500,
  "knowledge_extractors_per_source_max": 64,
+ "knowledge_facet_count_access_lists_max": 1000,
+ "knowledge_facet_count_max_fields": 8,
+ "knowledge_facet_count_max_values": 50,
  "knowledge_facet_rules_per_source_max": 256,
  "knowledge_facets_per_item_max": 64,
  "knowledge_fetch_fresh_max_items": 10,
@@ -791,6 +794,8 @@
  "knowledge_mode_advice_window_days": 30,
  "knowledge_noise_filter": true,
  "knowledge_orphan_chunk_min_age_seconds": 3600,
+ "knowledge_page_retries": 6,
+ "knowledge_page_size_floor": 1,
  "knowledge_query_history_enabled": false,
  "knowledge_query_history_interval_seconds": 3600,
  "knowledge_query_history_max_breakers": 1000,
@@ -1063,6 +1068,8 @@
  "memory_chunks_max_per_call": 512,
  "memory_classify_private_hosts": "",
  "memory_classify_timeout_s": 8.0,
+ "memory_clean_up_behind_interval_s": 300,
+ "memory_clean_up_interval_s": 86400,
  "memory_code_links_batch": 500,
  "memory_code_links_behind_interval_seconds": 5,
  "memory_code_links_enabled": true,
@@ -1773,5 +1780,6 @@
  "workers_process": "child",
  "working_memory_lease_wait_s": 1.0,
  "workload_exchanges_per_agent": 300,
- "workload_exchanges_per_trust": 50000
+ "workload_exchanges_per_trust": 50000,
+ "write_label_max_namespaces": 16
 }

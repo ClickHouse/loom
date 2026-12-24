@@ -103,6 +103,7 @@ from server.knowledge.domain import (
     mark_notes,
     provenance,
     rolling,
+    section_split,
     source_fields,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -1393,7 +1394,8 @@ def _without_machine_text(
     turns, `_discussion`), a turn that states no kind taking the document's
     (`row.author_kind`), or the whole text of a document one of them wrote that has no
     map to cut by (another document, a map that is missing or unread); `machine_omitted`
-    counts the turns, or 1 for a whole document."""
+    counts the turns, or 1 for a whole document. A cut that reaches the frontmatter
+    leaves `properties` out (`_frontmatter_cut`)."""
     served = output._served
     if input.machine_authored != "exclude" or row is None or served is None:
         return
@@ -1410,6 +1412,19 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    if _frontmatter_cut(row.content, served.cuts):
+        output.properties = None
+
+
+def _frontmatter_cut(content: str, cuts: Sequence[tuple[int, int]]) -> bool:
+    """Whether a range of `cuts` (stored-text offsets) reaches into the frontmatter at the
+    start of `content`, its `---` lines included: an answer that leaves it out serves no
+    property, the text they are read from being cut, whole or in part."""
+    body = section_split.frontmatter_end(content)
+    # The newline that ends the closing line is no part of it: a passage just past the
+    # frontmatter is cut with the line break before it.
+    end = body - 1 if body and content[body - 1] == "\n" else body
+    return any(start < end for start, _ in cuts)
 
 
 async def _verify_own(
@@ -1718,7 +1733,9 @@ def _living(
     section's heading line, each telling a writer to leave a section an open draft of the
     document changes (from `reads`), and, when its links were read too, the decisions it
     rests on (from a parse record of its text), the documents it was built from, the
-    documents it replaces and the one that replaces it."""
+    documents it replaces and the one that replaces it. A frontmatter the answer leaves
+    out (`_frontmatter_cut`) declares none of them: `rests_on` stays null and `replaces`
+    keeps only the documents a write's field named."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -1756,7 +1773,8 @@ def _living(
     output.stale_sections = marks_read.mark_outs(
         doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
-    if page.rests_on is not None and index is not None:  # read from a record of this text
+    declared = not _frontmatter_cut(row.content, output._hidden_cuts)
+    if page.rests_on is not None and index is not None and declared:  # a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
         output.rests_on = decision_mark_reads.rests_on_out(
             page.rests_on, decided, page.decisions, doc_namespace=row.namespace, hints=page.hints
@@ -1764,7 +1782,7 @@ def _living(
     if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
         output.replaced_by = links_read.replaced_by_out(doc.replaced_by)
-        output.replaces = list(doc.replaces)
+        output.replaces = [r for r in doc.replaces if declared or r.declared_by == "field"]
 
 
 async def document_copy(
@@ -1857,6 +1875,43 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     return row
 
 
+# What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
+_LABEL_COLUMNS = ("namespace", "input_namespaces", "reach_removed")
+
+
+async def readable_heads(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The namespace and label columns (`documents.head_reach`) of the live documents
+    `knowledge.get` serves the caller at `source_uris`, read together and without noting
+    them as served (a write's label reads them, `server.memory.app.labels`): the
+    namespace's own, else the admitted copy of a mirror the namespace marks; an address
+    that holds neither is left out. Raises `StampsUnread` when what the namespace withholds
+    could not be read (`copy_freshness.served` with `strict`), and `LabelStateUnavailable`
+    when a mirror's check could not be read, so a document the caller may read is never
+    answered as missing."""
+    # not served: the label reads the rows' namespace and label columns
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.store import documents as documents_repo
+
+    served = await copy_freshness.served(org, namespace, source_uris, strict=True)
+    heads = await documents_repo.head_reach(org, namespace, served)
+    scope = await label_scope.scope(org, [namespace])
+    found = {u: r for u, r in heads.items() if label_scope.admits(r, scope)}
+    missing = [u for u in source_uris if u not in found]
+    if missing:
+        plan = await source_access.prepare(org, [namespace])
+        if plan.marked:
+            for uri in missing:
+                checked = await source_documents.get(plan, namespace, uri)
+                if checked is None and (plan.failed or plan.unread):
+                    raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
+                if checked is not None:
+                    found[uri] = {c: getattr(checked.row, c) for c in _LABEL_COLUMNS}
+    return list(found.values())
+
+
 def _get_output(
     row: DocumentRow | None,
     source_uri: str,
@@ -1868,9 +1923,10 @@ def _get_output(
 ) -> KnowledgeGetOutput:
     """The answer of a read of `row`, held in `namespace` (a mirrored copy's, which is
     the reader's; '' for the row's own): the one place a row's text is served, without the
-    passages the original hid unless `include_hidden` (a person's read). The text is
-    whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
-    and counts the controls of that page alone."""
+    passages the original hid unless `include_hidden` (a person's read), and without
+    `properties` when one of them lies in the frontmatter (`_frontmatter_cut`). The text
+    is whole; with `paged`, `_fit_page` serves the span and page asked and lists the
+    passages and counts the controls of that page alone."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
@@ -1890,7 +1946,9 @@ def _get_output(
         title=row.title,
         description=row.description,
         content=s.text,
-        properties=None if mirrored else dict(read_frontmatter(row.content).properties),
+        properties=None
+        if mirrored or _frontmatter_cut(row.content, s.cuts)
+        else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

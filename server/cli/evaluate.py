@@ -52,7 +52,7 @@ from server.cli._client import (
 )
 from server.cli.demo import explain_http, resolve_identity
 from server.cli.okf import register_okf_cli
-from server.observability.instance import instance_label
+from server.observability.instance import LITE_LABEL_PREFIX, instance_label
 from server.settings import settings
 
 KEY = "payments/retry-policy"
@@ -72,6 +72,10 @@ WORK_S = 180
 NOT_BESIDE_THE_SERVER = (
     "Part two needs to run in Loom's container: "
     'docker compose --project-directory "$HOME/.loom" exec loom loom evaluate memory --part-two'
+)
+NOT_UNDER_LITE = (
+    "Part two does not run under Loom Lite: it opens the stores beside the running server, "
+    "and chDB lets one process open them."
 )
 
 # The tests replace these module names with a scripted server.
@@ -337,7 +341,13 @@ PART_ONE = (
 
 
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
-    """Why part two cannot run here, '' when it can. Nothing is written."""
+    """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
+    (this shell's `LOOM_STORAGE=chdb`, or a server `loom lite` labelled `lite:<port>`) it
+    never can: it opens the stores the server holds."""
+    if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
+        LITE_LABEL_PREFIX
+    ):
+        return NOT_UNDER_LITE
     root = Path(settings.code_repos_root).absolute()
     held = root if root.exists() else root.parent
     if health.get("instance_label") != instance_label() or not os.access(held, os.W_OK | os.X_OK):

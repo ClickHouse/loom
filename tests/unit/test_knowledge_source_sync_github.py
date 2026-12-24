@@ -48,6 +48,14 @@ def key() -> tuple[str, Any]:
     return pem()
 
 
+@pytest.fixture(autouse=True)
+def stuck_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failing page is stuck at its first failure, as `knowledge_page_retries` 0 makes it:
+    these cases hold what a failed page keeps and retires, and
+    test_github_source_page_step the smaller pages asked before."""
+    monkeypatch.setattr(settings, "knowledge_page_retries", 0)
+
+
 def _github(key: str, **kw: Any) -> KnowledgeSource:
     fields = {
         "kind": "github",
@@ -245,6 +253,8 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     state = _repositories(world)["acme/secret"]
     assert "stamp" not in state
     assert (state["status"], state["status_reason"]) == ("no_access", "private_unattested")
+    # Each entry records what its turn found, which a fresh read applies the same rule to.
+    assert (state["private"], _repositories(world)[API]["private"]) == (True, False)
     assert _detail(world)["error"] == "no_access: acme/secret"
     # An attestation covers the private repositories it was given for, by GitHub's id.
     other = _attested(hub, API)

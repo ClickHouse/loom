@@ -25,7 +25,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
@@ -1441,11 +1441,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1904,6 +1905,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,
@@ -1947,6 +1950,9 @@ SYNC_FIELDS: dict[str, type] = {
     # probe while it failed (`source_probe_state`).
     "disabled": dict,
     "probe": dict,
+    # The last machine blocks the last turn's derives ignored, each {address, block,
+    # reason}.
+    "block_issues": list,
 }
 
 
@@ -1966,6 +1972,9 @@ def clear_disabled(detail: dict[str, Any]) -> bool:
     detail.pop("disabled", None)
     detail["status"] = detail["error"] = ""
     return True
+
+
+_BLOCK_ISSUE_KEYS: Final = ("address", "block", "reason")
 
 
 def meeting_id_of(metadata: Mapping[str, Any], title: str) -> str:
@@ -2013,6 +2022,12 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
 
     if (traversal := traversal_shown(state)) is not None:
         shown["traversal"] = traversal
+    if isinstance(issues := shown.get("block_issues"), list):
+        shown["block_issues"] = [
+            {k: i[k] for k in _BLOCK_ISSUE_KEYS}
+            for i in issues
+            if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
+        ]
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -2063,9 +2078,11 @@ REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """A github source's repositories as its sync block serves them, by name: each one's
-    status and why, when a rate limit lets its reads go on, when its last listing that
-    reached its end started, the stamp its next listing starts from and its stored
-    copies. Ids, times and counts only; [] for any other source."""
+    status and why, since when a page of its listing has been stuck and at which size
+    while that is why it is `no_access` (the `stuck` record names the reason it set), when
+    a rate limit lets its reads go on, when its last listing that reached its end started,
+    the stamp its next listing starts from and its stored copies. Ids, times and counts
+    only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2074,20 +2091,31 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
         value = entry.get(key)
         return value if isinstance(value, str) else ""
 
+    def count(entry: Mapping[str, Any], key: str) -> int:
+        value = entry.get(key)
+        return value if type(value) is int else 0
+
     out = []
     for name, entry in sorted(found.items()):
         if not isinstance(entry, Mapping):
             continue
-        status, documents = text(entry, "status"), entry.get("documents")
+        status, reason = text(entry, "status"), text(entry, "status_reason")
+        stuck = entry.get("stuck")
+        if not (
+            isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
+        ):
+            stuck = {}  # none, or one an older build kept past a status it set otherwise
         out.append(
             {
                 "repository": name,
                 "status": status if status in REPOSITORY_STATUSES else "",
-                "reason": text(entry, "status_reason"),
+                "reason": reason,
+                "stuck_since": text(stuck, "at"),
+                "stuck_size": count(stuck, "size"),
                 "reset_at": text(entry, "reset_at"),
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
-                "documents": documents if type(documents) is int else 0,
+                "documents": count(entry, "documents"),
             }
         )
     return out

@@ -43,8 +43,10 @@ vi.mock("../../api", async (importOriginal) => {
     listLearnings: vi.fn(),
     reviewLearning: vi.fn(),
     listAutoResolved: vi.fn(),
+    autoResolvedNow: vi.fn(async (_id, rows) => rows),
     listUnsuperseded: vi.fn(),
     restoreMemory: vi.fn(),
+    clearMemoryExpiry: vi.fn(),
     getMemoryById: vi.fn(),
     isSingleUser: vi.fn(() => false),
     listProposals: vi.fn(async () => ({ proposals: [], total: 0 })),
@@ -185,6 +187,7 @@ import {
   listAllowlist,
   listAuditLog,
   listAutoResolved,
+  autoResolvedNow,
   listConflicts,
   listLearnings,
   listMemoryDuplicates,
@@ -196,6 +199,7 @@ import {
   proposeRevision,
   removeAllowlist,
   resolveConflict,
+  clearMemoryExpiry,
   restoreMemory,
   reviewLearning,
 } from "../../api";
@@ -3954,6 +3958,28 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Changed since")).toBeNull();
   });
 
+  // Fails when the Undo clears the expiry of the memory that replaced the row under its key.
+  it("restores a replaced row that is past its expiry too", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("user_city", {
+          reason: "same_key_newest_wins",
+          current: { status: "superseded", superseded_by: "id-user_city-new", expired: true },
+        }),
+      ]),
+    );
+    vi.mocked(clearMemoryExpiry).mockReset().mockResolvedValue({ touched: true });
+    vi.mocked(restoreMemory).mockReset().mockResolvedValue({ restored: true, from_status: "superseded" });
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    await userEvent.click(await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT));
+    expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+    expect(clearMemoryExpiry).not.toHaveBeenCalled();
+    expect(vi.mocked(restoreMemory).mock.calls[0][2]).toMatchObject({ if_superseded_by: "id-user_city-new" });
+  });
+
   it("offers Undo only for a record that names the row it retired behind", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listAutoResolved).mockResolvedValue(
@@ -3965,6 +3991,107 @@ describe("ReviewQueue", () => {
     await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT);
     expect(screen.getAllByRole("button", { name: /Undo retirement/ })).toHaveLength(1);
     expect(screen.queryByText("Changed since")).toBeNull();
+  });
+
+  describe("a memory the automatic clean-up expired", () => {
+    const WRITER = { org: ORG, namespace: "ns-a", agent: "claude" };
+    const SESSION = { user_id: "u1", session_id: "s1" };
+    const daysAgo = (n: number) => new Date(Date.now() - n * 24 * 60 * 60 * 1000).toISOString();
+    const cleaned = (key: string, current: AutoResolvedRow["current"], ts = daysAgo(1)) =>
+      retired(key, {
+        superseded_by: "",
+        reason: "clean_up_misleading",
+        detail: `Misled 3 times, never used (${key})`,
+        ts,
+        current,
+      });
+    const expired = { status: "active", superseded_by: "", expired: true, as_cleaned_up: true };
+    const deleted = { status: "deleted", superseded_by: "", as_cleaned_up: true };
+    const since = { as_cleaned_up: false };
+    const show = async (...rows: AutoResolvedRow[]) => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(listAutoResolved).mockResolvedValue(page(rows));
+      vi.mocked(restoreMemory).mockReset().mockResolvedValue({ restored: true, from_status: "tombstoned" });
+      vi.mocked(clearMemoryExpiry).mockReset().mockResolvedValue({ touched: true });
+      seed("ns-a", "writer");
+      render(<ReviewQueue />);
+      await openBrowse(/Auto-resolved/);
+      await screen.findByText(rows[0].memory_key, {}, WAIT);
+    };
+    const undo = (key: string) => screen.queryByRole("button", { name: `Undo retirement of ${key}` });
+
+    it("says what was reported, that nothing replaced it, and where it stands now", async () => {
+      await show(
+        cleaned("swept", deleted),
+        cleaned("waiting", expired),
+        cleaned("back", { status: "active", superseded_by: "" }),
+        cleaned("late", deleted, daysAgo(14)),
+        cleaned("replaced", { status: "superseded", superseded_by: "id-other" }),
+        cleaned("unread", undefined),
+      );
+      expect(screen.getByText("Misled 3 times, never used (swept)")).toBeTruthy();
+      expect(screen.getAllByText("Nothing replaced it")).toHaveLength(6);
+      expect(undo("swept")).toBeTruthy();
+      expect(undo("waiting")).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: /Undo retirement/ })).toHaveLength(2);
+      expect(screen.getAllByText("Restored")).toHaveLength(1);
+      expect(screen.getByText("Can no longer be restored")).toBeTruthy();
+      expect(screen.getByText("Changed since")).toBeTruthy();
+    });
+
+    it("offers no Undo of an expiry or a delete that came after one, or that may have", async () => {
+      await show(
+        cleaned("expired_again", { ...expired, ...since }),
+        cleaned("deleted_again", { ...deleted, ...since }),
+        cleaned("unread", { ...expired, as_cleaned_up: undefined }),
+      );
+      expect(screen.getAllByText("Changed since")).toHaveLength(2);
+      expect(screen.queryByRole("button", { name: /Undo retirement/ })).toBeNull();
+    });
+
+    it.each<[string, AutoResolvedRow, string, string]>([
+      [
+        "expired anew",
+        cleaned("waiting", { ...expired, ...since }),
+        "Changed since",
+        "waiting changed since; nothing undone",
+      ],
+      ["was brought back", cleaned("waiting", { status: "active", superseded_by: "" }), "Restored", "Restored waiting"],
+      [
+        "passed its 14 days",
+        cleaned("waiting", deleted, daysAgo(14)),
+        "Can no longer be restored",
+        "waiting can no longer be restored",
+      ],
+    ])("undoes nothing of one that %s after the page was read", async (_, now, shown, announced) => {
+      await show(cleaned("waiting", expired));
+      vi.mocked(autoResolvedNow).mockResolvedValueOnce([now]);
+      await userEvent.click(undo("waiting")!);
+      expect(await screen.findByText(shown, {}, WAIT)).toBeTruthy();
+      expect(screen.getByText(announced)).toHaveAttribute("aria-live");
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+      expect(restoreMemory).not.toHaveBeenCalled();
+    });
+
+    it("clears the expiry of one the sweep has not deleted", async () => {
+      await show(cleaned("waiting", expired));
+      await userEvent.click(undo("waiting")!);
+      expect(await screen.findByText("Restored", {}, WAIT)).toBeTruthy();
+      expect(clearMemoryExpiry).toHaveBeenCalledWith(WRITER, "waiting", SESSION);
+      expect(restoreMemory).not.toHaveBeenCalled();
+    });
+
+    it("restores one the sweep deleted, before the page was read or since", async () => {
+      await show(cleaned("swept", deleted), cleaned("waiting", expired));
+      vi.mocked(clearMemoryExpiry).mockResolvedValue({ touched: false });
+      await userEvent.click(undo("swept")!);
+      await waitFor(() => expect(screen.getAllByText("Restored")).toHaveLength(1), WAIT);
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+      expect(restoreMemory).toHaveBeenLastCalledWith(WRITER, "swept", SESSION);
+      await userEvent.click(undo("waiting")!);
+      await waitFor(() => expect(screen.getAllByText("Restored")).toHaveLength(2), WAIT);
+      expect(restoreMemory).toHaveBeenLastCalledWith(WRITER, "waiting", SESSION);
+    });
   });
 
   it("shows a viewer each retirement's Undo unavailable, with the role it needs", async () => {

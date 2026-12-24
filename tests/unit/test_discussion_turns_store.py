@@ -198,6 +198,21 @@ async def test_has_turn_map_reads_any_version_by_its_key() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_mapped_keys_are_read_by_key_from_any_version() -> None:
+    """Fails when the read keeps only the newest version (FINAL) or reads past the keys:
+    any version of a map at a key means the revision is mapped."""
+    ch = RecordingCH().on("FROM loom.discussion_turns", [{"source_uri": "u", "revision": 3}])
+    keys = [("u", 3), ("v", 1)]
+    assert await discussion_turns.mapped_among("acme", "docs", keys, ch=ch) == {("u", 3)}  # type: ignore[arg-type]
+    (read,) = ch.statements("FROM loom.discussion_turns")
+    assert "FINAL" not in read.sql and "{keys:Array(Tuple(String, UInt64))}" in read.sql
+    assert read.params == {"org": "acme", "namespace": "docs", "keys": keys}
+    no_keys = RecordingCH()
+    assert await discussion_turns.mapped_among("acme", "docs", [], ch=no_keys) == set()  # type: ignore[arg-type]
+    assert no_keys.calls == []
+
+
+@pytest.mark.asyncio
 async def test_maps_are_inserted_in_one_statement() -> None:
     ch = RecordingCH()
     await discussion_turns.write_turn_maps(

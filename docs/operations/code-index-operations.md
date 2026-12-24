@@ -625,9 +625,12 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `--no-edges-second-pass`, and is sized from the host because it runs the pass
   anyway. `--workers 1` keeps any run in the command's
   own process; on a host the backfill shares with a busy server, set the flag or the
-  setting. The run cuts its files into about four batches per worker, from 25 to 200
-  files each, so no worker waits while another finishes the heaviest batch. The cursor
-  is an index into the file list, so a run resumes at it under any worker count.
+  setting. Under Loom Lite (`LOOM_STORAGE=chdb`) every run stays in the command's own
+  process, which holds the data directory that chDB lets one process open; a run that
+  names more workers says on standard error that it runs one. The run cuts its files into
+  about four batches per worker, from 25 to 200 files each, so no worker waits while
+  another finishes the heaviest batch. The cursor is an index into the file list, so a
+  run resumes at it under any worker count.
 - The first full backfill of a namespace also re-derives every file's edges after the
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that

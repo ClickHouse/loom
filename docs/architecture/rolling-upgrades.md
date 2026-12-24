@@ -7918,14 +7918,21 @@ in ClickHouse as before.
 397. **A sender's credential and body go only to the address it was given** (no
      migration, no stored form, no wire field): N's shared provider and source clients
      follow a redirect only within the scheme, host and port of the request it answers,
-     and N's score post to `LOOM_LANGFUSE_URL` follows none. On N a model, embedding or
+     and N's score post to `LOOM_LANGFUSE_URL` and N's clients of another ClickHouse (a
+     tracker host, a query-history source, a live source, a record database) follow
+     none. On N a model, embedding or
      coverage address, `LOOM_LANGFUSE_URL`, the Forgejo host an entry's `git_remote`
      names or the discovery document of a machine trust's issuer that answers a redirect
-     to another scheme, host or port fails as any status that is no success does. Before
-     the upgrade, set each such setting to the address it redirects to and each such
-     entry's `git_remote` to the host that answers, and give each such trust its
+     to another scheme, host or port fails as any status that is no success does, and
+     so does a registered ClickHouse host that answers any redirect. N's plain
+     connection to a vetted address of another ClickHouse goes through no proxy the
+     environment names, so a plain source that only a proxy reaches is not reached.
+     Before the upgrade, set each such setting to the address it redirects to and each
+     such entry's `git_remote` to the host that answers, give each such trust its
      issuer's keys address (`--jwks-uri` of `loom bot create`), which both builds read
-     without discovery and which must answer directly. N's score post verifies TLS with
+     without discovery and which must answer directly, register each such ClickHouse
+     host at the address that answers its statements, and register a plain source that
+     needs the proxy with TLS. N's score post verifies TLS with
      the roots the erasure and evaluation calls to that address use, the client
      library's bundled public roots: where an authority outside them signs the address,
      set `SSL_CERT_FILE` to a bundle that holds that authority and the public roots the
@@ -7934,6 +7941,7 @@ in ClickHouse as before.
      once every process runs N.
      `tests/unit/test_http_client_redirects.py`,
      `tests/unit/test_server_senders_follow_no_redirect.py`,
+     `tests/unit/test_remote_ch_follows_no_redirect.py`,
      `tests/unit/test_langfuse_scores.py`, `tests/unit/test_vendor_client.py` and
      `tests/unit/test_machines.py` check N's side; the mixed-version gate does not check
      this rule.
@@ -17433,7 +17441,147 @@ in ClickHouse as before.
      `tests/unit/test_entity_resolution_worker.py` and `tests/unit/test_entity_read.py`
      check the gates; the mixed-version gate does not check this rule.
 
-746. **An erasure rewrites the `args` entries of a ledger row by the list of the build
+746. **The automatic clean-up** (no migration; the column is rule 705's, the gate rule 743's).
+     N's pass writes the reserved tag `clean-up:taken`. A build that does not reserve it
+     drops it when a write replaces the memory's tags, and the pass could then take the
+     memory again once its record is 30 days old. So N expires nothing until every live
+     server runs `377_private_notes_gate.sql`, which the same release adds; beside a build
+     between that migration and this change, the record alone keeps the memory for those 30
+     days. Setting `clean_up_auto` waits for nothing: N-1 names the field in `ignored_args`,
+     on which the SDKs raise their not-applied error, and under the ClickHouse authority a
+     `namespace.register` N-1 serves turns it off (rule 705). N-1 names `memory.list`'s
+     `deleted_only` in `ignored_args` too and lists the live rows with the deleted ones. It
+     answers the worklist kind `misleading_memory` in `unknown_kinds`, sends no `expired`,
+     and shows a record of the clean-up in Auto-resolved with no Undo, since its entry names
+     no row it retired behind. N's dashboard reads the clean-up report from N-1 as not
+     available yet, and N-1 answers a load of `/clean-up` with its page for an address that
+     is no page. After a rollback the memories the clean-up expired stay
+     expired or deleted, and N-1's sweep and `memory.restore` treat them as any other.
+     `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+747. **A person erasure judges a decision at the revision it was mined from and reads each
+     scope namespace past the listed documents by every stored version**
+     (`380_speaker_scope_versions_gate.sql`, no statement;
+     `scopes.SCOPE_VERSIONS_MIGRATION`): N reads the stored map of each revision below a
+     found document's head, or of every revision of one with no head, that a served
+     decision edge cites, and records a decision whose quote is the person's turn there,
+     whether or not the head still holds them: in `speaker.decisions`; in `speaker.rewrite`
+     before it records a document `erased`; in `speaker.purge_versions` before each purge,
+     whichever step or build recorded the document; and in the release of a hold before its
+     purge, every version of a document with no head included. In each namespace a
+     `speaker` erasure names, N's saga also reads, past the documents the preview listed
+     and never one the request left out, every document any stored version of which names
+     the person by email, Slack id or upstream id (S6a), as it reads an included mirror. It
+     records `erased` one whose head no longer holds the person, names them by a name alone
+     or has none, purges the versions below its head, or every row under a deleted head
+     that does not name them by a name alone, and counts it in `copies_purged`; N's census
+     counts such a document the saga did not record and reopens `speaker.rewrite`. N-1
+     judges a decision against the head alone, its `speaker.decisions` reads an included
+     mirror by its heads, and its saga reads a scope namespace by its heads: a saga it runs
+     leaves a decision quoting the person in a version below a head, which no census key of
+     either build counts and, once `speaker.purge_versions` took that version, no later
+     erasure finds, and leaves the versions below a head that stopped naming the person
+     before the preview, which its census does not count. Migration 380 gates both
+     behaviours: every confirmation on N answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, until `machines.fleet_at` says every live replica runs migration
+     380, which implies 371, 327, 276 and 261, erasing nothing; and N stores every scope
+     with `scope_versions: true`, a top-level key N-1's parser refuses, as it refuses any
+     key it does not know (rule 695). An N-1 replica that resumes a saga N started fails it
+     before any step, having erased nothing more, and N-1's `erasure.status` and
+     `erasure.list` read every scope N stored as unreadable and show it to an org-wide
+     admin only; N's `loom erasure-re-verify --resume` finishes it, after a rollback once N
+     serves again. A scope N-1 stored parses on N: N resumes it reading the scope's
+     namespaces by every version from the step it resumes at, and its census, which ends
+     every run, counts a document a step N-1 completed left there and reopens
+     `speaker.rewrite`. N judges the decisions below the head of each document before it
+     records it `erased` and before each of its purges, so a decision N-1's
+     `speaker.decisions` judged at the head alone is judged below it too, whichever build
+     recorded the document. When N-1 then runs `speaker.purge_versions` of such a saga, it
+     purges the documents N recorded `erased` and counts them in `copies_purged`, as N
+     does, and judges no decision below a head: what it leaves is what N-1 alone leaves, a
+     decision below the head of a document it purges below that a step judged at the head
+     alone, since N judged the decisions of each document it recorded `erased`, which N-1
+     alone never finds. The saga's items keep their shape, and N adds `decision_outside`
+     items, the decisions outside the reach it counted, which N-1 never reads; each build
+     purges the decision keys the other recorded, and the fence form of a speaker saga is
+     unchanged, so N-1's fences hold N's sagas as before. After a rollback, N-1's release
+     runner judges a held document N recorded `erased` by every match, a name alone
+     included (`_release_plan`): it rewrites a live head that names the person by a name
+     alone, which N keeps, and removes for good such a deleted head, which N recorded with
+     `deleted: false` and keeps (`_release_deleted` hands it to `remove_deleted` and
+     `purge_deleted`); and it purges the versions below a released head, or every row of
+     one with none, having judged its decisions at the head alone. A saga a build before
+     380 completed may have left such versions: once N serves alone,
+     `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
+     steps that own them again, which judge their decisions first; a decision whose version
+     a build before 380 purged is found by no build.
+     `tests/unit/test_speaker_prepare_refusals.py`, `tests/unit/test_speaker_scope.py`,
+     `tests/unit/test_speaker_saga_steps.py`, `tests/unit/test_speaker_release_runner.py`
+     and `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+748. **A page store's page is written with its properties and a map of its blocks'
+     authors** (no migration). N writes each `notion` page through the native write: its
+     rich-text properties as leading lines, its `state:` and `prop-` tags, a meeting
+     block's three sections, `source_item_type` (`other_document` or
+     `meeting_transcript`), `source_status` and a turn map in `loom.discussion_turns`
+     whose participants carry `store_kind` `notion`. N-1 writes a page as before: its
+     blocks alone, with no property tags, item type or map. A page written on both builds
+     during the roll alternates between the two texts at most once per edit, and the
+     text hash keeps the mining step from running twice on one text. N reads a stored
+     copy whose revision has no turn map again at its unchanged revision
+     (`source_sync_notion.refetch_unchanged`), so a copy written before the roll, or by N-1
+     during it, gets its map at its next listing, by the first full listing after the
+     roll at the latest: one page read per stored page. N keys each page participant
+     `uid:notion:<id>` and its speaker reads admit every turn-mapped page
+     (`discussion.TURN_MAPPED_DOC_SQL`); N-1's admit none, and N-1 reads a meeting page as
+     a plain document, so its preview lists none of a page's passages and its hits name
+     no speaker in a page until every replica runs N. Preview and run a person erasure
+     after the roll, or run it again then: one run during the roll leaves the pages it
+     did not find, and deletes nothing on that account. N-1's write of a page applies the
+     keep-out's version hold alone, as before; N reads that copy again at its next listing
+     and writes it without a kept-out person's blocks. Rolled back to N-1: pages are
+     written as before, and N's maps stay at the revisions they map. N answers a page
+     store's `sync.skipped_blocks`, the left-out blocks of the pages its last turn wrote;
+     N-1 neither writes nor answers it, so after a turn N-1 ran, N answers the sum of the
+     last turn N ran until its next turn replaces it. The re-read is
+     checked by `tests/unit/test_notion_source_sync.py` and
+     `tests/unit/test_notion_workspace_turn.py`; the mixed-version gate does not check
+     this rule.
+749. **Source profiles read machine blocks and strip boilerplate** (no migration; rows
+     of kinds `machine_block` and `boilerplate` in `loom.knowledge_source_rules`, the
+     facet rule kinds `block`, `stack_signature` and `dictionary`, and a stored copy's
+     metadata keys `stripped_by`, `strip_profile` and `strip_capped`; wire change): N-1
+     reserves both row kinds (`PROFILE_RULE_KINDS`), so its exclusion readers skip them,
+     and it keeps them and a facet rule of a new kind as stored across its applies, runs
+     none of them and counts such a facet rule `rule_unknown` on each item it derives.
+     Its derive owns no `block:` link, so it keeps N's and retracts them only with their
+     item's deletion or their source's removal. N-1 strips nothing: a copy it writes
+     holds its whole text and no `strip_profile`, and its derivation record no `blocks`
+     digest, so N marks it behind and strips it again from the stored text at its next
+     catch-up, its stored vectors reused. N-1 compares the upstream text whole with a
+     stripped copy's hash, so its fresh read of a copy with no revision to compare
+     answers `changed`. N-1 refuses a profile that sends `blocks`, `boilerplate` or a
+     facet rule of a new kind with 422 `VALIDATION_FAILED`; its dry run answers no
+     `stripped`, `blocks` or `refetch`, and its `knowledge.source.list` and `inspect` no
+     `block_issues`, which its sync turns keep as stored. No gate holds the rollout: N
+     digests the facet rules of the new kinds under the `blocks` class, which N-1 does
+     not know, so both builds digest `facets` alike and N-1 reads N's derivation records
+     and laps as current. N-1's derive keeps the values of the new kinds, which rules it
+     does not read wrote, and gives the item a record with no `blocks` digest, so N
+     derives it once: the cost is one derive by N of each item N-1 derived. A rollback
+     leaves the rows, which the earlier build skips. The stored copies keep their
+     stripped text and metadata until a fetch writes a copy again, the `block:` links
+     stay as they were until their item is deleted or their source removed, and the
+     values of the new facet kinds stay while their rules are stored
+     ([links](links.md#machine-blocks-and-boilerplate)).
+     `tests/unit/test_source_profile_blocks.py` checks that a derive without the blocks
+     contributor leaves what N wrote and that a build that runs none of the new facet
+     kinds digests `facets` as N does. The mixed-version gate does not check this rule:
+     it syncs no source that takes a profile.
+
+750. **An erasure rewrites the `args` entries of a ledger row by the list of the build
      that runs its step** (no migration; the stored form is the `args` map of a
      `loom.agent_events` or `loom.agent_events_private` row a user erasure or a person
      erasure rewrote): N writes `<erased>` over every entry that is not empty and whose
@@ -17725,6 +17873,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build's tree, derives the `mentions` link, defers no document and leaves the item's
   record `current` (`key_outputs_across`, rule 729; skipped where the base build runs no
   reference extractor);
+- `memory.set` with `labels: []` is answered `label_checked: true` by this build; a base
+  build that does not label writes stores it, names `labels` in `ignored_args`, and the
+  Python SDK raises `NotAppliedError` with `stored` true (`write_labels_across`);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

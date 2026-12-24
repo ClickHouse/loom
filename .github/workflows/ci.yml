@@ -1457,6 +1457,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
+          tests/integration/test_write_labels_http.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -2042,6 +2043,7 @@ jobs:
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
+          tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -2210,6 +2212,7 @@ jobs:
           tests/integration/test_corrections_apply.py::test_a_wrong_hash_is_refused_with_the_current_one
           tests/integration/test_corrections_apply.py::test_an_edited_source_makes_the_plan_stale_and_writes_nothing
           tests/integration/test_corrections_apply.py::test_a_moved_target_makes_the_plan_stale
+          tests/integration/test_corrections_apply.py::test_a_row_stored_again_with_its_text_keeps_its_plan
           tests/integration/test_corrections_apply.py::test_a_reviewer_without_source_access_is_refused_and_the_plan_stays_open
           tests/integration/test_corrections_apply.py::test_a_second_accept_answers_applied_with_the_first_accepts_revision
           tests/integration/test_corrections_apply.py::test_accept_on_a_rejected_stale_or_applied_plan_writes_nothing

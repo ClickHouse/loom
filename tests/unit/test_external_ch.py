@@ -14,7 +14,7 @@ from server.core import ch
 async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch):
     driver = SimpleNamespace(server_tz=None, close=AsyncMock())
     connect = AsyncMock(return_value=driver)
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     client = ch.ExternalCHClient(
         host="record.example",
         port=8443,
@@ -39,7 +39,7 @@ async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch
 async def test_external_failed_connect_keeps_existing_client(monkeypatch):
     driver = SimpleNamespace(server_tz=None, close=AsyncMock())
     connect = AsyncMock(side_effect=[driver, OSError("connection refused")])
-    monkeypatch.setattr(ch.clickhouse_connect, "get_async_client", connect)
+    monkeypatch.setattr(ch.remote_ch, "driver_client", connect)
     client = ch.ExternalCHClient(
         host="record.example",
         port=8443,

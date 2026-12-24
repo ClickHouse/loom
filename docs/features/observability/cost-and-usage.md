@@ -306,7 +306,12 @@ read that returned items, and where its time and money went.
   under the conversation its client declared, the `X-Loom-Conversation-Id` header or
   `conversation_id` in an MCP call's `_meta.loom`, so the MCP calls of a coding session
   count in it. The Claude Code plugin declares it unless `LOOM_SHUNT_REPORT=off`; the MCP
-  calls of Codex declare none and are found by run.
+  calls of Codex declare none and are found by run. A memory does not store the declared
+  conversation. So what a worker later spends on a memory saved over MCP without a
+  `session_id`, such as its entity extraction, is in the undeclared group when you group by
+  session. When you group by run, it is under the memory's run, which is its connection's
+  unless the save named one. [`session.receipt`](#one-sessions-receipt) counts it in the
+  session, unless several sessions shared the connection.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
 window covers at most 31 days; anything else answers 422 `VALIDATION_FAILED`. The read is one scan of
@@ -713,11 +718,12 @@ Silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limi
 The dollars are rounded so that the lines add up to the total, and a line below a cent reads
 `under 0.01`. A total that leaves something out says why after `partial:`, and there is none
 when the client reported no turns. When `coverage.truncated` is set, the second line says
-that the numbers may be too low. A read's line has its local time, its trigger, how many
-memories it served and the first two of their keys; `--json` prints the whole receipt, a
-failed command's or a file's `cause` included. The command exits 1 when you see no such
-session or none is recorded for the repository, and 2 outside a checkout with a remote when
-no session is named.
+that the numbers may be too low. For a client whose MCP calls name no session, such as
+Codex, a line says that those calls are not listed. A read's line has its local time, its
+trigger, how many memories it served and the first two of their keys; `--json` prints the
+whole receipt, a failed command's or a file's `cause` included. The command exits 1 when you
+see no such session or none is recorded for the repository, and 2 outside a checkout with a
+remote when no session is named.
 
 ## Which agents are talking to Loom
 
@@ -906,9 +912,10 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 
 ## Where to use it
 
-- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
-  [`loom session show`](#in-a-terminal), `loom call session.receipt`, and the SDKs. Not
-  served over MCP: a person reads what a session cost outside the chat.
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)): in
+  the dashboard, the [session timeline](../code-index/agent-use.md#a-sessions-timeline);
+  [`loom session show`](#in-a-terminal); `loom call session.receipt`; the SDKs. Not served
+  over MCP: a person reads what a session cost outside the chat.
 - `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
   `loom session list`, `loom call session.list`, and the SDKs. Not served over MCP, as the
   receipt.

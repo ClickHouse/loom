@@ -151,7 +151,9 @@ _BY_NAME: dict[str, Any] = {
 _SKIP_HANDLERS = {
     # LLM / embedder round trips, or writers whose statements the repos render.
     "handle_memory_set",
+    "handle_memory_set_op",
     "handle_memory_pin",
+    "handle_memory_pin_op",
     "handle_memory_update",
     "handle_memory_update_by_id",
     "handle_memory_consolidate",
@@ -159,6 +161,7 @@ _SKIP_HANDLERS = {
     "handle_knowledge_add",
     "handle_knowledge_bulk_add",
     "handle_knowledge_upsert",
+    "handle_knowledge_upsert_op",
     "handle_knowledge_synthesize",
     "handle_knowledge_search",
     "handle_memory_import_curated",
@@ -835,6 +838,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
+    # What a write's label reads of the documents it cites.
+    await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The documents behind a page of search hits, by their addresses.
     await D.page_documents(ORG, [(NS, "doc://a"), ("n2", "doc://b")], ch=ch)
@@ -1253,8 +1258,9 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads of `session.receipt` and `session.list`, with and without background work
-    that names an MCP connection's run alone."""
+    """The reads of `session.receipt`, `session.list` and the memory half of
+    `code.agent_sessions`, with and without background work that names an MCP connection's
+    run alone."""
     from server.core.session_sql import SessionRows
     from server.insights.store import session_cost
     from server.memory.store import reads, receipt_reads, usage
@@ -1275,12 +1281,11 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.heads_at_keys(ORG, [NS, "n2"], ["k1"], ch=ch)
     await usage.session_signals(ORG, [NS], [_UUID], ["r1"], ch=ch)
     await run_state.own_namespaces(ch, ORG, ["human:ana@x"])
+    await run_state.repo_namespaces(ch, ORG, ["r1"], ["human:ana@x"])
     await run_state.recent_sessions(
         ch, ORG, [NS, "n2"], admin=[NS], own_actors=["human:ana@x"], since=_DT, limit=51
     )
-    await receipt_reads.served_counts(
-        ORG, ["s1"], admin=[NS], own_subjects=["ana@x"], since=_DT, ch=ch
-    )
+    await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
 
 
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2040,13 +2045,30 @@ async def _rebuild_session_chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _clean_up(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The clean-up report: a group's rows, the last day each was served, and since when
-    the org's reads are kept."""
+    the org's reads are kept; and what the automatic clean-up reads beside it: its
+    namespaces, its own audit rows, and the list and count of what it expired."""
+    from server.insights.store import audit as A
     from server.memory.store import clean_up
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
 
     await clean_up.group_rows(
-        ORG, NS, c["group"], since=_DT, operations=["memory.search"], limit_s=2.0, ch=ch
+        ORG,
+        NS,
+        c["group"],
+        since=_DT,
+        operations=["memory.search"],
+        limit_s=2.0,
+        only_takeable=c["only_takeable"],
+        ch=ch,
     )
     await clean_up.kept_since(ORG, limit_s=2.0, ch=ch)
+    await clean_up.clean_up_namespaces((ORG, NS), limit=500, refused=["x"], ch=ch)
+    scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
+    await A.list_page(ORG, **scope, reasons=["clean_up_unused"], limit=1600, ch=ch)
+    ident = Identity(org=ORG, namespace=NS, agent="a", user_id="-", session_id="-")
+    gone = {"deleted_only": True, "include_tombstoned": True, "scope": WHOLE_NAMESPACE}
+    await list_by_namespace(ident, preview=True, limit=101, ch=ch, **gone)
+    await count_by_namespace(ident, ch=ch, **gone)
 
 
 _CLEAN_UP_ROW = {
@@ -4127,7 +4149,7 @@ def cases() -> list[Case]:
             "clean_up.report",
             "server.memory.store.clean_up",
             _clean_up,
-            {"group": GROUPS},
+            {"group": GROUPS, "only_takeable": (False, True)},
             rows=rows_by_substring(
                 {"OVER () AS total": [_CLEAN_UP_ROW], "minOrNull(ts)": [{"since": _DT}]}
             ),

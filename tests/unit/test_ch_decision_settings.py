@@ -90,6 +90,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
@@ -114,6 +115,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    document_facets,
     document_removals,
     documents,
     held_items,
@@ -157,7 +159,7 @@ from server.memory.app import (
     decision_versions_read,
     run_reads,
 )
-from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import Identity, MemoryRow, entity_records, history, label_heads_by_keys
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 
@@ -1694,6 +1696,38 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # The heads of the memories and documents a write cites decide its label.
+    "label heads of cited memories": lambda c: label_heads_by_keys(
+        Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A search's facet counts admit a mirror's copies by the list each group carries, and
+    # count them by the admission term that picks the copies of the admitted lists.
+    "facet counts' access-list groups": lambda c: document_facets.mirror_groups(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
+        {"org": "acme", "nss": ["acl-mirror"]},
+        mirrors=["acl-mirror"],
+        source_tags=["source-id:s1"],
+        coarse=["anyone"],
+        groups=2,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facet counts over admitted mirrored copies": lambda c: document_facets.counts(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        fields=["component"],
+        values=10,
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

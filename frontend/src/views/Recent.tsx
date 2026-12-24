@@ -93,6 +93,9 @@ const NARROWED_DELETE =
 const NARROWED_EXPIRE =
   "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.";
 
+/** A row of Recently deleted: deleted, or past its expiry with the deletion still to come. */
+const isGone = (e: MemoryListEntry) => !!e.tombstoned_at || !!e.expired;
+
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 // Its chunk loads on the first open, so the page's first load does not carry it.
 const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
@@ -584,13 +587,9 @@ function MemoryList({
       const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdOf(identity.namespace, e)));
       if (extras.length > 0) all = [...all, ...extras];
     }
-    // When "Recently deleted" is on, show only tombstoned rows; otherwise
+    // When "Recently deleted" is on, show only the deleted and the expired rows; otherwise
     // only live rows (defensive against polling overlap carrying both).
-    if (showDeleted) {
-      all = all.filter((e) => !!e.tombstoned_at);
-    } else {
-      all = all.filter((e) => !e.tombstoned_at);
-    }
+    all = all.filter((e) => isGone(e) === showDeleted);
     if (status === "pinned") all = all.filter((e) => e.pinned);
     // A row's own status: another agent's or user's row under a conflicted key is not
     // conflicted.
@@ -1543,7 +1542,7 @@ function MemoryList({
                     const rowId = rowIdOf(identity.namespace, e);
                     const isNew = newRows.has(rowId);
                     const isSelected = selected.has(rowId);
-                    const isTombstoned = !!e.tombstoned_at;
+                    const deleted = isGone(e);
                     const beside = isBeside(identity.namespace, e);
                     // The open row is the one opened, not another row of its key.
                     const isActive =
@@ -1562,7 +1561,7 @@ function MemoryList({
                         data-focus-key={`memory:${rowId}`}
                         checked={isSelected}
                         active={isActive}
-                        deleted={isTombstoned}
+                        deleted={deleted}
                         className={isNew ? "animate-fade-in" : ""}
                         leading={
                           selectable &&
@@ -1596,7 +1595,7 @@ function MemoryList({
                           meta={searchScores.get(rowId)}
                           aside={searchAsides.get(rowId)}
                         />
-                        {isTombstoned && (
+                        {deleted && (
                           <DeletedMemoryFooter
                             entry={e}
                             place={{ ...identity, namespace: e.namespace || identity.namespace }}
