@@ -19,11 +19,13 @@ from server.knowledge.app import deleted_documents, document_reads, list_directo
 from server.knowledge.domain import list_filters
 
 # The knowledge.list fields that combine with `delimiter` and with every other filter.
+# `audience` narrows the namespaces a request reads at the gate, whichever listing runs.
 _COMBINES = frozenset(
     {
         "org",
         "namespace",
         "namespaces",
+        "audience",
         "tags",
         "tags_every",
         "tags_none",
@@ -120,6 +122,18 @@ async def test_delimiter_refuses_a_non_default_order(reads: list[str]) -> None:
 async def test_an_explicit_default_order_combines_with_delimiter(reads: list[str]) -> None:
     out = await document_reads.handle_knowledge_list(_input(delimiter="/", order="ingested"))
     assert out is LISTED and reads == ["folder"]
+
+
+@pytest.mark.parametrize(
+    ("filters", "listing"), [({"delimiter": "/"}, "folder"), ({"deleted_only": True}, "deleted")]
+)
+async def test_an_audience_combines_with_both_listings(
+    reads: list[str], filters: dict[str, Any], listing: str
+) -> None:
+    """Fails when a folder or a deleted-documents listing refuses `audience`: the gate
+    narrows the request's namespaces by it before either listing reads."""
+    out = await document_reads.handle_knowledge_list(_input(audience="everyone", **filters))
+    assert out is LISTED and reads == [listing]
 
 
 @pytest.mark.parametrize("field", list_filters.DELIMITER_EXCLUSIVE)

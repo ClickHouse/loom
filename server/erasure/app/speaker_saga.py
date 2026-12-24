@@ -355,9 +355,8 @@ class SpeakerRun:
     ) -> tuple[str, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         if self.chosen is None or self.chosen[0] != ns:
             shown: dict[str, tuple[str, ...]] = {}
-            # Kept until a step reads another namespace, whichever step reads it first:
-            # each later read of it, which rewrites, judges decisions, purges or counts
-            # residue, decides by this answer.
+            # A decision read: the run keeps the answer for whichever step reads it first, until one
+            # reads another namespace, and each rewrite, judgement, purge or census decides by it.
             with decision_reads():
                 async for rows in self.recorded(speaker_items.PREVIEW_DOC, ns):
                     for _kind, _ns, uri, value in rows:
@@ -1534,8 +1533,11 @@ async def _copies_holding(
     """The addresses of `heads` whose head, a revision below it or a restorable head
     still holds a passage of the person the preview showed (`speaker_match.gone`)."""
     uris = sorted(heads)
-    docs = await run.values(speaker_items.PREVIEW_DOC, ns, uris)
-    runs = await run.values(speaker_items.PREVIEW_RUNS, ns, uris)
+    # Decision reads: a passage they miss is never judged, so a document whose copies
+    # still hold it would be recorded `already_removed` and keep its versions.
+    with decision_reads():
+        docs = await run.values(speaker_items.PREVIEW_DOC, ns, uris)
+        runs = await run.values(speaker_items.PREVIEW_RUNS, ns, uris)
     passages = {
         u: sm.passages_of(json.loads(docs.get(u) or "{}"), json.loads(runs.get(u) or "{}"))
         for u in uris

@@ -32,6 +32,7 @@ from contextlib import nullcontext
 from typing import Any, Final
 
 from server.auth.authz import row_reach
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.machines import fleet_at_cached
 from server.core import cursor_envelope, namespace_write_marks
 from server.core.ch import sequential_reads, statement_timeout
@@ -560,7 +561,12 @@ async def history_for_address(input: EntityHistoryInput) -> EntityHistoryOutput:
     )
     after = history_cursor.decode(input.cursor, digest, by_entity=True) if input.cursor else {}
     before = after.get("decisions")
-    admin = not input.cursor and await row_reach(org, ns, Role.ADMIN) is True
+    # Only the first page carries suggestions; an admin check that could not be read
+    # leaves them out and marks the request the server's.
+    reach = None if input.cursor else await row_reach(org, ns, Role.ADMIN)
+    if reach is None and not input.cursor:
+        note_answered_unverified()
+    admin = reach is True
     suggestions: list[PairRow] = []
     decided: dict[PairKey, PairRow] = {}
     fresh = await identity_app.decisions_in_window(org, ns)

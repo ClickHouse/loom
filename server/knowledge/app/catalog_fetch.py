@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from typing import Any
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_catalog import (
     CatalogCard,
     CatalogItem,
     ClocksView,
+    CompositeCardView,
     ExampleResult,
     LiveCardView,
     LiveOperationView,
@@ -228,10 +230,42 @@ def _live_lines(live: LiveCardView) -> list[str]:
     return out
 
 
+def _composite_lines(composite: CompositeCardView) -> list[str]:
+    """A composite read's parameters as a table, its parts, and the `live.query` call
+    that runs it: Loom's own text, around the parameters' admin-written descriptions."""
+    props: dict[str, Any] = composite.params.get("properties") or {}
+    required = set(composite.params.get("required") or ())
+    rows = [
+        "| parameter | type | required | default | description |",
+        "| --- | --- | --- | --- | --- |",
+        *(
+            f"| `{name}` | {_param_type(p)} | {'yes' if name in required else 'no'} | "
+            f"{_cell(json.dumps(p['default'])) if 'default' in p else ''} | "
+            f"{_cell(str(p.get('description') or ''))} |"
+            for name, p in props.items()
+        ),
+    ]
+    call = {"calls": [{"id": "1", **composite.example}]}
+    out = _section("Parameters", rows if props else ())
+    out += _section(
+        "Parts", (f"- `{p.get('id', '')}`: {p.get('kind', '')}" for p in composite.parts)
+    )
+    out += _section(
+        "Call", [f"- `live.query` with `{json.dumps(call, sort_keys=True, ensure_ascii=False)}`"]
+    )
+    return out
+
+
+def _param_type(prop: dict[str, Any]) -> str:
+    kind = str(prop.get("type") or "")
+    return "strings" if kind == "array" else kind
+
+
 def render_card(card: CatalogCard) -> str:
     """The card as Markdown: its name, description and facts, then its clocks, facets,
     items, data sets, examples with the read each expects, and last probe, each part it
-    holds, and a live source's operations, schema cards and ad hoc SQL switch."""
+    holds, a live source's operations, schema cards and ad hoc SQL switch, and a composite
+    read's parameters, parts and call."""
     out = [f"# {card.name}"]
     if card.description:
         out += ["", card.description]
@@ -277,4 +311,6 @@ def render_card(card: CatalogCard) -> str:
         out += _section("Probe", probe)
     if card.live is not None:
         out += _live_lines(card.live)
+    if card.composite is not None:
+        out += _composite_lines(card.composite)
     return "\n".join(out) + "\n"

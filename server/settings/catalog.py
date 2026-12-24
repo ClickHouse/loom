@@ -3344,6 +3344,10 @@ class KnowledgeSettings(BaseModel):
     # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources;
     # a call naming more is refused with 422 `limit_exceeded`, which names this setting.
     knowledge_fetch_fresh_max_items: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
+    # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+    # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+    # live.query call of a composite run more reads.
+    knowledge_composite_max_parts: Annotated[int, LIVE] = Field(default=16, ge=1, le=64)
     # How many top per-item hits, 0 to 50, a search may ask to recheck live with
     # `recheck_permissions`; a larger request is served at this many and `applied` names
     # this setting. A hit that takes a revoked hit's place is rechecked in a second round,
@@ -9844,6 +9848,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
     # 91 ms. The whole request is not measured.
     "knowledge.catalog": 500,
+    # A set: each part's request checked against its op's input in process, then under the
+    # name's lease one read of the name's versions, one count of the namespace's names
+    # and one insert. A dry run stops after the checks.
+    "knowledge.composite.set": 500,
+    # One read of the namespace's versions, and for a namespace admin one lint a version.
+    "knowledge.composite.list": 300,
+    # Under the name's lease one read of its versions, the lint and one insert; the
+    # catalogue index refreshes beside the call.
+    "knowledge.composite.approve": 500,
+    "knowledge.composite.remove": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a
