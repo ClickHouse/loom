@@ -52,6 +52,9 @@ export const CONFIG_NOTE = "Set in the deployment's repository configuration";
  *  answers it as the dry run of that addition, and stores nothing. */
 export const PUBLIC_REMOVED_LINE =
   "Another change made it no longer readable outside the org, so nothing was saved. The list shows what is stored now.";
+/** A public dry run that finds the repository already public: another change made it so, and
+ *  no confirm opens. */
+export const PUBLIC_ALREADY_LINE = "Another change already made it readable outside the org.";
 
 /** Whether `e` is a server a release behind refusing the call, with nothing stored: it asks
  *  for the classification and join policy its access call takes, or does not know a dry
@@ -131,7 +134,7 @@ export function RepoAudienceGrants({
   const [adding, setAdding] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // What the last save did past its own change, kept until the next write.
+  // What another change had done to the list under the last write, kept until the next write.
   const [moved, setMoved] = useState<string | null>(null);
   const [preview, setPreview] = useState<Asked | null>(null);
 
@@ -220,8 +223,10 @@ export function RepoAudienceGrants({
         return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
       }
       show(now);
-      // Another change made it readable outside the org already.
-      if (now.includes(PUBLIC_SUBJECT)) return setPreview(null);
+      if (now.includes(PUBLIC_SUBJECT)) {
+        setPreview(null);
+        return setMoved(PUBLIC_ALREADY_LINE);
+      }
       base = now;
     }
     throw new Error(PUBLIC_CHANGED_LINE);

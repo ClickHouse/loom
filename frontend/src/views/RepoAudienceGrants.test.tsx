@@ -20,6 +20,7 @@ import {
   appliedLine,
   CONFIG_NOTE,
   movedLine,
+  PUBLIC_ALREADY_LINE,
   PUBLIC_REMOVED_LINE,
   RESTRICTED_GROUP_REASON,
   RESTRICTED_WHO_SETS,
@@ -444,6 +445,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     render(view({ audience_grants: ["group:eng"] })());
     await user.click(publicButton());
     expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(PUBLIC_ALREADY_LINE);
     expect(set).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Grant readable outside the org…" })).toBeNull();
