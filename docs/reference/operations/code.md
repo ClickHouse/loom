@@ -1021,8 +1021,8 @@ Before editing, read source, tests and notes.
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
-| `registrations` | `list[RegistrationWire]` | code.symbol only (code.edit_context never reads it): where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
-| `registrations_more` | `int` | code.symbol only: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `registrations` | `list[RegistrationWire]` | Where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -1420,6 +1420,9 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `resolved_by` | `str` | `anonymous_namespace` \| `tail` \| `python_module` \| `registration` \| `file_symbol` when a read-side name form bound; "" and off the wire for an exact hit. |
 | `verdict` | `str` | Why the radius is empty, '' when it is not. |
 | `paths_seen` | `list[dict[str, str]]` | Diff shape: every path the request named, with its class — `test` \| `doc` \| `config` \| `unindexed` (outside the indexed prefixes, or a source path the index holds no file row for) \| `src` — so the verdict is actionable without re-deriving… |
+| `registrations` | `list[RegistrationWire]` | With the verdict `no_static_callers`: where the symbol's definitions, or the functions the change touches, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are… |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `note` | `str` | Says that a function without a direct call is registered, so it can be called indirectly; "" and off the wire when no entry of `registrations` is surely about one of the functions. |
 | `overlay` | `bool` | On the wire only when `pr_number` was given — see CodeCallersOutput. |
 | `overlay_head_sha` | `str` | As on code.callers: the head parsed, or `working:` and a digest of the files sent. |
 | `overlay_added` | `int` | How many functions the PR adds in its parsed files, each a `touched_symbols` seed. |
@@ -2667,8 +2670,8 @@ Find an exact definition by name or path:line.
 | `lessons_left_out` | `int` | Whole linked lessons omitted to preserve definitions within an explicit request budget. |
 | `ambiguous` | `bool` | True when the served definitions carry more than one distinct name/signature pair, not counting, for a `path:line`, a definition around another one in the same file. |
 | `hierarchy` | `dict[str, list[dict[str, Any]]]` | For a class / struct / interface / enum / trait definition or a Swift extension, its type hierarchy from the `inherits` edges of both tiers, folded by qualified name: {"supertypes": [...], "subtypes": [...]} of {symbol, kind, via (extends… |
-| `registrations` | `list[RegistrationWire]` | code.symbol only (code.edit_context never reads it): where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
-| `registrations_more` | `int` | code.symbol only: how many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
+| `registrations` | `list[RegistrationWire]` | Where the first definition, a function, is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code when it has no caller. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `candidates` | `list[dict[str, Any]]` | Source pointers when nothing resolved, or other hits outside a file-clue target. |
 | `tokens_returned` | `int` | Estimated tokens of the answer: lead, definitions, uses, cited documents, neighbours and hierarchy blocks together. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
@@ -2925,6 +2928,8 @@ Verify one closed-form claim against the index and return a three-valued verdict
 | `evidence` | `list[dict[str, Any]]` | Positive rows behind the verdict: edges (a call chain, in order), symbol rows, or content excerpts — shape depends on kind. |
 | `floors` | `dict[str, Any]` | Why refutation was unavailable when the verdict is not_established: what was searched, how far, and which blind spots apply. |
 | `index_verdict` | `str` | The index's own verdict behind a `not_established` claim ('' otherwise). |
+| `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are not dead code. |
+| `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.verify_citations`

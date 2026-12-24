@@ -767,6 +767,11 @@ _PERSON_FIELD_INSTEAD = {
         "repositories with `loom knowledge source add` (or `update`) `--namespace <ns> "
         f"--name <source> --private-repositories-attested`. {_NO_WORKAROUND}"
     ),
+    "private_teams_attested": (
+        "A person attests that every reader of the namespace may read the tracker's private "
+        "teams, with `loom knowledge source add --namespace <ns> --name <source> "
+        f"--private-teams-attested`. {_NO_WORKAROUND}"
+    ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"
