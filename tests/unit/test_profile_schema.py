@@ -63,6 +63,7 @@ def test_a_schema_lists_its_properties_in_order() -> None:
         (_schema(a={"type": "array", "items": {"type": "array"}, "description": "d"}), "type"),
         (_schema(a={**_LANGS, "maxItems": 500}), "maxItems"),
         (_schema(**{"bad-name": _TZ}), "property name"),
+        (_schema(**{"timezone\n": _TZ}), "property name"),
         (_schema(a={**_TZ, "description": "x" * 501}), "description longer"),
     ],
 )

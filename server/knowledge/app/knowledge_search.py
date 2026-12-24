@@ -131,7 +131,15 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
+    from collections.abc import (
+        Awaitable,
+        Callable,
+        Collection,
+        Coroutine,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -197,6 +205,8 @@ class _SearchRenderer:
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
     # The pages the search's lexical legs returned, recorded the same way.
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
+    # The namespaces of the search: `rows` lists each one it read, hits or none.
+    namespaces: Sequence[str] = ()
     # Whether a render that answers nothing records a miss (`_missed`).
     gaps: bool = True
     # The literal leg's terms the search ran (`literal_terms_for`); () for none.
@@ -326,6 +336,8 @@ class _SearchRenderer:
         output._lexical = self.lexical.lexical_path()
         output._tier = self.vector.tier()
         output._literal = self._literal_outcome()
+        reached = {ns for ns, _ in rows}
+        output._unreached = tuple(ns for ns in self.namespaces if ns not in reached)
         output._archived_trimmed = archived
         output._no_created_at = no_created_at
         output._rerank = self.clamp.rerank if self.clamp is not None else leg
@@ -1488,6 +1500,7 @@ async def _search_and_render(request: SearchRequest, plan: ReadPlan) -> CheckedS
         dropped.ordinary,
         vector,
         lexical,
+        namespaces=() if nothing else namespaces,
         gaps=request.gaps,
         literals=literals,
         clamp=request.clamp,
@@ -2253,12 +2266,22 @@ def _namespaces_search(
                 top_k=page_k,
                 fusion=legs.fusion,
             )
-        by_ns: dict[str, list[ChunkHit]] = {}
-        for hit in hits:
-            by_ns.setdefault(hit.namespace, []).append(hit)
-        return list(by_ns.items())
+        return _grouped(hits, namespaces)
 
     return _search
+
+
+def _grouped(
+    hits: Iterable[ChunkHit], namespaces: Iterable[str]
+) -> list[tuple[str, list[ChunkHit]]]:
+    """`hits` per namespace, in their order, then each of `namespaces`, those they were
+    read from, that has none."""
+    by_ns: dict[str, list[ChunkHit]] = {}
+    for hit in hits:
+        by_ns.setdefault(hit.namespace, []).append(hit)
+    for ns in namespaces:
+        by_ns.setdefault(ns, [])
+    return list(by_ns.items())
 
 
 async def _search_marked(
@@ -2293,11 +2316,12 @@ async def _search_marked(
             first = [(item.chunk.namespace, [item.chunk]) for item in passes[0]]
             if best_similarity(first, not_noise()) >= PRIVATE_HIT_THRESHOLD:
                 passes = passes[:1]
-        by_ns: dict[str, list[ChunkHit]] = {}
-        for pool in passes:
-            for item in pool:
-                by_ns.setdefault(item.chunk.namespace, []).append(item.chunk)
-        return list(by_ns.items()), sum(counts[: len(passes)]), len(passes)
+        used = len(passes)
+        rows = _grouped(
+            (item.chunk for pool in passes for item in pool),
+            (ns for names in possible[:used] for ns in names),
+        )
+        return rows, sum(counts[:used]), used
 
     finished = await checked.finish()
     final, dropped.count, used = selected(finished)

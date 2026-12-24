@@ -433,16 +433,17 @@ def test_a_row_a_check_placed_keeps_its_answers_identifiers(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
     """Fails when the row of a served `memory.verify` by id, which its handler's check
-    placed in the namespace that holds the row, loses the id, the version or the content
-    hash its answer states."""
+    placed in the namespace that holds the row, loses the id or the version its answer
+    states, or keeps its content hash, which only `skill.get`'s row keeps."""
     _rules_on(rules)
     op, body = _by_id(served, monkeypatch, "memory.verify")
     answer = served.send(transport, op, body)
     assert not answer.refused
     row = served.row()
     assert (_tenant(row), row.success) == (("o", "n"), True)
-    for key in ("memory_id", "version", "content_sha256"):
+    for key in ("memory_id", "version"):
         assert row.args[f"out_{key}"] == str(answer.body[key]), key
+    assert "out_content_sha256" not in row.args
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)

@@ -44,6 +44,7 @@ from server.knowledge.app.item_links_write import may_hold_rows as rows_of_the_b
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.facets import LiveFacet
 from server.knowledge.domain.item_links import (
     _SOURCE_KINDS,
     FAILED_ALONE,
@@ -74,6 +75,7 @@ from server.knowledge.domain.sources import (
     removal_mark,
     turn_lease_name,
 )
+from server.knowledge.store import document_facets as facets_store
 from server.knowledge.store import item_links as store
 from server.knowledge.store import source_rules as source_rules_store
 from server.knowledge.store.documents import DocumentRow
@@ -95,6 +97,8 @@ class Store:
     def __init__(self) -> None:
         self.links: list[dict[str, Any]] = []
         self.aliases: list[dict[str, Any]] = []
+        self.facets: list[dict[str, Any]] = []
+        self.facet_reads = 0
         self.records: list[dict[str, Any]] = []
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
         self.fail: dict[str, int] = {}
@@ -123,6 +127,8 @@ class Store:
             "insert_derivations",
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
+        for name in ("live_facets", "insert_facets"):
+            monkeypatch.setattr(facets_store, name, self._tagged(getattr(self, name)))
         monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
         monkeypatch.setattr(item_links_write.sources_store, "source_kinds", self.source_kinds)
         return self
@@ -168,6 +174,9 @@ class Store:
     async def insert_aliases(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("aliases", self.aliases, rows)
 
+    async def insert_facets(self, rows: list[dict[str, Any]], **_: Any) -> None:
+        self._insert("facets", self.facets, rows)
+
     async def insert_derivations(self, rows: list[dict[str, Any]], **_: Any) -> None:
         self._insert("records", self.records, rows)
 
@@ -206,6 +215,12 @@ class Store:
             ),
         )
 
+    def newest_facets(self) -> dict[Any, dict[str, Any]]:
+        return self._newest(
+            self.facets,
+            lambda r: (r["org"], r["namespace"], r["source_uri"], r["field"], r["value"]),
+        )
+
     def newest_records(self) -> dict[Any, dict[str, Any]]:
         return self._newest(self.records, lambda r: (r["org"], r["namespace"], r["source_uri"]))
 
@@ -223,6 +238,16 @@ class Store:
             if (r["org"], r["namespace"]) == (org, namespace) and r["owner_uri"] in owners:
                 row = LiveAlias(**{f: r[f] for f in LiveAlias._fields})
                 out.setdefault(r["owner_uri"], {})[row.key] = row
+        return out
+
+    async def live_facets(self, org: str, namespace: str, owners: Sequence[str], **_: Any):
+        self.facet_reads += 1
+        out: dict[str, dict[Any, LiveFacet]] = {}
+        for r in self.newest_facets().values():
+            if (r["org"], r["namespace"]) == (org, namespace) and r["source_uri"] in owners:
+                fields = {f: r[f] for f in LiveFacet._fields}
+                row = LiveFacet(**{**fields, "value_version": tuple(r["value_version"])})
+                out.setdefault(r["source_uri"], {})[row.key] = row
         return out
 
     @staticmethod
@@ -304,6 +329,16 @@ class Store:
                 and not r["removed"]
             ]
 
+        def facets() -> list[dict[str, Any]]:
+            held = self._source_records(*scope, "pending", "current")
+            return [
+                gone(r)
+                for r in self.newest_facets().values()
+                if (r["org"], r["namespace"]) == (org, namespace)
+                and r["source_uri"] in held
+                and not r["removed"]
+            ]
+
         statements = (
             (
                 "records",
@@ -312,6 +347,7 @@ class Store:
             ),
             ("links", self.links, links),
             ("aliases", self.aliases, aliases),
+            ("facets", self.facets, facets),
             (
                 "records",
                 self.records,
@@ -364,6 +400,14 @@ class Store:
             for r in self.newest_links().values()
             if (r["namespace"], r["owner_uri"]) == (namespace, owner) and not r["removed"]
         }
+
+    def live_facet_values(self, owner: str, namespace: str = NS) -> dict[str, list[str]]:
+        """The owner's live facets: field -> its values, sorted."""
+        out: dict[str, list[str]] = {}
+        for r in sorted(self.newest_facets().values(), key=lambda r: (r["field"], r["value"])):
+            if (r["namespace"], r["source_uri"]) == (namespace, owner) and not r["removed"]:
+                out.setdefault(r["field"], []).append(r["value"])
+        return out
 
     def live_alias_reasons(self, owner: str, namespace: str = NS) -> dict[str, str]:
         """The owner's live aliases: alias address -> reason."""

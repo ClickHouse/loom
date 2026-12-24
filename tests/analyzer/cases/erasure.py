@@ -564,6 +564,10 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
         # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]
+    if head.startswith("SELECT DISTINCT namespace, toString(sha256) AS sha FROM loom.blob_uploads"):
+        # the user's upload record of the held document's original, so the read of the
+        # held documents that name it renders
+        return [{"namespace": "n", "sha": "a" * 64}]
     if "LIMIT {page:UInt32}" in head and "UNION DISTINCT" in head:
         return [_FREE_DOC]
     if head.startswith("SELECT cityHash64(p.1, p.2)"):
@@ -692,8 +696,9 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
-    document, the held scope's four reads, the census's held addresses, for a user
-    their rows at given addresses, a page of
+    document, the held scope's four reads and for a user those of the user's upload
+    records and of the held documents that name their originals, the census's held
+    addresses, for a user their rows at given addresses, a page of
     erasable documents, a release runner's keys, and for a namespace the originals the
     held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held

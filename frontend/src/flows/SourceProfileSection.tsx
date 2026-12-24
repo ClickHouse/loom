@@ -127,9 +127,42 @@ function Keys({ item }: { item: PreviewItem }) {
   );
 }
 
+/** The prefix of a facet rule's drop in a previewed item's `dropped`. */
+const FACET_DROP = "facet:";
+const FACET_SIGN = { added: "+", removed: "-", unchanged: " " } as const;
+
+/** An item's facet values under the change, added (+), removed (-) and kept, then what each
+ *  facet rule dropped, by reason; nothing when no facet rule ran. */
+function Facets({ item }: { item: PreviewItem }) {
+  const facets = item.facets ?? [];
+  const drops = Object.entries(item.dropped ?? {}).filter(([k]) => k.startsWith(FACET_DROP));
+  if (facets.length === 0 && drops.length === 0) return null;
+  return (
+    <ul aria-label={`Facets of ${item.source_uri}`}>
+      {facets.map((f) => (
+        <li key={`${f.change}:${f.field}:${f.value}`} className="break-all font-mono whitespace-pre-wrap">
+          {`${FACET_SIGN[f.change]} facet ${f.field}=${f.value}  (${f.rule_id})`}
+        </li>
+      ))}
+      {drops.map(([key, n]) => {
+        const [rule, reason] = key.slice(FACET_DROP.length).split(":");
+        return (
+          <li key={key} className="text-text-muted">
+            dropped {rule}: {(reason ?? "").replaceAll("_", " ")} {fmtInt(n)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** An item's drops past its facet rules', which `Facets` lists. */
+const linkDrops = (dropped: Readonly<Record<string, number>> | undefined) =>
+  Object.fromEntries(Object.entries(dropped ?? {}).filter(([k]) => !k.startsWith(FACET_DROP)));
+
 /** A dry run's answer: how many items it read, how many the apply would re-derive, the
- *  rule changes, the totals and each listed item's extractor matches, keys and links,
- *  added (+), rewritten (~) and removed (-). */
+ *  rule changes, the totals and each listed item's extractor matches, keys, links, added
+ *  (+), rewritten (~) and removed (-), and facet values. */
 function Preview({ preview }: { preview: ProfilePreview }) {
   const rules = Object.entries(preview.rules ?? {}).flatMap(([key, changes]) =>
     (["added", "removed", "changed"] as const)
@@ -171,19 +204,26 @@ function Preview({ preview }: { preview: ProfilePreview }) {
                 )),
               )}
               <div className="text-text-muted">{fmtInt(item.unchanged)} unchanged</div>
-              {(["refused", "invalid", "dropped"] as const).map(
-                (word) =>
-                  Object.keys(item[word] ?? {}).length > 0 && (
+              {(
+                [
+                  ["refused", item.refused],
+                  ["invalid", item.invalid],
+                  ["dropped", linkDrops(item.dropped)],
+                ] as const
+              ).map(
+                ([word, counts]) =>
+                  Object.keys(counts ?? {}).length > 0 && (
                     <div key={word} className="text-text-muted">
-                      {word}: {counted(item[word])}
+                      {word}: {counted(counts)}
                     </div>
                   ),
               )}
+              <Facets item={item} />
             </li>
           ))}
         </ul>
       )}
-      {preview.truncated && <p className="text-text-muted">More items, links or keys than listed.</p>}
+      {preview.truncated && <p className="text-text-muted">More items, links, facets or keys than listed.</p>}
     </div>
   );
 }
