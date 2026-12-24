@@ -1196,11 +1196,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   deleted one included; and of each member a changed `package.json` above it is the
   nearest one to at either end of the window, as TypeScript reads a file's `type`,
   `imports` and self-named `exports` from that one; and of every member when a changed
-  `package.json` outside `node_modules`, in a dot-directory too, which the rewrite does
-  not read but a link can lead the compiler to, moves a package's `name`, `exports`,
-  `types`, `typings`, `typesVersions`, `module` or `main`, from which the workspace
-  `paths` rewrite writes an alias into each other member's config, and by which, without
-  the rewrite, the compiler resolves an import it follows the workspace's link in
+  `package.json` outside `node_modules` and dot-directories moves a package's `name`,
+  `exports`, `types`, `typings`, `typesVersions`, `module` or `main`, from which the
+  workspace `paths` rewrite writes an alias into each other member's config, and by which,
+  without the rewrite, the compiler resolves an import it follows the workspace's link in
   `node_modules` for, or that names no package and moves one of those fields, as a
   relative import of its directory resolves by its `main`, `types`, `typings` and
   `typesVersions`; a `package.json` that is a link changes when the file it names does),
@@ -1320,14 +1319,17 @@ memory the workers process has. The full index of such a tree takes about an hou
   the copy is read at, as the compiler joins it, not to its real path:
   `../../../../shared/lib.d.ts` of `vendor/lib` read at `packages/app/node_modules/@x/lib`
   counts any path in `packages/shared/`; and so does such a target of a package an entry
-  leads to, where that join names another directory than the package's own path does. The
-  check does not read a subpath import no entry of `exports` names, which the compiler
-  resolves by path: under Node10, which reads no `exports`, under `bundler` with
-  `resolvePackageJsonExports: false`, and for a package with no `exports` under any
-  resolution. A window that adds, deletes or renames a module below such a package, or
-  changes a link below it, can move what such an import takes without counting: one that
-  adds `other.ts` beside the `other.d.ts` an import of `@x/lib/other` takes, or turns
-  `src/util.ts` into `src/util/index.ts`. Reading such imports takes the import specifiers
+  leads to, where that join names another directory than the package's own path does. A
+  `package.json` the window changes in a dot-directory counts, by any field, where a
+  `node_modules/<name>` a member reads leads into it, and one no entry leads to, as in
+  `.github/actions/`, counts for nothing. The check does not read a subpath import no
+  entry of `exports` names, which the compiler resolves by path: under Node10, which reads
+  no `exports`, under `bundler` with `resolvePackageJsonExports: false`, and for a package
+  with no `exports` under any resolution. A window that adds, deletes or renames a module
+  below such a package, or changes a link below it, can move what such an import takes
+  without counting: one that adds `other.ts` beside the `other.d.ts` an import of
+  `@x/lib/other` takes, or turns `src/util.ts` into `src/util/index.ts`. Reading such
+  imports takes the import specifiers
   the members' sources hold. A subpath import a pattern entry takes counts by the entry's
   target alone, not by the package's own path. The rewrite leaves a config whose `extends`
   chain it cannot follow as it is, and patches no project a config references unless it

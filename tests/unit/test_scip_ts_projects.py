@@ -7195,7 +7195,8 @@ def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_pat
     `app`'s `src/use.ts` imports `@x/lib` under Node10, and the window switches only that
     `types` to `b.d.ts`: the compiler takes `.packages/lib/a.d.ts` at the base and
     `.packages/lib/b.d.ts` at the head (tsc 5.9.3), which moves the import and selects
-    `app`, as a manifest in a plain directory does (`exports_moved`)."""
+    `app`, as the entry `node_modules/@x/lib` the check reads leads into that directory,
+    where `exports_moved` reads no dot-directory's manifest."""
     _write(tmp_path, ".gitignore", "node_modules\n")
     (tmp_path / "node_modules/@x").mkdir(parents=True)
     (tmp_path / "node_modules/@x/lib").symlink_to("../../.packages/lib")
@@ -7211,7 +7212,9 @@ def test_an_import_moves_by_the_manifest_of_a_package_in_a_dot_directory(tmp_pat
     base = _commit(tmp_path, "base")
     _write(tmp_path, manifest, json.dumps({"name": "@x/lib", "types": "b.d.ts"}))
     _commit(tmp_path, "head")
-    assert _MOD.exports_moved(tmp_path, base, [manifest]) is True
+    assert _MOD.exports_moved(tmp_path, base, [manifest]) is False
+    moved = _MOD.sources_moved_for(tmp_path, base, [manifest], [], ["packages/app"], paths=False)
+    assert moved == (True, frozenset())
     out = _run("filter", tmp_path, manifest, "--base", base, "--", "packages/app")
     assert out.returncode == 0, out.stderr
     assert [p for p in out.stdout.decode().split("\0") if p] == ["packages/app"]
@@ -7358,6 +7361,31 @@ def test_an_import_moves_by_a_copy_behind_a_node_modules_link_below_a_linked_sou
     listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
     out = _run("has-config", tmp_path, copy, "--base", base, "packages/app", listed_as=listed_as)
     assert out.returncode == 0, out.stderr
+
+
+def test_a_manifest_in_a_dot_directory_no_entry_leads_into_selects_no_member(
+    tmp_path: Path,
+) -> None:
+    """`.github/actions/x/package.json` names a package no `node_modules` the members read
+    leads to, and the window changes only its `main`: no member's import can reach it, so
+    the filter selects none, where a manifest in a plain directory would select every
+    member by that field (`exports_moved`)."""
+    _write(tmp_path, ".gitignore", "node_modules\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    options = {"module": "CommonJS", "moduleResolution": "Node10"}
+    for name in ("app", "other"):
+        _write(tmp_path, f"packages/{name}/package.json", json.dumps({"name": f"@x/{name}"}))
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"compilerOptions": options}))
+        _write(tmp_path, f"packages/{name}/src/use.ts", "export const z = 1;\n")
+    manifest = ".github/actions/x/package.json"
+    _write(tmp_path, manifest, json.dumps({"name": "x", "main": "dist/index.js"}))
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, manifest, json.dumps({"name": "x", "main": "dist/main.js"}))
+    _commit(tmp_path, "head")
+    out = _run("filter", tmp_path, manifest, "--base", base, "--", "packages/app", "packages/other")
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == []
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])

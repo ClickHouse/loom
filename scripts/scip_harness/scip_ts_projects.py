@@ -2075,25 +2075,27 @@ def _alias_fields(data: object) -> tuple[str, ...]:
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
     """Whether a window that changes `paths` moves an import of a member through a
-    package's manifest: one changes, adds or deletes a `package.json` outside node_modules
-    whose name or targets (`_ALIAS_FIELDS`) differ at `base`, one the workspace rewrite
-    reads (`scip_ts_paths.py`) or one in a dot-directory, which it does not, though a link
-    leads the compiler to a package or a copy there as to one in a plain directory
-    (`_Links`). The rewrite maps each package's name to the source of the file those name
-    in each other member's config, and without it the compiler follows the workspace's
-    link in node_modules to the package and resolves the import by its `exports`, `types`,
-    `typings`, `typesVersions` and `main`, so the window moves an import of a member whose
-    files it does not change, whether the rewrite runs or not. A manifest that names no
-    package moves one too, by any of those fields: a relative import of its directory
-    resolves by its `main`, `types`, `typings` and `typesVersions`. A manifest the base
-    holds as a link, or below a link to a directory, is read through it to the file it
-    leads to in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or
-    where the base's link leads out of the tree or to nothing, or its manifest is past the
-    read limit, each such `package.json` moves one."""
+    package's manifest: one changes, adds or deletes a `package.json` the workspace
+    rewrite reads (`scip_ts_paths.py`), outside node_modules and dot-directories, whose
+    name or targets (`_ALIAS_FIELDS`) differ at `base`; one in a dot-directory counts
+    where a link leads the compiler there (`_Links.leads_into`). The rewrite maps each
+    package's name to the source of the file those name in each other member's config, and
+    without it the compiler follows the workspace's link in node_modules to the package
+    and resolves the import by its `exports`, `types`, `typings`, `typesVersions` and
+    `main`, so the window moves an import of a member whose files it does not change,
+    whether the rewrite runs or not. A manifest that names no package moves one too, by
+    any of those fields: a relative import of its directory resolves by its `main`,
+    `types`, `typings` and `typesVersions`. A manifest the base holds as a link, or below
+    a link to a directory, is read through it to the file it leads to in the tree, as
+    TypeScript reads it (`_followed_at`). Without `base`, or where the base's link leads
+    out of the tree or to nothing, or its manifest is past the read limit, each such
+    `package.json` moves one."""
     wanted = {
         path
         for path in map(posix_path, paths)
-        if Path(path).name == "package.json" and "node_modules" not in Path(path).parts
+        if Path(path).name == "package.json"
+        and "node_modules" not in Path(path).parts
+        and not any(part.startswith(".") for part in Path(path).parts[:-1])
     }
     if not wanted:
         return False
@@ -2222,8 +2224,9 @@ def sources_moved_for(
     though neither tree changes, and so does a copy of a package of the checkout the
     window adds or deletes in a `node_modules`, or behind a link on the way to one, or
     whose `package.json` there it changes, `exports_moved` reading those outside
-    node_modules, or a file a link in a copy, or a field of its manifest, leads to
-    (`_Links.copied`); `changed` holds a manifest a link names where the window changes
+    node_modules and dot-directories, or one in a dot-directory a link leads to
+    (`_Links.leads_into`), or a file a link in a copy, or a field of its manifest, leads
+    to (`_Links.copied`); `changed` holds a manifest a link names where the window changes
     its file (`manifest_links`). Any other edit adds or deletes nothing, and a file no
     resolution reaches, or under the rewrite one it reaches after the file it takes, moves
     no alias. The files of a package also import it by its own name, by its `exports`, and
@@ -2243,12 +2246,14 @@ def sources_moved_for(
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
-    # each `package.json` the window changes in a `node_modules`, which `exports_moved`
-    # leaves out: a copy's moves the import of its name by any field (`_Links.copied`)
+    # each `package.json` the window changes that `exports_moved` leaves out, in a
+    # `node_modules` or a dot-directory: a copy's, or one a link leads the compiler to,
+    # moves the import of its name by any field (`_Links.copied`, `_Links.leads_into`)
     manifests = frozenset(
         path
         for path in changed
-        if path.rpartition("/")[2] == "package.json" and "node_modules" in path.split("/")[:-1]
+        if (parts := path.split("/"))[-1] == "package.json"
+        and any(part == "node_modules" or part.startswith(".") for part in parts[:-1])
     )
     if not added and not deleted and not relinked and not manifests:
         return SourcesMoved(False, frozenset())
@@ -2407,6 +2412,7 @@ def sources_moved_for(
     moved = (
         (bool(relinked) and links.passed(relinked))
         or links.copied(touched | manifests)
+        or links.leads_into(manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
     return SourcesMoved(moved, by_name)
@@ -3525,6 +3531,22 @@ class _Links:
         return any(self._behind_a_link(path, behind) for path in touched) or self._led_on(
             touched, behind.copies
         )
+
+    def leads_into(self, paths: Iterable[str]) -> bool:
+        """Whether one of `paths`, the `package.json` files a window changes in a
+        `node_modules` or a dot-directory, lies at or below what an entry the check reads
+        leads to (`real`), the package of its name or not: the compiler reads the package,
+        or the copy, there by that manifest, as by a plain directory's (`exports_moved`),
+        which reads none in a dot-directory, as `.github/actions/x/package.json`, which no
+        entry leads to, moves no import."""
+        ends = set(self.real.values()) if paths else set()
+        for path in paths:
+            at = os.path.join(self.root, path)
+            while at != self.root and at not in ends:
+                at = os.path.dirname(at)
+            if at != self.root:
+                return True
+        return False
 
     def _in_modules(self, path: str) -> bool:
         """Whether `path` lies in a `node_modules`, any of those on its way, at a name that
