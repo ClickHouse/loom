@@ -3619,7 +3619,7 @@ grep, citation checks, list previews, a source profile's dry run, the context pa
 the text download. A source profile's derive reads the same text, so no link, mention,
 facet value or chunk key comes from a passage either
 ([writing links](links.md#writing-links)); those an earlier build took from one stay
-until the item is derived again ([rule 742](rolling-upgrades.md#the-rules)). An agent is
+until the item is derived again ([rule 743](rolling-upgrades.md#the-rules)). An agent is
 refused the original file of a document that holds them. Nothing judges what a passage
 says: a hidden passage is left out whatever it holds, and a visible one is served
 whatever it holds. Only a person's call over HTTP may read them, with `include_hidden` on

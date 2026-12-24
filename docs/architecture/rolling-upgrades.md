@@ -17356,7 +17356,23 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
      another build wrote again; the mixed-version gate does not check this rule.
 
-742. **A derive reads the text a read serves** (no migration): N derives an item's
+742. **The surfaces that say a memory names something of a replaced decision** (no
+     migration, nothing stored; wire change: `names_replaced` and `names_replaced_more` on
+     the hits of `memory.search`, `loom_search` and `memory.for_file`, the `names_replaced`
+     kind of `namespace.worklist` and its entries' `replaced`): N computes each mark at the
+     read from the versions both builds write, so a correction or a `memory.verify` through
+     N-1 clears it on N at the next read. N-1's answers carry neither field and its printed
+     lines no such words, and a client reads an absent field as not served. N-1 names the
+     kind in `unknown_kinds` and answers no total for it, so
+     `loom worklist --kind names_replaced` exits 1 on that answer, and the dashboard's list
+     says that it becomes available when every server runs the release, beside the changed
+     upstreams, which N-1 serves. A coding-agent plugin older than the one that reads these
+     words as Loom's own prints a marked memory once more when its file is read. A rollback
+     leaves nothing behind. `tests/unit/test_names_replaced_lines.py` and
+     `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+743. **A derive reads the text a read serves** (no migration): N derives an item's
      links, mentions and facet values from the text a read serves of it, without the
      hidden passages a read leaves out (`item_links_write.served_text`), and its key
      outputs read that text with no passage shown (`key_outputs.key_text`); N-1 reads

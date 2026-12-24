@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
@@ -82,6 +83,18 @@ from server.tasks.domain.run_summary import (
 )
 from server.tasks.domain.run_visibility import Audience, VisibleKind
 from server.tasks.domain.states import RunStatus
+
+
+def _names_a_run(run_id: str) -> str:
+    if named(run_id.strip()) is None:
+        raise ValueError("run_id names no run: pass the run's id")
+    return run_id
+
+
+# The id of the run an op reads or acts on. The SDKs stamp "-" on a call that names no
+# run, and no run holds that id, since `run.begin` makes one in its place: read as an
+# id, it answers for a run that cannot exist and hides that `run_id` is missing.
+NamedRunId = Annotated[str, Field(min_length=1, max_length=128), AfterValidator(_names_a_run)]
 
 
 class Requirement(BaseModel):
@@ -486,7 +499,10 @@ class RunCompleteInput(BaseModel):
     # one session resolves its scope from these, and completes only its own run.
     user_id: str = Field(default=SENTINEL)
     session_id: str = Field(default=SENTINEL)
-    run_id: str = Field(min_length=1, max_length=128)
+    # The run to close, by its id; it must be in this namespace. "-" names no run: the
+    # call is refused, unless it is an MCP call whose connection claims a run in an
+    # X-Loom-Run-Id header, which it then reports on and leaves open.
+    run_id: NamedRunId
     # How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`.
     status: Literal["completed", "failed", "cancelled"]
     # The agent's final answer; stored on the run row. The ledger row keeps only its
@@ -657,7 +673,7 @@ class RunProgressInput(BaseModel):
     session_id: IdentityName = Field(default=SENTINEL)
     # The run to report on; it must be in this namespace. "-" names no run: a report never
     # acts on the run an X-Loom-Run-Id header names.
-    run_id: str = Field(min_length=1, max_length=128)
+    run_id: NamedRunId
     # What the run is doing now, one sentence; null keeps the stored value, "" clears it.
     doing: Annotated[str | None, LEDGER_WITHHELD] = Field(default=None, max_length=DOING_CHARS)
     # True between a person's prompt and the agent's reply; false after it; null keeps.
@@ -699,13 +715,6 @@ class RunProgressInput(BaseModel):
     # The pull request the run opened in its repository; null for none. Links to it the
     # run's pending commits on its branch made before it merged.
     pr_number: int | None = Field(default=None, ge=1, le=PR_NUMBER_MAX)
-
-    @field_validator("run_id")
-    @classmethod
-    def _names_a_run(cls, v: str) -> str:
-        if named(v.strip()) is None:
-            raise ValueError("run_id names no run: pass the id of the run to report on")
-        return v
 
 
 class RunProgressOutput(BaseModel):
@@ -1064,7 +1073,8 @@ class RunGradeOutput(BaseModel):
 class RunGetInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
-    run_id: str = Field(min_length=1, max_length=128)
+    # The run to read, by its id; "-" names no run and is refused.
+    run_id: NamedRunId
 
 
 class RunStateView(BaseModel):
@@ -1387,7 +1397,8 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
 
     org: str
     namespace: str
-    # The run whose reads and report are listed. Send it or `request_id`, not both.
+    # The run whose reads and report are listed; "" or "-" names none. Send it or
+    # `request_id`, not both.
     run_id: str = Field(default="", max_length=128)
     # List what this one request served instead of a run: the id its answer carried.
     # Every item is `returned`; a request has no report.
@@ -1407,6 +1418,10 @@ class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
 
     @model_validator(mode="after")
     def _one_label(self) -> RunRelianceInput:
+        # The SDKs stamp "-" on a call that names no run: counted as a run, it answers
+        # for one that cannot exist and refuses a call that names a request beside it.
+        if self.run_id and named(self.run_id.strip()) is None:
+            self.run_id = ""
         if bool(self.run_id) == bool(self.request_id):
             raise ValueError("send exactly one of run_id and request_id")
         if self.namespaces and self.request_id:

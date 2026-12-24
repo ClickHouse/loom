@@ -1759,7 +1759,7 @@ text own the same asserters and digest a profile alike, so neither marks the oth
 records behind. A link, mention, facet value or key an earlier build took from a hidden
 passage stays until the item is derived or written again, and no read filters it, since
 a link row holds no offset that would tell which text it came from
-([rule 742](rolling-upgrades.md#the-rules)).
+([rule 743](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
