@@ -32,8 +32,9 @@ log = logging.getLogger(__name__)
 _applied_version = ""
 _LLM_FIELDS = set(llm_setup_settings("", "", {}, []))
 _environment_settings: dict[str, Any] | None = None
-# Why the stored configuration was not applied ('' when it was): /v1/health says so.
-_refused = ""
+# The stored configuration the gateway check refused (None when it was applied), worded
+# when read (`refused_configuration`): /v1/health names its hosts to a platform admin alone.
+_refused: ProviderSetupInput | None = None
 _maintenance_config_id: str | None = None
 # Whether the committed configuration is held unopened, sealed under a sealing root this
 # process does not hold: `sealed_configuration_held`.
@@ -105,7 +106,7 @@ def _follow_llm_configuration(environment_provider: str) -> None:
 def apply_environment_configuration() -> None:
     """Clear dashboard overrides; embedding transitions must already be rebuilt."""
     global _refused
-    _refused = ""  # the environment's settings passed the gateway check at load
+    _refused = None  # the environment's settings passed the gateway check at load
     environment = environment_settings()
     for name, value in environment.items():
         setattr(settings, name, value)
@@ -134,8 +135,9 @@ def current_embedding() -> embedding_space.Identity:
     return embedding_space.identity(settings.model_dump())
 
 
-def gateway_refusal(setup: ProviderSetupInput) -> str:
-    """Apply the gateway policy to every route in the proposed saved setup."""
+def gateway_refusal(setup: ProviderSetupInput, *, hosts: bool = True) -> str:
+    """Apply the gateway policy to every route in the proposed saved setup. Without
+    `hosts`, a refusal names the setting and not the host it found."""
     llm, embedding = setup.llm, setup.embedding
     if llm and llm.provider == "local" and not settings.local_llm_allowed(llm.base_url):
         return (
@@ -149,6 +151,7 @@ def gateway_refusal(setup: ProviderSetupInput) -> str:
             "embedding_base_url": embedding.base_url,
         },
         local_llm_root=llm.base_url if llm else "",
+        hosts=hosts,
     )
     if refusal or not settings.gateway_required() or llm is None:
         return refusal
@@ -161,9 +164,11 @@ def gateway_refusal(setup: ProviderSetupInput) -> str:
     return ""
 
 
-def refused_configuration() -> str:
-    """Why the stored configuration is not applied; "" when it is."""
-    return _refused
+def refused_configuration(*, hosts: bool = False) -> str:
+    """Why the stored configuration is not applied; "" when it is. The endpoint host the
+    gateway check found is named only with `hosts`: `/v1/health` answers without a token,
+    and names it to a platform admin alone."""
+    return gateway_refusal(_refused, hosts=hosts) if _refused is not None else ""
 
 
 def apply_configuration(setup: ProviderSetupInput) -> None:
@@ -490,10 +495,11 @@ def _refuse(setup: ProviderSetupInput, hold: bool, config_id: str) -> bool:
     Unless a queued row holds requests already (`hold` false), model work
     stays held until a configuration the check accepts replaces it."""
     global _refused
-    refusal = gateway_refusal(setup)
-    if refusal and refusal != _refused:
+    refusal = gateway_refusal(setup, hosts=True)
+    if refusal and refusal != refused_configuration(hosts=True):
         log.error("saved model configuration not applied: %s", refusal)
-    _refused = refusal
+    # The routes alone: the gateway check reads no key, so none is kept past this pass.
+    _refused = setup.model_copy(update={"keys": {}}) if refusal else None
     if refusal and hold:
         # An ordinary transition hold (taken over from any change still holding
         # it): what replaces it takes it over, and its commit resumes it. Until

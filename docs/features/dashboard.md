@@ -1220,6 +1220,33 @@ commit 9b5c03f. Read it before you rely on this note." No card shows a badge for
 - A decision that offers **Confirm** reads "Confirm also clears this." under the line and has
   no **Still true**. While its reviews could not be read, the line stands alone.
 
+### Memories that name something from a replaced decision
+
+A memory can name what a decision was about with no link to that decision. Once the decision
+is replaced or set aside
+([a name a replaced decision was about](memory/history-and-provenance.md#a-name-a-replaced-decision-was-about)),
+the memory's drawer says so above **Upstream changes**: "Names `REDIS_URL`. A decision about
+Redis was replaced on 3 Dec: decisions/session-store. Check this note before you rely on it."
+The key opens the decision. The drawer shows the three newest, then how many more there are.
+When the check could not run it says only "Could not check whether this names something from a
+replaced decision."
+
+- **Still true** clears every line. Its question says that it signs the memory as checked
+  "after the decision it names something from was replaced or set aside". A memory that also
+  has an out-of-date event or a code mark has one **Still true** for all of them. Focus then
+  moves to the memory's status under Metadata.
+- A decision that offers **Confirm** reads "Confirm also clears this." in place of
+  **Still true**.
+
+The Review queue lists these memories in its **Upstream changes** tab, under the changed
+upstreams: one group per decision ("decisions/session-store; 12 memories name what a replaced
+or set-aside decision was about"), and for each memory its key, its writer, what it names and
+**Open**. A row has no settle of its own, because only the drawer shows the text that
+**Still true** signs. When the drawer closes and the memory has left the list, focus moves to
+the next row's **Open**. This list and the changed upstreams are read apart: one that cannot be
+read leaves the other, and "No memory here waits on a change any more" shows once both are
+empty. **Show only this upstream** leaves this list out.
+
 ### Upstream changes
 
 A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
@@ -1231,7 +1258,8 @@ the viewer role; settling one takes the writer role (`memory.link`, and `memory.
 for **Set this aside too** and **Restore**), and a viewer sees the actions unavailable.
 
 **The tab.** The Review queue shows **Upstream changes** under To decide while the
-worklist counts a changed upstream, when that count could not be read or was cut short
+worklist counts a changed upstream or a replaced decision whose
+[subject a memory still names](#memories-that-name-something-from-a-replaced-decision), when that count could not be read or was cut short
 before it found one, and when the address names the tab
 (`/admin/review_queue?tab=upstream`). It reads `namespace.worklist` with the kind
 `upstream_changed`: up to 100 memories, one group per changed upstream, newest change
@@ -2669,7 +2697,7 @@ kind that holds a waiting row is a section (Conflicts, Disputed definitions, Con
 by the user, Evidence changed, Upstream changes, Possibly stale sections, Possibly stale
 terms, Reports, Stale
 verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
-Questions, Corrections) with why its rows wait and its count; a count the server could only bound
+Questions, Corrections, Names something from a replaced decision) with why its rows wait and its count; a count the server could only bound
 reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A question row is named by the question's text, with
@@ -3403,7 +3431,9 @@ The To decide tabs, in order:
 - **Reports**: the problem reports filed about the namespace's knowledge.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
 - **Upstream changes**: the memories that rest on a memory that changed, grouped by
-  upstream, with the actions that settle them ([upstream changes](#upstream-changes)).
+  upstream, with the actions that settle them ([upstream changes](#upstream-changes)), then
+  the memories that name something a replaced decision was about
+  ([names](#memories-that-name-something-from-a-replaced-decision)).
 - **Meetings and chat**: the meeting and Slack decisions no person confirmed yet, and
   under **Marked wrong** the decisions marked wrong
   ([decisions that wait for review](tasks-and-decisions.md#decisions-that-wait-for-review)).

@@ -104,7 +104,7 @@ MIRROR_VERSIONS_MIGRATION = 371
 # `scope_versions`, which an older build's parser refuses: such a build would leave those
 # decisions and versions, and its census would count neither.
 # tests/unit/test_speaker_prepare_refusals.py ties it to the file. Not a setting.
-SCOPE_VERSIONS_MIGRATION = 377
+SCOPE_VERSIONS_MIGRATION = 378
 
 # The most namespaces one speaker preview searches, and one speaker erasure names, as a
 # `namespace_list` erasure's (`NAMESPACE_LIST_MAX`).

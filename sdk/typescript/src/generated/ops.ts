@@ -16529,6 +16529,8 @@ export interface MemoryAskInput {
 }
 
 export interface MemorySearchHit {
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
@@ -16606,6 +16608,20 @@ export interface MemorySearchHit {
   score_components?: Record<string, number>;
   resolved_from?: string | null;
   entity_via?: string | null;
+}
+
+export interface NamesReplaced {
+  name: string;
+  about: string;
+  change: string;
+  changed_at: string; // date-time
+  namespace: string;
+  memory_key: string;
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  text: string;
 }
 
 export interface UpstreamFlag {
@@ -17033,20 +17049,6 @@ export interface KeepCallArguments {
   relation: "depends_on" | "derived_from";
   reaffirm?: true;
   successor_key?: string | null;
-}
-
-export interface NamesReplaced {
-  name: string;
-  about: string;
-  change: string;
-  changed_at: string; // date-time
-  namespace: string;
-  memory_key: string;
-  memory_id: string;
-  agent: string;
-  user_id: string;
-  session_id: string;
-  text: string;
 }
 
 export interface ReviewEntry {
@@ -18170,6 +18172,8 @@ export interface MemoryForFileInput {
 }
 
 export interface MemoryForFileHit {
+  names_replaced?: NamesReplaced[];
+  names_replaced_more?: number;
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
@@ -22666,6 +22670,7 @@ export interface WorklistEntry {
   upstream_dependents_flagged?: number | null;
   dependent_kind?: "requirement" | "hypothesis" | "experiment" | "decision" | null;
   dependent_state?: "refuted" | "set_aside" | null;
+  replaced?: NamesReplaced | null;
   open_drafts?: OpenDraftOut[] | null;
 }
 
