@@ -22101,3 +22101,69 @@ async def test_knowledge_get_links_derived(
         return _no_instant({k: v for k, v in r.json().items() if k != "source_uri"})
 
     assert answered(held) == answered(never), (held.text[:300], never.text[:300])
+
+
+def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A person who administers namespace B and holds no role on A confirms a finding of
+    A, naming B: the answer is, byte for byte, the one a finding that does not exist
+    gets, and no confirmation is written. The control: A's admin confirms it. Fails when
+    the confirmation reads a finding outside the namespace it names, or when its answer
+    tells the two apart."""
+    org, tag = unique_org("leak-finding"), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"found-a-{tag}", f"found-b-{tag}"
+
+    def token(ns: str, role: str, subject: str, *, person: bool = False) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=[role],
+                subject=subject,
+                is_service_account=not person,
+            )
+        )
+
+    def call(tok: str, op: str, ns: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": ns, **body}
+        return past_rate_limit_sync(lambda: _post(control_plane_url, tok, op, payload))
+
+    owner = token(ns_a, "admin", f"owner-{tag}")
+    relation = {"kind": "relation_verb", "name": "suspected_cause", "to_types": ["item:record"]}
+    assert call(owner, "namespace.register_ontology", ns_a, **relation).status_code == 200
+    fields = [
+        {"name": "item", "type": "string", "required": True, "identity": True},
+        {"name": "summary", "type": "string", "required": True},
+    ]
+    link = {"relation": "suspected_cause", "address_field": "item"}
+    schema = {"name": "finding", "fields": fields, "link": link}
+    assert call(owner, "memory_schema.register", ns_a, **schema).status_code == 200
+    values = {"item": {"value": "issue://example/app/2"}, "summary": {"value": "A cause."}}
+    written = call(
+        token(ns_a, "writer", f"bot-{tag}"),
+        "memory.record.write",
+        ns_a,
+        schema_name="finding",
+        fields=values,
+    )
+    assert written.status_code == 200, written.text[:300]
+    finding = written.json()["finding"]
+    real, missing = finding["to_address"], f"record:{ns_a}/finding/absent-{tag}"
+
+    admin_b = token(ns_b, "admin", f"dana-{tag}@example.com", person=True)
+    at = {"from_address": finding["from_address"]}
+    theirs = call(admin_b, "knowledge.links.confirm", ns_b, finding=real, **at)
+    absent = call(admin_b, "knowledge.links.confirm", ns_b, finding=missing, **at)
+    assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+    assert theirs.text.replace(real, "<id>") == absent.text.replace(missing, "<id>")
+    # B's admin naming A is refused by role, as any op of A's would be.
+    named = call(admin_b, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert named.status_code == 403, named.text[:300]
+
+    admin_a = token(ns_a, "admin", f"ada-{tag}@example.com", person=True)
+    confirmed = call(admin_a, "knowledge.links.confirm", ns_a, finding=real, **at)
+    assert confirmed.status_code == 200, confirmed.text[:300]
+    assert [a for a in confirmed.json()["asserters"] if a.startswith("person:")] == [
+        f"person:human:ada-{tag}@example.com"
+    ]

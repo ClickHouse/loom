@@ -250,6 +250,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "RUN_NOT_YOURS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "RUN_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
     "ONE_REPO_REQUIRED": ValidationError,  # a 422 with no SDK class: mapped by status
+    "WRONG_REPOSITORY": AuthInsufficient,  # a 403 with no SDK class: mapped by status
     # question.ask's and question.answer's refusals, with no SDK class: mapped by status.
     "RUN_NOT_ACTIVE": PreconditionFailed,
     "QUESTION_LIMIT": PreconditionFailed,

@@ -1141,6 +1141,77 @@ def _sha(original: bytes) -> str:
     return hashlib.sha256(original).hexdigest()
 
 
+def _upload(api: _Api, original: bytes) -> None:
+    """An upload of `original` for a later ingestion, as `api`'s principal."""
+    r = httpx.post(
+        f"{api.url}/v1/knowledge.upload",
+        params={
+            "org": api.org,
+            "namespace": api.ns,
+            "filename": "notes.md",
+            "sha256": _sha(original),
+        },
+        content=original,
+        headers=api.headers,
+        timeout=60.0,
+    )
+    assert r.status_code == 201, r.text[:300]
+
+
+async def _keeps_the_original_of_the_users_unexpired_upload(
+    url: str, mint: Any, records: _Records, originals: _Originals
+) -> None:
+    """A user adds a document with an original and a hold keeps it. The user's erasure
+    completes and waits at the document, and the user uploads the same bytes for a later
+    ingestion. Once the hold is released and the leg finished the row, the document is
+    gone, and the user's upload record of the bytes and the stored original stay: the
+    unexpired upload names them."""
+    org, tag = unique_org("eraseheldupl"), uuid.uuid4().hex[:6]
+    ns, user = f"ehn-{tag}", f"u-{tag}"
+    held = f"doc://held-{tag}.md"
+    same = _bytes_of(held)
+    author = _uploader(url, mint, org, ns, user)
+    author.add(held, original=same)
+    assert await records(org) == [(user, ns, _sha(same))]
+    api = _admin(url, mint, org, ns)
+    assert _place(api, held) == "H-1"
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="ops")
+    assert out["status"] == "completed", out
+    status = api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["waiting_on_holds"] == [
+        {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
+    ]
+    _upload(author, same)
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    assert not api.live(held)
+    assert await records(org) == [(user, ns, _sha(same))]
+    assert await originals(org) == [_sha(same)]
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_release_keeps_the_original_of_the_users_unexpired_upload(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    await _keeps_the_original_of_the_users_unexpired_upload(
+        control_plane_url, mint_test_token, _pg_upload_records, _pg_originals(ch_client)
+    )
+
+
+@pytest.mark.slow
+async def test_under_clickhouse_a_users_release_keeps_the_original_of_the_users_unexpired_upload(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    if pg.enabled():
+        pytest.skip("the upload records are ClickHouse rows under that authority")
+    await _keeps_the_original_of_the_users_unexpired_upload(
+        control_plane_url, mint_test_token, _ch_upload_records(ch_client), _ch_originals(ch_client)
+    )
+
+
 def _write_again(api: _Api, uri: str, original: bytes) -> None:
     """A second version of the document at `uri`, with other text and other bytes."""
     api.ok(

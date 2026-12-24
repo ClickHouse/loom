@@ -5059,12 +5059,15 @@ projects only. The turn is `source_sync_linear_teams`.
   keeps each private team's copies in the namespace's mirror for the team's members, and
   `access: "namespace"` reads them for every reader of the namespace once the person
   adding the source attests it (`private_teams_attested`, person-only, its statement's
-  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI). Members
-  access needs sign-in and `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons
-  `members_need_auth` and `mirrored_sources_off`); namespace access without the
-  attestation, or the attestation without it, is refused (`private_teams_not_attested`,
-  `private_teams_attested`). An update that names either option is refused
-  (`access_fixed`): changing who reads the copies takes a new source.
+  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI, the
+  dashboard's **Private teams** choice). Members access needs sign-in and
+  `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons `members_need_auth` and
+  `mirrored_sources_off`); `knowledge.source.list` answers `linear_private_team_members`
+  from the same check, to a caller who may add sources, and the dashboard offers the
+  members choice by it. Namespace access without the attestation, or the attestation
+  without it, is refused (`private_teams_not_attested`, `private_teams_attested`). An
+  update that names either option is refused (`access_fixed`): changing who reads the
+  copies takes a new source.
 - **Members access.** Every turn of a source in the mirror reads private teams' members,
   every page, up to `knowledge_source_acl_max_entries`: a team past it is
   `members_over_limit` and one whose read fails is `unread`, and either admits nobody to

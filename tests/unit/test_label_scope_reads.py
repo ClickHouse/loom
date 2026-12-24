@@ -441,7 +441,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
-            "server.knowledge.app.restore_reconcile:hold_documents_behind",
+            "server.knowledge.app.restore_reconcile:_newest_versions",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -727,6 +727,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
+    "server.memory.store.records:key_heads": (
+        "a finding's keyed head read: its record write decides on every row, and the links "
+        "read and the confirmation read none of a namespace whose rows the request's label "
+        "scope may leave out (`LabelScope.leaves_out`)"
+    ),
     "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         (
