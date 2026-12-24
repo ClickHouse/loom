@@ -315,6 +315,20 @@ def address_regex(template: str) -> str:
     return f"^{re.escape(before)}(.+){re.escape(after)}([0-9]+)$"
 
 
+# The source kinds whose item addresses spell a container lower-cased: the github kind
+# lower-cases `owner/repo`.
+_LOWER_CASED_KINDS: Final = frozenset({"github"})
+
+
+def spelled(spec: StoreSpec | None, text: str) -> str:
+    """`text`, a container or a ref (`container#number`), as `spec`'s addresses spell it:
+    lower-cased when every family's kind lower-cases containers, else as given."""
+    kinds = (spec.kinds or {}).values() if spec is not None else ()
+    if kinds and all(fs.kind in _LOWER_CASED_KINDS for fs in kinds):
+        return text.lower()
+    return text
+
+
 def address_prefixes(template: str, containers: Sequence[str]) -> tuple[str, ...]:
     """The address prefix of each container's items: what the primary key prunes by."""
     head = template.partition("{number}")[0]
@@ -898,4 +912,5 @@ __all__ = [
     "rewrite",
     "spec_digest",
     "spec_json",
+    "spelled",
 ]

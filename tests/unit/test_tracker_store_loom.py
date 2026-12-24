@@ -181,6 +181,17 @@ def test_a_ref_and_its_address_name_each_other() -> None:
     )
 
 
+def test_a_container_is_spelled_as_its_kind_spells_it_in_addresses() -> None:
+    """The github kind lower-cases a repository in its addresses; another kind's
+    containers, and an external source's (no spec), are kept as given."""
+    assert store_loom.spelled(store_loom.default_spec(["team"]), "Acme/Widgets#7") == (
+        "acme/widgets#7"
+    )
+    other = _spec(kinds={"issue": {"kind": "tickets", "address": "tickets://{container}/{number}"}})
+    assert store_loom.spelled(other, "Acme/Widgets") == "Acme/Widgets"
+    assert store_loom.spelled(None, "Acme/Widgets") == "Acme/Widgets"
+
+
 # --- the report ----------------------------------------------------------------------
 
 

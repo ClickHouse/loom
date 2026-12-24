@@ -12,7 +12,10 @@ credential and no feed job.
 - **Items.** The documents of the binding's read namespaces whose address matches a
   family's template: issues at `github://{container}/issues/{number}` and change requests
   at `github://{container}/pull/{number}` by default. Only the containers a tracker
-  namespace lists in `repos` are read, as for any tracker namespace.
+  namespace lists in `repos` are read, as for any tracker namespace. The `github` kind
+  lower-cases a repository in its addresses, so a binding of that kind stores its `repos`
+  and its audience containers lower-cased, and reads a repository a caller names in
+  another spelling as that one.
 - **Item columns.** `id`, `source_id`, `number`, `url`, `title`, `body`, `author`,
   `is_private`, `created_at` and `updated_at` come from the document itself. Every other
   column comes from the facet field `columns` maps it to, or reads as its contract default.
@@ -117,17 +120,23 @@ read:
 - no edge whose other end the caller cannot read; such an edge is dropped and never
   counted.
 
-A read namespace whose grant could not be verified refuses the read. A namespace the
-directory classifies restricted gives private rows, which a standard tracker namespace
-does not serve. Background workers never read a binding on Loom's store: it has no
-caller.
+A read namespace whose grant could not be verified refuses the read, and so does a
+directory or label state that cannot be read. A namespace the directory classifies
+restricted gives private rows, which a standard tracker namespace does not serve.
+Background workers never read a binding on Loom's store: it has no caller.
+
+A run's record of its reads counts a reply as served from every read namespace and
+readable shadow the caller's scope reads, with every label a row of it may carry, so a
+write the run makes afterwards is labelled from them.
 
 ## What it does not serve
 
 - **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
   its record's `fixes` come from the binding's strong links.
-- **The tracker's own vector index.** No worker embeds a binding on Loom's store, so
-  `tracker.similar` finds no items on it.
+- **Similar items.** No worker embeds a binding on Loom's store, and the lexical and
+  frames legs would scan every item's text. `tracker.similar` answers no items on it, each
+  leg `not_computed`, and reads nothing. A duplicate check's lexical and frames legs find
+  nothing on it, and a bisect reads no vocabulary from it.
 - **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
   and `tracker.source.set_mapping` refuse a binding on Loom's store with `NOT_EXTERNAL`.
   `tracker.source.set_mapping` refuses `store` and `store_spec` on any binding with

@@ -1271,6 +1271,21 @@ def _stored_namespaces(specs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]
     }
 
 
+def _spelled(spec: store_loom.StoreSpec | None, containers: Iterable[str]) -> list[str]:
+    """`containers` as the binding's addresses spell them (`store_loom.spelled`): a display
+    spelling such as `Acme/Widgets` reads the items of `acme/widgets`. Sorted, each once."""
+    return sorted({store_loom.spelled(spec, c) for c in containers})
+
+
+def _spelled_namespace(spec: store_loom.StoreSpec, ns: dict[str, Any]) -> dict[str, Any]:
+    """A namespace spec of a binding on Loom's store, its repositories and its audience's
+    containers `_spelled`."""
+    audience = ns["audience"]
+    if audience is not None:
+        audience = {**audience, "containers": _spelled(spec, audience["containers"])}
+    return {**ns, "repos": _spelled(spec, ns["repos"]), "audience": audience}
+
+
 async def _add_on_loom(
     input: TrackerSourceAddInput,
     name: str,
@@ -1278,15 +1293,17 @@ async def _add_on_loom(
     taken_back: dict[str, dict[str, Any] | None],
 ) -> TrackerSourceAddOutput:
     """`tracker.source.add` with `store: loom`: the spec filled with its defaults and
-    checked, then the same claims, grants and registration as an external source, with no
-    endpoint, credential or cached report."""
+    checked, the namespaces' repositories and audience containers `_spelled`, then the same
+    claims, grants and registration as an external source, with no endpoint, credential or
+    cached report."""
     from server.tracker.domain import sources
 
     assert input.store_spec is not None
     await _require_store_fleet()
     spec = store_loom.filled(input.store_spec)
     await _check_store_spec(input.org, spec)
-    report = store_loom.report_for(spec, name)
+    specs = [_spelled_namespace(spec, s) for s in specs]
+    report = store_loom.report(spec)
     subject = acting_subject()
     common: dict[str, Any] = {
         "name": name,
@@ -1570,7 +1587,8 @@ async def handle_tracker_source_set_audience(
     version of the registry row, read again after the check under the source's claim,
     carries every other namespace and the credential as they are stored then.
     `audience: null` removes it, and the namespace then serves nothing. A binding on
-    Loom's store is checked against its stored spec's report, with no external read."""
+    Loom's store is checked against its stored spec's report, with no external read, and
+    keeps the containers as its addresses spell them (`_spelled`)."""
     from server.tracker.app import registry_sources
 
     _require_self_service()
@@ -1581,16 +1599,19 @@ async def handle_tracker_source_set_audience(
     auth = current_auth()
     if auth is not None:
         await _require_admin(auth, input.org, ns)
+    audience = input.audience
     if src.store == "loom":
         stored_spec = store_loom.parse_spec(src.store_spec_json)
         report = store_loom.report(stored_spec) if stored_spec is not None else None
-        check = _audience_verdict(report, ns, input.audience, admin=True, present=_LOOM_UNSAMPLED)
+        if audience is not None:
+            audience = audience.model_copy(
+                update={"containers": _spelled(stored_spec, audience.containers)}
+            )
+        check = _audience_verdict(report, ns, audience, admin=True, present=_LOOM_UNSAMPLED)
     else:
         deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
         report = await _report_within(key, src.database, deadline)
-        check = await audience_check(
-            key, src.database, report, ns, input.audience, deadline=deadline
-        )
+        check = await audience_check(key, src.database, report, ns, audience, deadline=deadline)
     if not input.dry_run:
         async with source_change(input.org, name):
             # The check can take seconds: a write another admin made meanwhile (another
@@ -1598,8 +1619,8 @@ async def handle_tracker_source_set_audience(
             stored = await _stored(src)
             spec = _restricted_spec(stored, name, ns)
             kept = {k: v for k, v in spec.items() if k != "audience"}
-            if input.audience is not None:
-                kept["audience"] = input.audience.model_dump()
+            if audience is not None:
+                kept["audience"] = audience.model_dump()
             await to_its_end_within_claims(
                 registry_sources.insert_source(
                     dataclasses.replace(stored, namespaces={**stored.namespaces, ns: kept})
@@ -1610,7 +1631,7 @@ async def handle_tracker_source_set_audience(
     return TrackerSourceSetAudienceOutput(
         name=name,
         namespace=ns,
-        audience=input.audience,
+        audience=audience,
         check=check,
         dry_run=bool(input.dry_run),
         written=not input.dry_run,

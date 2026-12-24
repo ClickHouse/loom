@@ -21,7 +21,9 @@ _TEXT_INDEX_SETTINGS: dict[str, Any] = {"query_plan_direct_read_from_text_index"
 
 
 class SimilarReads(SourceBase):
-    """Readers behind tracker.similar and the duplicate fit."""
+    """Readers behind tracker.similar and the duplicate fit. Over Loom's store, whose
+    documents no text index of the tracker holds, the vocabulary, the lexical scan and the
+    frames scan read nothing: each would read every body of the binding."""
 
     def _similar_budget(self) -> int:
         """One leg of tracker.similar: a text-index candidate read plus a body
@@ -93,9 +95,9 @@ class SimilarReads(SourceBase):
         count and the average title / body lengths. One read per process per
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`; the upstream index cannot count per
         token inside a budget (1.3 s for eight tokens, verified live), so the
-        vocabulary is read whole and kept."""
+        vocabulary is read whole and kept. {} over Loom's store."""
         repos = self.repos()
-        if not repos:
+        if not repos or self.on_loom:
             return {}
         priv = self._item_scope()
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -156,10 +158,10 @@ class SimilarReads(SourceBase):
         term frequency is the case-insensitive substring count over the
         first 6,000 characters (a tokenised body costs 6× more per
         candidate, verified live). `idf` is per term from the
-        corpus vocabulary; the statement only applies it."""
+        corpus vocabulary; the statement only applies it. [] over Loom's store."""
         repos = self.repos()
         toks = [t for t in terms if t]
-        if not repos or not toks or kind not in ("issue", "pr"):
+        if not repos or not toks or kind not in ("issue", "pr") or self.on_loom:
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -248,10 +250,10 @@ class SimilarReads(SourceBase):
         rows carrying any frame token, with one case-insensitive substring
         pass per row. Incidents (restricted namespaces only): `stack_functions`
         holds repository-relative paths, matched by suffix, plus the frame
-        tokens in the body."""
+        tokens in the body. [] over Loom's store."""
         repos = self.repos()
         toks = [t for t in frame_tokens if t]
-        if not repos or not toks or kind not in ("issue", "incident"):
+        if not repos or not toks or kind not in ("issue", "incident") or self.on_loom:
             return []
         from server.tracker.domain.similar import case_variants
 

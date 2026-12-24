@@ -217,11 +217,18 @@ class SourceBase:
     async def read_scope(self) -> ReadScope:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
-        label condition; over an external source the namespace's scope digest."""
+        label condition; over an external source the namespace's scope digest. A grant,
+        classification or label state that cannot be read makes the read unavailable."""
         async with self._scope_lock:
             if self._read_scope is None:
                 await self._admit()
-                self._read_scope = await _the_gate().read_scope(self.cfg)
+                try:
+                    self._read_scope = await _the_gate().read_scope(self.cfg)
+                except TrackerUnavailable:
+                    raise
+                except Exception as e:
+                    log.warning("tracker: the read scope failed: %s", type(e).__name__)
+                    raise TrackerUnavailable(f"read scope: {caller_text(e)}") from e
             return self._read_scope
 
     async def _loom_edges(
@@ -518,10 +525,12 @@ class SourceBase:
         """One bounded, cached read. `bound` says what the statement selects items by (refs,
         or one column's values): over Loom's store the projection reads only those items;
         an external source ignores it. A refs bound past `BOUND_REFS_MAX` reads in parts
-        of that many refs, side by side, each a bound read: a statement bound by refs
-        selects its rows item by item, so the parts' rows are the whole read's. The cache
-        key holds the caller's scope digest, so two callers who read different rows never
-        share an entry."""
+        of that many refs, side by side, each a bound read, and answers the parts' rows
+        joined. That is the whole read's answer for a statement that selects its rows item
+        by item. One that orders, limits or aggregates across items does so only within
+        each part, which suits only a caller that keys the rows by item, as `pr_files` and
+        `embed_items_by_number` do. The cache key holds the caller's scope digest, so two
+        callers who read different rows never share an entry."""
         await self._admit()
         assert self.cfg is not None
         step = store_loom.BOUND_REFS_MAX

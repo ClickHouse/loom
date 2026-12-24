@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from server.tracker.domain.contract import REL_FIXES
-from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound
+from server.tracker.domain.store_loom import EDGE_TYPE, ItemBound, spelled
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, split_source, str_list, upstream_dt
 from server.tracker.store.source.sql import ORIGINAL_PR_PRED, all_tokens, text_tokens
@@ -433,7 +433,8 @@ class PrReads(SourceBase):
     ) -> dict[tuple[str, int], list[dict[str, Any]]]:
         """`fix_prs_of_issue` for every issue an answer shows,
         in one statement. `issues` are (repo, number); a repo the namespace
-        does not index is dropped. The edge's issue end (`to_id`) comes back
+        does not index is dropped, and over Loom's store a repo is read as the binding's
+        addresses spell it (`store_loom.spelled`). The edge's issue end (`to_id`) comes back
         with each PR row so the rows map to their issue: the issue rows are read
         by key under the scope first, with every id an edge may name each by, and a
         PR row joins its edge under every form an edge end names it by."""
@@ -442,11 +443,13 @@ class PrReads(SourceBase):
         repos = set(self.repos())
         if not repos:
             return {}
-        wanted = {
-            ref_of(repo, int(n)): (repo, int(n))
-            for repo, n in issues
-            if repo in repos and int(n) > 0
-        }
+        # an external source has no spec, so `spelled` keeps its repos as given
+        spec = self.cfg.store_spec if self.cfg is not None else None
+        wanted: dict[str, tuple[str, int]] = {}
+        for repo, n in issues:
+            held = spelled(spec, repo)
+            if held in repos and int(n) > 0:
+                wanted[ref_of(held, int(n))] = (repo, int(n))
         if not wanted:
             return {}
         if self.on_loom:

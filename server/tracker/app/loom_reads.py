@@ -103,18 +103,19 @@ def _observed(at: datetime | None) -> datetime | None:
 async def edges_for(
     source: Any, refs: Sequence[str], rel_types: Sequence[str] | None
 ) -> list[dict[str, Any]]:
-    """The edges of the items `refs` (`container#number`) names on `source`, a binding on
-    Loom's store, of the edge types `rel_types` (every type the spec maps for None), in
-    `edges_from`'s shape: one per (edge type, ends, direction), the newest kept, at most
-    `EDGES_MAX`. One link read per `REFS_PER_READ` refs, at depth 1, both directions,
-    strong links only, links that hold now."""
+    """The edges of the items `refs` (`container#number`, read as the spec's addresses
+    spell it) names on `source`, a binding on Loom's store, of the edge types `rel_types`
+    (every type the spec maps for None), in `edges_from`'s shape: one per (edge type, ends,
+    direction), the newest kept, at most `EDGES_MAX`. One link read per `REFS_PER_READ`
+    refs, at depth 1, both directions, strong links only, links that hold now."""
     cfg = source.cfg
     spec: StoreSpec | None = cfg.store_spec if cfg is not None else None
     if spec is None:
         return []
     mapped = spec.relations or {}
     names = [r for r in (rel_types if rel_types is not None else sorted(mapped)) if r in mapped]
-    wanted = sorted({r for r in refs if r and _container(r) in cfg.repos})
+    spelled = {store_loom.spelled(spec, r) for r in refs if r}
+    wanted = sorted(r for r in spelled if _container(r) in cfg.repos)
     scope = await source.read_scope()
     if not names or not wanted or not scope.namespaces:
         return []

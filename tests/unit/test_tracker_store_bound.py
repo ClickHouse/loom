@@ -1,13 +1,15 @@
 """On a binding on Loom's store, a reader's statement that selects items by ref, by release
 version or by component reads only those items: it carries a bound, which `rewrite`
 renders into the projection as the items' addresses or the facet value's driving set.
-Only the list statements named here read a whole projection, and no reader that follows an
-item's links reads the `edges` projection: those take the items' own links."""
+Only the list statements named here read a whole projection, no reader that follows an
+item's links reads the `edges` projection (those take the items' own links), and no
+reader scans every item's text: `tracker.similar` reads nothing there."""
 
 from __future__ import annotations
 
 import contextlib
 import re
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -71,11 +73,7 @@ WHOLE = {
     "prs_touching",
     "prs_touching_paths",
     "severity_board",
-    "similar_frames_issue",
-    "similar_lexical_issue",
-    "similar_totals",
     "similar_vector",
-    "similar_vocab",
     "window_prs",
 }
 # The readers that follow an item's links, with arguments that name an item of the binding.
@@ -167,29 +165,68 @@ def _bound_parts(gate: tl.LoomGate, tag: str) -> list[int]:
     return sorted(len(s.params["lg_bound"]) // families for s in gate.statements if s.tag == tag)
 
 
+def _bound_rows(keep: Callable[[str], bool]) -> tl.Respond:
+    """A row for each item a statement's bound names whose ref `keep` keeps, of the
+    family the statement reads: what the bound projection answers."""
+
+    def respond(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        family = "issue" if "'issue' AS" in sql else "change"
+        kind = "issue" if family == "issue" else "pr"
+        rows = []
+        for address in params.get("lg_bound", ()):
+            found = store_loom.ref_of_address(SPEC, address)
+            if found is not None and found[0] == family and keep(ref := found[1]):
+                n = int(ref.rpartition("#")[2])
+                rows.append({"kind": kind, "source_id": ref, "number": n, "pr_number": n})
+        return rows
+
+    return respond
+
+
 async def test_far_ends_past_a_bound_s_size_are_read_in_bound_parts(gate) -> None:
     """An issue fixed by more changes than one bound names reads them in parts, each
-    bound, never the whole projection."""
+    bound, never the whole projection, and answers every part's changes."""
     many = store_loom.BOUND_REFS_MAX + 10
     gate.edge_rows = [
         {**gate.edge_rows[0], "dst_ref": f"{tl.REPO}#{1000 + n}"} for n in range(many)
     ]
-    await TrackerSource(tl.ORG, tl.NAMESPACE).fix_prs_of_issue(tl.ORG, tl.NAMESPACE, 7)
+    gate.respond = _bound_rows(lambda ref: True)
+    source = TrackerSource(tl.ORG, tl.NAMESPACE)
+    fixes = await source.fix_prs_of_issues(tl.ORG, tl.NAMESPACE, [(tl.REPO, 7)])
     assert _bound_parts(gate, "issue_fixes") == [10, store_loom.BOUND_REFS_MAX]
+    assert sorted(p["pr_number"] for p in fixes[(tl.REPO, 7)]) == list(range(1000, 1000 + many))
 
 
 async def test_numbers_over_many_repositories_are_read_in_bound_parts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """64 numbers over 16 repositories name more refs than one bound: the issue and the
-    change reads each run in bound parts that name every ref, never the whole projection."""
-    repos = [f"acme/widgets{r}" for r in range(16)]
+    change reads each run in bound parts that name every ref, never the whole projection,
+    and the answer holds the rows of every part."""
+    repos = [f"acme/widgets{r:02d}" for r in range(16)]
     tl.bind(monkeypatch, tl.loom_row(spec=SPEC, repos=repos))
     tl.reach(monkeypatch, {"team": True})
-    gate = tl.install(monkeypatch, tl.LoomGate())
+    # one issue per repository, numbered after it, so each number has one row
+    held = {f"{repo}#{i + 1}" for i, repo in enumerate(repos)}
+    gate = tl.install(monkeypatch, tl.LoomGate(respond=_bound_rows(held.__contains__)))
     numbers = list(range(1, 65))
-    await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, numbers)
+    rows = await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, numbers)
     for tag in ("items_issues", "items_prs"):
         parts = _bound_parts(gate, tag)
         assert sum(parts) == len(repos) * len(numbers), tag
         assert max(parts) <= store_loom.BOUND_REFS_MAX, tag
+    assert {n: r["repo"] for n, r in rows.items()} == {i + 1: repo for i, repo in enumerate(repos)}
+
+
+async def test_similar_items_read_nothing(gate) -> None:
+    """No worker indexes a binding on Loom's store, and the text legs would scan every
+    body: `tracker.similar` answers no items, each leg `not_computed`, with no read."""
+    from server.tracker.api.models import TrackerSimilarInput
+    from server.tracker.app.similar import handle_tracker_similar
+
+    out = await handle_tracker_similar(
+        TrackerSimilarInput(org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash", issue_number=7)
+    )
+    assert out.items == [] and not out.tracker_unavailable
+    assert out.legs and set(out.legs.values()) == {"not_computed"}
+    assert gate.statements == [] and gate.edge_calls == []

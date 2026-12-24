@@ -416,7 +416,8 @@ class TrackerSimilarOutput(AudienceEcho):
     # per leg: served | empty | skipped | restricted_required | zero_embedding
     # | not_computed | tracker_unavailable — a leg that did not run is named,
     # never silent (not_computed: the vector table holds no row for the
-    # namespace — the tracker_embed pass has not run, or it is restricted)
+    # namespace — the tracker_embed pass has not run, or it is restricted —
+    # or, for every leg, the tracker binding reads Loom's store)
     legs: dict[str, str] = Field(default_factory=dict)
     # Always `lower_bound`: a miss does not prove no similar report exists.
     epistemic: str = "lower_bound"

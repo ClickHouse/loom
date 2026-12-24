@@ -156,6 +156,56 @@ async def test_a_grant_that_could_not_be_verified_refuses_the_read(
     assert noted == [True]
 
 
+async def test_a_reply_names_every_namespace_its_items_may_come_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`tracker.item` serves the text of the read namespaces' documents through the tracker
+    namespace: the run's record of its reads labels the reply from each read namespace and
+    each readable shadow, with every label a row of it may carry, not from the tracker
+    namespace alone. A cached read names them too."""
+    from server.core import request_work
+    from server.tracker.api.models import TrackerItemInput
+    from server.tracker.app import handlers
+
+    team = naming.shadow_of("team")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={team: (3,)})
+
+    def one_issue(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        row = {"kind": "issue", "source_id": f"{tl.REPO}#7", "title": "widget crash"}
+        return [row] if "'issue' AS kind" in sql else []
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    gate = tl.install(monkeypatch, tl.LoomGate(respond=one_issue))
+    item = TrackerItemInput(org=tl.ORG, namespace=tl.NAMESPACE, numbers=[7])
+    for _ in range(2):
+        with request_work.collect_served() as served:
+            out = await handlers.handle_tracker_item(item)
+        assert [i["title"] for i in out.items] == ["widget crash"]
+        assert served.namespaces == {"team", "vault"}
+        assert served.fallback_targets == {"team", "vault"}
+        assert served.fallback_shadows == {team}
+    assert len({s.tag for s in gate.statements}) == len(gate.statements)  # the second, cached
+
+
+async def test_a_read_scope_that_cannot_be_read_makes_the_read_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreadable directory or label state answers as the tracker being unavailable,
+    the same as for the tracker namespace's own classification read."""
+    from server.identity.app import namespace_classification
+
+    async def unreadable(org: str, namespace: str) -> bool:
+        raise RuntimeError("directory down")
+
+    monkeypatch.setattr(namespace_classification, "is_restricted", unreadable)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    with pytest.raises(TrackerUnavailable, match="read scope: "):
+        await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+    assert gate.statements == []
+
+
 async def test_no_signed_in_caller_reads_where_auth_is_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

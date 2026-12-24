@@ -6,7 +6,9 @@ read namespace the caller may view (`authz.row_reach`, which also applies a narr
 audience), their derived shadows the caller's label scope admits, and no document row the
 label condition leaves out (`label_scope.namespaces_sql`). A verdict that could not be
 verified refuses the read rather than narrowing it in silence. `ReadScope.digest` hashes
-all of it, so the rows cache never serves one caller's rows to another.
+all of it, so the rows cache never serves one caller's rows to another. Every namespace the
+scope reads counts as one the reply serves from (`request_work.note_served`), cache hits
+included.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from typing import Any
 from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
-from server.core import ch, label_scope, naming
+from server.core import ch, label_scope, naming, request_work
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain import store_loom
@@ -96,6 +98,10 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         list(cfg.repos),
     ]
     digest = hashlib.sha256(json.dumps(material, default=str).encode()).hexdigest()[:16]
+    # The run's record of its reads labels the reply from these. The statements select no
+    # row's label columns, so each counts with every label a row of it may carry.
+    for ns in (*readable, *shadows):
+        request_work.note_served(ns)
     return ReadScope(
         digest,
         tuple(readable),

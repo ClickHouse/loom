@@ -3184,6 +3184,10 @@ async def test_a_binding_on_loom_takes_no_credential_mapping_or_store_switch(
 async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_read(
     _cfg, monkeypatch
 ) -> None:
+    """The github kind lower-cases a repository in its addresses: a binding stores its
+    repositories and audience containers so, whatever spelling the caller sent."""
+    from server.tracker.domain.namespaces import tracker_namespace
+
     async def no_external_read(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a binding on Loom's store read an external database")
 
@@ -3192,7 +3196,10 @@ async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_
     private = TrackerSourceNamespaceSpec(
         namespace=PRIVATE, repos=["ClickHouse/stack-private"], restricted=True
     )
-    await handle_tracker_source_add(_loom_input(namespaces=[private]))
+    added_out = await handle_tracker_source_add(_loom_input(namespaces=[private]))
+    assert added_out.namespaces[0]["repos"] == ["clickhouse/stack-private"]
+    cfg = tracker_namespace(ORG, PRIVATE)
+    assert cfg is not None and cfg.repos == ("clickhouse/stack-private",)
     monkeypatch.setattr(sources_app.contract, "check_shared", no_external_read)
     monkeypatch.setattr(source_health, "containers_present", no_external_read)
     check = TrackerSourceCheckInput(org=ORG, name="clickstack")
@@ -3202,12 +3209,16 @@ async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_
     out = await _audience_change(PRIVATE, "ClickHouse/stack-private")
     assert out.written and out.check.declared and out.check.ok
     assert out.check.notes == [sources_app._LOOM_UNSAMPLED]
+    assert out.audience is not None and out.audience.containers == ["clickhouse/stack-private"]
     (declared,) = (await handle_tracker_source_check(check)).audiences
     assert declared == out.check
     added, written = ch.inserted["loom.qa_sources"]
     assert (written["store"], written["store_spec"]) == ("loom", added["store_spec"])
     stored = json.loads(written["namespaces_json"])[PRIVATE]
-    assert stored["audience"]["containers"] == ["ClickHouse/stack-private"]
+    assert stored["repos"] == ["clickhouse/stack-private"]
+    assert stored["audience"]["containers"] == ["clickhouse/stack-private"]
+    cfg = tracker_namespace(ORG, PRIVATE)
+    assert cfg is not None and cfg.aud_containers == ("clickhouse/stack-private",)
 
 
 @pytest.mark.asyncio

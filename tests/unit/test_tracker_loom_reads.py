@@ -183,6 +183,17 @@ async def test_an_issue_s_fixes_are_the_changes_that_link_it_merged_trunk_first(
     assert (REPO, 6) not in by_issue
 
 
+async def test_a_caller_s_repository_is_read_as_the_kind_spells_it(world) -> None:
+    """The github kind lower-cases a repository in its addresses: a ref or a (repo, number)
+    in a display spelling reads the same item, and answers under the caller's own key."""
+    shown = REPO.title()  # "Acme/Widgets"
+    assert shown != REPO
+    edges = await _source().edges_from(tl.ORG, tl.NAMESPACE, [f"{shown}#5"], ["duplicate_of"])
+    assert _view(edges) == {("duplicate_of", ref(5), "in", "github_issue", ref(6))}
+    by_issue = await _source().fix_prs_of_issues(tl.ORG, tl.NAMESPACE, [(shown, 5)])
+    assert [p["pr_number"] for p in by_issue[(shown, 5)]] == [9, 10, 11]
+
+
 def test_an_item_reach_admits_what_the_item_scope_admits() -> None:
     from server.core import naming
 
