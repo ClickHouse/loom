@@ -14,7 +14,6 @@ tracker's edges with it."""
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import time
 from datetime import timedelta
 from typing import Any
@@ -25,7 +24,7 @@ from server.code.app import bisect_causes
 from server.code.app.bisect_facts import _CUT, _DEADLINE
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical, key
-from server.knowledge.domain.item_links import AuthorityTerms, EndRow, RowPosition
+from server.knowledge.domain.item_links import RowPosition
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain.errors import TrackerUnavailable
@@ -50,28 +49,6 @@ def ref(n: int, repo: str = APP) -> str:
 def _key(n: int) -> int:
     """The key of pull request `n`'s address: the order a read cut short keeps."""
     return key(ORG, canonical(pr(n)))
-
-
-# The authority term with every row at its stored authority: `LinkWorld` serves that one.
-_STORED = AuthorityTerms("", "if(0, 'lead', toString(authority))")
-
-
-class Downgrading(LinkWorld):
-    """A world whose end read, when the authority term downgrades every extractor, serves
-    an `extractor:` row as a lead, or leaves it out of a strong read, as the statement's
-    terms do."""
-
-    async def end_rows(self, org: str, keys: Any, owners: Any, **kw: Any) -> list[EndRow]:
-        terms: AuthorityTerms = kw.pop("terms")
-        rows = await super().end_rows(
-            org, keys, owners, terms=dataclasses.replace(_STORED, where=terms.where), **kw
-        )
-        if "startsWith(asserter, 'extractor:')" not in terms.served:
-            return rows
-        down = [r for r in rows if r.asserter.startswith("extractor:")]
-        if terms.where:
-            return [r for r in rows if r not in down]
-        return [r._replace(authority="lead") if r in down else r for r in rows]
 
 
 class Tracker:
@@ -105,8 +82,8 @@ class Tracker:
 
 
 @pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> Downgrading:
-    w = Downgrading()
+def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
+    w = LinkWorld()
     w.doc(TICKET)
     w.install(monkeypatch)
 
@@ -140,7 +117,7 @@ async def causes(tracker: Tracker, *edge_leads: int, url: str = ISSUE, repo: str
 
 
 async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_requests(
-    world: Downgrading, reads: list[dict[str, Any]]
+    world: LinkWorld, reads: list[dict[str, Any]]
 ) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
     world.link(TICKET, ISSUE, pr(78), relation="caused_by", asserter=BLOCK, authority="lead")
@@ -168,7 +145,7 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     assert strong == {pr(77), pr(79)}
 
 
-async def test_each_cause_reads_the_row_of_its_own_repository(world: Downgrading) -> None:
+async def test_each_cause_reads_the_row_of_its_own_repository(world: LinkWorld) -> None:
     """acme/app holds pull request 77 and acme/docs issue 77: a strong link to the pull
     request names it, and a tracker edge to the issue names nothing. A strong link to
     acme/app's 78, which only acme/docs holds as a pull request, names nothing either:
@@ -189,15 +166,9 @@ async def test_each_cause_reads_the_row_of_its_own_repository(world: Downgrading
 
 
 async def test_a_downgraded_extractor_link_is_a_lead_as_a_fetch_shows_it(
-    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld,
 ) -> None:
-    real = item_links_read.scope_for
-
-    async def downgraded(*args: Any, **kw: Any) -> item_links_read.LinkScope:
-        scope = await real(*args, **kw)
-        return dataclasses.replace(scope, downgraded=item_links_read.EVERY_EXTRACTOR)
-
-    monkeypatch.setattr(item_links_read, "scope_for", downgraded)
+    world.downgraded = item_links_read.EVERY_EXTRACTOR
     world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter="extractor:refs@1")
 
     got = await causes(Tracker(77))
@@ -210,7 +181,7 @@ async def test_a_downgraded_extractor_link_is_a_lead_as_a_fetch_shows_it(
 
 
 async def test_a_link_whose_owner_the_caller_cannot_read_names_nothing(
-    world: Downgrading,
+    world: LinkWorld,
 ) -> None:
     world.doc("tickets/hidden.md", ns="restricted")
     world.link("tickets/hidden.md", ISSUE, pr(77), ns="restricted", relation="caused_by")
@@ -228,7 +199,7 @@ async def test_a_link_whose_owner_the_caller_cannot_read_names_nothing(
 
 
 async def test_a_busy_cause_reads_whole_in_pages_each_past_the_last(
-    world: Downgrading, reads: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, reads: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
     for i in range(100):
@@ -249,7 +220,7 @@ async def test_a_busy_cause_reads_whole_in_pages_each_past_the_last(
 
 
 async def test_leads_at_the_issue_however_many_cut_no_strong_link_out(
-    world: Downgrading, reads: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, reads: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read cut short keeps its first links in key order: the strong read holds every
     strong link however many leads the issue carries, a strong one keyed past them all
@@ -270,13 +241,13 @@ async def test_leads_at_the_issue_however_many_cut_no_strong_link_out(
     assert alone["terms"] == item_links_read.authority_terms(alone["scope"], "strong")
 
 
-async def test_an_unanswered_tracker_drops_every_cause(world: Downgrading) -> None:
+async def test_an_unanswered_tracker_drops_every_cause(world: LinkWorld) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by")
 
     assert await causes(Tracker(77, 81, down=True), 81) == bisect_causes.IssueCauses()
 
 
-async def test_each_authority_keeps_its_first_eight(world: Downgrading) -> None:
+async def test_each_authority_keeps_its_first_eight(world: LinkWorld) -> None:
     for n in range(1, 11):
         world.link(TICKET, ISSUE, pr(n), relation="caused_by")
     tracker = Tracker(*range(1, 21))
@@ -288,7 +259,7 @@ async def test_each_authority_keeps_its_first_eight(world: Downgrading) -> None:
 
 
 async def test_numbers_the_tracker_answers_with_no_pull_request_crowd_out_none(
-    world: Downgrading,
+    world: LinkWorld,
 ) -> None:
     """Eight lead links to issues come before a ninth to a pull request in served order:
     the row read drops them before the cut, and the tracker's edge comes first."""
@@ -302,7 +273,7 @@ async def test_numbers_the_tracker_answers_with_no_pull_request_crowd_out_none(
 
 
 async def test_one_row_read_asks_strong_numbers_then_edges_then_links(
-    world: Downgrading,
+    world: LinkWorld,
 ) -> None:
     for n in range(200, 270):
         world.link(TICKET, ISSUE, pr(n), relation="caused_by", authority="lead")
@@ -319,7 +290,7 @@ async def test_one_row_read_asks_strong_numbers_then_edges_then_links(
 
 
 async def test_a_failed_link_read_leaves_the_trackers_edges(
-    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
 
@@ -336,7 +307,7 @@ async def test_a_failed_link_read_leaves_the_trackers_edges(
 
 
 async def test_a_slow_link_read_leaves_the_trackers_edges_within_the_budget(
-    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
 
@@ -364,7 +335,7 @@ async def test_a_slow_link_read_leaves_the_trackers_edges_within_the_budget(
 
 
 async def test_too_little_of_the_deadline_left_starts_no_link_read(
-    world: Downgrading, reads: list[dict[str, Any]]
+    world: LinkWorld, reads: list[dict[str, Any]]
 ) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
     left = bisect_causes.STAGE_MIN_S / 2
@@ -379,7 +350,7 @@ async def test_too_little_of_the_deadline_left_starts_no_link_read(
 
 
 async def test_no_link_is_read_before_the_tables_or_for_an_address_no_link_names(
-    world: Downgrading, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.link(TICKET, ISSUE, pr(77), relation="caused_by")
     for url in ("", "https://code.example.com/acme/app/issues/1\x00"):
