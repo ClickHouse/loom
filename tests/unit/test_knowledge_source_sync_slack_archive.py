@@ -8,7 +8,9 @@ does not need, and a leg cut short by its pass's leg time asks for the next turn
 sync turn of its own and in a request worker pass. The export's names stand in for a
 member lookup that turn alone. A confirmed import writes each thread and channel-day at
 the address live sync composes, by its write and marked with its job, leaves an address
-another copy holds, and spends its own allowance, never the pass's document bound."""
+another copy holds, and spends its own allowance, never the pass's document bound. Its
+undo retires the job's copies at the revision it read, on the same allowance, and keeps
+a held one."""
 
 from __future__ import annotations
 
@@ -45,13 +47,14 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
 from server.knowledge.domain import screen
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, new_job_id
+from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, UndoCounts, new_job_id
+from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.slack_archive import ArchiveCounts, SkipReason
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home
-from server.knowledge.store import documents
+from server.knowledge.store import archive_imports, documents
 from server.workers import pass_context
 from tests.unit import test_knowledge_source_slack as slack_tests
 from tests.unit.archive_jobs_fake import FakeJobs
@@ -129,18 +132,28 @@ class Leg:
     def confirm(self, job: JobRow) -> None:
         row = self.row(job)
         assert row.state == "previewed"
+        self._decide(row, "confirm", sha256=row.preview_sha256)
+
+    def undo(self, job: JobRow, documents: int) -> None:
+        """An undo of the ended job, confirmed with a count of `documents`."""
+        row = self.row(job)
+        preview = json.dumps({"as_of": row.changed_at.isoformat(), "documents": documents})
+        self._decide(row, "undo", sha256="ab" * 32, preview=preview)
+
+    def _decide(self, row: JobRow, kind: str, *, sha256: str, preview: str = "{}") -> None:
         self.jobs.decisions.setdefault((row.org, row.namespace, row.source_name, row.job_id), {})[
-            "confirm"
+            kind
         ] = DecisionRow(
             org=row.org,
             namespace=row.namespace,
             source_name=row.source_name,
             source_id=row.source_id,
             job_id=row.job_id,
-            row_kind="confirm",
+            row_kind=kind,
             decided_by="human:ana@acme.example.com",
             created_at=row.changed_at,
-            decided_sha256=row.preview_sha256,
+            decided_sha256=sha256,
+            preview=preview,
         )
 
 
@@ -1071,3 +1084,128 @@ def test_an_import_spends_its_own_allowance_and_goes_on_next_turn(
         _turn(world, src, monkeypatch)
     assert leg.row(job).state == "done"
     assert [docs.written().count(u) for u in (OLD_DAY, NEXT_DAY)] == [1, 1]
+
+
+def _imported(docs: _Docs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads of a job's copies answered from the turn's documents: each live copy
+    under the prefix whose stored row names the job, at its head's revision."""
+
+    def live(prefix: str, job_id: str) -> list[str]:
+        return sorted(
+            uri
+            for uri, row in docs.rows.items()
+            if row["import_job"] == job_id and uri.startswith(prefix)
+        )
+
+    async def import_copies(
+        org: str, ns: str, prefix: str, tag: str, job_id: str, *, after: str, **_: Any
+    ) -> list[tuple[str, int]]:
+        return [(uri, docs.heads[uri].revision) for uri in live(prefix, job_id) if uri > after]
+
+    async def undo_figures(
+        org: str, ns: str, prefix: str, tag: str, job_id: str, head: bytes, **_: Any
+    ) -> tuple[int, str]:
+        return len(live(prefix, job_id)), ""
+
+    async def removed_since(org: str, ns: str, prefix: str, *_: Any, **__: Any) -> int:
+        return sum(uri.startswith(prefix) for uri in docs.retired)
+
+    monkeypatch.setattr(archive_imports, "import_copies", import_copies)
+    monkeypatch.setattr(archive_imports, "undo_figures", undo_figures)
+    monkeypatch.setattr(archive_imports, "removed_since", removed_since)
+
+
+def _done(world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch) -> JobRow:
+    """An import of `design`'s two old days that ended done."""
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+    assert leg.row(job).state == "done"
+    assert {OLD_DAY, NEXT_DAY} <= set(docs.rows)
+    _imported(docs, monkeypatch)
+    docs.retired.clear()
+    return job
+
+
+def _undo_turn(world: _World, leg: Leg, monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    """A turn of the last job's source; the pass's document bound before and after each
+    undo leg it ran."""
+    charged: list[tuple[int, int]] = []
+    real = archive_leg._run_undo
+
+    async def run_undo(turn: Any, view: Any, now: datetime) -> bool:
+        left = turn.t.run.left
+        more = await real(turn, view, now)
+        charged.append((left, turn.t.run.left))
+        return more
+
+    monkeypatch.setattr(archive_leg, "_run_undo", run_undo)
+    assert leg.src is not None
+    _turn(world, leg.src, monkeypatch)
+    return charged
+
+
+def test_an_undo_retires_the_job_s_copies_and_leaves_live_sync_s(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    live = sorted(uri for uri, row in docs.rows.items() if not row["import_job"])
+    leg.undo(job, 2)
+
+    charged = _undo_turn(world, leg, monkeypatch)
+
+    row = leg.row(job)
+    assert row.state == "undone"
+    assert docs.retired == [OLD_DAY, NEXT_DAY]
+    assert live and sorted(uri for uri in docs.rows if uri in live) == live
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, removed=2, outcome="undone"
+    )
+    # The undo spends the leg's own allowance, never the pass's document bound.
+    ((before, after),) = charged
+    assert before == after
+
+
+def test_an_undo_keeps_a_copy_rewritten_past_its_revision_and_a_held_one(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    leg.undo(job, 2)
+    world.held = HeldSet({}, {OLD_DAY: (1,)})  # a hold covers one copy
+    real = archive_imports.import_copies
+
+    async def read_then_rewritten(*args: Any, **kw: Any) -> list[tuple[str, int]]:
+        page = await real(*args, **kw)
+        if (head := docs.heads.get(NEXT_DAY)) is not None:  # live sync writes it again
+            docs.heads[NEXT_DAY] = head._replace(revision=head.revision + 1)
+            docs.rows[NEXT_DAY]["import_job"] = ""
+        return page
+
+    monkeypatch.setattr(archive_imports, "import_copies", read_then_rewritten)
+
+    _undo_turn(world, leg, monkeypatch)
+
+    row = leg.row(job)
+    assert row.state == "undone" and docs.retired == []
+    assert {OLD_DAY, NEXT_DAY} <= set(docs.rows)
+    assert UndoCounts.of(json.loads(row.counts)) == UndoCounts(
+        documents=2, held=1, rewritten=1, outcome="undone"
+    )
+
+
+def test_an_undo_spends_its_own_allowance_and_goes_on_next_turn(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(world, docs, leg, monkeypatch)
+    leg.undo(job, 2)
+    monkeypatch.setattr(archive_leg, "ARCHIVE_DOCUMENTS_PER_TURN", 1)
+
+    _undo_turn(world, leg, monkeypatch)
+    assert leg.row(job).state == "undoing" and docs.retired == [OLD_DAY]
+
+    _undo_turn(world, leg, monkeypatch)
+    assert leg.row(job).state == "undone" and docs.retired == [OLD_DAY, NEXT_DAY]

@@ -33,7 +33,7 @@ import { notesOf, withNotes, withPrivateHits } from "../lib/privateNotes";
 // they are not named (a replica a release behind refuses a field it does not know).
 // `status` is how the Conflicted status keeps a row by its own status, not by a key another
 // agent's or user's row shares.
-const MEMORIES_LIST_FIELDS = [
+const LIVE_LIST_FIELDS = [
   "memory_key",
   "memory_type",
   "value",
@@ -44,13 +44,19 @@ const MEMORIES_LIST_FIELDS = [
   "user_id",
   "session_id",
   "tombstoned_at",
-  "expires_at",
   "verified_by",
   "verification",
   "status",
   // The revision a hit's guidance was made for.
   "version_text",
 ];
+// A deleted or expired row's footer reads `expires_at`, from which an expired row's days left
+// to restore count, and `source_trace`, which says whether the decision cascade retired the
+// row or deleted it for good, or that its text is refused. The live list shows no such row
+// (`expired` comes with every entry), so it names neither. A search is not read again when
+// the Status changes, and its marker and keyword reads can add an expired row beyond the
+// loaded page.
+const WITH_RESTORE_FIELDS = [...LIVE_LIST_FIELDS, "expires_at", "source_trace"];
 
 /** The marker an instruction-file line or a rules PR carries for a memory: the first 12 hex
  *  digits of its id and the first 8 of its content hash. Pasted into the search, it lists
@@ -88,7 +94,7 @@ function listRequest(filter: ListFilter, showDeleted: boolean) {
     undecidedOnly: filter.status === "undecided" && !showDeleted,
     instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
     applies: showDeleted ? undefined : APPLIES[filter.status],
-    fields: MEMORIES_LIST_FIELDS,
+    fields: showDeleted ? WITH_RESTORE_FIELDS : LIVE_LIST_FIELDS,
     previewChars: CARD_VALUE_CHARS,
   };
 }
@@ -163,7 +169,7 @@ export async function readSearchPreview(
   for await (const page of listPages(scope, KEYWORD_PAGE, {
     agent: writer.agent,
     prefix: hit.memory_key,
-    fields: MEMORIES_LIST_FIELDS,
+    fields: WITH_RESTORE_FIELDS,
     previewChars: CARD_VALUE_CHARS,
     signal,
   })) {
@@ -323,7 +329,7 @@ export function useMemorySearch(
           rankedShownRef.current = null;
           const r = await listMemories(identity, KEYWORD_PAGE, {
             marker: rawQuery.trim(),
-            fields: MEMORIES_LIST_FIELDS,
+            fields: WITH_RESTORE_FIELDS,
             previewChars: CARD_VALUE_CHARS,
             signal: ac.signal,
           });
@@ -394,7 +400,7 @@ export function useMemorySearch(
               contains: rawQuery.trim(),
               tags: filter.tags,
               agent: filter.agent || undefined,
-              fields: MEMORIES_LIST_FIELDS,
+              fields: WITH_RESTORE_FIELDS,
               previewChars: CARD_VALUE_CHARS,
               signal: ac.signal,
             }).catch(() => null);

@@ -361,12 +361,6 @@ def _unread_reply(stop_reason: str, cap: int, call: str) -> str:
     return f"{reason} (stop reason: {stop_reason})" if stop_reason else reason
 
 
-_FAKE_ANSWER = (
-    "answered by the fake model; set the fallback model's key, or LOOM_LLM_PROVIDER=fake "
-    "to run on it on purpose"
-)
-
-
 def _fake_chosen() -> bool:
     """LOOM_LLM_PROVIDER names the fake model: the run reads with it on purpose."""
     from server.settings import settings
@@ -741,8 +735,8 @@ async def extract_source(
     state.reviews = lineage.reviews
     if source.windows and not answered and not report.error:
         report.error = (
-            "no window was read: every model call failed, was answered by the fake model, "
-            "came back unreadable, or answered nothing and failed when read again"
+            "no window was read: every model call failed, came back unreadable, or "
+            "answered nothing and failed when read again"
         )
     if report.error:
         # Held, out of time or nothing read: such a run must not write or retire anything.
@@ -1546,14 +1540,12 @@ async def _call(
     *,
     cap: int,
     stage: str,
-    fake_chosen: bool,
     deadline: float | None,
 ) -> tuple[str, str] | None:
     """(reply text, stop reason) of one model call of the run under `stage`, a read or a
     support check, capped at `cap` output tokens, or None when it is lost: held for the
-    org (`report.held`), past `deadline` (`report.out_of_time`), failed, or answered by
-    the fake model for a real provider; the last two are a dropped line marked
-    `refused` under `section`."""
+    org (`report.held`), past `deadline` (`report.out_of_time`), or failed, a dropped line
+    marked `refused` under `section`."""
     label = "the support check" if stage == "decision_support" else "the model call"
 
     def late() -> bool:
@@ -1580,10 +1572,6 @@ async def _call(
         # A provider error, a timeout or a refused call loses this window only.
         report.dropped.append(Dropped(section, f"{label} failed: {type(e).__name__}", refused=True))
         return None
-    if not fake_chosen and res.provider == "fake":
-        # A fallback with no key answered: its decisions pass grounding by construction.
-        report.dropped.append(Dropped(section, _FAKE_ANSWER, refused=True))
-        return None
     return res.text, res.stop_reason
 
 
@@ -1594,7 +1582,6 @@ async def _read_window(
     section: str,
     report: ExtractReport,
     *,
-    fake_chosen: bool,
     deadline: float | None = None,
 ) -> list[dx.Candidate] | None:
     """The model's candidates for one window, sent as `body` (`_Sent`), or None when the
@@ -1612,7 +1599,6 @@ async def _read_window(
         report,
         cap=cap,
         stage="decision_extract",
-        fake_chosen=fake_chosen,
         deadline=deadline,
     )
     if got is None:
@@ -1635,7 +1621,6 @@ async def _read_support(
     report: ExtractReport,
     *,
     profile: dx.Profile,
-    fake_chosen: bool,
     deadline: float | None = None,
 ) -> dx.Verdicts | None:
     """The support check's verdicts on one window's grounded candidates and the stored
@@ -1655,7 +1640,6 @@ async def _read_support(
         report,
         cap=cap,
         stage="decision_support",
-        fake_chosen=fake_chosen,
         deadline=deadline,
     )
     if got is None:
@@ -1844,12 +1828,8 @@ async def _candidates(
     shown = deleted[: settings.memory_decision_extract_known_max]
     asked = [(c, sc) for _k, c, sc in known] + [(d.category, d.scenario) for d in shown]
     system = dx.system_prompt(max_per_section, asked, profile=profile)
-    read = functools.partial(
-        _read_window, llm, system, fake_chosen=_fake_chosen(), deadline=deadline
-    )
-    read_support = functools.partial(
-        _read_support, llm, profile=profile, fake_chosen=_fake_chosen(), deadline=deadline
-    )
+    read = functools.partial(_read_window, llm, system, deadline=deadline)
+    read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
     state = _Kept(max_per_section, deleted={d.key for d in deleted})
     stored = [(key, statements[key]) for key, _c, _s in known]
     # Read only with candidates to compare them to: none of them is the extractor's row.

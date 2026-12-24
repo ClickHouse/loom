@@ -1764,6 +1764,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.identity_source": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.issuers.delete": ("sdk_method",),
     "org.issuers.get": ("sdk_method",),
     "org.issuers.set": ("sdk_method",),
@@ -1778,6 +1782,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.retention": ("sdk_method",),
     "org.scim.issue": ("sdk_method",),
     "org.scim.revoke": ("sdk_method",),
+    "org.set_identity_source": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",

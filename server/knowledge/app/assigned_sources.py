@@ -51,7 +51,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hmac
 import uuid
 from collections.abc import Mapping
 from datetime import timedelta
@@ -68,7 +67,6 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
-    PreconditionFailedError,
     SourceReplacedError,
     SourceRetiringError,
     SourceWorkerNamespaceSharedError,
@@ -116,6 +114,7 @@ from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    GroupEvidence,
     KnowledgeSource,
 )
 from server.knowledge.store import sources as store
@@ -323,9 +322,10 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     )
 
 
-def _options(row: KnowledgeSource) -> tuple[bool, bool, str]:
-    """The options an assignment sets beside its registration."""
-    return (row.discover_org_wide, row.identity_stream, row.identity_kind)
+def _options(row: KnowledgeSource) -> tuple[bool, bool, str, GroupEvidence]:
+    """The options an assignment, or its registrant's `knowledge.source.update`, sets
+    beside its registration."""
+    return (row.discover_org_wide, row.identity_stream, row.identity_kind, row.group_evidence)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -448,10 +448,21 @@ async def _planned(request: _Request) -> _Plan:
             discover_org_wide=None if request.discovery_sent else assigned.discover_org_wide,
             identity_stream=None if request.identity_stream_sent else assigned.identity_stream,
             identity_kind=None if request.identity_kind_sent else assigned.identity_kind,
+            # Set by other calls (`org.set_identity_source`, `knowledge.source.update`),
+            # which an assignment never changes.
+            org_identity=assigned.org_identity,
+            group_evidence=assigned.group_evidence,
         )
         # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
         # switch to namespace access drops it, since only a mirrored source holds one.
         row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
+        if row.org_identity and not row.identity_stream:
+            # Its turns are what keeps the org's memberships within their bound.
+            raise ValidationError(
+                f"source {request.name!r} is the org's identity source; clear that with "
+                "org.set_identity_source before turning its identity stream off",
+                reason="org_identity_source",
+            )
     # Before the fleet gates on what the assignment asks for (access lists, discovery, an
     # access switch): a change the held source refuses is refused for good, never answered
     # with one of their retries. The gate above answers first, before the held row is read.
@@ -574,21 +585,15 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
     switch = plan.switch
     if switch is None or switch.way != "widen":
         return
-    if not sent:
-        raise PreconditionFailedError(
-            "widening a source to every reader of the namespace needs the preview_sha256 "
-            "of knowledge.source.worker_assign_preview for the switch",
-            reason="preview_required",
-        )
     held = switch.held
-    grants = await direct_roles.namespace_grants(held.org, held.namespace)
-    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
-    if not hmac.compare_digest(sent, _hash_of(held, plan.row, grants)):
-        raise PreconditionFailedError(
-            "what the change does has changed since its preview; preview it again and "
-            "confirm the new preview_sha256",
-            reason="preview_changed",
-        )
+    # A confirm sent without the hash is refused before anything is read.
+    grants = await direct_roles.namespace_grants(held.org, held.namespace) if sent else []
+    widening.require_preview(
+        sent,
+        _hash_of(held, plan.row, grants),
+        needs="widening a source to every reader of the namespace needs the preview_sha256 "
+        "of knowledge.source.worker_assign_preview for the switch",
+    )
 
 
 async def handle_knowledge_source_worker_assign(
@@ -774,6 +779,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             reads_as=held.reads_as,
             identity_stream=held.identity_stream,
             identity_kind=held.identity_kind,
+            org_identity=held.org_identity,
+            group_evidence=held.group_evidence,
         )
         changed = _change(held, row, registrant)
         if not paused:
@@ -808,18 +815,11 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
     has (`_change`), so only the subject that assigned it changes it and a value it
     already holds writes nothing. The caller checks the role and, to turn it on, the
     fleet."""
-    registrant, _org = current_caller()
     async with source_ops.sources_lease(src.org, src.namespace):
         with sequential_reads():
             await _require_fleet()
         held = await source_ops.fresh_under_lease(src, "knowledge.source.update")
-        try:
-            decode_assigned_source(held)
-        except AssignedSourceRefused:
-            # A worker row this build does not read as an assignment is not changed.
-            source_ops._require_native(held)
-            raise
-        changed = _change(held, with_options(held, discover_org_wide=on), registrant)
+        changed = registrant_change(held, discover_org_wide=on)
         if changed is not None:
             await store.insert_assigned_source(changed)
 
@@ -837,6 +837,20 @@ async def set_reads_as(held: KnowledgeSource, mapping: dict[str, tuple[str, ...]
         source_ops._require_native(held)
         raise
     await store.insert_assigned_source(with_reads_as(held, mapping))
+
+
+def registrant_change(held: KnowledgeSource, **options: Any) -> KnowledgeSource | None:
+    """The version row that sets `options` (`with_options`) on the assigned source `held`,
+    read under the sources lease the caller holds, under the rule a re-sent assignment has
+    (`_change`): only the subject that assigned it changes it, and None when it already
+    holds them. A worker row this build does not read as an assignment is not changed."""
+    registrant, _org = current_caller()
+    try:
+        decode_assigned_source(held)
+    except AssignedSourceRefused:
+        source_ops._require_native(held)
+        raise
+    return _change(held, with_options(held, **options), registrant)
 
 
 async def holds_assigned_source(org: str, namespace: str) -> bool:
@@ -890,6 +904,7 @@ __all__ = [
     "handle_knowledge_source_worker_assign",
     "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",
+    "registrant_change",
     "set_discovery",
     "set_paused",
     "set_reads_as",
