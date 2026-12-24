@@ -61,7 +61,7 @@ import {
   relatedFacts,
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
-import { navigationHref, useStore } from "../lib/state";
+import { navigationHref, reviewDecided, useStore } from "../lib/state";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
@@ -206,6 +206,7 @@ import {
   useUpstreamNow,
   type OpenRow,
 } from "./UpstreamChangesSection";
+import { NamesReplaced } from "./NamesReplaced";
 import { RestsOnPicker } from "./RestsOnPicker";
 import { SectionEmpty } from "./SectionEmpty";
 import { WhyPanel } from "./WhyPanel";
@@ -418,8 +419,8 @@ export function MemoryInspector({
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
-  // A set-aside or its restore takes away the button that held focus: the row's Status
-  // value, and whether it takes focus once the row is read again.
+  // A set-aside, its restore or Still true takes away the button that held focus: the row's
+  // Status value, and whether it takes focus once the row is read again.
   const statusValue = useRef<HTMLElement>(null);
   const focusStatus = useRef(false);
   const [editing, setEditing] = useState(false);
@@ -1058,7 +1059,8 @@ export function MemoryInspector({
           rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       }
       // A person's attestation can also decide the row, protect it and clear its code, event
-      // and upstream marks, and a revoke can undo each: read it again to show them.
+      // and upstream marks and what it names of a replaced decision, and a revoke can undo
+      // each: read it again to show them.
       await reread();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1077,9 +1079,10 @@ export function MemoryInspector({
   };
 
   // Still true signs the text the drawer shows as checked after the event that made it out
-  // of date and against its code as it is now. It always attests, never revokes: Verify
-  // toggles, and on a verified memory it would take the attestation away. A fresh
-  // attestation is dated after the marks, so they go, and the row is read again to show that.
+  // of date, against its code as it is now and after the decision it names something from was
+  // replaced. It always attests, never revokes: Verify toggles, and on a verified memory it
+  // would take the attestation away. A fresh attestation is dated after the marks, so they go,
+  // and the row is read again to show that.
   // On a row that rests on changed upstreams it also settles their notes, after re-pointing
   // each ticked upstream replaced at another key.
   const onStillTrue = async () => {
@@ -1116,11 +1119,14 @@ export function MemoryInspector({
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, "attestation", parseChTime(r.verified_at)?.getTime() ?? 0);
       toast(n > 0 ? stillTrueDone(n, { cleared, moved }) : `Marked still true; ${cleared}.`, "ok");
-      await reread();
+      if (marks.replaced) reviewDecided();
+      // The button leaves with the marks.
+      await onStateChanged();
     } catch (e) {
       await verifyFailed(e, "Still true failed");
     }
   };
+  const standing = detail && standingMarks(detail);
   const stillTrueButton =
     repository || stillTrueHidden ? null : (
       <Unavailable reason={stillTrueReason}>
@@ -1630,7 +1636,8 @@ export function MemoryInspector({
     }
   };
 
-  // Once the row is read again after a set-aside or its restore, focus goes to its Status value.
+  // Once the row is read again after a set-aside, its restore or Still true, focus goes to its
+  // Status value.
   useEffect(() => {
     if (!focusStatus.current || !statusValue.current) return;
     focusStatus.current = false;
@@ -1638,9 +1645,11 @@ export function MemoryInspector({
   });
   const onStateChanged = async () => {
     focusStatus.current = true;
-    // A row gone, or not read, shows no Status value to take focus.
     const row = await reread();
-    if (!row?.found) focusStatus.current = false;
+    if (row?.found) return;
+    // A row gone, or not read, shows no Status value to take focus.
+    focusStatus.current = false;
+    if (row) contentRef.current?.focus();
   };
   // Restore a set-aside row: its status stays; the notes its set-aside settled show again,
   // and the reinstated notes it ends, which its answer names, leave the Upstream changes
@@ -1952,9 +1961,10 @@ export function MemoryInspector({
             {!reading && detail && detail.found && (
               <>
                 <TrustPanel detail={detail} conflictCount={conflictCount} />
-                {/* One Still true for both marks: with an event it stands beside Edit and Delete. */}
+                {/* One Still true for these marks: with an event it stands beside Edit and Delete,
+                    else with the code mark, else with what it names of a replaced decision. */}
                 <CodeMark detail={detail} confirmClears={confirmOffered}>
-                  {!standingMarks(detail).event && stillTrueButton}
+                  {!standing?.event && stillTrueButton}
                 </CodeMark>
                 <CodeLinks links={detail.code ?? []} />
                 <OutOfDateEvents detail={detail}>
@@ -1975,6 +1985,21 @@ export function MemoryInspector({
                     </Unavailable>
                   )}
                 </OutOfDateEvents>
+                <NamesReplaced
+                  detail={detail}
+                  namespace={identity.namespace}
+                  settledBy={confirmOffered ? "Confirm" : stillTrueButton && "Still true"}
+                  onOpen={(m) =>
+                    inspect(m.memory_key, {
+                      agent: m.agent,
+                      userId: m.user_id,
+                      sessionId: m.session_id,
+                      namespace: m.namespace,
+                    })
+                  }
+                >
+                  {!standing?.event && !standing?.code && stillTrueButton}
+                </NamesReplaced>
                 {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
                     key={detail.memory_id}

@@ -1813,16 +1813,18 @@ shows for it.
 
 A source's items are its things to read, of mixed types:
 
-| Kind     | Item `type`        | Fields                                                                                        | Reads                                                                                                                                  |
-| -------- | ------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive` | `folder`           | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings) |
-| `gdrive` | `file`             | `id`                                                                                          | one file of a kind `include` names                                                                                                     |
-| `gdrive` | `shared_drive`     | `id`                                                                                          | every file of a shared drive                                                                                                           |
-| `gdrive` | `filter`           | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
-| `notion` | `page`, `database` | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
-| `linear` | `project`          | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
-| `linear` | `team`             | `id` or `key`, optionally `include`                                                           | the team's issues and the data sets `include` names ([tracker teams](#tracker-teams-and-workspaces))                                   |
-| `linear` | `workspace`        | optionally `include`                                                                          | every team the credential sees, as a `team` item reads one                                                                             |
+| Kind     | Item `type`                              | Fields                                                                                        | Reads                                                                                                                                  |
+| -------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `gdrive` | `folder`                                 | `id`, `recursive` (default `false`)                                                           | the folder's files; with `recursive`, every subfolder's too, to a depth of 8 and at most 500 subfolders per source (both not settings) |
+| `gdrive` | `file`                                   | `id`                                                                                          | one file of a kind `include` names                                                                                                     |
+| `gdrive` | `shared_drive`                           | `id`                                                                                          | every file of a shared drive                                                                                                           |
+| `gdrive` | `filter`                                 | any of `name_contains`, `kinds`, `modified_after` (a date), and optionally `in` (a folder id) | the files that match, as a query the server builds                                                                                     |
+| `notion` | `page`, `database`                       | `id`                                                                                          | as today's `page_ids` and `database_ids`                                                                                               |
+| `notion` | `workspace`                              | none                                                                                          | every page and data-source row shared with the integration ([workspace](#a-page-stores-workspace))                                     |
+| `notion` | `exclude_data_source`, `exclude_creator` | `id`                                                                                          | beside a `workspace` item: a data source's rows, or the pages a person or integration created, kept out                                |
+| `linear` | `project`                                | `id` or `slug_id`                                                                             | the project's documents, as today's `project_ids`                                                                                      |
+| `linear` | `team`                                   | `id` or `key`, optionally `include`                                                           | the team's issues and the data sets `include` names ([tracker teams](#tracker-teams-and-workspaces))                                   |
+| `linear` | `workspace`                              | optionally `include`                                                                          | every team the credential sees, as a `team` item reads one                                                                             |
 
 Every id keeps today's alphabet check, since an id goes into a store query or a request
 path. A `filter` never takes a raw query string: each field has a pattern (a name
@@ -4399,36 +4401,94 @@ installation of a GitHub App that the deployment's operator creates and installs
   reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
   listing of another kind does.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok`, `no_access` or `rate_limited` here), reason, the
-  end of a rate limit's pause, the start of its last listing that reached its end
-  (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
-  cursor, phase and start (`full_started_at`) and the start of its last one that reached
-  its end (`full_listed_at`), the digest of its ignore lists, and
-  its stored copies; keys this build does not write are kept, and so is the entry of a
-  repository that is no longer an item. List and inspect serve it as the sync block's
-  `repositories`. A turn logs one line per repository with its counts and status, never
-  a title or a body.
-- **Copies the turn keeps.** A turn retires nothing: the copies of a repository removed
-  from the items, renamed, or no longer the installation's, and of an issue deleted,
-  transferred or ignored after it was written, stay searchable to the namespace's
-  readers. Removing the source retires its copies.
-- **Access.** A turn reads the installation's list of repositories only as far as it
-  names the source's: it stops once it named each of them, or once its pages left
-  outnumber the ones it has not named, each of which costs one lookup instead. A
-  repository the list names is read. One it does not name is looked up: it is read when
-  GitHub answers it to the token, as public or, with the attestation, private. A
-  repository the turn cannot read, or whose listing fails, is `no_access` with a reason
-  (`http_<status>` for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an
-  answer that could not be read, or `private_unattested`): it keeps its stamp and
-  copies, the others are read, and the turn fails naming it
-  (`no_access: <owner>/<name>`). A later turn that reads it shows it `ok` again,
-  even while one of its issues waits.
+  repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
+  reason, the end of a rate limit's pause, the start of its last listing that reached its
+  end (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
+  cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
+  last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
+  whether the installation listed it (`in_installation`) and how many complete whole
+  lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
+  stored issues they leave out that no turn retired yet, by number with the revision of
+  each one's copy (`ruled`), and its stored copies; keys this build does not write are
+  kept. The entry of a repository that is no longer an item stays while a copy of it is
+  left, then goes. List and inspect serve it as the sync block's `repositories`. The
+  source's `no_access` holds the names of the repositories that are `no_access` (20 at
+  most), which `ops.incidents` names beside the failing source. A turn logs one line per
+  repository with its counts and status, and one per retirement with its candidates by
+  rule, the copies retired and deferred and what the lookups answered, never a title or a
+  body.
+- **Retirement.** A stored issue is retired only on evidence of its own, once a turn,
+  after every repository was read, through `source_sync.retire_absent`, so a copy under a
+  legal hold gets a `deferred` record instead and every removal records how it was
+  decided (`mechanism`, never a listing's count or digest). The stored issues the turn
+  listed are passed as listed, also on a turn with no candidate, so a deferred one listed
+  again at its own address has its record cancelled:
+  - _Deleted or transferred_ (`lookup`). A full listing that reaches its end is followed
+    by a sweep (`phase: sweep`) of the repository's stored issues the turn's listings did
+    not name, in number order from `swept_after`, 100 at a time
+    (`github_issues.EXIST_BATCH`) in one GraphQL query whose numbers are typed variables
+    (`github_issues.exist`). One GitHub answers missing for (`null` or `NOT_FOUND`) is a
+    candidate, which its own REST lookup decides, its redirect never followed
+    (`github_issues.lookup`): a 404 or 410 retires it, and so does a redirect to another
+    repository's issue (a transfer, told apart from a rename of its own repository by
+    GitHub's id in the redirect, never by the name); a redirect to its own repository's id,
+    an answer of the issue, a failed lookup and a repository with no recorded id keep it.
+    A batch that fails drops the repository's candidates of the turn; the cursor moves
+    past an issue only once the turn decided it, so one a stop left undecided is asked
+    again.
+  - _Ignored_ (`rule`). A listed issue an ignore list leaves out (`ignore_labels`,
+    `ignore_issue_authors`) is retired if a copy of it is stored; adding a label changes
+    the issue, so the next listing of changes names it. The listing's stamp moves past the
+    issue on that turn, so one the turn does not retire, or whose repository is
+    `no_access` on it, is kept in the repository's `ruled` with its copy's revision. A later
+    turn retires it once a listing of the repository reaches its end without naming it
+    again: a label removed since changed the issue, so that listing would name it. An entry
+    whose copy no longer has that revision was written again since, by a build that does
+    not read `ruled`, and is dropped. A change of the item's lists empties `ruled` and
+    lists the repository whole at once (`phase: list`), which retires the issues the lists
+    now leave out and writes again those they no longer do. An ignored commenter's
+    comments are left out of the issue (`ignore_comment_authors`); the issue stays.
+  - _Out of scope_ (`scope_change`). Every copy of a repository no longer an item is
+    retired. So is every copy of one that two complete whole lists of the installation, a
+    full interval apart, lacked: one the installation listed, or one outside it that
+    GitHub answered for before and answers 404 to now. The first complete list that lacks
+    it makes it `withdrawn_pending` (reason `withdrawn`), and the turns between whole lists
+    do not ask for it; a whole list cut short counts nothing. A repository listed or
+    answered again is `ok` with the count reset, and one whose issues were retired is
+    listed whole again. Both recur from the repository's state, so a turn that leaves them
+    undecided leaves them to the next.
+  - _A turn that stops._ The rule's and the scope's candidates are judged before any
+    lookup's, so a rate limit or a refused credential a lookup meets leaves them decided;
+    a turn that such a stop ended earlier drops its lookups and still retires them, since
+    they need no answer from GitHub. Such a turn retires by rule only an issue its own
+    listings named ignored, or one of `ruled` once a listing of its repository reached its
+    end. A turn the pass bound cuts retires nothing: the next one finds the same
+    candidates, from the sweep's cursor, `ruled` and the repositories' states.
+- **Access.** A turn reads the installation's whole list once a full interval
+  (`github_installation_listed_at`), which counts the withdrawn repositories; the turns
+  between read it only as far as it names the source's: they stop once it named each of
+  them, or once its pages left outnumber the ones not named, each of which costs one
+  lookup instead. A repository the list names is read; one it names under another name by
+  GitHub's id is `no_access` with reason `renamed: <owner/name>`, its copies kept, until
+  the item names the new one. One it does not name is looked up: it is read when GitHub
+  answers it to the token, as public or, with the attestation, private. A repository the
+  turn cannot read, or whose listing fails, is `no_access` with a reason (`http_<status>`
+  for GitHub's answer, `unreachable`, `too_large`, `bad_answer` for an answer that could
+  not be read, or `private_unattested`): it keeps its stamp and copies, nothing of it is
+  retired, the others are read, and the turn fails naming it
+  (`no_access: <owner>/<name>`), which `ops.incidents` lists. A later turn that reads it
+  shows it `ok` again, even while one of its issues waits.
 - **Rate limits.** Each request draws from the upstream budget by class (`rest`,
   `graphql`, `token`) before it is sent. A 403 or 429 that GitHub marks as a rate limit
   (no requests left, `retry-after`, or a message naming the limit, which
   `github.rate_limit_answer` reads for the code plane's client too), or a GraphQL
   `RATE_LIMITED` error, is observed as a 429 with `retry-after`, so the budget pauses,
-  and ends the turn `rate_limited`.
+  and ends the turn `rate_limited`, whichever request met it: the installation's list, a
+  lookup of a repository outside it, a page, a comment query, a sweep batch or an issue's
+  lookup. The repository being read shows `rate_limited` with the pause's end
+  (`reset_at`); no other status is set and no lookup retires anything. A turn during the
+  pause is refused at its first draw of the paused class, and after it each repository
+  resumes from its stamp, its full listing's cursor or its sweep's.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An
@@ -4756,6 +4816,85 @@ projects only. The turn is `source_sync_linear_teams`.
   credentials needs migration 348 (`LINEAR_APP_CREDENTIAL_MIGRATION`, rule 661), read by
   `source_gates.credential_gate`, since `gate_of` takes no credential and an update sends
   none.
+
+## A page store's workspace
+
+A `notion` source reads either listed pages and databases (its `page` and `database`
+items) or the one `workspace` item, which reads every page and data-source row shared with
+its integration, with `exclude_data_source` and `exclude_creator` items beside it (at most
+100). One source never holds both forms, and only a shared source holds a workspace: a
+connected account reads its own pages. The turn is `source_sync_notion_workspace`, which
+writes each page as the page turn does (`source_sync_notion.read_page`, `write_page`).
+
+- **The listing is a union.** The store's search does not promise every page, so no single
+  read is a complete listing. A generation lists the union of the search's pages and data
+  sources, a traversal of every known page (its child pages and the child databases in its
+  blocks) and each data source's rows, queried in windows of creation time a result page
+  at a time. A query the store answers incomplete is split at the middle of what is left
+  of the window until it answers whole (`partitioned_queries`); one still incomplete at a
+  second marks the generation incomplete. A query that fails is sent again by a later
+  turn, three times in all, and one that failed them all marks the generation incomplete
+  too. A search answer marked incomplete in the generation's listing is counted
+  (`search_incomplete`), since the traversal and the queries list what it left out.
+- **A generation spans turns.** The sync state keeps the traversal as ids, counts and
+  times, never titles (`kinds.notion`): `traversal` (the generation, its phase and search
+  cursor, its counters and the request it started for), `changes` (the reading of the
+  edits since the stamp), `child_pages` (each page's holder and the generation's mark of
+  what it did with the page), `data_sources` (each data source's holder and the
+  generation that last queried it), `queue` (the pages, databases, data sources and
+  windows left, at most 5,000 pages; a page found past that waits in its mark) and
+  `checkpoint_at`. A turn goes on with the generation until the pass's budget is spent,
+  and one the budget stops is marked cut, so it records no complete turn. It handles each
+  page once a generation and writes its mark after the outcome, so a page a turn stops at
+  is handled again and no unchanged page's blocks are read twice. Each page is looked up
+  once a generation (a query's row arrives whole); one whose stored copy has its revision
+  has no block read, and what it held when last read joins the queue instead. A page
+  whose read or write fails on what may pass is marked to be handled again by the next
+  turn, in any phase: until its wait gives up when its blocks or write fail, until it
+  reads, is refused or is gone when its lookup fails; its stored copy counts as listed. A
+  generation starts when the last one is done and the full interval has passed, or for a
+  full sync request, once a request; a new one carries the old queue's work. A retry
+  request gives the pages it re-queues one more try in the current generation. An update
+  that replaces the workspace item with pages or databases drops the traversal's state,
+  `child_pages` included, and so does the record of a workspace turn that ran meanwhile:
+  the page turn would read every page the traversal knew as a child of its own pages.
+- **The edits since the stamp come first.** Each turn first reads the search's pages
+  edited after its stamp, newest first; a data-source row is a page, so the search lists
+  an edited row and no data source is queried for it. A listed page whose stored copy has
+  the listed edit, read past the settle margin, costs no read, and a row the search shows
+  in an excluded data source costs none at all. The reading is a round that keeps its
+  search cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the
+  next; once the round ends, the newest edit its first page listed is the stamp, unless a
+  search page of the round answered incomplete: the stamp then stays, the turn is marked
+  (`listing: incomplete search`), and the next round lists the same edits again. That
+  stamp is the reading's own: the source's stamp moves only on a turn that ended whole,
+  so a page that failed elsewhere in a turn would hold it, and each round would list a
+  longer window.
+- **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
+  excluded data source, an excluded person or integration created it, or a page or data
+  source above it is kept out. An excluded id that names a database, stored past the 20
+  an add or update checks, keeps out the database's data sources and rows. A row the
+  search shows in an excluded data source is kept out unread; any other page is read
+  before its exclusion is judged, since a search may answer partial objects. Its place
+  is walked up its parents: a parent this generation handled or kept out answers at once,
+  and at most 32 others are looked up. A walk that tells keeps its verdict for the turn
+  for every parent it passed; one that cannot tell keeps none, so a later walk, nearer
+  the top or past a lookup that failed once, may tell. A refused or failed lookup, or the
+  bound, cannot tell: the page is not written, its stored copy is kept, and it is counted
+  (`ancestry_unknown`) until the generation reaches it again from a parent it read.
+- **Retirement evidence.** Once the queue is empty, each stored page the generation did
+  not list is looked up by itself: one the store answers 404 for or has in the trash is
+  retired (`listing`, with the generation's count and digest), one an exclusion keeps
+  out is retired as decided by a rule (`rule`), and any other is kept and marked, so the
+  next generation reads it from where it sits. A refused, failed or rate-limited lookup
+  retires nothing; a rate limit leaves the phase `retiring` for the next turn. A
+  generation that went incomplete retires nothing. `full_listed_at` is written only when
+  a generation completes and was not incomplete, so an incomplete one leaves the next
+  generation due as soon as the last complete one makes it; a workspace turn is never a
+  full turn.
+- **The fleet gate.** Workspace and exclusion items need migration 378 on every live
+  process (`NOTION_WORKSPACE_MIGRATION`, [rolling upgrades](rolling-upgrades.md), rule
+  744).
 
 ## Surfaces
 

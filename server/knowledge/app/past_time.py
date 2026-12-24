@@ -310,6 +310,7 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     time names its title and metadata from. None for a withheld copy, which answers as
     an address that holds nothing, and for a head the label condition leaves out, which
     answers as missing at every time: an older ingestion is never served in its place."""
+    # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
     if await copy_freshness.hidden(org, ns, uri):
         return None
     head = await documents_repo.get_one(org, ns, uri, include_superseded=True)

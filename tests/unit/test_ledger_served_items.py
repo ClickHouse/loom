@@ -202,6 +202,26 @@ async def test_an_assistant_worklist_counts_the_rows_its_reply_carries(
     assert row.args["out_served_n"] == str(len(sent["items"]))
 
 
+async def test_an_assistant_worklists_receipts_follow_the_rows_its_reply_carries(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read receipts are handed the rows of the answer's 40 the reply carries: those the
+    tool result bound left, narrowed by a reply budget's cut. Fails when the transport
+    reads what the lean shape shortened before the assistant fit notes its cut."""
+    handed: list[dict[str, tuple[int, int, int]] | None] = []
+
+    async def flush_deferred(_payload: Any, *, dropped: Any = (), kept: Any = None) -> None:
+        handed.append(kept)
+
+    monkeypatch.setattr(mcp_outcome.read_receipts, "flush_deferred", flush_deferred)
+    sent, _ = await _mcp_assistant_worklist(emitter, monkeypatch, None)
+    carried = len(sent["items"])
+    assert 0 < carried < 40 and handed == [{"items": (0, carried, 40)}]
+    sent, _ = await _mcp_assistant_worklist(emitter, monkeypatch, 2_500)
+    assert 0 < len(sent["items"]) < carried
+    assert handed[-1] == {"items": (0, len(sent["items"]), 40)}
+
+
 async def test_the_items_a_cut_reply_carried_are_read_by_its_own_op_alone() -> None:
     op = OPERATIONS_BY_NAME["memory.list"]
     arguments = {"org": "acme", "namespace": "team", "agent": "a"}

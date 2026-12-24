@@ -604,7 +604,7 @@ def test_a_process_that_refuses_its_traffic_counts_each_refusal(
     if code == "AUTH_UNAVAILABLE":
         monkeypatch.setattr(cell, "gate_reason", lambda: "the cell's rows are unread")
     elif code == "CONFIG_DRIFT":
-        monkeypatch.setattr(deployment_config, "drift", lambda: ["embedder"])
+        monkeypatch.setattr(deployment_config, "drifted", lambda: True)
     else:
         refusal = "off the gateway" if code == "GATEWAY_REQUIRED" else ""
         client.gate.close("t", refusal=refusal)  # type: ignore[attr-defined]

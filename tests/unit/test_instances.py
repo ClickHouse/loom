@@ -520,7 +520,7 @@ def test_a_draining_or_drifted_process_takes_no_rate_limit_share(
     if why == "draining":
         monkeypatch.setattr("server.core.readiness.draining", lambda: True)
     else:
-        monkeypatch.setattr(dc, "drift", lambda: ["LOOM_EMBEDDING_MODEL differs"])
+        monkeypatch.setattr(dc, "drifted", lambda: True)
     assert instances.row(stopped=False)["serving"] == 0
 
 

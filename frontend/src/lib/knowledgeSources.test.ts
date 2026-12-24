@@ -54,7 +54,9 @@ import {
   databaseIds,
   meetingIds,
   missingScopeLine,
+  notionExclusionProblems,
   pageIds,
+  pageStoreDashedId,
   participantsUnavailableLine,
   turnTimesLine,
   RECORDING_LINKS_HELP,
@@ -791,13 +793,13 @@ describe("the add form's other kinds", () => {
 
   it("sends a page store's page and database ids, from ids with or without dashes or from links", () => {
     const dashed = `${PAGE.slice(0, 8)}-${PAGE.slice(8, 12)}-${PAGE.slice(12, 16)}-${PAGE.slice(16, 20)}-${PAGE.slice(20)}`;
-    expect(pageIds(`${dashed}, https://pages.example/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
+    expect(pageIds(`${dashed}, https://www.notion.so/team/Design-Notes-${PAGE}`)).toEqual([PAGE]);
     // A link with no title, and one to a block on the page.
-    expect(pageIds(`https://pages.example/${PAGE}?pvs=4`)).toEqual([PAGE]);
-    expect(pageIds(`https://pages.example/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/${PAGE}?pvs=4`)).toEqual([PAGE]);
+    expect(pageIds(`https://www.notion.so/team/Design-Notes-${PAGE}#${DATABASE}`)).toEqual([PAGE]);
     // A database link's view id (`?v=`) is not the database's id; under Databases it
     // gives the database, under Pages it is named as a database link.
-    const dbLink = `https://pages.example/team/${DATABASE}?v=${PAGE}`;
+    const dbLink = `https://www.notion.so/team/${DATABASE}?v=${PAGE}`;
     expect(databaseIds(dbLink)).toEqual([DATABASE]);
     expect(pageIds(dbLink)).toEqual([dbLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", pages: dbLink })).toEqual([
@@ -805,18 +807,18 @@ describe("the add form's other kinds", () => {
     ]);
     // A peek link opens a page of the database: the page is its `p=`.
     const VIEW = "0123456789abcdef0123456789abcdef";
-    const peekLink = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
+    const peekLink = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}&pm=s`;
     expect(pageIds(peekLink)).toEqual([PAGE]);
     // A row's peek link on its parent page (a `p=`, no `v=`) is a page: under Pages it
     // gives the row, under Databases it is named, never read as the parent page.
-    const rowLink = `https://pages.example/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
+    const rowLink = `https://www.notion.so/team/Parent-${DATABASE}?p=${PAGE}&pm=s`;
     expect(pageIds(rowLink)).toEqual([PAGE]);
     expect(databaseIds(rowLink)).toEqual([rowLink]);
     expect(sourceFormProblems({ ...named, kind: "notion", databases: rowLink })).toEqual([
       `Paste a page link under Pages: ${rowLink}.`,
     ]);
     // A mistyped page in a peek link is named, never read as the database.
-    const badPeek = `https://pages.example/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
+    const badPeek = `https://www.notion.so/team/${DATABASE}?v=${VIEW}&p=${PAGE}0&pm=s`;
     expect(pageIds(badPeek)).toEqual([badPeek]);
     // In the databases field the same link is its database.
     expect(databaseIds(peekLink)).toEqual([DATABASE]);
@@ -827,8 +829,16 @@ describe("the add form's other kinds", () => {
     // Kept as typed, so the problem names it: an id one digit long is not cut to 32.
     expect(pageIds(`${PAGE}0`)).toEqual([`${PAGE}0`]);
     // A link whose id is mistyped one digit long is not cut to another id.
-    expect(pageIds(`https://pages.example/team/Home-${PAGE}0`)).toEqual([`https://pages.example/team/Home-${PAGE}0`]);
-    expect(pageIds(`https://pages.example/team/${PAGE}0`)).toEqual([`https://pages.example/team/${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/Home-${PAGE}0`)).toEqual([`https://www.notion.so/team/Home-${PAGE}0`]);
+    expect(pageIds(`https://www.notion.so/team/${PAGE}0`)).toEqual([`https://www.notion.so/team/${PAGE}0`]);
+    // A link of another host names no page, however its path ends.
+    const elsewhere = `https://pages.example/team/Home-${PAGE}`;
+    expect(pageIds(elsewhere)).toEqual([elsewhere]);
+    expect(databaseIds(elsewhere)).toEqual([elsewhere]);
+    expect(sourceFormProblems({ ...named, kind: "notion", pages: elsewhere })).toEqual([
+      `Not an id (32 hex digits): ${elsewhere}.`,
+    ]);
+    expect(pageIds(`https://acme.notion.site/Home-${PAGE}`)).toEqual([PAGE]);
     const f = { ...named, kind: "notion" as const, pages: PAGE, databases: DATABASE.toUpperCase() };
     expect(sourceFormProblems(f)).toEqual([]);
     expect(idConfig(f)).toEqual({ page_ids: [PAGE], database_ids: [DATABASE] });
@@ -846,6 +856,21 @@ describe("the add form's other kinds", () => {
         databases: many.map((id) => id.replace(/^0/, "f")).join("\n"),
       }),
     ).toEqual(["At most 20 pages and databases in all."]);
+  });
+
+  it("reads an excluded data source as the server does: an id, or a page store link's `p=` else its id", () => {
+    const dashedId = (hexes: string) =>
+      `${hexes.slice(0, 8)}-${hexes.slice(8, 12)}-${hexes.slice(12, 16)}-${hexes.slice(16, 20)}-${hexes.slice(20)}`;
+    expect(pageStoreDashedId(` ${DATABASE.toUpperCase()} `)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`www.notion.so/team/Rows-${DATABASE}?v=${PAGE}`)).toBe(dashedId(DATABASE));
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}`)).toBe(dashedId(PAGE));
+    // A `p=` that is no id leaves the link's own id, as the server reads it.
+    expect(pageStoreDashedId(`https://www.notion.so/team/${DATABASE}?p=${PAGE}0`)).toBe(dashedId(DATABASE));
+    // The page and database fields and this one take the same links: none of another host.
+    const elsewhere = `https://pages.example/team/Rows-${DATABASE}`;
+    expect(pageStoreDashedId(elsewhere)).toBe("");
+    expect(pageStoreDashedId("ftp://www.notion.so/" + DATABASE)).toBe("");
+    expect(notionExclusionProblems(elsewhere, "")).toEqual([`Not a data source id or link: ${elsewhere}.`]);
   });
 
   it("sends Zoom meeting ids and rejects space ids and meeting links", () => {
@@ -1990,6 +2015,10 @@ describe("a source's retention in words", () => {
       lead: "Delete documents",
       tail: "days after the document's last change",
     });
+    expect(retentionSentence("github", "all")).toEqual({
+      lead: "Delete issues",
+      tail: "days after the issue's last change",
+    });
   });
 
   // Fails when several item types are not counted apart, a count of 1 reads as plural, or
@@ -2062,6 +2091,8 @@ describe("a source's retention in words", () => {
       "30 days after each document's last change, for meeting transcripts",
     );
     expect(retentionClause(1, "all", "recording")).toBe("1 day after the meeting");
+    expect(retentionClause(365, "all", "github")).toBe("365 days after the issue's last change");
+    expect(noRetentionLabel("github")).toBe("No retention: kept while GitHub has them");
     expect(retentionClause(0, "all", "recording")).toBe("");
     const served = { kind: "gdrive", credential_mode: "shared", access: "namespace", retention_scope: "all" };
     expect(retentionSummary({ ...served, retention_days: 0 })).toBe("No retention: kept while Drive has them");

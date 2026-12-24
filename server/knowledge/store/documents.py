@@ -1956,13 +1956,21 @@ async def directory_entries(
     """The folder `prefix` of `namespaces` ('' = the top): each entry in path order,
     at most `limit`, after `after`. A document whose address holds no '/' after `prefix`
     is a document entry; the others are counted under the prefix entry that ends at their
-    next '/'. Its filter terms are `list_with_chunk_counts`'s, so both keep the same
-    documents. Reads the key columns and the filtered ones, never a document's text or
-    listing columns.
+    next '/'. The '/' is looked for after the address's scheme and the slashes that
+    follow it (`list_order.SCHEME_START`) when `prefix` ends before them, so
+    `doc://kb/a.md` is under `doc://kb/` from the top. Its filter terms are
+    `list_with_chunk_counts`'s, so both keep the same documents. Reads the key columns
+    and the filtered ones, never a document's text or listing columns.
 
-    `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
-    cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""
-    params: dict[str, Any] = {"org": org, "plen": len(prefix.encode()), "lim": int(limit)}
+    `substring`, `position` and `length` count bytes: `plen` is the prefix's UTF-8
+    length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
+    multi-byte sequence) is on a character boundary."""
+    params: dict[str, Any] = {
+        "org": org,
+        "plen": len(prefix.encode()),
+        "scheme": list_order.SCHEME_START,
+        "lim": int(limit),
+    }
     names = await label_scope.where(params, org=org, targets=namespaces)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
@@ -1979,9 +1987,10 @@ async def directory_entries(
     # the LIMIT: key columns only, about 90 bytes a document.
     rows = await (ch or _default_client()).query_all(
         f"""
-        WITH position(substring(source_uri, {{plen:UInt64}} + 1), '/') AS cut
+        WITH greatest({{plen:UInt64}}, length(extract(source_uri, {{scheme:String}}))) AS skip,
+             position(substring(source_uri, skip + 1), '/') AS cut
         SELECT namespace,
-               if(cut = 0, source_uri, substring(source_uri, 1, {{plen:UInt64}} + cut)) AS entry,
+               if(cut = 0, source_uri, substring(source_uri, 1, skip + cut)) AS entry,
                cut > 0 AS is_prefix,
                count() AS documents
         FROM loom.documents FINAL

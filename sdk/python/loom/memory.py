@@ -71,6 +71,7 @@ from loom.ops import (
     MemoryUpdateByIdOutput,
     MemoryUpdateOutput,
     MemoryVerifyOutput,
+    NamesReplaced,
     UpstreamFlag,
     UseGuidance,
 )
@@ -594,6 +595,10 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # What the memory names that a replaced or set-aside decision was about: the newest one,
+    # its `text` in one line, and how many more there are. Empty and 0 for none.
+    names_replaced: list[NamesReplaced] = field(default_factory=list, kw_only=True)
+    names_replaced_more: int = field(default=0, kw_only=True)
     # True when only a person may change the row: they pinned or verified it, and its
     # namespace's `memory_protection` is `people`.
     protected: bool = field(default=False, kw_only=True)
@@ -904,6 +909,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        names_replaced=r.get("names_replaced") or [],
+        names_replaced_more=int(r.get("names_replaced_more") or 0),
         protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
@@ -1137,6 +1144,7 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1233,6 +1241,12 @@ class MemoryClient:
         words>"}`: read the revision from `page.raw["results"][i]["revision"]`
         of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
         set is sent alone, never coalesced.
+
+        `private=True` saves the memory for the person alone, in their own namespace, which
+        the answer names; it is shown to them beside this one. A server that cannot keep it
+        private saves nothing (`AuthInsufficient` with code `PRIVATE_UNAVAILABLE`, 403). One that
+        predates the field stores it where others read it: that raises `PrivateNotKept`,
+        which names where the text is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1259,6 +1273,7 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1389,6 +1404,7 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1422,6 +1438,7 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
