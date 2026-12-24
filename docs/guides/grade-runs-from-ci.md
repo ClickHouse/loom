@@ -148,8 +148,8 @@ addressed by its `run_id`, or with the grade control the dashboard shows on a cl
 
 ## What no client does
 
-No plugin grades a run, and none guesses what a session relied on: a hook closes its run
-with no outcome and names no memory as relied on. A grade comes from whoever can judge
+No plugin grades a run, and none guesses what a session used: a hook closes its run
+with no outcome and names no memory as used. A grade comes from whoever can judge
 the result.
 
 ## Related

@@ -45,7 +45,7 @@ from server.knowledge.app import (
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
 from server.knowledge.domain import access_list, convert, kinds, speaker_text
-from server.knowledge.domain.discussion import TurnMap, discussion_kind
+from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
 from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
@@ -112,8 +112,8 @@ class LoadedDoc:
     source_uri: str
     row: DocumentRow
     text: str
-    # The stored map, or one read from the text when none is stored or the stored one is
-    # a turnless `section` map.
+    # The stored map, or for a discussion one read from the text when none is stored or
+    # the stored one is a turnless `section` map.
     turn_map: TurnMap
     tags: tuple[str, ...]
     source_names: frozenset[str]  # every `source:` tag of the head: what hold coverage tests
@@ -239,12 +239,15 @@ async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, L
     out: dict[str, LoadedDoc] = {}
     for row in rows:
         metadata = _metadata(row)
-        if not discussion_kind(metadata):
+        if not turn_mapped_doc(metadata):
             continue
         item_time = item_time_of(metadata)
         stored = maps.get((row.source_uri, row.revision))
         turn_map = stored
-        if stored is None or (stored.time_precision == "section" and not stored.turns):
+        # A page that is no discussion is read only by its stored map of block authors:
+        # its `Name: text` paragraphs are prose, not turns.
+        unmapped = stored is None or (stored.time_precision == "section" and not stored.turns)
+        if unmapped and discussion_kind(metadata):
             turn_map = _parsed_map(row.content, item_time)
         if turn_map is None:
             continue
@@ -263,15 +266,24 @@ async def _loaded(org: str, ns: str, rows: Sequence[DocumentRow]) -> dict[str, L
 
 
 async def load_current(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:
-    """The live head of each discussion document of `uris` with its turn map: the stored
-    one, else one read from the text (a Meet export's markers, or `<label>: ` paragraphs);
-    a document with neither is left out. Two statements; the head read answers a
-    Postgres head ClickHouse does not have yet."""
+    """The live head of each turn-mapped document of `uris` with its turn map: the stored
+    one, else, for a discussion, one read from the text (a Meet export's markers, or
+    `<label>: ` paragraphs); a document with neither is left out. Two statements; the head
+    read answers a Postgres head ClickHouse does not have yet."""
     # person-only: an admin's speaker preview and erasure read the person's turns in the text
     if not uris:
         return {}
     rows = await documents_store.get_many_by_uris(org, ns, list(uris), own_write=True)
     return await _loaded(org, ns, rows)
+
+
+async def turn_maps(
+    org: str, ns: str, pairs: Sequence[tuple[str, int]]
+) -> dict[tuple[str, int], TurnMap]:
+    """The stored map of each (address, revision) of `pairs` that has one, turns included:
+    a version below a head, whose map a speaker erasure judges the decisions mined from it
+    by. One keyed read per form field's worth of pairs (`turn_maps_many`)."""
+    return await discussion_reads.turn_maps(org, ns, pairs)
 
 
 async def load_deleted(org: str, ns: str, uris: Sequence[str]) -> dict[str, LoadedDoc]:

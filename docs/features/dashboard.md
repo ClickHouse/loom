@@ -1090,7 +1090,7 @@ changes the stage the server reads from the tags.
 
 **Add memory** has a **Private** switch under **Value**, off by default. A note saved with it
 on goes to the person's own namespace, so the team cannot read it; the organisation's admins
-can ([private notes](../architecture/security.md#private-notes)). Where the server cannot keep
+can ([private notes](namespaces-and-sharing.md#private-notes)). Where the server cannot keep
 a note private for the caller, the switch is off and disabled, and the line under it says why
 and what to do. If a save asked for a private note and its answer does not say the note was
 kept private, the dialog stays open as an error that names the namespace the note is in, with
@@ -1100,7 +1100,10 @@ the page looks for it: a note it cannot find yet is reported as not confirmed pr
 says to look for the note and its badge on the Memories page.
 
 On a team's Memories page the person's private notes about that team stand among its memories
-at their dates, each with a **Private** badge. Only their owner is sent them.
+at their dates, each with a **Private** badge. Only their owner is sent them. A team memory
+that [applies to one person](memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+is not private: the tooltip of its badge **applies to you** says "Everyone in this namespace
+can read it."
 
 - **Counts.** The toolbar reads "312 memories, 4 private to you". The pager counts the team's
   memories alone, so a page can show more cards than its size. Under an agent filter or
@@ -1108,6 +1111,8 @@ at their dates, each with a **Private** badge. Only their owner is sent them.
 - **Filters, search and Recently deleted** show the notes that match, counted apart. A search
   returns at most three by similarity, and up to 50 that hold the words typed. When the team
   has no strong match, the low-confidence notice speaks of the team's memories alone.
+- **The header search** lists up to three that match among its best matches, each with the
+  badge. One opens in the namespace that holds it.
 - **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
   the others.
 - **Bulk actions leave them out.** A private note has no checkbox, and while memories are
@@ -1193,7 +1198,7 @@ as documents** is on, documents drafted from its code, and what agents write the
 
 A memory that calls a PR or issue unfinished ("until #4127 lands") is out of date once the
 item merges or closes after the memory was written
-([memories made stale by an event](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+([out-of-date memories](../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
 Its drawer shows the event, such as "Out of date: PR #4127 merged {day}, after this memory
 was written", with three actions:
 
@@ -2123,7 +2128,16 @@ page, with its query string. There a person can:
   collection the server also reads the collections inside it that the person reads, which
   the panel's hint names when the Library lists one, the panel says how many it left out
   past the server's cap, and a hit of one of them says which one it is in; each hit is cited by its revision and place, in lines, a key, pages
-  or slides, or rows, and opens its document.
+  or slides, or rows, and opens its document. Beside its filters, a facets panel lists the
+  [facet fields](knowledge.md#facets) the place's sources declare: each counted field's
+  values with how many readable items that pass the filters hold each, a value that
+  filters by itself, and a control by type for a field it does not count, under **More
+  fields**. Every pick that no control shows is listed with a remove button: under a
+  counted field, a bound set before it was counted; under a field it does not count, a
+  value its range control cannot hold. A pick of a field the place does not declare, such
+  as one kept from another place, is listed as not applied and is not sent, since the
+  search would be refused for it. `?passage_facets=` holds the picks. A later page of the
+  hits asks no counts and keeps those of the first.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can
@@ -2446,7 +2460,7 @@ server's counts, flags and sentences and adds none of its own.
   to choose a shorter window.
 - **A row is one revision**, the most recently served first: its versions, when a memory
   revision was written, when it was first and last served, the runs that read it, their
-  grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
+  grades (Pass, Fail, Ungraded), for a memory whether those runs reported using it
   (Reported, Retrieved only, Unknown), and its readers. Under the row stand the server's
   sentence for the revision and its flags. A document has no write time column, and a
   skill's table has the versions, the runs and the grades only. The reads whose revision
@@ -4146,7 +4160,7 @@ items are in each review state and how many have nobody to act, the inbox of the
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
-and facts relied on by runs graded fail; a reported fact's count links to its report in
+and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's
 reason one line says where the newest correction on its report stands, such as
 "Correction prepared", with **Open the correction**, which opens it in the Corrections

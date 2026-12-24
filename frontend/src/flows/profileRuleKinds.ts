@@ -12,7 +12,7 @@ export interface ProfileRulePreset {
 }
 
 export interface ProfileRuleKind {
-  key: "links" | "trust" | "extractors" | "container" | "facets";
+  key: "links" | "trust" | "extractors" | "container" | "facets" | "blocks" | "boilerplate";
   /** The list's heading. */
   label: string;
   /** What the list is for, under its heading. */
@@ -162,6 +162,58 @@ const FACET_TEMPLATES: readonly ProfileRulePreset[] = [
       rule: { kind: "capture", pattern: "\\b(?P<value>[A-Z]{2,5}-[0-9]{1,6})\\b" },
     },
   },
+  {
+    label: "block",
+    rule: {
+      id: "outcome",
+      field: "outcome",
+      type: "keyword",
+      rule: { kind: "block", block: "verdict", key: "outcome" },
+    },
+  },
+  {
+    label: "stack_signature",
+    rule: {
+      id: "crash",
+      field: "crash_signature",
+      type: "keyword",
+      rule: { kind: "stack_signature", heading: "Stack trace", frames: 5 },
+    },
+  },
+  {
+    label: "dictionary",
+    rule: {
+      id: "error_name",
+      field: "error_name",
+      type: "keyword",
+      rule: {
+        kind: "dictionary",
+        input: "error_code",
+        source_uri: "kb://acme/error-codes.csv",
+        dataset_id: "ds_...",
+        key_column: "code",
+        value_column: "name",
+      },
+    },
+  },
+];
+
+/** `verdict (kv): outcome, related; 1 author`: the marker, format, keys and listed authors. */
+function blockSummary(rule: ProfileRule): string {
+  const fields = Object.keys((rule.fields ?? {}) as Record<string, unknown>);
+  const authors = Array.isArray(rule.authors) ? rule.authors.length : 0;
+  return `${text(rule.marker)} (${text(rule.format)}): ${fields.join(", ")}; ${authors} ${authors === 1 ? "author" : "authors"}`;
+}
+
+/** `heading Sent from the tracker` or `pattern <re>`. */
+function boilerplateSummary(rule: ProfileRule): string {
+  return text(rule.heading) ? `heading ${text(rule.heading)}` : `pattern ${text(rule.pattern)}`;
+}
+
+/** One whole strip rule per way of naming the text. */
+const BOILERPLATE_TEMPLATES: readonly ProfileRulePreset[] = [
+  { label: "Heading", rule: { id: "footer", heading: "Sent from the tracker" } },
+  { label: "Pattern", rule: { id: "unsubscribe", pattern: "(?m)^To unsubscribe, .*$" } },
 ];
 
 export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
@@ -220,5 +272,32 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: byId,
     summary: facetSummary,
     templates: FACET_TEMPLATES,
+  },
+  {
+    key: "blocks",
+    label: "Blocks",
+    caption:
+      "Machine blocks, such as a bot's verdict, read of each item: the last valid block by a listed author sets facets of kind block, and a key's link states links.",
+    template: {
+      id: "verdict",
+      version: 1,
+      marker: "verdict",
+      format: "kv",
+      fields: { outcome: { type: "keyword" } },
+      required: ["outcome"],
+      authors: ["review-bot@example.com"],
+    },
+    name: byId,
+    summary: blockSummary,
+  },
+  {
+    key: "boilerplate",
+    label: "Boilerplate",
+    caption:
+      "Template text removed from each item before it is stored: a heading's section, or each match of a pattern.",
+    template: BOILERPLATE_TEMPLATES[0].rule,
+    name: byId,
+    summary: boilerplateSummary,
+    templates: BOILERPLATE_TEMPLATES,
   },
 ];

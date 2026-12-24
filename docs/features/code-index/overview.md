@@ -196,10 +196,29 @@ holds `.java`, `.kt` or `.kts` files then re-reads those files too ("After upgra
 below). Adding a language:
 [adding language support](../../development/adding-language-support.md).
 
-A read of a Python constant by its bare name, a read of a C or C++ constant, and a read of
-a TypeScript or JavaScript constant inside an operation (`n > MAX`) have no `reads` edge.
-So a memory about code that reads such a constant does not record that the constant
-changed, as it does for a function the code calls ([called code that
+Of the programming languages, only Python and TypeScript / JavaScript have `reads` edges to
+a constant, and not for every read:
+
+- In Python a module's constant has one only where a function reads an attribute through
+  it, in a file that imports it by name: `settings.max_rows` after
+  `from config import settings`. Read by its bare name, through its module (`limits.MAX`),
+  by a method call (`LIMITS.get(key)`) or in the file that defines it, it has none. Neither
+  has a class constant read through its class (`Color.RED`).
+- In TypeScript and JavaScript a constant has one where its name is passed, returned,
+  assigned or put in an object or array, and where it is read through its module
+  (`limits.MAX`). Many other reads of its bare name have none, such as one inside an
+  operation (`n > MAX`) or a template string, by an index (`LIMITS[key]`), in a loop
+  header (`for (const r of RULES)`), as the result of an arrow function (`() => MAX`) or
+  before a method call (`RULES.map(...)`). A read of one key (`LIMITS.max`) has an edge to
+  that key where the key's value is written as a string, a number or a boolean, and none
+  where it is an expression (`60 * 1000`), an object or an array. A constant that no
+  `export` of its file names, such as `const MAX = 10` used in its own file or listed in
+  `module.exports`, has no edge at all, and neither have its keys, unless its value is an
+  object, an array, a call, a `new` or a template string written over several lines.
+
+In C, C++, Go, Rust, Java, Kotlin, Scala, C#, Ruby, PHP, Swift, Lua and shell no read of a
+constant has one. A memory about code whose read of a constant has no edge does not record
+that the constant changed, as it does for a function the code calls ([called code that
 changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so

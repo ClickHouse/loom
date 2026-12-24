@@ -1207,7 +1207,7 @@ async def prepare_text(
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
-    the prior's map when the write stores the prior's own discussion text again, as the
+    the prior's map when the write stores the prior's own turn-mapped text again, as the
     write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
     (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
     no further. A refusal stores nothing. `screened`: what the screen made of `body`, whose
@@ -1505,7 +1505,7 @@ async def commit_text(
     refused (HeadMoved) is a `conflict`. A draft's publish (`p.publish`) records the
     person as its publisher and anchors and closes as the draft's dry run did. Once the
     row is in, `turn_map` is written at the revision it landed as; without one, a write
-    of a discussion head's own text carries the head's map: the one `prepare_text` read
+    of a turn-mapped head's own text carries the head's map: the one `prepare_text` read
     for the prior when the head is the prior, else the head's, read again here
     (`discussion_writes.carried_map`). `moved_from`, the live document the write
     replaces under another address, is read again here for a row stored over a head
@@ -3251,7 +3251,7 @@ class _Bulk:
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
     links: dict[str, LinkPlan | None]
-    # The turn map of each entry that stores its prior's own discussion text again, read
+    # The turn map of each entry that stores its prior's own turn-mapped text again, read
     # before the claims (`discussion_writes.carried_maps`): its windows snap to it.
     carried: dict[str, TurnMap]
     # What the screen made of each entry's text, by source_uri (`_screened_entries`).

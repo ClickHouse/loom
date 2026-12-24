@@ -196,6 +196,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "derived",
             "rewritten",
             "key_texts_read",
+            "strip_texts_read",
             "unprocessed",
             "busy",
             "aliases_written",

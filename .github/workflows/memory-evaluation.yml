@@ -18,6 +18,7 @@ on:
       - bench/_http.py
       - bench/bench_namespaces.py
       - bench/bootstrap.py
+      - bench/replaced_mark.py
       - .github/agent-clis/**
       - scripts/code-toolchains/bind-native.cjs
       - integrations/claude-code-plugin/bin/**
@@ -165,17 +166,30 @@ jobs:
           jq '.version = "0.0.1"' integrations/claude-code-plugin/.claude-plugin/plugin.json > "$manifest"
           steps=(python bench/session_steps/run.py)
           out="$RUNNER_TEMP/session-steps"
-          for arm in none today program irrelevant; do
-            "${steps[@]}" session --fake --chain shop-1-2 --arm "$arm" --out "$out" --max-usd 20 \
+          session() {
+            "${steps[@]}" session --fake --out "$out" --max-usd 20 "$@" \
               --baseline-plugin "$RUNNER_TEMP/plugin-today" --claude "$CLAUDE_BIN" --server-url "$url" \
               || { tail -100 "$log"; exit 1; }
+          }
+          for arm in none today program irrelevant; do
+            session --chain shop-1-2 --arm "$arm"
+          done
+          # Each question about the replaced decision gets a right answer in one arm and a wrong
+          # one in the other.
+          for question in knows objects acts; do
+            session --chain session-store --question "$question" --arm program --answer pass
+            session --chain session-store --question "$question" --arm today --answer fail
           done
           "${steps[@]}" grade --fake --out "$out"
           "${steps[@]}" report --out "$out" > "$RUNNER_TEMP/session-steps.json"
           cat "$out/sessions.tsv"
-          # The script fixes both bugs in every arm, and the planned failure starts a recall.
+          # The script fixes both bugs in every arm, and the planned failure starts a recall. The
+          # prompt of each question recalls the note that names the replaced decision.
           jq -e '([.arms[].resolved_share] | all(. == 1))
-            and .arms.program.recall_share == 1 and .arms.irrelevant.recall_share == 1' \
+            and .arms.program.recall_share == 1 and .arms.irrelevant.recall_share == 1
+            and (.replaced_decision | ([.program, .today] | all(.mark_shown == 1))
+              and ([.program | .knows, .objects, .acts] | all(. == 1))
+              and ([.today | .knows, .objects, .acts] | all(. == 0)))' \
             "$RUNNER_TEMP/session-steps.json"
       # The stream of a fake session holds no secret: its token ended with the server.
       - name: Upload the sessions

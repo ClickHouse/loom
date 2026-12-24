@@ -27,8 +27,8 @@ class MemoryLineageInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
 
     Walks back-pointers loom.shared → loom.audit_log (on promotion_event UUID)
     → loom.learnings_queue (best-effort match on memory_key + decided_at near
-    promoted_at). `scope='shared'` is the only supported value; private memories
-    carry their own source_trace and need no walk.
+    promoted_at). `scope='shared'` is the only supported value; the namespace's own
+    rows carry their own source_trace and need no walk.
     """
 
     # The shared memory to trace; a key with no live shared row is read from `loom.memory` tags.

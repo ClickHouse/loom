@@ -828,6 +828,27 @@ def test_files_past_the_deadline_that_need_no_read_do_not_cut_the_turn(
     assert not result.cut and len(mirror["listings"]) == 2
 
 
+def test_a_mirrored_copy_marked_for_a_fetch_is_fetched_again_at_its_revision(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a changed strip rule left without text is marked as the turn reads every
+    copy (`source_sync.mark_refetch`), and written again though its revision is the
+    same; unmarked, it is not fetched."""
+    world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z", permissions=READERS)]
+    _turn(world, _mirrored())
+    _turn(world, _mirrored())
+    assert len(world.upserts) == 1
+
+    async def marked(src: Any, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    _turn(world, _mirrored())
+    first, again = (inp.source_uri for inp, _ in world.upserts)
+    assert again == first
+
+
 def test_a_turn_between_full_intervals_looks_up_no_absent_file(world: Any, mirror: Any) -> None:
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z", permissions=READERS)]
     _turn(world, _mirrored())
