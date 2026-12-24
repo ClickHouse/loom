@@ -548,6 +548,45 @@ def test_a_second_import_of_the_same_bundle_writes_nothing(tmp_path: Path, loom:
     assert loom.writes() == []
 
 
+def _set_aside_copy_served_as_stored(root: Path, loom: _FakeLoom) -> None:
+    """The copy of concept `a` after an import of `root` and a memory.set_aside, as a
+    server serves it that sends a `source_trace` as it is stored: behind the prefix
+    memory.set_aside stores, and written later than the text its file holds."""
+    _bundle(root, [_entry("a", updated_at="2026-09-01T10:00:00")])
+    assert _run(root) == 0
+    copy = loom.rows[("okf-sync", "-", "a")]
+    copy.update(
+        source_trace=set_aside_trace(copy["source_trace"]), updated_at="2026-09-03T00:00:00"
+    )
+    loom.calls.clear()
+
+
+def test_a_set_aside_copy_served_with_its_stored_trace_is_unchanged_while_it_holds_the_file(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when the import compares the served string with the trace it writes, and so
+    sends a copy that holds the file's text again on every run."""
+    _set_aside_copy_served_as_stored(tmp_path, loom)
+    assert _run(tmp_path) == 0
+    assert loom.writes() == []
+
+
+def test_a_set_aside_copy_served_with_its_stored_trace_is_written_once_when_its_file_changed(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """Fails when the import reads such a copy as a row no import wrote, which it does
+    not write over once the row is later than the file, or sends more than the one write
+    of a changed copy."""
+    _set_aside_copy_served_as_stored(tmp_path, loom)
+    changed = _entry(
+        "a", value="a fails when the part count passes 500.", updated_at="2026-09-02T09:00:00"
+    )
+    _bundle(tmp_path, [changed])
+    assert _run(tmp_path) == 0
+    assert loom.writes() == ["memory.set"]
+    assert loom.rows[("okf-sync", "-", "a")]["value"] == "a fails when the part count passes 500."
+
+
 def test_a_row_bulk_get_answers_with_another_is_written_again(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
