@@ -182,9 +182,18 @@ class RecordSessions:
     answers it; else the first of `clients` with no stored answer asks on a terminal, once a
     run. That answer is also every later client's, so the question shows each one's copy."""
 
-    def __init__(self, flag: bool | None, clients: Sequence[str]) -> None:
+    def __init__(
+        self,
+        flag: bool | None,
+        clients: Sequence[str],
+        *,
+        allow_prompt: bool = True,
+        answers: dict[str, bool] | None = None,
+    ) -> None:
         self.flag = flag
         self.clients = [c for c in _CAPTURE_COPY if c in clients]
+        self.allow_prompt = allow_prompt
+        self.answers = answers or {}
 
     def answer(self, client: str, stored: object = None, *, dry_run: bool) -> bool | None:
         """`client`'s answer; None (nothing written) with no flag and no terminal, or when
@@ -192,7 +201,9 @@ class RecordSessions:
         without asking."""
         if self.flag is not None:
             return self.flag
-        if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
+        if client in self.answers:
+            return self.answers[client]
+        if isinstance(stored, bool) or dry_run or not self.allow_prompt or not sys.stdin.isatty():
             return None
         applies = self.clients[self.clients.index(client) :]
         copy = _CAPTURE_COPY[client]

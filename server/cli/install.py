@@ -36,6 +36,7 @@ from server.cli._install_common import (
     codex_config_path,
     has_json_comments,
     install_cli_environment,
+    loom_config_path,
     object_section,
     print_dry_run,
     resolve_install_path,
@@ -1022,6 +1023,42 @@ def _check_install_conflicts(
     return not recorder.conflicts
 
 
+def _install_decisions(
+    args: argparse.Namespace, token: str, clients: list[str], hook: bool | None
+) -> None:
+    args._chosen_clients = install_hooks.chosen_clients(
+        clients,
+        named=bool(args.client),
+        hook=hook,
+        dry_run=args.dry_run,
+        carried=_carried(args, token),
+    )
+    sessions = RecordSessions(
+        getattr(args, "record_sessions", None),
+        [client for client in clients if client != "cursor" or client in args._chosen_clients],
+    )
+    answers = {}
+    if not args.dry_run and sys.stdin.isatty():
+        for client in sessions.clients:
+            if client == "cursor":
+                stored = True if install_hooks.cursor_capture_installed() else None
+            else:
+                try:
+                    config = json.loads(loom_config_path().read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    config = {}
+                except (OSError, ValueError):
+                    continue  # The locked config writer reports unreadable configuration.
+                stored = config.get("record_sessions") if isinstance(config, dict) else None
+            answer = sessions.answer(client, stored, dry_run=False)
+            if answer is not None:
+                answers[client] = answer
+            if not isinstance(stored, bool) and sessions.flag is None:
+                break
+    args._record_sessions_answers = answers
+    args._recording_decided = True
+
+
 def _cmd_install(args: argparse.Namespace) -> int:
     """Wire Loom into one, several, or all detected AI clients. With no
     --client, auto-detects every supported editor present and wires them in a
@@ -1075,6 +1112,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if not args.client:
         print("Auto-detected client(s): " + ", ".join(clients))
 
+    _install_decisions(args, token, clients, hook)
     try:
         with install_lock(dry_run=args.dry_run):
             return _install_selected(args, token, clients, hook)
@@ -1097,9 +1135,6 @@ def _install_selected(
         except (OSError, ReceiptError) as exc:
             print(f"ERROR: could not prepare install receipt ({exc})", file=sys.stderr)
             return 1
-    args._chosen_clients = install_hooks.chosen_clients(
-        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run, carried=carried
-    )
     if not _check_install_conflicts(args, token=token, clients=clients, hook=hook, carried=carried):
         return 1
     mcp_failed, hook_failed = _perform_install(
@@ -1222,7 +1257,12 @@ def _perform_install(
     ):
         print(install_hooks.cursor_capture_line(record_sessions, carried))
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
-    sessions = RecordSessions(record_sessions, [c for c in active if c != "cursor" or c in chosen])
+    sessions = RecordSessions(
+        record_sessions,
+        [c for c in active if c != "cursor" or c in chosen],
+        allow_prompt=not getattr(args, "_recording_decided", False),
+        answers=getattr(args, "_record_sessions_answers", None),
+    )
     # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
     # the file once.
     config, capture_ok = _capture_codex(args, token, active, sessions, preview)
@@ -1284,7 +1324,7 @@ def _cmd_install_diff(args: argparse.Namespace) -> int:
         )
         return 5
     args._chosen_clients = install_hooks.chosen_clients(
-        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run, carried=carried
+        clients, named=bool(args.client), hook=hook, dry_run=True, carried=carried
     )
     if not _check_install_conflicts(args, token=token, clients=clients, hook=hook, carried=carried):
         return 1

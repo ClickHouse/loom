@@ -147,11 +147,20 @@ def remove_nested_key(
                 raise JsoncEditError(f"{'.'.join(path[: depth + 1])} is not an object")
             obj = member.value
     removed = _to_data(chain[-1][1].value)
+    member = chain[-1][1]
+    if (
+        prune_sections is not None
+        and tuple(path) in prune_sections
+        and isinstance(member.value, _Object)
+        and not member.value.members
+        and _parent_comments(text, member.value, None, enclosing=member)
+    ):
+        return text, None
     cut = len(chain) - 1
     while cut > 0 and len(chain[cut][0].members) == 1:
         if prune_sections is not None and tuple(path[:cut]) not in prune_sections:
             break
-        if _parent_comments(text, *chain[cut]):
+        if _parent_comments(text, *chain[cut], enclosing=chain[cut - 1][1]):
             break
         cut -= 1
     updated = _cut_member(text, *chain[cut])
@@ -165,8 +174,16 @@ def remove_nested_key(
     return updated, removed
 
 
-def _parent_comments(text: str, parent: _Object, member: _Member) -> bool:
-    trivia = text[parent.start + 1 : member.key_start] + text[member.value_end : parent.end - 1]
+def _parent_comments(
+    text: str, parent: _Object, member: _Member | None, *, enclosing: _Member | None = None
+) -> bool:
+    trivia = (
+        text[parent.start + 1 : member.key_start] + text[member.value_end : parent.end - 1]
+        if member is not None
+        else text[parent.start + 1 : parent.end - 1]
+    )
+    if enclosing is not None:
+        trivia += text[enclosing.key_start : enclosing.value_start]
     tokens = re.finditer(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*.*?\*/', trivia, re.DOTALL)
     return any(token.group().startswith(("//", "/*")) for token in tokens)
 

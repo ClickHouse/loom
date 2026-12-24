@@ -143,6 +143,43 @@ def _snapshot(home: Path) -> dict[str, bytes]:
     return {str(p.relative_to(home)): p.read_bytes() for p in home.rglob("*") if p.is_file()}
 
 
+@pytest.mark.parametrize("question", ["hooks", "sessions"])
+def test_prompt_allows_another_installer_and_rechecks_ownership(
+    home: Path, monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(install, "_detect_installed_clients", lambda: ["cursor"])
+    parser = argparse.ArgumentParser()
+    install._add_install_flags(parser)
+    flags = ["--no-record-sessions"] if question == "hooks" else ["--client", "codex", "--no-hook"]
+    args = parser.parse_args(
+        ["--token", "lock-test-token", "--server-url", "https://loom.test", *flags]
+    )
+    asked = []
+    snapshots = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        # This subprocess must finish while the first operation is waiting for its answer.
+        _run("install", "vscode")
+        if question == "hooks":
+            target = install.resolve_install_path("cursor")
+            contents = '{"mcpServers":{"loom":{"command":"mine"}}}'
+        else:
+            target = home / ".loom/config.json"
+            contents = '{"url":"https://mine.test","token":"mine"}'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(contents)
+        snapshots.append(_snapshot(home))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert install._cmd_install(args) == 1
+    assert len(asked) == 1
+    assert _snapshot(home) == snapshots[0]
+    assert set(load_receipt()["installs"]) == {"vscode"}
+
+
 @pytest.mark.parametrize(
     "first,second",
     [
@@ -175,7 +212,7 @@ def test_overlapping_operations_preserve_ownership_and_retry(
     )
     assert set(load_receipt()["installs"]) == expected
     assert (home / ".config/zed/settings.json").exists() == ("zed" in expected)
-    assert (home / ".config/Code/User/mcp.json").exists() == ("vscode" in expected)
+    assert install.resolve_install_path("vscode").exists() == ("vscode" in expected)
     assert receipt_lock_path().exists()
 
 

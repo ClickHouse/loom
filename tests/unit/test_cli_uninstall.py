@@ -1994,14 +1994,20 @@ def _complete_snapshot(root: Path) -> dict[str, bytes]:
 @pytest.mark.parametrize("client", ["zed", "opencode"])
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 @pytest.mark.parametrize("comment", ["// user comment", "/* user comment */"])
+@pytest.mark.parametrize("placement", ["inside", "before-value", "outer-parent"])
 def test_removal_keeps_commented_created_jsonc_sections(
-    home: Path, client: str, newline: str, comment: str
+    home: Path, client: str, newline: str, comment: str, placement: str
 ) -> None:
     assert _install("--client", client, "--no-hook") == 0
     path = cli.resolve_install_path(client)
     text = path.read_bytes().decode()
     section = '"context_servers": {' if client == "zed" else '"servers": {'
-    text = text.replace(section, section + "\n      " + comment)
+    if placement == "inside":
+        text = text.replace(section, section + "\n      " + comment)
+    else:
+        if placement == "outer-parent" and client == "opencode":
+            section = '"mcp": {'
+        text = text.replace(section, section[:-1] + comment + "\n      {")
     text = text.replace("\n", newline)
     path.write_bytes(text.encode())
     before = _complete_snapshot(home)
@@ -2010,14 +2016,15 @@ def test_removal_keeps_commented_created_jsonc_sections(
     assert _uninstall("--all") == 0
     remaining = path.read_bytes().decode()
     assert comment in remaining
-    assert section in remaining
+    assert (section if placement == "inside" else section[:-1] + comment) in remaining
     if newline == "\r\n":
         assert "\n" not in remaining.replace("\r\n", "")
     from server.cli.jsonc_edit import load_object
 
-    assert load_object(remaining) == (
-        {"context_servers": {}} if client == "zed" else {"mcp": {"servers": {}}}
-    )
+    expected = {"context_servers": {}} if client == "zed" else {"mcp": {"servers": {}}}
+    if client == "opencode" and placement == "outer-parent":
+        expected = {"mcp": {}}
+    assert load_object(remaining) == expected
 
 
 @pytest.mark.parametrize("client", ["cursor", "gemini", "vscode", "zed", "opencode", "claude-code"])
@@ -2694,3 +2701,337 @@ def test_agent_mode_refusal_accepts_missing_or_empty_install_options(
     assert "not installing in agent mode" in capsys.readouterr().err
     assert args.name == (name or "loom")
     assert _complete_snapshot(home) == before
+
+
+def test_auto_detect_diff_on_a_terminal_never_prompts(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_detect_installed_clients", lambda: ["cursor"])
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    before = _complete_snapshot(home)
+    assert _install("--diff") == 0
+    output = capsys.readouterr()
+    assert "To add the code hook:" in output.out
+    assert "--client cursor" in output.out
+    assert TOKEN not in output.out + output.err
+    assert _complete_snapshot(home) == before
+
+
+def test_recording_preference_is_reloaded_when_no_answer_was_obtained(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "codex", "--no-record-sessions") == 0
+    config = home / ".loom/config.json"
+    prepare = cli._install_decisions
+
+    def select(*args, **kwargs):
+        prepare(*args, **kwargs)
+        doc = json.loads(config.read_text())
+        doc["record_sessions"] = True
+        config.write_text(json.dumps(doc))
+
+    monkeypatch.setattr(cli, "_install_decisions", select)
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    assert _install("--client", "codex") == 0
+    assert json.loads(config.read_text())["record_sessions"] is True
+
+
+def test_recording_eof_does_not_prompt_again_under_the_lock(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked = []
+
+    def end_input(prompt):
+        asked.append(prompt)
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", end_input)
+    assert _install("--client", "codex", "cursor") == 0
+    assert len(asked) == 1
+    assert "record_sessions" not in json.loads((home / ".loom/config.json").read_text())
+
+
+def test_capture_prompt_answer_does_not_change_claude_plugin_preferences(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "y")
+    assert _install("--client", "codex", "claude-code") == 0
+    assert len(asked) == 1
+    assert json.loads((home / ".loom/config.json").read_text())["record_sessions"] is True
+    env = json.loads(cli.claude_settings_path().read_text())["env"]
+    assert "LOOM_RECORD_SESSIONS" not in env
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("reply", ["y", "n"])
+@pytest.mark.parametrize("flag", [None, False, True])
+def test_cursor_consent_does_not_override_a_preceding_codex_preference(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored: bool,
+    reply: str,
+    flag: bool | None,
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    assert (
+        _install("--client", "codex", "--record-sessions" if stored else "--no-record-sessions")
+        == 0
+    )
+    monkeypatch.setattr(cli, "_install_codex_mcp", lambda **kwargs: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or reply)
+    flags = [] if flag is None else ["--record-sessions" if flag else "--no-record-sessions"]
+    assert _install("--client", "codex", "cursor", *flags) == 0
+    assert len(asked) == (1 if flag is None else 0)
+    assert json.loads((home / ".loom/config.json").read_text())["record_sessions"] is (
+        stored if flag is None else flag
+    )
+    assert hooks.cursor_capture_installed() is (reply == "y" if flag is None else flag)
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_cli_removal_preserves_settings_written_by_the_subprocess(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str
+) -> None:
+    import tomllib
+
+    claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", client, "--no-record-sessions") == 0
+    if client == "claude-code":
+        body = CLAUDE_FAKE.replace(
+            "servers.pop(args[2], None)", "servers.pop(args[2], None)\n    doc['editor'] = 'mine'"
+        )
+        _fake_binary(tmp_path, claude.name, body)
+        path = cli.claude_config_path()
+    else:
+        path = cli.codex_config_path()
+        path.write_text(path.read_text() + '# user tip\n[user]\ncolor = "blue"\n')
+        body = CODEX_FAKE.replace(
+            'text = "".join(kept)', 'text = \'editor = "mine"\\n\' + "".join(kept)'
+        )
+        _fake_binary(tmp_path, codex.name, body)
+        path = cli.codex_config_path()
+    assert _uninstall("--all") == 0
+    doc = (
+        json.loads(path.read_text()) if client == "claude-code" else tomllib.loads(path.read_text())
+    )
+    assert doc["editor"] == "mine"
+    if client == "codex":
+        assert '# user tip\n[user]\ncolor = "blue"' in path.read_text()
+        assert doc["user"] == {"color": "blue"}
+    assert "loom" not in doc.get("mcpServers" if client == "claude-code" else "mcp_servers", {})
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+@pytest.mark.parametrize("result", ["invalid", "non-utf8", "changed"])
+@pytest.mark.parametrize("force", [False, True])
+def test_cli_removal_refuses_unreadable_or_changed_post_subprocess_state(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+    result: str,
+    force: bool,
+) -> None:
+    claude, codex, _ = _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", client, "--no-record-sessions") == 0
+    path = cli.claude_config_path() if client == "claude-code" else cli.codex_config_path()
+    original = path.read_bytes()
+    if result == "changed":
+        contents = original.replace(b"https://loom.test", b"https://user.test")
+    else:
+        contents = b"{invalid" if result == "invalid" else b"\xff"
+    binary = claude if client == "claude-code" else codex
+    _fake_binary(
+        tmp_path,
+        binary.name,
+        f"from pathlib import Path\nPath({str(path)!r}).write_bytes({contents!r})\n",
+    )
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert path.read_bytes() == contents
+    assert json.loads(receipt_path.read_text()) == receipt
+    path.write_bytes(original)
+    # A successful no-op removal still uses the direct editor for the unchanged target.
+    _fake_binary(tmp_path, binary.name, "raise SystemExit(0)\n")
+    assert _uninstall("--all") == 0
+    assert not path.exists()
+    assert not receipt_path.exists()
+
+
+@pytest.mark.parametrize("position", ["leading", "trailing", "between-tables"])
+@pytest.mark.parametrize("available", [False, True])
+def test_codex_removal_preserves_comment_only_user_text(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, position: str, available: bool
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "codex", "--no-record-sessions") == 0
+    path = cli.codex_config_path()
+    comment = "# user tip\n"
+    text = path.read_text()
+    unrelated = '[user]\ncolor = "blue"\n' if position == "between-tables" else ""
+    path.write_text(comment + text if position == "leading" else text + comment + unrelated)
+    if not available:
+        monkeypatch.setattr(shutil, "which", lambda name: None)
+    before = _complete_snapshot(home)
+    assert _uninstall("--all", "--diff") == 0
+    assert _complete_snapshot(home) == before
+    assert _uninstall("--all") == 0
+    assert path.read_text().strip() == (comment + unrelated).strip()
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("section", ["owned", "user", "inside-comment", "before-value-comment"])
+def test_claude_removal_prunes_only_empty_owned_sections(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    from server.cli.jsonc_edit import load_object
+
+    claude, _, _ = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.claude_config_path()
+    initial: dict[str, object] = {"editor": "before"}
+    if section == "user":
+        initial["mcpServers"] = {}
+    path.write_text(json.dumps(initial))
+    assert _install("--client", "claude-code", "--no-record-sessions") == 0
+    comment = "/* user tip */"
+    if section.endswith("comment"):
+        text = path.read_text()
+        opening = '"mcpServers": {'
+        decorated = (
+            opening + comment if section == "inside-comment" else '"mcpServers": ' + comment + " {"
+        )
+        path.write_text(text.replace(opening, decorated))
+    body = CLAUDE_FAKE.replace(
+        "json.loads(path.read_text())",
+        "json.loads(path.read_text().replace('/* user tip */', ''))",
+    ).replace(
+        "servers.pop(args[2], None)", "servers.pop(args[2], None)\n    doc['editor'] = 'mine'"
+    )
+    if section.endswith("comment"):
+        empty = '"mcpServers": {}'
+        decorated = (
+            '"mcpServers": {/* user tip */}'
+            if section == "inside-comment"
+            else '"mcpServers": /* user tip */ {}'
+        )
+        body += f"\npath.write_text(path.read_text().replace({empty!r}, {decorated!r}))\n"
+    _fake_binary(tmp_path, claude.name, body)
+    import server.cli.uninstall as removal
+
+    previews = []
+    with monkeypatch.context() as patch:
+        patch.setattr(removal, "_print_preview", previews.append)
+        before = _complete_snapshot(home)
+        assert _uninstall("--all", "--diff") == 0
+        assert _complete_snapshot(home) == before
+    planned = next(change.after for change in previews[0].files if change.path == path)
+    assert planned is not None
+    expected: dict[str, object] = {"editor": "before"}
+    if section != "owned":
+        expected["mcpServers"] = {}
+    assert load_object(planned) == expected
+    if section.endswith("comment"):
+        assert comment in planned
+    assert _uninstall("--all") == 0
+    expected["editor"] = "mine"
+    assert load_object(path.read_text()) == expected
+    if section.endswith("comment"):
+        assert comment in path.read_text()
+    assert not (home / ".loom/install-receipt.json").exists()
+
+
+@pytest.mark.parametrize("failure", ["drift", "write", "unlink"])
+def test_shared_cleanup_retains_only_outstanding_config_ownership(
+    home: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    import server.cli.uninstall as removal
+
+    assert _install("--client", "cursor", "--no-record-sessions") == 0
+    config = home / ".loom/config.json"
+    if failure == "drift":
+        doc = json.loads(config.read_text())
+        doc["url"] = "https://user.test"
+        config.write_text(json.dumps(doc))
+    elif failure == "write":
+        doc = json.loads(config.read_text())
+        doc["mine"] = True
+        config.write_text(json.dumps(doc))
+    original_write, original_unlink = removal.write_private, Path.unlink
+
+    def refuse_write(target, *args, **kwargs):
+        if target == config:
+            raise PermissionError("shared config write refused")
+        return original_write(target, *args, **kwargs)
+
+    def refuse_unlink(target, *args, **kwargs):
+        if target == config:
+            raise PermissionError("shared config removal refused")
+        return original_unlink(target, *args, **kwargs)
+
+    receipt_path = home / ".loom/install-receipt.json"
+    planned = []
+    with monkeypatch.context() as patch:
+        if failure == "drift":
+            patch.setattr(removal, "_print_preview", planned.append)
+            before = _complete_snapshot(home)
+            assert _uninstall("--all", "--diff") == 1
+            assert _complete_snapshot(home) == before
+        elif failure == "write":
+            patch.setattr(removal, "write_private", refuse_write)
+        else:
+            patch.setattr(Path, "unlink", refuse_unlink)
+        assert _uninstall("--all") == 1
+    receipt = json.loads(receipt_path.read_text())
+    changes = receipt["installs"]["cursor"]["changes"]
+    assert changes and all(change["kind"] == "config_key" for change in changes)
+    assert {c["key"] for c in changes} == set(json.loads(config.read_text())) - {"mine"}
+    if failure == "drift":
+        assert {c["key"] for c in changes} == {"url"}
+        expected = next(change.after for change in planned[0].files if change.path == receipt_path)
+        assert json.loads(expected) == receipt
+    path = cli.resolve_install_path("cursor")
+    assert not path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    user_entry = '{"mcpServers":{"loom":{"command":"mine"}}}'
+    path.write_text(user_entry)
+    before = _complete_snapshot(home)
+    assert _install("--client", "cursor", "--no-hook") == 1
+    assert _complete_snapshot(home) == before
+    assert _uninstall("--all", "--force") == 0
+    assert path.read_text() == user_entry
+    assert not receipt_path.exists()
+    assert not config.exists() or json.loads(config.read_text()) == {"mine": True}
+
+
+def test_shared_cleanup_failure_transfers_only_config_to_a_remaining_owner(
+    home: Path,
+) -> None:
+    assert _install("--client", "cursor", "vscode", "--no-record-sessions") == 0
+    config = home / ".loom/config.json"
+    doc = json.loads(config.read_text())
+    doc["url"] = "https://user.test"
+    config.write_text(json.dumps(doc))
+    assert _uninstall("--client", "cursor", "--purge-config") == 1
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    assert set(receipt["installs"]) == {"vscode"}
+    changes = receipt["installs"]["vscode"]["changes"]
+    assert {c["kind"] for c in changes} == {"mcp_entry", "config_key"}
+    assert {c["key"] for c in changes if c["kind"] == "config_key"} == {"url"}
+    assert all(c["path"] != str(cli.resolve_install_path("cursor")) for c in changes)
+    assert _uninstall("--all", "--force") == 0
+    assert not receipt_path.exists()

@@ -803,6 +803,8 @@ class _Install:
         hooks.json that cannot be parsed or written is named and left as it is; one that
         cannot be read counts as holding no capture."""
         answer = self.record_sessions.flag
+        if answer is None:
+            answer = self.record_sessions.answers.get("cursor")
         if answer is None or answer == cursor_capture_installed():
             return
         if answer:

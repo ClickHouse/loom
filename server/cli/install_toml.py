@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import re
 import tomllib
 from collections.abc import Sequence
@@ -47,3 +48,28 @@ def remove_toml_table(
             end -= 1
         removed.update(range(start, end))
     return "".join(line for index, line in enumerate(lines) if index not in removed)
+
+
+def restore_toml_comments(text: str, fresh: str | None, table: Sequence[str]) -> str | None:
+    """Restore comments lost by CLI removal without replacing its other edits."""
+    preserved = remove_toml_table(text, table, include_children=True)
+    comments = {
+        preserved.count("\n", 0, token.start())
+        for token in _STRINGS.finditer(preserved)
+        if token.group().startswith("#")
+        and not preserved[preserved.rfind("\n", 0, token.start()) + 1 : token.start()].strip()
+    }
+    old = preserved.splitlines(keepends=True)
+    new = (fresh or "").splitlines(keepends=True)
+    changes = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+    for kind, start, end, _, at in reversed(changes):
+        if kind in ("delete", "replace"):
+            kept = [old[index] for index in range(start, end) if index in comments]
+            if kept:
+                if at and not new[at - 1].endswith("\n"):
+                    kept.insert(0, "\n")
+                if at < len(new) and not kept[-1].endswith("\n"):
+                    kept.append("\n")
+                new[at:at] = kept
+    restored = "".join(new)
+    return restored if restored or fresh is not None else None

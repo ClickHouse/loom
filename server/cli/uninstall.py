@@ -33,7 +33,7 @@ from server.cli.install_receipt import (
     save_receipt,
 )
 from server.cli.install_resources import RESOURCE_KINDS, ResourceError, consumer_texts, referenced
-from server.cli.install_toml import remove_toml_table
+from server.cli.install_toml import remove_toml_table, restore_toml_comments
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 
 _ORDER = {
@@ -344,7 +344,7 @@ class _Run:
             )
             return
         if shutil.which(cli):
-            # The CLI unregisters the server; the text edit preserves the user's formatting.
+            # The CLI may update unrelated settings while unregistering the server.
             proc = subprocess.run(
                 argv,
                 capture_output=True,
@@ -354,20 +354,51 @@ class _Run:
             )
             if proc.returncode:
                 raise UninstallError(f"{cli} mcp remove exited {proc.returncode}; receipt was kept")
-        self._direct_cli(cli, path, name, change.get("created_sections", []))
+            remaining = self._refresh_cli_config(cli, path, name, key_path, value, text)
+        else:
+            remaining = value
+        if remaining is not _MISSING:
+            self._direct_cli(cli, path, name, change.get("created_sections", []))
         self._prune_created(path, change)
         self._line(
             f"cli:{path}:{name}",
             f"✓ {self.client}: removed MCP entry '{name}' from {_tilde(path)}",
         )
 
+    def _refresh_cli_config(
+        self, cli: str, path: Path, name: str, key_path: list[str], value: Any, text: str
+    ) -> Any:
+        try:
+            try:
+                fresh = path.read_bytes().decode("utf-8")
+            except FileNotFoundError:
+                fresh = None
+            current = (
+                (load_object(fresh) if cli == "claude" else tomllib.loads(fresh))
+                if fresh and fresh.strip()
+                else {}
+            )
+        except (OSError, ValueError, JsoncEditError) as exc:
+            raise UninstallError(
+                f"{_tilde(path)}: unreadable after CLI removal; receipt was kept"
+            ) from exc
+        remaining = _nested(current, key_path)
+        if remaining is not _MISSING and fingerprint(remaining) != fingerprint(value):
+            raise UninstallError(
+                f"{_tilde(path)}: server changed during CLI removal; receipt was kept"
+            )
+        if cli == "codex":
+            fresh = restore_toml_comments(text, fresh, ("mcp_servers", name))
+        self.plan.texts[path] = fresh
+        return remaining
+
     def _prune_created(self, path: Path, change: dict[str, Any]) -> None:
-        if not change.get("file_created"):
-            return
-        self.plan.created.add(path)
+        if change.get("file_created"):
+            self.plan.created.add(path)
         text = self.plan.texts.get(path)
         if text is None or not text.strip():
-            self.plan.texts[path] = None
+            if change.get("file_created"):
+                self.plan.texts[path] = None
             return
         if not self._is_codex_cli(path):
             try:
@@ -383,15 +414,7 @@ class _Run:
                 )
                 text = updated
                 doc = load_object(text)
-            if doc == {}:
-                self.plan.texts[path] = None
-        else:
-            try:
-                doc = tomllib.loads(text)
-            except ValueError:
-                return
-            if not doc:
-                self.plan.texts[path] = None
+            self.plan.texts[path] = text
 
     def _direct_cli(
         self, cli: str, path: Path, name: str, created_sections: list[list[str]]
@@ -927,7 +950,35 @@ def _report_missing(
             print(f"{client}: nothing to remove")
 
 
-def _receipt_after_removal(receipt: dict[str, Any], complete: set[str]) -> dict[str, Any]:
+def _pending_config_changes(
+    receipt: dict[str, Any], preview: InstallPreview | None
+) -> list[dict[str, Any]]:
+    pending = []
+    for _, entry in install_entries(receipt):
+        for change in entry["changes"]:
+            if change["kind"] != "config_key":
+                continue
+            path = Path(change["path"])
+            try:
+                text = (
+                    preview.read(path) if preview is not None else path.read_text(encoding="utf-8")
+                )
+                if text is None or _nested(load_object(text), change["key_path"]) is _MISSING:
+                    continue
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, JsoncEditError):
+                pass  # Unreadable configuration still needs its ownership for a retry.
+            pending.append(change)
+    return merge_changes([], pending)
+
+
+def _receipt_after_removal(
+    receipt: dict[str, Any],
+    complete: set[str],
+    *,
+    pending_config: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     installs = {key: entry for key, entry in receipt["installs"].items() if key not in complete}
     shared = [
         change
@@ -936,6 +987,17 @@ def _receipt_after_removal(receipt: dict[str, Any], complete: set[str]) -> dict[
         for change in entry.get("changes", [])
         if change.get("kind") == "config_key"
     ]
+    if pending_config is not None:
+        shared = pending_config
+        installs = {
+            key: {**entry, "changes": [c for c in entry["changes"] if c["kind"] != "config_key"]}
+            for key, entry in installs.items()
+        }
+        if not installs and shared:
+            key, entry = next(
+                (key, entry) for key, entry in install_entries(receipt) if key in complete
+            )
+            installs[key] = {**entry, "changes": []}
     if installs and shared:
         owner = next(iter(installs))
         installs[owner] = {
@@ -951,10 +1013,13 @@ def _save_selected(
     selected: list[tuple[str, dict[str, Any]]],
     *,
     dry_run: bool,
+    pending_config: list[dict[str, Any]] | None = None,
 ) -> None:
     if dry_run or not selected:
         return
-    receipt["installs"] = _receipt_after_removal(receipt, complete)["installs"]
+    receipt["installs"] = _receipt_after_removal(receipt, complete, pending_config=pending_config)[
+        "installs"
+    ]
     path = receipt_path()
     if not receipt.get("installs"):
         path.unlink(missing_ok=True)
@@ -1027,6 +1092,7 @@ def _uninstall_selected(
     receipt_clients = {entry.get("client") for _, entry in entries}
     selected_clients = {entry.get("client") for _, entry in selected}
     _report_missing(requested, receipt_clients, selected_clients)
+    pending_config = None
     if (last or purge_config) and not drift and not failed:
         _, cfg_drift, cfg_message = _clean_config(
             receipt, dry_run=dry_run, diff=diff, force=force, preview=preview
@@ -1035,10 +1101,9 @@ def _uninstall_selected(
             print(f"ERROR (config): {cfg_message}", file=sys.stderr)
             failed = True
         drift = drift or cfg_drift
-        if cfg_drift or cfg_message:
-            complete.clear()
+        pending_config = _pending_config_changes(receipt, preview)
     if preview is not None and selected:
-        remaining_receipt = _receipt_after_removal(receipt, complete)
+        remaining_receipt = _receipt_after_removal(receipt, complete, pending_config=pending_config)
         target = receipt_path()
         preview.add(
             target,
@@ -1049,7 +1114,7 @@ def _uninstall_selected(
             "receipt",
         )
     try:
-        _save_selected(receipt, complete, selected, dry_run=dry_run)
+        _save_selected(receipt, complete, selected, dry_run=dry_run, pending_config=pending_config)
     except OSError as exc:
         print(f"ERROR: could not save install receipt ({exc})", file=sys.stderr)
         failed = True
