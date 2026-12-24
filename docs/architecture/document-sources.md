@@ -3098,7 +3098,7 @@ covers answers the 503 above to a caller whose process must run a proof, the cod
 reads that send no Postgres statement included
 ([failure](storage-authority.md#failure)); a declared caller with the switch off runs no
 proof. Under the ClickHouse authority the same callers depend on Keeper instead, and an
-unreachable Keeper refuses them with the 409.
+unreachable Keeper refuses them with the same 503.
 
 A deployment upgraded from 1.4, or moved from the ClickHouse authority, may hold the latch
 set in its KeeperMap row, which no build writes or deletes under the Postgres authority. A
