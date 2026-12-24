@@ -56,11 +56,12 @@ class Answer:
 
 def sign_as_the_servers() -> None:
     """This process signs as kid `default` under the root the servers verify that kid with
-    (GATE_ENV), not under its own settings' secret. The gate calls it once, at its start."""
+    (schedule.JWT_SECRET), not under its own settings' secret. The gate calls it once, at
+    its start."""
     from server.auth import keyring
     from server.settings import settings
 
-    settings.jwt_secret = schedule.GATE_ENV["LOOM_JWT_SECRET"]
+    settings.jwt_secret = schedule.JWT_SECRET
     keyring.sign_with_root_only()
 
 
@@ -545,6 +546,14 @@ class Workload:
         e.state = state
         e.failure_reason = str(body.get("failure_reason") or "")
 
+    async def listed(self, e: Erasure, server: str | None = None) -> dict[str, Any]:
+        """`e`'s saga row in erasure.list, found by its reference; empty until the request
+        wrote it."""
+        a = await self.client.call(
+            self.url(server), "erasure.list", {"org": e.org, "limit": 500}, org=e.org
+        )
+        return next((r for r in _results(a.body) if r.get("reference") == f"fg-{e.id}"), {})
+
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
         """Poll erasure.status (finding the saga in erasure.list by its reference when the
         request's answer was lost) until it completes, fails for good, or `until` passes."""
@@ -552,13 +561,7 @@ class Workload:
         while e.state == "in_progress" and time.monotonic() < end:
             await asyncio.sleep(2.0)
             if not e.ref:
-                a = await self.client.call(
-                    self.url(server), "erasure.list", {"org": e.org, "limit": 500}, org=e.org
-                )
-                body = a.body if isinstance(a.body, dict) else {}
-                for row in body.get("erasures") or _results(body):
-                    if row.get("reference") == f"fg-{e.id}":
-                        e.ref = str(row.get("erasure_id"))
+                e.ref = str((await self.listed(e, server)).get("erasure_id") or "")
                 continue
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org
@@ -802,7 +805,7 @@ class Workload:
                 for k in (w.merged_into, w.keeper, w.duplicate_of, *w.peers):
                     if k:
                         by_scope[w.ident()[:5]].add(k)
-            elif w.op in ("knowledge.upsert", "meeting"):
+            elif w.op in oracle.DOCUMENT_WRITES:
                 docs.add((w.org, w.namespace, w.key))
         gate = asyncio.Semaphore(8)
         memory: dict[Ident, ReadBack] = {}

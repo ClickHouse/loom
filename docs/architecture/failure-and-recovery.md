@@ -1646,31 +1646,46 @@ replaced, as with two text writes of one source.
 ## Fault gate
 
 The fault gate (`scripts/gates/fault_gate.py`, `.github/workflows/fault-gate.yml`) runs the
-mechanisms of the Postgres authority together under failure, which the integration suite
-tests one or two at a time. It builds a deployment from the checkout: Postgres with one
-synchronous standby, two ClickHouse replicas of one shard with three Keeper nodes, a router
-whose only cell the deployment is, and three Loom servers, one with no workers and two that
-contend for the workers lease. Each server reaches each store through a fault proxy of its
-own (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
+mechanisms of each storage mode together under failure, which the integration suite tests
+one or two at a time. It builds a deployment from the checkout in one of three profiles:
+
+- `postgres`: Postgres with one synchronous standby, two ClickHouse replicas of one shard
+  with three Keeper nodes, a router whose only cell the deployment is, and three Loom
+  servers, one with no workers and two that contend for the workers lease.
+- `clickhouse`: ClickHouse-only on the same two replicas with the same three servers, all
+  reaching replica 1 as a self-hosted replicated cluster must
+  ([what sequential consistency covers](clickhouse.md#read-your-writes)), and no Postgres or
+  router.
+- `lite`: Loom Lite, one process on embedded chDB that runs the workers.
+
+In the replicated profiles each server reaches each store through a fault proxy of its own
+(`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
-It runs one fixed timeline with one seed, both recorded in its artifact with the build. The
-timeline and each phase's budget are in `scripts/gates/testsupport/fault_gate/schedule.py`.
-Each fault heals before the next starts: Postgres failover with a confirmed and an
-unconfirmed loss, a publication insert outage and late landing, duplicate delivery, process
-loss, a workers-lease takeover with the old term's statements released afterwards, an
-embedder outage, the loss of one ClickHouse replica and then both, and, last, concurrent
-erasures of every scope type with an org deletion and the kill of the server running them.
-Erasures also run during the failover, the insert outage, the duplicate delivery and the
-replica loss. Setup holds every enabled worker's pass deadline at 900 s, lowering its
-max-pass setting or turning it off, so the org stop wait ends within the run.
+Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
+build. The timelines and each phase's budget are in
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
+Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
+publication insert outage and late landing, duplicate delivery, process loss, a
+workers-lease takeover with the old term's statements released afterwards, an embedder
+outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
+every scope type with an org deletion and the kill of the server running them. Erasures also
+run during the failover, the insert outage, the duplicate delivery and the replica loss.
+ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
+its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
+replica 2 and then of both, each heal waiting until both replicas caught up, and the
+erasures with the org deletion, whose worker runs with no router ([deleting an
+org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
+erasures sent with it have their saga rows, then starts it again on its directory. In the
+profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
+lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
 
 The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
-  `committed: true`, reads back after the writers stop, unless a later acknowledged write,
-  a covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
+  `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
+  covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
   present or wholly absent. During a fault a read of a key returns the version acknowledged
   before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
@@ -1679,25 +1694,38 @@ The gate passes on zero violations of these checks:
   writers stopped at the request counts zero once the deliveries drain.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  deployment, where a skip fails the gate.
-- **The stores agree.** Every Postgres memory head is in ClickHouse at its key, memory id
-  and version on each replica, with its search document; every document head is in
-  ClickHouse at its version; the security mirrors match their heads.
-- A statement released under a workers-lease term that ended changes no row, and no
-  publication insert that started after its deadline writes one.
+  replicated deployments, where a skip fails the gate.
+- **The stores agree.** Under the Postgres authority every Postgres memory head is in
+  ClickHouse at its key, memory id and version on each replica, with its search document;
+  every document head is in ClickHouse at its version; the security mirrors match their
+  heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
+  workload's memory heads, search documents and document heads, so a write lost on the
+  replica no server reads fails the gate too.
+- A statement released under a workers-lease term that ended changes no row, and no guarded
+  insert (a publication insert, or under ClickHouse-only a leased one) that started after its
+  deadline writes one.
+
+Where a mode documents a weaker guarantee, its profile checks that bound instead, and the
+census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so a
+statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
+the gate releases the held statements and judges the other checks, not the stale-term one.
 
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased
-write found outside the erasure's scope.
+answers by code, the failover rebuild and reconcile times, and the copies of an erased write
+found outside the erasure's scope.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
-already cover it and the gate's cases. `tests/unit/test_fault_gate_census.py` fails when an
-anchor no longer exists, a row has no case, or an unlogged Postgres table, a delivery table
-or an erasure scope type has no row, so a change that adds a mechanism adds its row and its
-case. The full timeline runs each night and on dispatch, about three hours; a pull request
-that changes the gate runs `--self-check`, which plants a violation of each invariant and of
-the store comparison and passes only when the gate names each of them and nothing else.
+already cover it and the gate's cases in each profile that covers it.
+`tests/unit/test_fault_gate_census.py` fails when an anchor no longer exists, a row has no
+case, names a profile the gate does not run or a case its profile's timeline does not run,
+or an unlogged Postgres table, a delivery table or an erasure scope type has no row, so a
+change that adds a mechanism adds its row and its case. The full timelines run each night
+and on dispatch, from about one hour on Lite to about three under the Postgres authority; a
+pull request that changes the gate runs `--self-check` on each profile, which plants a
+violation of each invariant and of the store comparison the profile checks, and passes only
+when the gate names each of them and nothing else. The Lite job runs once the chDB release
+Lite pins is published, as the tenant isolation check on Lite does.
 
 ## Invariants
 

@@ -3,6 +3,10 @@ of each fault with the heal that ends it, the seeded op sequence of the workload
 setup rule that holds every enabled worker's pass deadline at 900 s, so the org stop wait
 of F4 (`org_delete.stop_bound_s`) ends within the run.
 
+Three profiles, each a timeline of the faults its mode has: `postgres` (the Postgres
+authority beside two ClickHouse replicas), `clickhouse` (ClickHouse-only on the same two
+replicas) and `lite` (Loom Lite, one process on embedded chDB).
+
 Pure: no I/O. The gate records the timeline and the seed in its artifact with the build.
 """
 
@@ -13,16 +17,25 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+PROFILES = ("postgres", "clickhouse", "lite")
 # The gate's cases: the faults, the three invariants and the two-store reconciliation.
 CASES = ("F1a", "F1b", "F2", "F3", "F4", "F5", "F6", "F7", "F8a", "F8b", "I1", "I2", "I3", "R")
 
-JOB_TIMEOUT_MIN = 200
+# Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
+JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80}
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
 LEASE_TTL_S = 24
 # The lane slot TTL (server/memory/app/pg_lanes.py) that F3 stops its sender past, twice.
 LANE_TTL_S = 10.0
+# The oracle's checks in each profile: R compares Postgres with every replica, or under
+# ClickHouse-only the two replicas with each other; Lite holds one copy.
+CHECKS = {
+    "postgres": ("I1", "I2", "I3", "R"),
+    "clickhouse": ("I1", "I2", "I3", "R"),
+    "lite": ("I1", "I2", "I3"),
+}
 
 ORGS = ("fg-a", "fg-b", "fg-c", "fg-d")
 ADMIN_ORG = "fg-admin"
@@ -32,14 +45,16 @@ USERS = ("u-1", "u-2", "u-3", "u-4")
 SESSIONS = ("s-1", "s-2", "s-3", "s-4")
 KEYS_PER_SCOPE = 64
 
-# Every server's settings, beside the store addresses (deployment.py). The tenant-isolation
-# job's (ci.yml, `tenant-isolation`), with the gate's changes.
-GATE_ENV: dict[str, str] = {
+# The servers' signing root, which the workload mints its tokens under.
+JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
+
+# Every server's settings in every profile, beside the store addresses (deployment.py): the
+# tenant-isolation job's (ci.yml, `tenant-isolation`), with the gate's changes.
+_COMMON_ENV: dict[str, str] = {
     "LOOM_ENV_FILE": "",
     "LOOM_SETTINGS_FILE": "",
-    "LOOM_STORAGE_AUTHORITY": "postgres",
     "LOOM_AUTH_REQUIRED": "true",
-    "LOOM_JWT_SECRET": "ci-only-fault-gate-jwt-secret-0123456789abcdef",
+    "LOOM_JWT_SECRET": JWT_SECRET,
     "LOOM_SEALING_SECRET": "ci-only-fault-gate-sealing-root-0123456789abcdef",
     "LOOM_TRUSTED_CALLERS": "gateway",
     "LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS": "1",
@@ -51,28 +66,45 @@ GATE_ENV: dict[str, str] = {
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
-    "LOOM_PG_POOL_MAX_SIZE": "2",
-    "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
-    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
-    "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
-    "LOOM_PG_DURABILITY": "synchronous",
-    "LOOM_DEPLOYMENT": "1",
-    "LOOM_CH_REPLICATED_MERGETREE": "true",
-    "LOOM_CH_CLUSTER": "default",
-    "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
     # The stub embedder (embedder.py) answers fake-ngram-1024 vectors.
     "LOOM_EMBEDDING_PROVIDER": "compatible",
     "LOOM_EMBEDDING_MODEL": "fault-gate-stub",
     "LOOM_EMBEDDING_DIM": "1024",
-    "LOOM_SUPERVISOR_LEASE_TTL_S": str(LEASE_TTL_S),
     # The least the boot accepts beside the 30 s revocation cache and keyring refresh: S.
     "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",
-    "LOOM_ORG_DELETE_GRACE_DAYS": "0",
-    "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
-    "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
-    "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
     "LOOM_SHUTDOWN_READY_DELAY_S": "0",
 }
+# A deployment of several processes on two replicas, which deletes orgs.
+_REPLICATED_ENV: dict[str, str] = {
+    "LOOM_DEPLOYMENT": "1",
+    "LOOM_CH_REPLICATED_MERGETREE": "true",
+    "LOOM_CH_CLUSTER": "default",
+    "LOOM_SUPERVISOR_LEASE_TTL_S": str(LEASE_TTL_S),
+    "LOOM_ORG_DELETE_GRACE_DAYS": "0",
+    "LOOM_ORG_DELETE_INTERVAL_SECONDS": "600",
+}
+_PROFILE_ENV: dict[str, dict[str, str]] = {
+    "postgres": {
+        **_REPLICATED_ENV,
+        "LOOM_STORAGE_AUTHORITY": "postgres",
+        "LOOM_PG_POOL_MAX_SIZE": "2",
+        "LOOM_PG_DEDICATED_MAX_SESSIONS": "1",
+        "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS": "1",
+        "LOOM_PG_ACQUIRE_WAIT_MS": "5000",
+        "LOOM_PG_DURABILITY": "synchronous",
+        "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
+        "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
+        "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+    },
+    "clickhouse": {**_REPLICATED_ENV, "LOOM_STORAGE_AUTHORITY": "clickhouse"},
+    # The Lite launcher sets LOOM_STORAGE=chdb; the one process runs the workers.
+    "lite": {},
+}
+
+
+def gate_env(profile: str) -> dict[str, str]:
+    """The settings every server of `profile` runs with."""
+    return {**_COMMON_ENV, **_PROFILE_ENV[profile]}
 
 
 @dataclass(frozen=True)
@@ -102,10 +134,13 @@ def _erase(at_s: float, fault: str) -> Step:
     return Step("erase_during", at_s, args={"fault": fault})
 
 
-def timeline(seed: int) -> tuple[Phase, ...]:
-    """The run's phases in order. The timeline is fixed; `seed` picks which web worker of
-    server A F5 kills."""
-    victim = random.Random(seed).randrange(2)
+def timeline(seed: int, profile: str) -> tuple[Phase, ...]:
+    """The run's phases in order for `profile`. Each timeline is fixed; `seed` picks which
+    web worker of server A F5 kills."""
+    return _TIMELINES[profile](random.Random(seed).randrange(2))
+
+
+def _postgres(victim: int) -> tuple[Phase, ...]:
     return (
         Phase("setup", 20),
         Phase("preload", 8, (Step("preload"), Step("workload_start"))),
@@ -135,22 +170,7 @@ def timeline(seed: int) -> tuple[Phase, ...]:
                 Step("start_loom", closes="F1b"),
             ),
         ),
-        Phase(
-            "F2",
-            5,
-            (
-                Step("ch_delay", 0, opens="F2.outage", args={"match": "INSERT", "delay_s": 60.0}),
-                Step("ch_pass", 60),
-                Step("wait_holds_released", 60, closes="F2.outage", args={"delay_s": 60.0}),
-                Step("ch_delay", 125, opens="F2.late", args={"match": "INSERT", "delay_s": 8.0}),
-                _erase(135, "F2"),
-                Step("ch_pass", 185),
-                Step("wait_holds_released", 185, closes="F2.late", args={"delay_s": 8.0}),
-                Step("drop_delivery_insert", 200, opens="F2.drop"),
-                Step("wait_dropped", closes="F2.drop"),
-                Step("check_late_sends"),
-            ),
-        ),
+        _f2(),
         Phase(
             "F3",
             3,
@@ -161,25 +181,20 @@ def timeline(seed: int) -> tuple[Phase, ...]:
                 Step("cont_sender", closes="F3", args={"stopped_s": 2 * LANE_TTL_S}),
             ),
         ),
-        Phase(
-            "F5",
-            3,
-            (
-                Step("bulk_burst", 0),
-                Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
-                Step("restart_server_a", closes="F5.web"),
-                Step("kill_holder", 60, opens="F5.holder", after="delivery_pass"),
-                Step("restart_killed", closes="F5.holder"),
-            ),
-        ),
+        _f5(victim, after="delivery_pass"),
         Phase(
             "F6",
             3,
             (
-                Step("pg_delay_holder", 0, opens="F6", args={"delay_s": 2.0 * LEASE_TTL_S}),
+                Step(
+                    "delay_holder",
+                    0,
+                    opens="F6",
+                    args={"store": "pg", "delay_s": 2.0 * LEASE_TTL_S},
+                ),
                 Step("stop_holder", 2),
                 Step("wait_new_term"),
-                Step("pg_pass_holder"),
+                Step("pass_holder"),
                 Step("cont_holder", closes="F6"),
                 Step("check_stale_term_writes"),
             ),
@@ -217,35 +232,189 @@ def timeline(seed: int) -> tuple[Phase, ...]:
                 Step("restart_bc", args={"workers": "auto"}),
             ),
         ),
-        Phase(
-            "F4",
-            55,
-            (
-                Step("workload_start"),
-                Step("registry_required"),
-                Step("wait_holder"),
-                Step("suspend_and_delete_d"),
-                Step("erase_f4", opens="F4.kill"),
-                Step("cut_erasure_statement"),
-                Step("kill_holder", 20),
-                Step("restart_killed", closes="F4.kill"),
-                Step("restart_bc_reclaim", after="org_d_left_wait"),
-                Step("wait_f4_done"),
-            ),
-        ),
+        _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
 
+def _clickhouse(victim: int) -> tuple[Phase, ...]:
+    """ClickHouse-only: no Postgres to fail over (F1), no lanes to duplicate a delivery (F3)
+    and no vector stage to stall (F7). F2 meets the write fence and its KeeperMap keys, F6
+    the KeeperMap lease, which has no fencing token, so F6 judges the invariants after the
+    release in place of the stale-term check. With no router F4 needs no required registry,
+    and the leakage file runs after it, once the writers stopped."""
+    return (
+        Phase("setup", 20),
+        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        _f2(),
+        _f5(victim, after=""),
+        Phase(
+            "F6",
+            3,
+            (
+                Step(
+                    "delay_holder",
+                    0,
+                    opens="F6",
+                    args={"store": "ch", "delay_s": 2.0 * LEASE_TTL_S},
+                ),
+                Step("stop_holder", 2),
+                Step("wait_new_term"),
+                Step("pass_holder"),
+                Step("cont_holder", closes="F6"),
+            ),
+        ),
+        # Every server reaches replica 1, as a self-hosted replicated cluster must
+        # (docs/architecture/clickhouse.md, "What sequential consistency covers"), so F8a
+        # loses the other one. Each heal waits until both replicas caught up; R compares
+        # them once the writers stop.
+        Phase(
+            "F8",
+            6,
+            (
+                Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
+                _erase(5, "F8a"),
+                Step("start_replica", 60, args={"replica": 2}),
+                Step("wait_caught_up", closes="F8a"),
+                Step("kill_both_replicas", 150, opens="F8b"),
+                Step("start_both_replicas", 180),
+                Step("wait_caught_up", closes="F8b"),
+            ),
+        ),
+        Phase("quiesce 1", 10, (Step("quiesce"),)),
+        Phase("oracle 1", 9, (Step("oracle"),)),
+        _f4(registry=False),
+        Phase("quiesce 2", 10, (Step("quiesce"),)),
+        Phase(
+            "leakage",
+            16,
+            (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
+        ),
+        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("teardown", 2),
+    )
+
+
+def _lite(_: int) -> tuple[Phase, ...]:
+    """Loom Lite: one process, killed mid-write once the quiet erasures' sagas are
+    registered, then started again on its directory. Its workers resume a saga the kill cut
+    after the stale threshold, within the quiesce."""
+    return (
+        Phase("setup", 15),
+        Phase(
+            "preload",
+            12,
+            (
+                Step("preload", args={"memories": 20_000, "chunks": 4_000, "turns": 400}),
+                Step("workload_start"),
+            ),
+        ),
+        Phase(
+            "F5",
+            6,
+            (
+                Step("bulk_burst", 0),
+                _erase(2, "F5"),
+                Step(
+                    "kill_server",
+                    5,
+                    opens="F5.lite",
+                    after="sagas_registered",
+                    args={"name": "A"},
+                ),
+                Step("restart_killed", closes="F5.lite"),
+            ),
+        ),
+        Phase("quiesce", 12, (Step("quiesce"),)),
+        Phase("oracle", 10, (Step("oracle"),)),
+        Phase("teardown", 3),
+    )
+
+
+def _f2() -> Phase:
+    return Phase(
+        "F2",
+        5,
+        (
+            Step("ch_delay", 0, opens="F2.outage", args={"match": "INSERT", "delay_s": 60.0}),
+            Step("ch_pass", 60),
+            Step("wait_holds_released", 60, closes="F2.outage", args={"delay_s": 60.0}),
+            Step("ch_delay", 125, opens="F2.late", args={"match": "INSERT", "delay_s": 8.0}),
+            _erase(135, "F2"),
+            Step("ch_pass", 185),
+            Step("wait_holds_released", 185, closes="F2.late", args={"delay_s": 8.0}),
+            Step("drop_guarded_insert", 200, opens="F2.drop"),
+            Step("wait_dropped", closes="F2.drop"),
+            Step("check_late_sends"),
+        ),
+    )
+
+
+def _f5(victim: int, *, after: str) -> Phase:
+    """A web worker of server A killed during a bulk_set burst, then the lease holder's
+    process group (under the Postgres authority, during a delivery pass)."""
+    return Phase(
+        "F5",
+        3,
+        (
+            Step("bulk_burst", 0),
+            Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
+            Step("restart_server_a", closes="F5.web"),
+            Step("kill_holder", 60, opens="F5.holder", after=after),
+            Step("restart_killed", closes="F5.holder"),
+        ),
+    )
+
+
+def _f4(*, registry: bool) -> Phase:
+    """Concurrent erasure, last. Under the Postgres authority the org registry is made
+    required first; with no router the deployment's own directory serves the org ops."""
+    first = (Step("registry_required"),) if registry else ()
+    return Phase(
+        "F4",
+        55,
+        (
+            Step("workload_start"),
+            *first,
+            Step("wait_holder"),
+            Step("suspend_and_delete_d"),
+            Step("erase_f4", opens="F4.kill"),
+            Step("cut_erasure_statement"),
+            Step("kill_holder", 20),
+            Step("restart_killed", closes="F4.kill"),
+            Step("restart_bc_reclaim", after="org_d_left_wait"),
+            Step("wait_f4_done"),
+        ),
+    )
+
+
+_TIMELINES = {"postgres": _postgres, "clickhouse": _clickhouse, "lite": _lite}
+
+
 def total_budget_min(phases: tuple[Phase, ...]) -> float:
     return sum(p.budget_min for p in phases)
 
 
+def cases(profile: str) -> frozenset[str]:
+    """The cases a run of `profile` covers: the faults its timeline opens and its oracle's
+    checks."""
+    faults = {s.opens.split(".")[0] for p in timeline(0, profile) for s in p.steps if s.opens}
+    return frozenset(faults) | frozenset(CHECKS[profile])
+
+
+def erased_during(profile: str) -> tuple[str, ...]:
+    """The faults during which a run of `profile` sends its quiet erasures."""
+    return tuple(
+        s.args["fault"] for p in timeline(0, profile) for s in p.steps if s.name == "erase_during"
+    )
+
+
 # The erasures sent while a fault holds: one quiet user_id, namespace and session scope a
-# fault, each of its own, in orgs A to C (org D is deleted in F4).
-DURING = ("F1a", "F2", "F3", "F8a")
+# fault, each of its own, in orgs A to C (org D is deleted in F4). Lite's F5 sends its own;
+# the other profiles write into its scopes and never erase them.
+DURING = ("F1a", "F2", "F3", "F8a", "F5")
 
 
 def during_scopes(fault: str) -> dict[str, tuple[str, str]]:

@@ -12,6 +12,8 @@ that began after the erasure completed returns one, quiet scopes count zero and 
 fails for good.
 I3 no cross-org read: every result carries only its reader's org's sentinels.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
+Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
+workload wrote.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
@@ -29,6 +32,8 @@ SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
 # memory_key.
 Ident = tuple[str, str, str, str, str, str]
 MEMORY_WRITES = ("memory.set", "memory.update_by_id", "memory.delete", "memory.bulk_set")
+# A document's revision, or a line of a seeded meeting, its key the document's address.
+DOCUMENT_WRITES = ("knowledge.upsert", "meeting")
 # Statuses a write stores and a read must answer as stored.
 FLAGGED = ("duplicate", "conflicted", "proposed")
 # Verdicts that store nothing at the entry's key.
@@ -510,7 +515,7 @@ def _documents(
 ) -> None:
     by_doc: dict[tuple[str, str, str], list[Write]] = defaultdict(list)
     for w in writes:
-        if w.op in ("knowledge.upsert", "meeting"):
+        if w.op in DOCUMENT_WRITES:
             by_doc[(w.org, w.namespace, w.key)].append(w)
     for doc, ws in by_doc.items():
         rb = docs.get(doc, ReadBack(False))
@@ -721,6 +726,29 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
+def replicas_agree(
+    snapshot: Snapshot, keys: set[Ident], docs: set[tuple[str, str, str]], report: Report
+) -> None:
+    """R with one store (ClickHouse-only on replicas): of what the workload wrote, every
+    replica holds replica 1's memory heads, the search documents of the live ones and the
+    document heads. Every server reads replica 1, so a write lost or diverged on another
+    replica shows only here. A row a worker writes after the writers stop is not compared:
+    it can land between the reads of two replicas."""
+    heads = snapshot.ch_heads
+    for n in range(1, len(heads)):
+        live = {k for k in keys if k in heads[0] and not heads[0][k][2]}
+        compared: list[tuple[str, Sequence[Mapping[Any, Any]], set[Any]]] = [
+            ("memory head", heads, keys),
+            ("search document", snapshot.ch_embeddings, live),
+            ("document", snapshot.ch_docs, docs),
+        ]
+        for what, held, wanted in compared:
+            for key in sorted(wanted):
+                if held[0].get(key) != held[n].get(key):
+                    got = f"{held[n].get(key)} on replica {n + 1}, {held[0].get(key)} on replica 1"
+                    report.add("R", "/".join(key), f"{what}: {got}")
+
+
 def _key(ident: Ident) -> str:
     return "/".join(ident)
 
@@ -757,12 +785,21 @@ def judge(
     snapshot: Snapshot,
     deleted: set[str],
     released: Sequence[Released] = (),
+    *,
+    two_stores: bool = True,
 ) -> Report:
+    """Every check over a run's ledger and snapshot. R compares Postgres with each replica
+    under its authority (`two_stores`), and the replicas with each other otherwise."""
     report = Report()
     invariant_1(writes, readback, docs, snapshot, erasures, deleted, report)
     during_reads(reads, writes, erasures, report)
     invariant_2(writes, erasures, snapshot, deleted, report)
-    keys = {w.ident() for w in writes if w.op in MEMORY_WRITES and w.org not in deleted}
-    reconcile(snapshot, keys, report)
+    kept = [w for w in writes if w.org not in deleted]
+    keys = {w.ident() for w in kept if w.op in MEMORY_WRITES}
+    if two_stores:
+        reconcile(snapshot, keys, report)
+    else:
+        written = {(w.org, w.namespace, w.key) for w in kept if w.op in DOCUMENT_WRITES}
+        replicas_agree(snapshot, keys, written, report)
     stale_term_writes(released, report)
     return report

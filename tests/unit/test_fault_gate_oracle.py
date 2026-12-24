@@ -1,5 +1,7 @@
 """The fault gate's oracle on synthetic ledgers and store snapshots: one case per violation,
-each failing with the request named, and the clean shapes that must pass."""
+each failing with the request named, and the clean shapes that must pass. Under
+ClickHouse-only the oracle judges one store: every read as under the Postgres authority, and
+in place of the two stores' reconciliation, the replicas against each other."""
 
 from __future__ import annotations
 
@@ -59,6 +61,7 @@ class World:
     docs: dict[tuple[str, str, str], ReadBack] = field(default_factory=dict)
     snapshot: Snapshot = field(default_factory=Snapshot)
     released: list[Released] = field(default_factory=list)
+    two_stores: bool = True
 
     def stored(self, w: Write, **kw: object) -> None:
         """`w` read back as written, and held by both stores."""
@@ -89,6 +92,7 @@ class World:
             self.snapshot,
             set(),
             self.released,
+            two_stores=self.two_stores,
         )
 
 
@@ -585,3 +589,66 @@ def test_a_stale_terms_fenced_write_that_lands_fails() -> None:
     _passes(world)
     world.released.append(Released(fenced, "UPDATE 2"))
     _fails(world, "F6", "UPDATE loom.erasure_ledger")
+
+
+def _clickhouse_only() -> World:
+    """A ClickHouse-only world: two replicas holding the same rows, no Postgres heads."""
+    world = _world()
+    world.two_stores = False
+    world.snapshot.pg_heads.clear()
+    return world
+
+
+def test_one_store_has_no_reconciliation() -> None:
+    """Under ClickHouse-only the replicas hold heads Postgres never had: no Postgres R."""
+    world = _clickhouse_only()
+    _passes(world)
+    world.two_stores = True
+    _fails(world, "R", "k-1")
+
+
+def test_clickhouse_only_reads_see_every_write_acknowledged_before_them() -> None:
+    """Every server reads replica 1, so a read gets no replication window."""
+    world = _clickhouse_only()
+    older = Hit(A, NS, "k-1", 50, ("fg:fg-a:1",))
+    world.reads.append(Read(70, "memory.get", A, 10.2, 10.4, hits=(older,), asked=_ident("k-1")))
+    _fails(world, "I1", "request 70")
+    world.reads[-1] = replace(world.reads[-1], sent=10.05)
+    _passes(world)
+
+
+@pytest.mark.parametrize("held", ["missing", "older"])
+def test_a_head_replica_2_lacks_or_holds_at_another_version_fails(held: str) -> None:
+    """A write lost or diverged on the replica no server reads fails R alone: I1 reads
+    replica 1."""
+    world = _clickhouse_only()
+    if held == "missing":
+        del world.snapshot.ch_heads[1][_ident("k-1")]
+    else:
+        world.snapshot.ch_heads[1][_ident("k-1")] = ("m-1", 50, False)
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-1")))]
+    assert "on replica 2" in report.violations[0].detail
+
+
+def test_a_search_document_or_document_replica_2_lacks_fails() -> None:
+    world = _clickhouse_only()
+    del world.snapshot.ch_embeddings[1][_ident("k-2")]
+    _fails(world, "R", "k-2")
+    world = _clickhouse_only()
+    doc = _set(3, "doc-1", op="knowledge.upsert", version=5, memory_id="")
+    world.writes.append(doc)
+    world.docs[(A, NS, "doc-1")] = ReadBack(True, 5, "", "", (doc.sentinel,))
+    world.snapshot.ch_docs[0][(A, NS, "doc-1")] = 5
+    _fails(world, "R", "doc-1")
+    world.snapshot.ch_docs[1][(A, NS, "doc-1")] = 5
+    _passes(world)
+
+
+def test_rows_the_workload_did_not_write_are_not_compared() -> None:
+    """A row a worker writes after the writers stop can land between the two replicas'
+    reads."""
+    world = _clickhouse_only()
+    world.snapshot.ch_heads[0][_ident("extracted")] = ("m-9", 900, False)
+    world.snapshot.ch_docs[0][(A, NS, "summary")] = 2
+    _passes(world)

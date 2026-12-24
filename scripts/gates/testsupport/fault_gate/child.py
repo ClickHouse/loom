@@ -6,16 +6,19 @@ reads the settings, the stores and the content keys the servers do:
 facts     the worker plan that holds every pass deadline at 900 s, D once it applies, and
           the window a cell attach waits for processes that ran with LOOM_CELL unset
 meetings  write the planned meeting transcripts as a recording source's sync pass does
-snapshot  read both stores for the gate's orgs (oracle.Snapshot as JSON)
+snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgres and
+          ClickHouse under the Postgres authority, ClickHouse alone otherwise
 plant     the self-check's defects planted in the stores
 
-It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
+Each payload says whether the deployment has two stores (`two_stores`, the Postgres
+authority). It writes nothing but `plant` and `meetings`, and reads the gate's orgs alone.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
@@ -241,8 +244,13 @@ def _ident(data: Mapping[str, Any]) -> str:
 
 
 def _ch(port: int) -> Any:
+    """A replica, or Lite's engine, with the deployment's login."""
     return clickhouse_connect.get_client(
-        host="127.0.0.1", port=port, username="loom", password="loomdev", database="loom"
+        host="127.0.0.1",
+        port=port,
+        username=os.environ["LOOM_CH_USER"],
+        password=os.environ["LOOM_CH_PASSWORD"],
+        database="loom",
     )
 
 
@@ -449,18 +457,24 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     scan = Scan(payload)
     ports = payload["ch_ports"]
-    conn = await asyncpg.connect(settings.pg_dsn)
-    try:
-        await _pg_heads(conn, scan)
-        await _pg_scan(conn, scan)
-        await _mirrors(conn, ports, scan)
-    finally:
-        await conn.close()
+    # With one store the scan reads ClickHouse alone.
+    two_stores = payload["two_stores"]
+    if two_stores:
+        conn = await asyncpg.connect(settings.pg_dsn)
+        try:
+            await _pg_heads(conn, scan)
+            await _pg_scan(conn, scan)
+            await _mirrors(conn, ports, scan)
+        finally:
+            await conn.close()
     for replica, port in enumerate(ports, start=1):
-        heads, embeddings, docs = _heads(port, scan.orgs)
-        scan.snap.ch_heads.append(heads)
-        scan.snap.ch_embeddings.append(embeddings)
-        scan.snap.ch_docs.append(docs)
+        # Each replica's heads, for R: against Postgres's under its authority, against
+        # each other's on two replicas with one store.
+        if len(ports) > 1:
+            heads, embeddings, docs = _heads(port, scan.orgs)
+            scan.snap.ch_heads.append(heads)
+            scan.snap.ch_embeddings.append(embeddings)
+            scan.snap.ch_docs.append(docs)
         _ch_scan(port, replica, scan)
     await _residue(scan)
     scan.snap.census = {
@@ -517,17 +531,27 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
 # -- the self-check's plants ----------------------------------------------------------------
 
 
-async def plant(payload: Mapping[str, Any]) -> None:
-    """The defects the oracle must name, written behind Loom's back: a Postgres head moved
-    off its key (I1, and R for the ClickHouse rows left without it) into the erased scope,
-    its value the covered sentinel sealed under the memory's content key as a writer seals
-    it (I2 in a sealed table); the covered sentinel in loom.working_memory (I2 in a plain
-    Postgres table) and in ClickHouse's loom.memory (I2); and one key's ClickHouse rows
-    deleted (R)."""
+def _delete_rows(client: Any, ident: list[str], wait: int = 2) -> None:
+    """One memory key's rows deleted from ClickHouse, waited for on every replica (`wait`
+    2) or on the one `client` reaches (1)."""
+    where = (
+        " AND ".join(f"{c} = {{{c}:String}}" for c in _SCOPE_COLUMNS[:5])
+        + " AND memory_key = {memory_key:String}"
+    )
+    params = dict(zip((*_SCOPE_COLUMNS[:5], "memory_key"), ident, strict=True))
+    client.command(
+        f"DELETE FROM loom.memory WHERE {where}",
+        parameters=params,
+        settings={"lightweight_deletes_sync": wait},
+    )
+
+
+async def _plant_postgres(lost: list[str], scope: Mapping[str, str]) -> None:
+    """The lost head moved, sealed, into the erased scope and the covered sentinel in
+    loom.working_memory (`plant`)."""
     from server.memory.domain import sealed_memory
     from server.settings import settings
 
-    lost, unsent, scope = payload["lost"], payload["unsent"], payload["scope"]
     head = "(org, namespace, agent, user_id, session_id, memory_key) = ($1, $2, $3, $4, $5, $6)"
     conn = await asyncpg.connect(settings.pg_dsn)
     try:
@@ -561,18 +585,34 @@ async def plant(payload: Mapping[str, Any]) -> None:
         )
     finally:
         await conn.close()
-    client = _ch(payload["ch_ports"][0])
+
+
+async def plant(payload: Mapping[str, Any]) -> None:
+    """The defects the oracle must name, written behind Loom's back. Under the Postgres
+    authority: a Postgres head moved off its key (I1, and R for the ClickHouse rows left
+    without it) into the erased scope, its value the covered sentinel sealed under the
+    memory's content key as a writer seals it (I2 in a sealed table); the covered sentinel
+    in loom.working_memory (I2 in a plain Postgres table); and one key's ClickHouse rows
+    deleted (R). Under ClickHouse alone, one key's rows deleted (I1), on replica 1 alone
+    where there are two (R): replica 2 stops applying loom.memory's log first. In each, the
+    covered sentinel in ClickHouse's loom.memory (I2)."""
+    lost, scope, ports = payload["lost"], payload["scope"], payload["ch_ports"]
+    two_stores = payload["two_stores"]
+    if two_stores:
+        await _plant_postgres(lost, scope)
+    client = _ch(ports[0])
     try:
-        where = (
-            " AND ".join(f"{c} = {{{c}:String}}" for c in _SCOPE_COLUMNS[:5])
-            + " AND memory_key = {memory_key:String}"
-        )
-        params = dict(zip((*_SCOPE_COLUMNS[:5], "memory_key"), unsent, strict=True))
-        client.command(
-            f"DELETE FROM loom.memory WHERE {where}",
-            parameters=params,
-            settings={"mutations_sync": 2},
-        )
+        if two_stores:
+            _delete_rows(client, payload["unsent"])
+        elif len(ports) > 1:
+            other = _ch(ports[1])
+            try:
+                other.command("SYSTEM STOP REPLICATION QUEUES loom.memory")
+            finally:
+                other.close()
+            _delete_rows(client, lost, wait=1)
+        else:
+            _delete_rows(client, lost)
         client.insert(
             "loom.memory",
             [
