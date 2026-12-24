@@ -175,25 +175,25 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   the others the same way. The call ledger row of the refusal, and the trace row of a
   code operation, keep 200 characters: `<field>: <message>` of the first error, then the
   later errors in order while each fits whole, and `; …` when one does not. The client
-  line and the rows give a field at most 100 characters: a segment that would take it
-  past that ends the field at its parent, and ` (at a name that is not shown)` follows
-  the field, since the segment can be a field name as well as a key. On a row, so does a
-  segment that holds a quote mark or white space other than single spaces between words.
-  A ` (at a key whose name is not shown)` that ends a listed `msg` moves to after the
-  field the same way, so a cut of a long message never drops it. The Python, TypeScript,
-  Ruby, Rust, Java and .NET clients keep both fields on the error's `detail`; the Go
-  client's error carries the code and the message. A list or object of an op's input, or
-  of the declared body of a route that is not an op, that states no maximum length, and
-  an object whose values are checked, stops at its first invalid item, so the errors
-  listed for it are that item's; so does the widest list of an input whose stated maxima
-  multiply past 20,000 errors, such as `entries` of `memory.bulk_set`. A nested object
-  that takes no unknown key and holds more than 20 keys over its fields is one error of
-  type `too_many_keys`, with `max_keys` and `keys` in `ctx`; in the declared body of a
-  route that is not an op that object can be the body itself, at `loc` `["body"]`. Over
-  MCP the tool result's `structuredContent` carries the same `errors` and `errors_more`,
-  and the [MCP reference](./mcp.md#errors) describes the example call the tool error
-  shows. A 422 from a route that is not an op has the list itself as `detail`, under the
-  same rules, and no count; a
+  line and the rows give a field at most 100 characters. A key or name segment that would
+  take it past that ends the field at its parent, and on a row so does one that holds a
+  quote mark or white space other than single spaces between words; an index never ends
+  the field. ` (at a name that is not shown)` then follows the field, since the segment
+  can be a field name as well as a key. A ` (at a key whose name is not shown)` that ends
+  a listed `msg` moves to after the field the same way, so a cut of a long message never
+  drops it. The Python, TypeScript, Ruby, Rust, Java and .NET clients keep both fields on
+  the error's `detail`; the Go client's error carries the code and the message. A list or
+  object of an op's input, or of the declared body of a route that is not an op, that
+  states no maximum length, and an object whose values are checked, stops at its first
+  invalid item, so the errors listed for it are that item's; so does the widest list of
+  an input whose stated maxima multiply past 20,000 errors, such as `entries` of
+  `memory.bulk_set`. A nested object that takes no unknown key and holds more than 20
+  keys over its fields is one error of type `too_many_keys`, with `max_keys` and `keys`
+  in `ctx`; in the declared body of a route that is not an op that object can be the body
+  itself, at `loc` `["body"]`. Over MCP the tool result's `structuredContent` carries the
+  same `errors` and `errors_more`, and the [MCP reference](./mcp.md#errors) describes the
+  example call the tool error shows. A 422 from a route that is not an op has the list
+  itself as `detail`, under the same rules, and no count; a
   [cell administration](../architecture/cells.md#administration-across-cells) action
   whose context parses answers its `invalid_arguments` refusal envelope instead.
 - The `X-Request-Id` response header (echoed from your request when it is 1 to 64

@@ -1,5 +1,5 @@
-"""A validation refusal lists its first `ERRORS_LISTED` errors and counts the rest in
-`errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
+"""A validation refusal lists up to its first `ERRORS_LISTED` errors and counts the rest
+in `errors_more`. A listed error holds `type`, `loc`, `msg` and scalar `ctx` values, each
 within a stated length, and no `input`; a key of `loc` is named whole or not at all. The
 MCP org refusal names the org the call sent only when the name can be listed."""
 
@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
-from pydantic import BaseModel, ValidationError, create_model, model_validator
+from pydantic import AfterValidator, BaseModel, ValidationError, create_model, model_validator
 
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
@@ -582,3 +582,25 @@ def test_a_validators_refusal_is_listed_in_its_own_words() -> None:
         _Picky()
     [listed] = validation_errors(refused.value)
     assert (listed["type"], listed["loc"], listed["msg"]) == ("value_error", [], "pick one")
+
+
+def _refuse_at_length(value: str) -> str:
+    raise ValueError("v" * (ERROR_TEXT_CHARS + 100))
+
+
+class _LongRefusal(BaseModel):
+    tags: dict[str, Annotated[str, AfterValidator(_refuse_at_length)]]
+
+
+def test_a_long_message_under_a_key_not_shown_keeps_its_note_within_the_bound() -> None:
+    """Fails when the note that says a path stops at a key no answer can repeat takes a
+    message past `ERROR_TEXT_CHARS`, or when the cut is not marked just before the
+    note."""
+    with pytest.raises(ValidationError) as refused:
+        _LongRefusal(tags={"": "x"})
+    [listed] = validation_errors(refused.value)
+    assert (listed["type"], listed["loc"]) == ("value_error", ["tags"])
+    msg = listed["msg"]
+    assert len(msg) == ERROR_TEXT_CHARS
+    assert msg.endswith(KEY_NOT_SHOWN)
+    assert msg.removesuffix(KEY_NOT_SHOWN).endswith("v…")

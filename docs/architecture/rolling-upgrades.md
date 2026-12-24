@@ -6627,23 +6627,22 @@ in ClickHouse as before.
      not check this rule.
 
 330. **A validation refusal's error list is bounded by N only** (no migration, no stored
-     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
-     of the MCP tool error of the same call in `structuredContent.errors` and of a
-     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
-     `ctx`, within the lengths of the
-     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
-     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
-     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
-     `msg` of the errors listed, which both builds serve, and reads an absent
-     `errors_more` as no error left out. The ledger row's and the code trace row's
-     error text are built from the list each build answers, so the same refused call
-     can read differently on the two builds; the code, the class and the
-     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
-     call sent only when the name can be listed; N-1 names it always. No fleet gate,
-     and a rollback leaves nothing behind.
+     form): N lists up to the first 20 errors of a 422 `VALIDATION_FAILED` in
+     `detail.errors`, of the MCP tool error of the same call in
+     `structuredContent.errors` and of a route's own 422 in `detail`. Each has `type`,
+     `loc`, `msg` and the scalar values of `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none has
+     `input`; `errors_more` counts the errors left out. N-1 lists every error, over HTTP
+     each with its `input`, and sends no count. A client reads `type`, `loc` and `msg`
+     of the errors listed, which both builds serve, and reads an absent `errors_more` as
+     no error left out. The ledger row's and the code trace row's error text are built
+     from the list each build answers, so the same refused call can read differently on
+     the two builds; the code, the class and the 200-character bound are the same. N's
+     MCP `ORG_MISMATCH` refusal names the org the call sent only when the name can be
+     listed; N-1 names it always. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_validation_refusal_bounds.py` and
-     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version gate
+     does not check this rule.
 
 331. **Clients read upstream change kinds they do not know** (no migration, no wire
      change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
@@ -18252,6 +18251,37 @@ in ClickHouse as before.
      serves alone. `tests/unit/test_entity_records_store.py` checks the gate. The
      mixed-version gate does not check this rule: it drives each build over HTTP, and no op
      writes entity records yet, so it has no person-kind write to send.
+
+772. **A validation refusal names a caller's key whole or not at all on N only** (no
+     migration, no statement; the text of `error` in the `args` map of a refused call's
+     row of `loom.agent_events` and of `error_text` in `loom.code_search_trace` changes
+     form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
+     `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
+     same call and the `detail` of a route's own 422. A key that cannot be listed (an
+     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
+     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
+     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
+     errors after the first only while the `loc`s listed take at most 16,384 bytes
+     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
+     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     of segments and `errors_more` as the count left out on both builds, and a client
+     that compares a `loc` with the keys it sent finds a long key whole on N and cut on
+     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
+     key or name segment that would take it past that, or that the 200-character bound
+     would change, ends the field at its parent with ` (at a name that is not shown)`, a
+     note that ends a listed `msg` moves to after the field, and the later errors follow
+     in order while each fits whole. N-1's rows join every error and cut the text at 200
+     characters, which can cut a key or drop the message. The code, the class and the
+     200-character bound are the same on both builds. Each build writes the rows of the
+     calls it serves and no build rewrites one, so the rows of a rollout hold both forms
+     for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
+     rule whose leaf names `error` in `args_equal` compares the text of the build that
+     wrote the row. The server package's client line reads the answer of either build.
+     No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py`,
+     `tests/unit/test_code_trace_decidable.py` and
+     `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
+     mixed-version gate does not check this rule.
 
 ## What checks them
 
