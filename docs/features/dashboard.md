@@ -1108,6 +1108,8 @@ at their dates, each with a **Private** badge. Only their owner is sent them.
 - **Filters, search and Recently deleted** show the notes that match, counted apart. A search
   returns at most three by similarity, and up to 50 that hold the words typed. When the team
   has no strong match, the low-confidence notice speaks of the team's memories alone.
+- **The header search** lists up to three that match among its best matches, each with the
+  badge. One opens in the namespace that holds it.
 - **More than 50.** The list first carries the newest 50. **Show all your private notes** reads
   the others.
 - **Bulk actions leave them out.** A private note has no checkbox, and while memories are

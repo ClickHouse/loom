@@ -253,6 +253,8 @@ def test_a_private_repository_is_read_only_once_attested(world: _World, hub: Fak
     state = _repositories(world)["acme/secret"]
     assert "stamp" not in state
     assert (state["status"], state["status_reason"]) == ("no_access", "private_unattested")
+    # Each entry records what its turn found, which a fresh read applies the same rule to.
+    assert (state["private"], _repositories(world)[API]["private"]) == (True, False)
     assert _detail(world)["error"] == "no_access: acme/secret"
     # An attestation covers the private repositories it was given for, by GitHub's id.
     other = _attested(hub, API)

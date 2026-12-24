@@ -12568,6 +12568,7 @@ export interface KnowledgeSourceProbe {
   missing_scope?: string;
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
+  checks?: KnowledgeSourceCheck[];
 }
 
 export interface KnowledgeSourceChannel {
@@ -12595,6 +12596,12 @@ export interface KnowledgeSourceRepository {
   id?: number;
   private?: boolean;
   installed?: boolean;
+}
+
+export interface KnowledgeSourceCheck {
+  name: string;
+  outcome: "passed" | "refused" | "attention";
+  detail?: string;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -12671,6 +12678,7 @@ export interface KnowledgeSourceCheckOutput {
   missing_scope?: string;
   users?: number | null;
   repositories?: KnowledgeSourceRepository[];
+  checks?: KnowledgeSourceCheck[];
 }
 
 export interface KnowledgeSourceExcludeInput {

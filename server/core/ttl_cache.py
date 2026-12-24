@@ -222,6 +222,7 @@ CACHE_NAMES = frozenset(
         "knowledge.declared_key_kinds",
         "knowledge.extractors.known",
         "knowledge.facets.compiled",
+        "knowledge.github_installations",
         "knowledge.index_skips",
         "knowledge.ivf_routers",
         "knowledge.owner_screen_policy",

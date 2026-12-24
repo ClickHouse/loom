@@ -238,6 +238,8 @@ export function SessionTimelinePage({
   // The receipt is its own read, with its own failure and its own Try again.
   const [receiptReads, setReceiptReads] = useState(0);
   const [receipt, setReceipt] = useState<SessionReceipt | null>(null);
+  // The window it covers.
+  const receiptHours = useRef(hours);
   const [receiptError, setReceiptError] = useState<unknown>(null);
   // The half on screen that the last read of the receipt came without.
   const [stale, setStale] = useState("");
@@ -334,18 +336,23 @@ export function SessionTimelinePage({
       if (!receiptAbsent) setReceiptError(null);
       setStale("");
       setReading(true);
+      // What a read that fails or lacks a half leaves on screen: nothing of another window, whose
+      // steps would pass for all of this one's.
+      const had = receiptHours.current === hours ? receipt : null;
       return sessionReceipt({ org, session_id: session, since_hours: hours }, { signal }).then(
         (answer) => {
           if (!live()) return;
           land("memory", answer.reads?.length ?? 0, !receipt?.reads);
-          const [whole, lacked] = withLastRead(answer, receipt);
+          const [whole, lacked] = withLastRead(answer, had);
           setReceipt(whole);
+          receiptHours.current = hours;
           setStale(lacked);
           setReceiptError(null);
           setReading(false);
         },
         (e: unknown) => {
           if (!live()) return;
+          setReceipt(had);
           setReceiptError(e);
           setReading(false);
         },
