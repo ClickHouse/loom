@@ -79,6 +79,7 @@ _memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
 _links_derived_evaluations: Any = None
+_findings: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
@@ -278,6 +279,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_link_check_instruments(meter)
+        _init_finding_instruments(meter)
         _init_document_instruments(meter)
         _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
@@ -641,6 +643,19 @@ def _init_link_check_instruments(meter: Any) -> None:
         name="loom.links.unresolved_ratio",
         description="Share of a check pass's first link checks of one relation whose target "
         "did not resolve",
+        unit="1",
+    )
+
+
+def _init_finding_instruments(meter: Any) -> None:
+    """The instruments of agent findings, records of a schema that declares a link."""
+    global _findings
+    # By `event`, a closed set: `written` (a record write asserted its link), `confirmed` (a
+    # person's confirmation) and `refused` (a confirmation refused on the finding itself);
+    # and by `relation` (capped per process, `label_cap`).
+    _findings = meter.create_counter(
+        name="loom.findings",
+        description="Agent findings written, confirmed or refused, by event and relation",
         unit="1",
     )
 
@@ -3008,6 +3023,22 @@ def record_link_read(
         )
         for reason in cuts:
             _link_read_cuts.add(1, attributes={"reason": str(reason)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+FINDING_EVENTS: Final = ("written", "confirmed", "refused")
+
+
+@public_only
+def record_finding(event: str, relation: str) -> None:
+    """Count one finding event (`FINDING_EVENTS`; any other is dropped) of `relation`, a
+    capped label (`label_cap.capped`). Never raises."""
+    if _findings is None or event not in FINDING_EVENTS:
+        return
+    try:
+        label = label_cap.capped("findings.relation", str(relation)[:64])
+        _findings.add(1, attributes={"event": event, "relation": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

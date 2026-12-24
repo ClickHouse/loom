@@ -290,6 +290,7 @@ OpName = Literal[
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
     "knowledge.links.audit",
+    "knowledge.links.confirm",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -893,6 +894,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.legal_hold.release",
     "knowledge.legal_hold.update",
     "knowledge.links.audit",
+    "knowledge.links.confirm",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -4065,6 +4067,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         500,
+        True,
+        False,
+    ),
+    "knowledge.links.confirm": OpSpec(
+        "knowledge.links.confirm",
+        "KnowledgeLinksConfirmInput",
+        "KnowledgeLinksConfirmBody",
+        "KnowledgeLinksConfirmOutput",
+        True,
+        "admin",
+        "experimental",
+        300,
         True,
         False,
     ),
@@ -25346,6 +25360,35 @@ class LinkAuditSpan(TypedDict, total=False):
     after: Required[str]
 
 
+class KnowledgeLinksConfirmInput(TypedDict, total=False):
+    "Confirm an agent's finding: the link gains the calling admin's decided assertion."
+
+    org: Required[str]
+    namespace: Required[str]
+    finding: Required[str]
+    from_address: Required[str]
+
+
+class KnowledgeLinksConfirmBody(TypedDict, total=False):
+    "Confirm an agent's finding: the link gains the calling admin's decided assertion."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    finding: Required[str]
+    from_address: Required[str]
+
+
+class KnowledgeLinksConfirmOutput(TypedDict, total=False):
+    finding: Required[str]
+    relation: Required[str]
+    from_address: Required[str]
+    to_address: Required[str]
+    basis: NotRequired[Literal["decided"]]
+    authority: Required[Literal["strong", "lead"]]
+    asserters: Required[list[str]]
+    written: Required[bool]
+
+
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
@@ -28245,6 +28288,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    linear_private_team_members: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
     facet_fields: NotRequired[Optional[list["FacetFieldDeclared"]]]
@@ -36961,6 +37005,13 @@ class MemoryRecordWriteOutput(TypedDict, total=False):
     fold: NotRequired[dict[str, Any]]
     superseded_record_id: NotRequired[str]
     conflicts: NotRequired[int]
+    finding: NotRequired[Optional["FindingLink"]]
+
+
+class FindingLink(TypedDict, total=False):
+    relation: Required[str]
+    from_address: Required[str]
+    to_address: Required[str]
 
 
 class MemoryRedactInput(TypedDict, total=False):
@@ -38829,6 +38880,7 @@ class MemorySchemaSummary(TypedDict, total=False):
     description: NotRequired[str]
     status: NotRequired[str]
     fields: NotRequired[list["SchemaFieldOutput"]]
+    link: NotRequired[Optional["SchemaLinkInput"]]
 
 
 class SchemaFieldOutput(TypedDict, total=False):
@@ -38841,6 +38893,12 @@ class SchemaFieldOutput(TypedDict, total=False):
     description: NotRequired[str]
 
 
+class SchemaLinkInput(TypedDict, total=False):
+    relation: Required[str]
+    address_field: Required[str]
+    title_field: NotRequired[Optional[str]]
+
+
 class MemorySchemaRegisterInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -38849,6 +38907,7 @@ class MemorySchemaRegisterInput(TypedDict, total=False):
     fields: Required[list["SchemaFieldInput"]]
     created_by: NotRequired[str]
     status: NotRequired[Literal["active", "proposed"]]
+    link: NotRequired[Optional["SchemaLinkInput"]]
 
 
 class SchemaFieldInput(TypedDict, total=False):
@@ -38873,6 +38932,7 @@ class MemorySchemaRegisterBody(TypedDict, total=False):
     fields: Required[list["SchemaFieldInput"]]
     created_by: NotRequired[str]
     status: NotRequired[Literal["active", "proposed"]]
+    link: NotRequired[Optional["SchemaLinkInput"]]
 
 
 class MemorySchemaRegisterOutput(TypedDict, total=False):

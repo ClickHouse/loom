@@ -17963,17 +17963,28 @@ in ClickHouse as before.
 763. **A credential listing and a consent's revocation keep no stored answer** (no
      migration; wire change: `replays` of `credentials.list` and `delegation.revoke` in
      `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`: it
-     neither stores the answer of a keyed call nor reads one, so a repeat of the key runs
-     the handler, which lists what the caller answers for now, or decides the revocation
-     again and answers `revoked: false` for a consent already revoked. N-1 stores the
-     answer for 24 hours and serves it to the same caller with
-     `X-Idempotent-Replay: true`. A call is answered by the build of the replica it
-     reaches: while both serve, a repeat that reaches an N-1 replica is served the answer
-     N-1 stored for the key, and one that reaches N runs. An answer N-1 stored expires
-     unread once every replica runs N, and a rollback needs no step.
-     `tests/unit/test_replay_by_id_row_namespace.py` and
-     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
-     gate does not check this rule.
+     neither stores the answer of a keyed call nor reads one, so a repeat of the key
+     runs the handler, which lists what the caller answers for now, or decides the
+     revocation again and answers `revoked: false` for a consent already revoked. N-1
+     stores the answer for 24 hours and serves it to the same caller with
+     `X-Idempotent-Replay: true`, or, for `delegation.revoke`, `_meta.idempotentReplay`
+     over MCP, which does not serve `credentials.list`. A call is answered by the build
+     of the replica it reaches: while both serve, a repeat that reaches an N-1 replica
+     is served the answer N-1 stored for the key, and one that reaches N runs. N takes
+     no in-progress claim for either op, so a duplicate that reaches N while the first
+     call runs is answered by the handler, where N-1 answers 503
+     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
+     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
+     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
+     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
+     answer for 24 hours when it succeeds, which is `revoked: false` for a revocation N
+     made. Both ops are idempotent, so by default an SDK resends one after a timeout,
+     under the call's key: where the first attempt reached N-1, N-1 answers the resend
+     503 `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. An
+     answer N-1 stored expires unread once every replica runs N, and a rollback needs no
+     step. `tests/unit/test_replay_by_id_row_namespace.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
+     mixed-version gate does not check this rule.
 764. **A tracker source's private teams, archived issues and deleted comments**
      (`387_linear_lifecycle_gate.sql`, no statement;
      `sources.LINEAR_LIFECYCLE_MIGRATION`). N reads the `archived`, `private_teams` and
@@ -18033,6 +18044,34 @@ in ClickHouse as before.
      the fleet runs N. `tests/unit/test_backport_rules.py` and
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
+
+766. **Agent findings: a record schema's link** (`389_memory_schema_link.sql`: the column
+     `loom.memory_schemas.link_json`; Postgres `157_record_schema_link.sql`:
+     `loom.record_schemas.link_json`; `findings.FINDINGS_MIGRATION`; wire change): N
+     stores a record schema's `link` in `link_json`, a record write to such a schema
+     asserts a link from the item it names to the record, and `knowledge.links.confirm`
+     adds a person's assertion of it
+     ([findings as links](../features/memory/writing.md#findings-as-links)). N-1 knows
+     neither the column nor the fields. It serves `link` on `memory_schema.register` and
+     `memory_schema.propose` as an unknown field, naming it in `ignored_args` and storing
+     the schema without it, and answers a record write with no `finding`. So N's register
+     or propose that sends `link` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 389, with nothing written before the check: no
+     link is declared while N-1 serves. A record write to a schema that declares a link answers
+     the same 503 before it stores the record until every live replica runs the link
+     writers (`links_open`, rule 602), and the confirmation writes through that gate too.
+     `link_json` holds a relation name and two field names, no memory content, and both
+     link rows carry the record's identity tuple, so the census and the erasure steps
+     are unchanged. A rollback below 388 keeps the columns. Under the ClickHouse
+     authority a register or an approve N-1 serves rewrites the schema row by its own
+     column list, landing the column's DEFAULT (`''`), so the schema loses its link;
+     under the Postgres authority N-1's upsert leaves the stored `link_json` in place.
+     Link rows N wrote stay, and erasure still covers them; N-1 writes none and moves
+     none when it rewrites a record, so such a finding keeps its old link until N writes
+     the record again. `tests/unit/test_memory_schema_link.py` and
+     `tests/unit/test_findings_write.py` check the gates; the mixed-version gate checks
+     the wire field (`findings_across`).
 
 766. **Field classes are written once every replica masks them**
      (`389_grant_field_classes.sql` and `pg_migrations/157_grant_field_classes.sql`;
@@ -18381,6 +18420,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `rollout_incomplete` and a 30-second retry while the base build serves, and stores it
   once the base build stops (`derived_relations_across`, rule 761; skipped where the base
   build declares the rule);
+- a record schema's `link` registered through the base build is named in its
+  `ignored_args` and stored without the link; this build refuses `link` with a 503
+  `rollout_incomplete` and a 30-second retry while the base build serves, and writes a
+  record of the schema the base build stored with no `finding`; once the base build
+  stops, this build stores the link and a record write answers its `finding`
+  (`findings_across`, rule 766; skipped where the base build declares the field);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

@@ -24,7 +24,7 @@ import contextlib
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -820,6 +820,54 @@ async def assert_links(
         )
         await _write(p, records=None)
     return p.counts[item.owner_uri]
+
+
+async def assert_exact(
+    item: ItemRef,
+    assertions: Sequence[LinkAssertion],
+    retract: Collection[OwnedKey] = (),
+    *,
+    writer: Writer,
+) -> WriteCounts:
+    """Write `assertions` and tombstone the `retract` keys of `item`, touching no other
+    row: the form of `assert_links` for a declarer that owns single keys rather than an
+    asserter class, such as one person's confirmation beside another person's. Each
+    assertion is checked as `assert_links` checks it; the per-item cap does not apply, as
+    each key is one person's on a link the owner holds already. The caller serialises
+    writes of the owner. Raises as `assert_links` does."""
+    if not await links_open():
+        raise not_ready()
+    asserters = tuple(sorted({a.asserter for a in assertions} | {k.asserter for k in retract}))
+    now, now_ns = naive_utc_now_ms(), time.time_ns()
+    counts: Counter[str] = Counter()
+    with query_step_tag("knowledge.links.assert"):
+        with sequential_reads():
+            owned = await store.live_owned(item.org, item.namespace, [item.owner_uri])
+            index = (
+                await load_relations(item.org, item.registry_namespace or item.namespace)
+                if assertions
+                else None
+            )
+        live = owned.get(item.owner_uri, {})
+        wanted = {} if index is None else _checked(item.org, assertions, index, asserters, counts)
+        named = {*wanted, *retract}
+        links = diff(
+            {k: r for k, r in live.items() if k in named},
+            wanted,
+            writer=writer,
+            asserters=asserters,
+            retired=frozenset(),
+            rewrite=False,
+            now=now,
+            now_ns=now_ns,
+        )
+        written = WriteCounts.of(
+            counts, written=len(links.inserts), retracted=len(links.tombstones), capped=0
+        )
+        entry = Entry(item, writer, links=tuple(assertions))
+        owner = Owned(entry, links, AliasDiff(), written, None)
+        await _write(Plan(item.org, item.namespace, (owner,), now, now_ns), records=None)
+    return written
 
 
 async def assert_aliases(

@@ -67,6 +67,7 @@ Register a record schema as `proposed`, for an admin to approve or reject.
 | `fields` | `list[SchemaFieldInput]` | required | The field contracts (1–64); a bad type, constraint or pattern is rejected at register. |
 | `created_by` | `str` | `''` | Author fallback, stored only when the request has no principal to stamp. |
 | `status` | `Literal['active', 'proposed']` | `'active'` | For `memory_schema.register`, `active` is writable at once and `proposed` waits for approval; `memory_schema.propose` always stores `proposed`, regardless of this field. |
+| `link` | `SchemaLinkInput \| None` | `None` | Each record of the schema reads as a lead link from the item its address_field names to the record, attributed to the writing agent; a namespace admin confirms it with knowledge.links.confirm. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -90,6 +91,7 @@ Register a typed-record schema (named fields) for a namespace; typed records are
 | `fields` | `list[SchemaFieldInput]` | required | The field contracts (1–64); a bad type, constraint or pattern is rejected at register. |
 | `created_by` | `str` | `''` | Author fallback, stored only when the request has no principal to stamp. |
 | `status` | `Literal['active', 'proposed']` | `'active'` | For `memory_schema.register`, `active` is writable at once and `proposed` waits for approval; `memory_schema.propose` always stores `proposed`, regardless of this field. |
+| `link` | `SchemaLinkInput \| None` | `None` | Each record of the schema reads as a lead link from the item its address_field names to the record, attributed to the writing agent; a namespace admin confirms it with knowledge.links.confirm. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -100,14 +100,18 @@ from server.erasure.store.speaker_items import (
 )
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
+from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
 from server.knowledge.app import (
     access_explain,
     copy_freshness,
+    findings,
     item_links_write,
     revocation_purge,
     source_access,
@@ -172,6 +176,7 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
+from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.app import (
     decision_cascade_acts,
     decision_people_read,
@@ -263,6 +268,9 @@ class _SettingsRecorder:
     ) -> int:
         self._record(sql, settings)
         return 0
+
+    async def insert(self, table: str, rows: Any, **_: Any) -> None:
+        """A write is no decision statement: not recorded."""
 
     @asynccontextmanager
     async def raw_stream(
@@ -1247,6 +1255,103 @@ async def _grant_class_carry(client: _SettingsRecorder) -> None:
         await grants_store._live_classes("acme", [("docs", "ada")], ch=client)  # type: ignore[arg-type]
 
 
+_FINDING_HEAD = {
+    "namespace": "eng",
+    "schema_name": "finding",
+    "memory_key": "k1",
+    "rid": "00000000-0000-0000-0000-0000000000f2",
+    "identity_agent": "bot",
+    "user_id": "-",
+    "session_id": "-",
+    "record_json": '{"item": "issue://example/app/2"}',
+}
+_FINDING_LINK = '{"address_field":"item","relation":"suspected_cause","title_field":""}'
+
+
+async def _finding_relations(org: str, namespace: str) -> relations.RelationIndex:
+    return relations.index([RelationDef("suspected_cause", to_types=("item:record",))])
+
+
+async def _links_open() -> bool:
+    return True
+
+
+@asynccontextmanager
+async def _held(name: str, **_: Any) -> AsyncIterator[bool]:
+    yield True
+
+
+async def _finding_writer(client: _SettingsRecorder, write: Callable[[], Awaitable[Any]]) -> None:
+    """One of a finding's two writers under its lease, the lease and the registry stood
+    in: the record's head read, which `_FINDING_HEAD` answers, and the owner's live links,
+    which decide what it asserts and retracts."""
+    record = client.query_all
+    read: set[str] = set()
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        if "FROM loom.memory_records" in sql:
+            read.add("head")
+            return [_FINDING_HEAD]
+        if f"FROM {item_links.LINK_TABLE} " in sql:
+            read.add("links")
+        return rows
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        patch.setattr(findings.leases, "holding", _held)
+        patch.setattr(findings, "load_relations", _finding_relations)
+        patch.setattr(item_links_write, "load_relations", _finding_relations)
+        patch.setattr(item_links_write, "links_open", _links_open)
+        await write()
+    assert read == {"head", "links"}
+
+
+async def _finding_record_written(client: _SettingsRecorder) -> None:
+    """A record write's finding, asserted while its record is the key's newest."""
+
+    async def write() -> None:
+        inp = MemoryRecordWriteInput(
+            org="acme",
+            namespace="eng",
+            schema_name="finding",
+            memory_key="k1",
+            fields={"item": RecordFieldInput(value="issue://example/app/2")},
+            agent="bot",
+        )
+        finding = await findings.prepare(inp, _FINDING_LINK, "k1")
+        assert finding is not None
+        assert await findings.record_written(finding, record_id=_FINDING_HEAD["rid"])
+
+    await _finding_writer(client, write)
+
+
+async def _finding_confirmation(client: _SettingsRecorder) -> None:
+    """A person's confirmation of a finding, from the head read under the lease on; the
+    schema read before it only refuses early, so it is stood in."""
+
+    async def schema(org: str, namespace: str, name: str) -> dict[str, Any]:
+        return {"name": name, "status": "active", "link_json": _FINDING_LINK}
+
+    async def write() -> None:
+        body = KnowledgeLinksConfirmInput(
+            org="acme",
+            namespace="eng",
+            finding="record:eng/finding/k1",
+            from_address="issue://example/app/2",
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(findings.document_rules, "require_person", lambda act: None)
+            patch.setattr(findings.memory_records, "schema_row", schema)
+            patch.setattr(findings, "writer_actor", lambda: "human:ana@example.com")
+            assert (await findings.handle_knowledge_links_confirm(body)).written
+
+    await _finding_writer(client, write)
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -1825,6 +1930,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("ticket_refs", 2)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A finding's two writers assert and retract by the record's head and the owner's
+    # links they read under the finding's lease.
+    "finding record write": _finding_record_written,
+    "finding confirmation": _finding_confirmation,
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),

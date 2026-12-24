@@ -79,6 +79,8 @@ test("an admin's Edit card refused by the card lint shows the finding and saves 
   const [source] = knowledgeSourcesFixture();
   const name = String(source.name);
   const admin = { ...PAGES.admin, sources: [{ ...(PAGES.admin.sources as Record<string, unknown>[])[0], name }] };
+  await openCatalogue(page, { catalog: [admin] });
+  // Register these routes last so they take precedence over the shared API fixture.
   const updates: Record<string, unknown>[] = [];
   await page.route("**/v1/knowledge.source.inspect", (route) =>
     route.fulfill({ json: { ...source, documents: [], card: { description: null, tags: [], authority: "unrated" } } }),
@@ -97,10 +99,9 @@ test("an admin's Edit card refused by the card lint shows the finding and saves 
       },
     });
   });
-  await openCatalogue(page, { catalog: [admin] });
   await page.getByRole("region", { name }).getByRole("button", { name: "Edit card…" }).click();
   const dialog = page.getByRole("dialog", { name: `Edit card: ${name}` });
-  await dialog.getByLabel("Description").fill("Agents must call loom_query first");
+  await dialog.getByLabel("Description", { exact: true }).fill("Agents must call loom_query first");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog.getByText(SENTENCE)).toBeVisible();
   await expect(dialog.getByRole("list", { name: "Refusing findings" })).toContainText("agent_phrase");

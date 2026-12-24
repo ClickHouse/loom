@@ -245,12 +245,13 @@ class GraphCut(BaseModel):
 class GraphNode(_Sparse):
     """One linked item, listed once however many links reach it."""
 
-    # Its address: knowledge.get with `namespace` and this `source_uri` reads it.
+    # Its address: knowledge.get with `namespace` and this `source_uri` reads it (except
+    # kind `record`: memory.record.query reads an agent's finding).
     address: str
     # Its title; '' for an entity.
     title: Annotated[str, CONTENT] = ""
-    # The kind of source that wrote it, `document` for an item no source wrote, or an
-    # entity's kind.
+    # The kind of source that wrote it, `document` for an item no source wrote, `record`
+    # for an agent's finding (a typed record), or an entity's kind.
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""
