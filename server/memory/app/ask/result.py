@@ -169,7 +169,7 @@ def answer_class(rows: Iterable[Any], passages: Iterable[Any] = (), *, turns: bo
         return "imported"
     listed = list(rows)
     held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
-    return provenance.copied_of(str(getattr(r, "source_class", "") or "") for r in held)
+    return provenance.copied_of(*(str(getattr(r, "source_class", "") or "") for r in held))
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:

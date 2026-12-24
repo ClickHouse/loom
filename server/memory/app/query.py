@@ -1043,7 +1043,7 @@ async def handle_memory_aggregate(
             _AggregateRow(
                 group=group,
                 metric=float(metric_raw),
-                source_class=provenance.copied_of(r.get("source_classes") or ()),
+                source_class=provenance.copied_of(*(r.get("source_classes") or ())),
             )
         )
 

@@ -589,7 +589,7 @@ def _hash_key() -> bytes:
 def cluster_class(cluster: Sequence[Mapping[str, Any]]) -> str:
     """The class a merge of `cluster` is served and stored under: the copied class of the
     strictest of its rows (`provenance.copied_of`), '' when every one was written in Loom."""
-    return provenance.copied_of(str(r.get("source_class") or "") for r in cluster)
+    return provenance.copied_of(*(str(r.get("source_class") or "") for r in cluster))
 
 
 def _previewed(

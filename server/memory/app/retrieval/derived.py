@@ -242,7 +242,7 @@ async def fetch_derived_aggregate(
         except (TypeError, AttributeError):
             span_days = None
     return {
-        "source_class": provenance.copied_of(agg.get("source_classes") or ()),
+        "source_class": provenance.copied_of(*(agg.get("source_classes") or ())),
         "count": int(agg.get("cnt") or 0),
         "sum": (None if agg.get("s") is None else float(agg["s"])),
         "avg": (None if agg.get("a") is None else float(agg["a"])),
