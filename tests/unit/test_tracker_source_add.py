@@ -3378,6 +3378,13 @@ async def test_a_switch_to_loom_keeps_the_external_database_and_is_audited_first
         "cs.clickhouse.cloud",
         "loom_qa",
     )
+    # the credential inventory names the trackers the kept credential serves, with no feed
+    (fact,) = await sources_app.credential_facts(ORG, {"clickstack"})
+    assert (fact.mode, fact.feed, fact.namespaces) == (
+        "loom",
+        None,
+        ("tracker-clickstack", "tracker-clickstack-docs"),
+    )
 
 
 @pytest.mark.asyncio

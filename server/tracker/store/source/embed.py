@@ -47,7 +47,7 @@ class EmbedReads(SourceBase):
         entry so two passes never share one. At most WINDOW_KEYS_LIMIT rows,
         in key order: a read that returns that many may have stopped short,
         and the caller must not tombstone against it."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or kind not in ("issue", "pr"):
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
@@ -87,7 +87,7 @@ class EmbedReads(SourceBase):
         same columns as `embed_items`, keyed on `source_id IN`, no cursor
         and no window predicate — the caller already knows the numbers are
         in the window. At most 500 numbers per statement."""
-        repos = self.repos()
+        repos = await self.repos()
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:500]
         if not repos or kind not in ("issue", "pr") or not nums:
             return []
@@ -130,7 +130,7 @@ class EmbedReads(SourceBase):
         page order — so a page boundary inside one `updated_at` second
         resumes after the last row read instead of skipping the rest of
         that second; without it, `updated_at > since` (the catch-up's read)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or kind not in ("issue", "pr"):
             return []
         table = "github_issues" if kind == "issue" else "github_prs"
@@ -194,7 +194,7 @@ class EmbedReads(SourceBase):
         public issues and 263 of 62,767 PRs — stragglers, not
         a filled column, and none of them among the newest 200. 200
         vectors, not the table: a full scan of the column measured 1.5 s."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return False
         priv = self._item_scope()
@@ -254,10 +254,8 @@ class EmbedReads(SourceBase):
         source for `tracker_error_names_ttl_s`; {} without repositories and over Loom's
         store, where it would scan every issue's body, and a failed read raises
         `TrackerUnavailable`."""
-        if await self.reads_loom():
-            return {}
-        repos = self.repos()
-        if not repos:
+        repos = await self.repos()
+        if not repos or self.on_loom:
             return {}
         assert self.cfg is not None
         key = (self.org, self.namespace, self.cfg.scope_key)
@@ -297,7 +295,7 @@ class EmbedReads(SourceBase):
         its STID, or its server error code when fewer than `limit` issues
         carry that code (a code on hundreds of issues, `LOGICAL_ERROR`, says
         nothing) — newest first, filed before `before`."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or (error_code <= 0 and not stid):
             return []
         priv = self._item_scope()

@@ -80,7 +80,7 @@ class CodeHistoryReads(SourceBase):
         it shares with the draft (`hit_paths`). One array-membership scan of
         the PR table (121 ms live on 65k rows); the fix a PR names is read
         from the graph by the caller."""
-        repos = self.repos()
+        repos = await self.repos()
         wanted = [str(x).strip() for x in paths if str(x).strip()][:40]
         if not repos or not wanted:
             return []
@@ -135,7 +135,7 @@ class CodeHistoryReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Merged PRs of the window whose file list has a path under
         `path_prefix`, newest first — "what changed here lately"."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or not path_prefix:
             return []
         sql = f"""
@@ -204,7 +204,7 @@ class CodeHistoryReads(SourceBase):
         header: the change lands inside that function). Ranked coarsely upstream — frames,
         then the IDF weight of the patterns added (`pattern_weights`, 1.0 each when absent)
         — and the caller re-ranks."""
-        repos = self.repos()
+        repos = await self.repos()
         want_paths = sorted({str(p) for p in paths if p})[:64]
         want_versions = sorted({str(v) for v in versions if v})[:24]
         names = sorted({str(x) for x in (symbols or []) if x})[:32]
@@ -351,7 +351,7 @@ class CodeHistoryReads(SourceBase):
         time, files, the changelog line and the body head (
         the fusion's corpus, 6,878 rows / 0.2–0.3 s live for six minors).
         Releases bound it when given, else the merge-time window."""
-        repos = self.repos()
+        repos = await self.repos()
         want_versions = sorted({str(v) for v in versions if v})[:24]
         if not repos or not (want_versions or before):
             return []
@@ -425,7 +425,7 @@ class CodeHistoryReads(SourceBase):
         directory every PR touches says nothing). `[{dir, prs, lift}]`, most
         touched first, at most `limit`; one aggregate per component, kept
         `LOOM_TRACKER_BISECT_COMPONENT_TTL_S`."""
-        repos = self.repos()
+        repos = await self.repos()
         comp = str(component or "").strip()
         if not repos or not comp:
             return []
@@ -493,7 +493,7 @@ class CodeHistoryReads(SourceBase):
         keyed reads on `edges`' first key column, each beside the ids of the
         PRs or issues the namespace reads. A pass-time read for the weekly
         refit, budgeted as a scan."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         span = max(1, min(int(months), 36))

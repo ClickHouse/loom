@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState } from "./joinActions";
 import {
   advancedSpecFields,
@@ -548,13 +549,58 @@ describe("a tracker on Loom's store", () => {
       namespaces: [{ namespace: "tracker-acme", repos: ["Acme/widgets"], restricted: false, join_policy: "open" }],
       dry_run: true,
     });
+    const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+      namespace,
+      role: "admin",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      ...over,
+    });
+    const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
     const mine = [
-      { namespace: "team", role: "admin" },
-      { namespace: "docs", role: "admin", kind: "memory" },
-      { namespace: "tracker-acme", role: "admin", kind: "tracker" },
-      { namespace: "ops", role: "viewer" },
-      { namespace: "later", role: "admin", status: "pending" },
+      row("team"),
+      row("docs", { kind: "memory" }),
+      row("tracker-acme", { kind: "tracker" }),
+      row("ops", { role: "viewer" }),
+      row("later", { status: "pending" }),
     ];
-    expect(readNamespaceChoices(mine, ["kept"])).toEqual(["docs", "kept", "team"]);
+    expect(readNamespaceChoices(person, mine, ["kept"])).toEqual(["docs", "kept", "team"]);
+    expect(readNamespaceChoices(null, mine, ["kept"])).toEqual(["kept"]);
+  });
+
+  it("offers a read namespace by the role the server's gate gives the token there", () => {
+    const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+      namespace,
+      role: "admin",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      ...over,
+    });
+    // a token scoped per namespace acts as its own role, which can be below the grant's
+    const scoped: WhoAmI = {
+      authenticated: true,
+      subject: "ann",
+      org: "dev",
+      ns_roles: { team: "writer", docs: "admin" },
+    };
+    const granted = [row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })];
+    expect(readNamespaceChoices(scoped, granted, [])).toEqual(["docs"]);
+    // an admin claim administers every namespace the list shows, a claim-only row too
+    const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"] };
+    const claimed = [row("team", { role: "jwt" }), row("ops", { role: "viewer" }), row("t", { kind: "qa" })];
+    expect(readNamespaceChoices(orgAdmin, claimed, [])).toEqual(["ops", "team"]);
+    // a delegated token's admin claim is capped at its creator's grants, read per row
+    const delegated: WhoAmI = { ...orgAdmin, delegated: true };
+    expect(
+      readNamespaceChoices(
+        delegated,
+        [row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })],
+        [],
+      ),
+    ).toEqual(["docs"]);
   });
 });

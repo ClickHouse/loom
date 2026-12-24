@@ -153,7 +153,7 @@ class ItemReads(SourceBase):
         repositories. A number is repository-global for one repository; with
         several repositories the first match wins (`items_by_ref` reads each)."""
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
-        repos = self.repos()
+        repos = await self.repos()
         if not nums or not repos:
             return {}
         out: dict[int, dict[str, Any]] = {}
@@ -201,7 +201,7 @@ class ItemReads(SourceBase):
     async def issue_text(self, org: str, ns: str, number: int, *, chars: int = 6000) -> str:
         """Title and the head of the body of one issue — the text the bisect
         derives its greppable patterns from. One keyed read."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or int(number) <= 0:
             return ""
         refs = [f"{repo}#{int(number)}" for repo in repos]
@@ -333,17 +333,16 @@ class ItemReads(SourceBase):
         referenced by or from the issue or PR `number` (either direction), with
         their state — the "already reported" answer a triager wants first.
         `rel_type` is the relation name (`duplicate_of` or `references`)."""
-        if int(number) <= 0:
+        repos = await self.repos()
+        if not repos or int(number) <= 0:
             return []
-        on_loom = await self.reads_loom()
-        refs = [f"{repo}#{int(number)}" for repo in self.repos()]
-        if not refs:
-            return []
-        if on_loom:
+        if self.on_loom:
+            refs = [f"{repo}#{int(number)}" for repo in repos]
             return await self._loom_duplicates(refs, max(1, min(int(limit), 50)))
         spellings, relations = await self._relation_arrays(REL_DUPLICATE_OF, REL_REFERENCES)
         if not spellings:
             return []
+        refs = [f"{repo}#{int(number)}" for repo in repos]
         ids = sorted(await self._our_items(refs))
         if not ids:
             return []
@@ -565,7 +564,7 @@ class ItemReads(SourceBase):
         """Blocker rows of one release version for the namespace's repositories, plus its
         current health snapshot as an `item_kind = health` row with what the read counted;
         a release without one in the window has a health row of what was counted alone."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         # The health row reads an optional table; a source without it, not
@@ -622,7 +621,7 @@ class ItemReads(SourceBase):
         the "blocked but already fixed" list, with assignees. The fixes are a
         part: a source whose PRs carry no merge flag gets the blockers alone, as
         `rows` beside `not_provided` naming the flag."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         lim = max(1, min(int(limit), 100))
@@ -713,7 +712,7 @@ class ItemReads(SourceBase):
         names are normalised here and the column stays index-served — and
         lifts the ceiling from 50 to `CELL_LIMIT`, so a cell lists every
         issue it counts (the largest live cell is 236)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         sevs = normalise_severities(severities)
@@ -761,7 +760,7 @@ class ItemReads(SourceBase):
         flaky-test issues; `bisected` the ones the triage bot bisected. A count
         whose column the source lacks or defaults is None in every cell, and the
         cells come back as `rows` beside `not_provided` naming it."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         # a count over a default is no count (a default `has_test` is NULL on every
@@ -814,7 +813,7 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Flaky-test issues whose title carries every token of `test_name`
         (the upstream title text index), newest first."""
-        repos = self.repos()
+        repos = await self.repos()
         toks = text_tokens(test_name)
         if not repos or not toks:
             return []
@@ -840,11 +839,9 @@ class ItemReads(SourceBase):
         upstream body index tokenises), most severe first, then newest — "a
         bug is already reported in the function you are changing". [] over Loom's
         store, where it would scan every issue's body."""
+        repos = await self.repos()
         toks = sorted({t for t in tokens if t})
-        if not toks or await self.reads_loom():
-            return []
-        repos = self.repos()
-        if not repos:
+        if not repos or not toks or self.on_loom:
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

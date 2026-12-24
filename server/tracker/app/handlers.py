@@ -433,7 +433,7 @@ async def links_record(src: Any, org: str, ns: str, *, issue: int, pr: int) -> d
             rows = await src.fix_prs_of_issue(org, ns, issue)
             nums = [int(r.get("pr_number") or 0) for r in rows]
         else:
-            refs = [ref_of(r, pr) for r in src.repos()]
+            refs = [ref_of(r, pr) for r in await src.repos()]
             edges = await src.edges_from(org, ns, refs, ["fixes"])
             nums = [
                 split_source_id(str(e.get("dst_ref") or ""))[1]
@@ -460,7 +460,8 @@ async def _loom_fixes(src: Any, org: str, ns: str, *, issue: int, pr: int) -> li
     near, far = (issue_end, change_end) if issue else (change_end, issue_end)
     direction = "in" if issue else "out"
     number = issue or pr
-    edges = await src.edges_from(org, ns, [ref_of(r, number) for r in src.repos()], [REL_FIXES])
+    refs = [ref_of(r, number) for r in await src.repos()]
+    edges = await src.edges_from(org, ns, refs, [REL_FIXES])
     return [
         split_source_id(str(e["dst_ref"]))[1]
         for e in edges
@@ -475,7 +476,7 @@ async def _subject_edges(src: Any, *, issue: int, pr: int) -> list[GraphEdge] | 
     knowledge.get reads for the caller, for a graph it cut, and when the read failed.
     Raises `AudienceRequired` for a restricted namespace that declares no audience, which
     serves nothing."""
-    if not src.on_loom:
+    if not await src.reads_loom():
         return None
     from server.tracker.app import loom_reads
     from server.tracker.domain.namespaces import ref_of
@@ -483,9 +484,8 @@ async def _subject_edges(src: Any, *, issue: int, pr: int) -> list[GraphEdge] | 
     number = issue or pr
     family: Family = "issue" if issue else "change"
     try:
-        located = await loom_reads.item_documents(
-            src, {number: [(family, ref_of(r, number)) for r in src.repos()]}
-        )
+        candidates = [(family, ref_of(r, number)) for r in await src.repos()]
+        located = await loom_reads.item_documents(src, {number: candidates})
         if number not in located:
             return None
         return await loom_reads.graph_edges(src, located[number])

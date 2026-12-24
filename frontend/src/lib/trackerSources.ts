@@ -1,5 +1,6 @@
-import type { WhoAmI } from "../api";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
+import { roleOnNamespace } from "./namespaceRole";
 import { wieldedRoles } from "./role";
 
 /**
@@ -417,13 +418,21 @@ export function advancedText(filled: TrackerStoreSpec | null | undefined, field:
 }
 
 /** The namespaces a tracker on Loom's store may read, as the dialogs offer them: those the
- *  caller administers (never a tracker namespace), and those it reads now. */
+ *  caller administers by the role the server's gate gives its token there (`roleOnNamespace`),
+ *  never a pending or a tracker namespace, and those it reads now. */
 export function readNamespaceChoices(
-  mine: readonly { namespace: string; role: string; status?: string; kind?: string }[] | null,
+  whoami: WhoAmI | null,
+  mine: MyNamespaceEntry[] | null,
   read: readonly string[],
 ): string[] {
   const admin = (mine ?? [])
-    .filter((n) => n.role === "admin" && n.status !== "pending" && n.kind !== "qa" && n.kind !== "tracker")
+    .filter(
+      (n) =>
+        n.status !== "pending" &&
+        n.kind !== "qa" &&
+        n.kind !== "tracker" &&
+        roleOnNamespace(whoami, mine, n.namespace) === "admin",
+    )
     .map((n) => n.namespace);
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));
 }

@@ -38,7 +38,7 @@ class SimilarReads(SourceBase):
         upstream embedding is non-zero. The issue row first; a PR when no
         issue carries the number. The first hop of the op, so it carries the
         text budget: a cold connection alone is ~300 ms."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or int(number) <= 0:
             return None
         refs = [f"{repo}#{int(number)}" for repo in repos]
@@ -97,10 +97,8 @@ class SimilarReads(SourceBase):
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`; the upstream index cannot count per
         token inside a budget (1.3 s for eight tokens, verified live), so the
         vocabulary is read whole and kept. {} over Loom's store."""
-        if await self.reads_loom():
-            return {}
-        repos = self.repos()
-        if not repos:
+        repos = await self.repos()
+        if not repos or self.on_loom:
             return {}
         priv = self._item_scope()
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -162,11 +160,9 @@ class SimilarReads(SourceBase):
         first 6,000 characters (a tokenised body costs 6× more per
         candidate, verified live). `idf` is per term from the
         corpus vocabulary; the statement only applies it. [] over Loom's store."""
+        repos = await self.repos()
         toks = [t for t in terms if t]
-        if not toks or kind not in ("issue", "pr") or await self.reads_loom():
-            return []
-        repos = self.repos()
-        if not repos:
+        if not repos or not toks or kind not in ("issue", "pr") or self.on_loom:
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -256,11 +252,9 @@ class SimilarReads(SourceBase):
         pass per row. Incidents (restricted namespaces only): `stack_functions`
         holds repository-relative paths, matched by suffix, plus the frame
         tokens in the body. [] over Loom's store."""
+        repos = await self.repos()
         toks = [t for t in frame_tokens if t]
-        if not toks or kind not in ("issue", "incident") or await self.reads_loom():
-            return []
-        repos = self.repos()
-        if not repos:
+        if not repos or not toks or kind not in ("issue", "incident") or self.on_loom:
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -347,7 +341,7 @@ class SimilarReads(SourceBase):
         of `numbers`. Each number is read in every repository of the namespace;
         with `refs` (`container#number`, ≤ `max_numbers`), only the items they
         name, so a caller that knows each item's repository reads no other's."""
-        repos = self.repos()
+        repos = await self.repos()
         cap = max(1, min(int(max_numbers), 200))
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:cap]
         if not repos or not nums:
@@ -405,7 +399,7 @@ class SimilarReads(SourceBase):
         item's own vector — QA's space, never loom's model. Rows with a zero
         vector are skipped; a full scan of 2,560-dim vectors measured 1.5 s
         live (off by default, `LOOM_TRACKER_SIMILAR_VECTOR_LEG`)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos or int(number) <= 0:
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
@@ -446,7 +440,7 @@ class SimilarReads(SourceBase):
         `references` edge names an OLDER issue, each with its creation time
         (the replay's wall) and its targets. Newest first. A pass-time read,
         budgeted as a scan (106 rows in ~200 ms live)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         refs = await self._spellings(REL_REFERENCES)
@@ -509,7 +503,7 @@ class SimilarReads(SourceBase):
         duplicate is the known noise of this set. A pass-time read, budgeted
         as a scan: the period's issues, the two relations, and once the ids
         of every issue and PR the namespace reads."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         linked = await self._spellings(REL_REFERENCES, REL_DUPLICATE_OF)

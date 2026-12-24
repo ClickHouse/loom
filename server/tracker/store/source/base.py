@@ -242,7 +242,7 @@ class SourceBase:
     @property
     def on_loom(self) -> bool:
         """Whether the binding reads Loom's own store, as last read: the snapshot's word
-        until admission binds the store it reads now (`reads_loom`)."""
+        until `_bind` binds the store it reads now (`reads_loom`, `repos`)."""
         return self.cfg is not None and self.cfg.store == "loom"
 
     async def reads_loom(self) -> bool:
@@ -265,7 +265,7 @@ class SourceBase:
         await _the_gate().refresh_sources()
         self.cfg = tracker_namespace(self.org, self.namespace)
         if self.cfg is not None:
-            self.db = self.cfg.database
+            self.db = self._unbound_db = self.cfg.database
 
     async def read_scope(self) -> ReadScope:
         """What this request's caller reads of the binding, read once per instance (a
@@ -567,7 +567,13 @@ class SourceBase:
             "scope_values": list(cfg.aud_values),
         }
 
-    def repos(self) -> list[str]:
+    async def repos(self) -> list[str]:
+        """The namespace's repositories as the store `_bind` bound spells them. A switch
+        stores them as its target store spells them, so a snapshot that predates one spells
+        them as the store left behind: a ref or a repository a reader names is named from
+        here. When binding refuses, the snapshot's: the read that follows refuses alike."""
+        with contextlib.suppress(TrackerUnavailable):
+            await self._bind()
         if self.cfg is None:
             raise TrackerUnavailable(
                 f"{self.org}/{self.namespace} is not a configured tracker namespace"

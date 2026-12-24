@@ -36,14 +36,14 @@ class CheckReads(SourceBase):
     def _checks_budget() -> int:
         return int(settings.tracker_live_checks_budget_ms)
 
-    def _admit_checks(self) -> None:
+    async def _admit_checks(self) -> None:
         frm, repo = checks_config(self.org, self.namespace)
         if not frm:
             raise TrackerUnavailable(
                 f"{self.namespace} has no CI checks history configured (the tracker's `checks` "
                 "table, its source entry's `checks.from`, or LOOM_TRACKER_CHECKS_FROM)"
             )
-        if repo and repo not in self.repos():
+        if repo and repo not in await self.repos():
             raise TrackerUnavailable(
                 f"{self.namespace} does not serve {repo}: the checks history is that "
                 "repository's CI only"
@@ -62,7 +62,7 @@ class CheckReads(SourceBase):
         filtered rows, the QA side folds them. `until` None = an hour past
         now (the live tail of a roll-up read stops at the present). None when
         the window holds no run."""
-        self._admit_checks()
+        await self._admit_checks()
         name = (test_name or "").strip()
         if not name:
             return None
@@ -133,7 +133,7 @@ class CheckReads(SourceBase):
         baseline a storm hour is an outlier of (41 at the median, 155 at p90,
         797 at p99 over 30 days). One statement per window start,
         shared by every test through the cache; 0 when nothing failed."""
-        self._admit_checks()
+        await self._admit_checks()
         from server.tracker.domain.test_signal import FAIL_STATUSES
 
         sql = f"""
@@ -164,7 +164,7 @@ class CheckReads(SourceBase):
         PRs — the co-failure leg. The hour list is the
         test's own failing hours (≤ MAX_FAIL_HOURS), so the remote reads those
         hours by its time key and its failure rows only."""
-        self._admit_checks()
+        await self._admit_checks()
         from server.tracker.domain.test_signal import FAIL_STATUSES, MAX_FAIL_HOURS
 
         trunc = {h.replace(minute=0, second=0, microsecond=0) for h in hours}
@@ -222,7 +222,7 @@ class CheckReads(SourceBase):
         heads, an estimate of its (PR, check) groups (`uniq`; the flip-rate
         denominator is runs − groups) and its first run — 68 k rows, 0.7 s
         at the remote for a 120 M-row day."""
-        self._admit_checks()
+        await self._admit_checks()
         from server.tracker.domain.test_signal import FAIL_STATUSES
 
         inner = """WITH test_status IN {fail_statuses:Array(String)} AS f
@@ -257,7 +257,7 @@ class CheckReads(SourceBase):
         hours it failed in with the PR heads per hour, and per failing PR head
         (fails, trailing failure run, latest run failed) — read from the rows
         of the failing sequences only."""
-        self._admit_checks()
+        await self._admit_checks()
         from server.tracker.domain.test_signal import FAIL_STATUSES
 
         inner = """WITH test_status IN {fail_statuses:Array(String)} AS f

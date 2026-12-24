@@ -1925,8 +1925,9 @@ function StoreSpecFields({
   edited: EditedSpec;
   onEdited: (v: EditedSpec) => void;
 }) {
+  const whoami = useStore((st) => st.whoami);
   const mine = useStore((st) => st.myNamespaces);
-  const choices = readNamespaceChoices(mine, read);
+  const choices = readNamespaceChoices(whoami, mine, read);
   const [advanced, setAdvanced] = useState(false);
   return (
     <div className="space-y-3">

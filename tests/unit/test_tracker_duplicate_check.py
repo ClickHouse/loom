@@ -283,7 +283,7 @@ class _Src:
     async def reads_loom(self) -> bool:
         return self.on_loom
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def similar_item(self, org, ns, number):

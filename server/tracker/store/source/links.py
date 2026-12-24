@@ -31,7 +31,7 @@ class LinkReads(SourceBase):
         the average field lengths — `token_stats`'s shape
         over the other table. One read per process per
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return {}
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -82,7 +82,7 @@ class LinkReads(SourceBase):
         """The issues opened since `since`, newest number first, one page at a
         time (`before_number` continues): title, body head, component,
         created_at, state — the queries of one pass."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         cursor = "AND number < {before:UInt32}" if before_number else ""
@@ -147,7 +147,7 @@ class LinkReads(SourceBase):
         overlap is `prs_facts(names=…)` on the top rows only."""
         from server.tracker.domain.similar import case_variants
 
-        repos = self.repos()
+        repos = await self.repos()
         toks = [t for t in terms if t]
         n = int(issue_number)
         if not repos or not toks or n <= 0:

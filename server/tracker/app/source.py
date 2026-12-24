@@ -16,7 +16,7 @@ import dataclasses
 import logging
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.tracker.app import loom_gate
 from server.tracker.domain import store_loom
@@ -27,9 +27,17 @@ from server.tracker.store import source as store_source
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import install_gate
 
+if TYPE_CHECKING:
+    from server.tracker.app.registry_sources import ActiveStore
+
 logger = logging.getLogger(__name__)
 
 _UNREAD = "the tracker binding could not be read"
+
+
+def _moved(row: ActiveStore | None, cfg: Any) -> bool:
+    """Whether the binding's live row names another store than the namespace `cfg`."""
+    return row is not None and row.active and cfg is not None and row.store != cfg.store
 
 
 class _AppGate:
@@ -60,14 +68,14 @@ class _AppGate:
         org, name = cfg.org, sources.key_name(cfg.source)
         try:
             row = await registry_sources.active_store(org, name)
-            if row is not None and row.active and row.store != cfg.store:
+            if _moved(row, cfg):  # one of the two is stale: the cached row is read again
                 registry_sources.forget_active(org, name)
                 row = await registry_sources.active_store(org, name)
-                if row is not None and row.active and row.store != cfg.store:
-                    await registry_sources.refresh_db_sources(force=True)
-                    cfg = tracker_namespace(cfg.org, cfg.namespace)
-                    if cfg is not None and cfg.store != row.store:
-                        raise TrackerUnavailable(_UNREAD)
+            if _moved(row, cfg):  # and then the snapshot
+                await registry_sources.refresh_db_sources(force=True)
+                cfg = tracker_namespace(org, cfg.namespace)
+                if _moved(row, cfg):
+                    raise TrackerUnavailable(_UNREAD)
         except TrackerUnavailable:
             raise
         except Exception as e:

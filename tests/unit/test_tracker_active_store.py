@@ -87,6 +87,7 @@ class Registry:
     refreshes: list[bool] = dataclasses.field(default_factory=list)
     external: list[str] = dataclasses.field(default_factory=list)
     loom: list[str] = dataclasses.field(default_factory=list)
+    params: list[dict[str, Any]] = dataclasses.field(default_factory=list)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         assert "FROM loom.qa_sources FINAL" in sql and params is not None
@@ -102,8 +103,8 @@ class Registry:
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
     """The app's gate over a registry whose snapshot holds the binding on an external
-    database; `registry.row` is its row now. External reads, Loom's store reads and the
-    snapshot's reads are recorded."""
+    database; `registry.row` is its row now. External reads, Loom's store reads, the
+    parameters of both and the snapshot's reads are recorded."""
     reg = Registry(row=_external())
     tl.bind(monkeypatch, _external())
     tl.reach(monkeypatch, {"team": True})
@@ -124,10 +125,12 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
 
     async def external_rows(sql: str, params: Any, **kw: Any) -> list[dict[str, Any]]:
         reg.external.append(sql)
+        reg.params.append(params)
         return [{"n": 1, "newest": ""}]
 
     async def loom_rows(sql: str, params: Any, **kw: Any) -> list[dict[str, Any]]:
         reg.loom.append(sql)
+        reg.params.append(params)
         return [{"n": 2, "newest": ""}]
 
     async def no_contract(cfg: Any) -> None:
@@ -324,9 +327,44 @@ async def test_a_reader_names_refs_by_the_repositories_of_the_binding_it_bound(
 
     s = _source()
     monkeypatch.setattr(s, "_loom_duplicates", loom_duplicates)
-    assert s.repos() == ["Acme/Widgets"]  # the snapshot's word
+    assert s.cfg is not None and s.cfg.repos == ("Acme/Widgets",)  # the snapshot's word
     assert await s.duplicates_of(tl.ORG, tl.NAMESPACE, number=7) == []
     assert named == [["acme/widgets#7"]] and registry.refreshes == [True]
+
+
+_NAMING = {
+    "items_by_number": (
+        lambda s: s.items_by_number(tl.ORG, tl.NAMESPACE, [7]),
+        "refs",
+        "{repo}#7",
+    ),
+    "release_items": (lambda s: s.release_items(tl.ORG, tl.NAMESPACE, "26.1"), "repos", "{repo}"),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_NAMING))
+@pytest.mark.parametrize("to_loom", [True, False], ids=["to-loom", "back"])
+async def test_a_reader_binds_before_it_names_the_namespace_s_repositories(
+    registry, reader: str, to_loom: bool
+) -> None:
+    """A reader that names the namespace's repositories in its statement names them as the
+    store a switch bound spells them, both ways, on a replica whose snapshot predates the
+    switch: the spelling the store left behind matches no item of the one it reads now."""
+    on_database = _with_repos(_external(), "Acme/Widgets")
+    on_loom = _with_repos(_switched(), "acme/widgets")
+    snapshot, now = (on_database, on_loom) if to_loom else (on_loom, on_database)
+    registry_sources.reset_for_tests([snapshot])
+    registry.row = now
+    read, param, spelled = _NAMING[reader]
+    await read(_source())
+    repo = now.namespaces[tl.NAMESPACE]["repos"][0]
+    want = spelled.format(repo=repo)
+    assert registry.params and all(p[param] == [want] for p in registry.params)
+    assert registry.refreshes == [True]
+    served, left = (
+        (registry.loom, registry.external) if to_loom else (registry.external, registry.loom)
+    )
+    assert served and left == []
 
 
 async def test_a_stale_kept_store_is_read_again_before_the_snapshot(registry) -> None:

@@ -764,8 +764,9 @@ def _admin_of_every(ns_views: list[dict[str, Any]]) -> bool:
 class CredentialFacts:
     """A tracker source as the credential inventory lists it, from what the listing
     reads: its name, where its entry comes from (`config`, `registry`), the tracker
-    namespaces it feeds, how it is read (`mapping`, `views`) and its feed's last run.
-    `feed` is None when no run was reported; `feed_read` is false when the report could
+    namespaces it feeds, how it is read (`mapping`, `views`, or `loom` for a binding on
+    Loom's store that keeps its credential) and its feed's last run. `feed` is None when no
+    run was reported, and always for `loom`; `feed_read` is false when the report could
     not be read, which says nothing of a run."""
 
     org: str
@@ -780,11 +781,19 @@ class CredentialFacts:
 async def credential_facts(
     org: str | None, names: Collection[str] | None = None
 ) -> list[CredentialFacts]:
-    """Each tracker source of `org`, or of every org with None, that reads an external
-    database, in (org, name) order; with `names`, only the sources so named, whose feeds
-    alone are read. A binding on Loom's store holds no credential and has no feed."""
+    """Each tracker source of `org`, or of every org with None, that holds a credential, in
+    (org, name) order; with `names`, only the sources so named, whose feeds alone are read.
+    A source on an external database holds one. A binding on Loom's store has no feed, and
+    holds one only where its registry row keeps the external database it switched from,
+    for switching back: its endpoint has no host, so the row is read for it."""
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
+
+    def holds_credential(ep: Any) -> bool:
+        if ep.store != "loom":
+            return True
+        row = registry_sources.find(ep.org, ep.name)
+        return row is not None and bool(row.host)
 
     await registry_sources.refresh_db_sources()
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
@@ -792,9 +801,9 @@ async def credential_facts(
     for ep in every:
         if (
             ep.org
-            and ep.store != "loom"
             and (org is None or ep.org == org)
             and (names is None or ep.name in names)
+            and holds_credential(ep)
         ):
             by_org.setdefault(ep.org, []).append(ep)
     fed: dict[str, list[str]] = {}
@@ -804,14 +813,15 @@ async def credential_facts(
     out: list[CredentialFacts] = []
     for one in sorted(by_org):
         endpoints = sorted(by_org[one], key=lambda ep: ep.name)
-        feeds = await _feed_views(one, sorted({ep.name for ep in endpoints}))
+        external = sorted({ep.name for ep in endpoints if ep.store != "loom"})
+        feeds = await _feed_views(one, external)
         out += [
             CredentialFacts(
                 org=one,
                 name=ep.name,
                 origin=sources.source_origin(ep.key),
                 namespaces=tuple(sorted(fed.get(ep.key, ()))),
-                mode="mapping" if ep.mapping_json else "views",
+                mode="loom" if ep.store == "loom" else "mapping" if ep.mapping_json else "views",
                 feed=None if feeds is None else feeds.get(ep.name),
                 feed_read=feeds is not None,
             )

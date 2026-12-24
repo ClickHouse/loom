@@ -1115,11 +1115,14 @@ describe("Switch the store a tracker reads", () => {
     vi.mocked(setTrackerStore).mockReset();
     vi.mocked(addTrackerSource).mockReset();
     vi.mocked(getTrackerContract).mockResolvedValue(CATALOGUE);
-    useStore.setState({ myNamespaces: [mine("team"), mine("docs")] });
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] },
+      myNamespaces: [mine("team"), mine("docs")],
+    });
   });
   afterEach(() => {
     cleanup();
-    useStore.setState({ myNamespaces: null });
+    useStore.setState({ whoami: null, myNamespaces: null });
   });
 
   function dialog(source: Partial<TrackerSource>, onSwitched = () => {}) {
