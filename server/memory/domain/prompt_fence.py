@@ -176,13 +176,15 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
 # of it; and a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
 # hit's linked item, which the items that assert the link wrote, any of which may be
-# copied, and the edge keeps no class of them.
+# copied, and a derived link's projected facet values (`GraphEdge.projected`), which a
+# source's rules read from the linked item's text, as `facet_counts`; the edge keeps no
+# class of either.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
     "check_flags": frozenset({"suggestion"}),
-    "edges": frozenset({"attributes"}),
-    "edge": frozenset({"attributes"}),
+    "edges": frozenset({"attributes", "projected"}),
+    "edge": frozenset({"attributes", "projected"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and

@@ -8969,6 +8969,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
+    "stewardship.assign": {"dry_run": "dry_run", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
@@ -9228,7 +9229,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "skill.list": {"reply_offset": "", "audience": "audience"},
     "skill.save": {"audience": "audience"},
     "skill.usage": {"reply_offset": ""},
-    "stewardship.assign": {"audience": "audience"},
     "stewardship.get": {"reply_offset": "", "audience": "audience"},
     "stewardship.list": {"reply_offset": "", "audience": "audience"},
     "stewardship.review": {"audience": "audience"},
@@ -27013,6 +27013,7 @@ class SourceProfile(TypedDict, total=False):
     blocks: NotRequired[list["BlockRule"]]
     boilerplate: NotRequired[list["BoilerplateRule"]]
     unresolvable_schemes: NotRequired[list[str]]
+    backports: NotRequired[list["BackportRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -27334,6 +27335,16 @@ class BoilerplateRule(TypedDict, total=False):
     id: Required[str]
     heading: NotRequired[Optional[str]]
     pattern: NotRequired[Optional[str]]
+
+
+class BackportRule(TypedDict, total=False):
+    "A rule naming a `github` source's pull requests that carry another to an older line:"
+
+    name: Required[str]
+    head_branch: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    labels: NotRequired[list[str]]
+    reference: Required[Literal["head_branch", "title"]]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -45490,6 +45501,7 @@ class StewardshipAssignInput(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -45504,6 +45516,7 @@ class StewardshipAssignBody(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -45511,6 +45524,7 @@ class StewardshipAssignOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     changed: Required[bool]
     item: NotRequired[Optional["StewardshipItem"]]
+    dry_run: NotRequired[bool]
 
 
 class StewardshipItem(TypedDict, total=False):

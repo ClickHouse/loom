@@ -4137,6 +4137,9 @@ class KnowledgeSettings(BaseModel):
     # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
     # rest are dropped and counted under their rule (`cap`).
     knowledge_facets_per_item_max: Annotated[int, LIVE] = Field(default=64, ge=8, le=1_024)
+    # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+    # 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`.
+    knowledge_change_alias_commits_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=5_000)
     # The facet rules one source profile declares, 1 to 2,048; a profile past it is
     # refused with 422 `facet_rules_max`.
     knowledge_facet_rules_per_source_max: Annotated[int, LIVE] = Field(

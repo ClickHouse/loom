@@ -18,6 +18,7 @@ from server.auth.jwt import AuthInfo
 from server.code.domain import units
 from server.core import cursor_envelope, gcra
 from server.core.errors import (
+    BackendUnavailableError,
     CursorFiltersChangedError,
     CursorInvalidError,
     ReplyBudgetTooSmallError,
@@ -33,29 +34,40 @@ from server.knowledge.api.models_catalog import (
     ModeView,
     RungView,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerQualification
 from server.knowledge.app import (
     catalog,
     catalog_page,
     catalog_probe,
+    composites,
     conformance,
     lifecycle,
     sync_health,
 )
 from server.knowledge.app.catalog_sets import SetsRead
+from server.knowledge.domain import composites as composite_dom
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.catalog_card import CardType, access_digest, parse_examples
+from server.knowledge.domain.catalog_card import (
+    CardType,
+    access_digest,
+    card_uri,
+    parse_examples,
+)
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import composites as composite_store
 from server.knowledge.store.catalog import stat_row
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
+from tests.fixtures.composite_decl import composite_decl
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
@@ -927,6 +939,8 @@ class _Live:
     """A provider of two live sources' cards, one named as the document source `chat` is,
     each built only when no name or its own is asked for."""
 
+    card_type = "registration"
+
     async def cards(self, org: str, namespaces: Any, *, names: Any = ()) -> list[CatalogCard]:
         live = RungView(name="live")
         return [
@@ -1029,6 +1043,77 @@ def test_whether_a_card_is_shown_is_read_without_its_parts(
     assert asyncio.run(catalog.card_shown(ORG, NS, name, card_type)) is shown
     assert world.plans == [] and world.stats_reads == []
     assert world.probe_reads == [] and world.cost_reads == []
+
+
+def _unverified_composite(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The live provider and the composite provider registered, with an approved
+    composite `weekly` in NS, whose reach the reader's grant cannot verify; the names each
+    read of the composites asked for."""
+    decl = composite_dom.parse({**composite_decl(), "name": "weekly"}, max_parts=16)
+    at = WRITTEN.replace(tzinfo=None)
+    row = composite_store.CompositeRow(
+        org=ORG,
+        namespace=NS,
+        name="weekly",
+        digest=composite_dom.digest(decl),
+        description=decl.description,
+        declaration=composite_dom.declaration_json(decl),
+        state="approved",
+        set_at=at,
+        approved_at=at,
+        version=1,
+    )
+    asked: list[list[str]] = []
+
+    async def serving(
+        org: str, namespaces: Any, *, names: Any = (), cap: int
+    ) -> list[composite_store.CompositeRow]:
+        asked.append(sorted(names))
+        return [row] if NS in namespaces and (not names or "weekly" in names) else []
+
+    monkeypatch.setattr(composites.store, "serving", serving)
+    catalog.register_provider(_Live())
+    catalog.register_provider(composites.CompositeCards())
+    world.unverified = {NS}
+    return asked
+
+
+@pytest.mark.parametrize("card_type", ["registration", "repository_set"])
+def test_a_card_look_up_asks_only_the_provider_of_its_type(
+    world: _World, monkeypatch: pytest.MonkeyPatch, card_type: CardType
+) -> None:
+    """Fails when a look-up of a provider's card asks every provider: a composite of the
+    name in a namespace whose reach could not be verified then notes that reach
+    (`authz.readable_among`), though no card of the type looked up is shown."""
+    asked = _unverified_composite(world, monkeypatch)
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", card_type)) is False
+        assert asyncio.run(catalog.full_card(ORG, NS, "weekly", card_type)) is None
+    assert notes == [] and asked == []
+    # The composite's own look-up reads it and notes the reach it could not verify.
+    with degradations.scoped() as notes:
+        assert asyncio.run(catalog.card_shown(ORG, NS, "weekly", "composite")) is False
+    assert notes == ["identity: composite_reach_unverified"] and asked == [["weekly"]]
+
+
+def test_a_card_write_stores_a_call_of_a_registration_a_composite_shares_the_name_of(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card write answers 503, to retry, for an example's call of a
+    registration address no card is shown at, because a composite of that name lies in
+    a namespace whose reach could not be verified: the registration's absence is
+    certain, so the call reads a document, which takes the field. A call of the
+    composite's address still answers 503."""
+    _unverified_composite(world, monkeypatch)
+
+    def call(card_type: CardType) -> KnowledgeGetInput:
+        address = card_uri(NS, "weekly", card_type)
+        return KnowledgeGetInput(org=ORG, namespace=NS, source_uri=address, revision=2)
+
+    asyncio.run(catalog_probe.check_shown(SHARED, call("registration")))
+    with pytest.raises(BackendUnavailableError) as e:
+        asyncio.run(catalog_probe.check_shown(SHARED, call("composite")))
+    assert e.value.extra["reason"] == catalog_probe.CARD_SHOWN_UNVERIFIED
 
 
 @pytest.mark.parametrize(

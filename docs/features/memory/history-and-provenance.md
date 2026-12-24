@@ -1120,6 +1120,14 @@ act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of 
 item. A namespace holds at most 500 items under stewardship, memories and documents
 together.
 
+`dry_run:=true` judges an assignment and writes nothing: the answer is the one the call
+would get, with `dry_run: true`, and so is a refusal, such as the 422 for a steward who
+holds no grant. `loom stewardship assign` without `--apply` sends it and prints the
+change, or that `--apply` would change nothing, or that refusal with exit 1. A server
+that does not list `dry_run` among the fields of `stewardship.assign`
+(`ops.capabilities`) does not judge an assignment without storing it, so the command
+sends it nothing, says so and exits 2.
+
 Each item carries a `state`, the first of these that holds, and a `problem` when its
 steward cannot act:
 

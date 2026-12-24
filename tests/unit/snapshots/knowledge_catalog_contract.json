@@ -815,6 +815,34 @@
         "withheld"
       ]
     },
+    "repository_sets[].composite": {
+      "type": "CompositeCardView | null",
+      "required": false
+    },
+    "repository_sets[].composite.digest": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].composite.example": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].composite.params": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].composite.parts": {
+      "type": "array<map<string>>",
+      "required": false
+    },
+    "repository_sets[].composite.parts[]": {
+      "type": "map<string>",
+      "required": true
+    },
+    "repository_sets[].composite.parts[]{}": {
+      "type": "string",
+      "required": true
+    },
     "repository_sets[].continued": {
       "type": "boolean",
       "required": false
@@ -1993,6 +2021,7 @@
       "type": "string",
       "required": false,
       "enum": [
+        "composite",
         "registration",
         "repository_set",
         "source"
@@ -2163,6 +2192,34 @@
         "not_applicable",
         "withheld"
       ]
+    },
+    "sources[].composite": {
+      "type": "CompositeCardView | null",
+      "required": false
+    },
+    "sources[].composite.digest": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].composite.example": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].composite.params": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].composite.parts": {
+      "type": "array<map<string>>",
+      "required": false
+    },
+    "sources[].composite.parts[]": {
+      "type": "map<string>",
+      "required": true
+    },
+    "sources[].composite.parts[]{}": {
+      "type": "string",
+      "required": true
     },
     "sources[].continued": {
       "type": "boolean",
@@ -3342,6 +3399,7 @@
       "type": "string",
       "required": false,
       "enum": [
+        "composite",
         "registration",
         "repository_set",
         "source"

@@ -1146,7 +1146,7 @@ async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_show
         "phase": "backfill",
         "profile_version": 2,
         "target_digest": profiles.digest_text(
-            profiles.class_digests(SourceProfile(), item_links_write.applied_classes())
+            item_links_write.applied_digests(SourceProfile(), SourceProfile())
         ),
         "done": 1_200,
         "total": 5_000,
@@ -1204,7 +1204,7 @@ def test_a_profile_without_schemes_keeps_the_digest_and_row_it_had() -> None:
     list leaves both as they were, so no stored profile reads as changed."""
     p = _profile(links=[FIXED_BY])
     before = p.model_dump(mode="json")
-    del before["unresolvable_schemes"]
+    del before["unresolvable_schemes"], before["backports"]  # neither digested while empty
     assert profiles.digest(p) == hashing.sha256_value(before)
     [(_, _, row)] = [e for e in profiles.encode(p, 1, extra={}) if e[0] == "profile"]
     assert "unresolvable_schemes" not in row

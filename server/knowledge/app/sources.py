@@ -2518,11 +2518,12 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     # retry is no duplicate name. The apply after the store checks again under the lease.
     # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
+    merged = profiles.merge(profiles.SourceProfile(), input.profile)
     if not input.dry_run:
         await source_profile.require_open()
-    merged = profiles.merge(profiles.SourceProfile(), input.profile)
-    await source_profile.validate_all(input.org, input.namespace, merged)
+    await source_profile.validate_all(input.org, input.namespace, merged, kind=_kind_of(input))
     if not input.dry_run:
+        await source_profile.require_backports_open(merged)
         await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:
@@ -2539,6 +2540,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     return out
 
 
+def _kind_of(input: KnowledgeSourceAddInput) -> str:
+    """The kind an add stores: what its profile is checked under and its source holds."""
+    return input.kind.strip().lower()
+
+
 async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     from server.knowledge.app import slack_sources  # it imports this module
 
@@ -2549,7 +2555,7 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
             "source name: 2-32 lower-case letters, digits, - or _, starting with a letter",
             code="BAD_NAME",
         )
-    kind = input.kind.strip().lower()
+    kind = _kind_of(input)
     _require_kind(kind)
     controls, rules = _add_controls(input, name, kind), _add_rules(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)
