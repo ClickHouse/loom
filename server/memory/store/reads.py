@@ -329,7 +329,8 @@ _STATUSES_SQL = """
                argMax(status, version) AS status,
                argMax(superseded_by, version) AS superseded_by,
                -- argMax skips NULLs: take it over the flag, or a restored row reads deleted.
-               argMax(tombstoned_at IS NOT NULL, version) AS deleted/*newest_label*/
+               argMax(tombstoned_at IS NOT NULL, version) AS deleted,
+               argMax(ifNull(expires_at <= now(), 0), version) AS expired/*newest_label*/
         FROM loom.memory
         PREWHERE org = {org:String} AND /*key*/
         WHERE memory_id IN {ids:Array(UUID)}/*scope*/
@@ -350,12 +351,12 @@ def _newest_by_ids_sql(
 async def statuses_by_ids(
     org: str, namespace: str, ids: list[str], *, scope: ReadFilters, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """[{memory_id, status, superseded_by}] for the ids among `ids` the namespace holds
-    inside `scope`, read strongly; a tombstoned row's status is `deleted`, and an id whose
-    newest version the request's label scope leaves out is absent. An id whose
-    row a write of the same key replaced under another id (two first writes of a key
-    racing each mint one) drops out once the table's parts merge, as a read by id
-    answers found=false."""
+    """[{memory_id, status, superseded_by, expired}] for the ids among `ids` the namespace
+    holds inside `scope`, read strongly; a tombstoned row's status is `deleted`, a row past
+    its expiry the sweep has not reached is `expired`, and an id whose newest version the
+    request's label scope leaves out is absent. An id whose row a write of the same key
+    replaced under another id (two first writes of a key racing each mint one) drops out
+    once the table's parts merge, as a read by id answers found=false."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
@@ -365,6 +366,7 @@ async def statuses_by_ids(
             "memory_id": str(r["id"]),
             "status": "deleted" if r["deleted"] else str(r["status"]),
             "superseded_by": str(r["superseded_by"] or ""),
+            "expired": bool(r["expired"] and not r["deleted"]),
         }
         for r in await query_all_sliced(ch, sql, params, "ids")
     ]
@@ -2267,6 +2269,14 @@ def _identity_where(identity: Identity, where: list[str], params: dict[str, Any]
         params["sid"] = identity.session_id
 
 
+# A deleted row, or one past an expiry that deletes it, which the sweep has not reached yet:
+# `expiry.awaits_delete` over the row.
+_DELETED_SQL = (
+    "(tombstoned_at IS NOT NULL"
+    " OR (ifNull(expires_at <= now(), 0) AND on_expire IN ('', 'tombstone')))"
+)
+
+
 def _content_where(
     where: list[str],
     params: dict[str, Any],
@@ -2276,6 +2286,7 @@ def _content_where(
     pinned_only: bool,
     conflicted_only: bool,
     undecided_only: bool,
+    deleted_only: bool,
     key_prefix: str | None,
     source_trace: str | None,
     tag_filter: TagFilter | None,
@@ -2304,6 +2315,8 @@ def _content_where(
         where.append("status = 'conflicted'")
     if undecided_only:
         where.append(memory_stage.UNDECIDED_SQL)
+    if deleted_only:
+        where.append(_DELETED_SQL)
     if key_prefix is not None:
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
@@ -2325,6 +2338,7 @@ async def list_by_namespace(
     pinned_only: bool = False,
     conflicted_only: bool = False,
     undecided_only: bool = False,
+    deleted_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -2359,6 +2373,8 @@ async def list_by_namespace(
       - pinned_only: only rows where pinned=1
       - conflicted_only: only rows whose status is 'conflicted'
       - undecided_only: only rows that read undecided (`memory_stage.UNDECIDED_SQL`)
+      - deleted_only: only deleted rows and rows past an expiry that deletes them; asked
+                     with `include_tombstoned`
       - key_prefix:  startsWith(memory_key, prefix) — for hierarchical key spaces
       - tag_filter:  its tags matched as its `match` says: any one or every one, in
                      any case or exactly as memory.search matches, and none of its
@@ -2442,6 +2458,7 @@ async def list_by_namespace(
         pinned_only=pinned_only,
         conflicted_only=conflicted_only,
         undecided_only=undecided_only,
+        deleted_only=deleted_only,
         key_prefix=key_prefix,
         source_trace=source_trace,
         tag_filter=tag_filter,
@@ -2487,7 +2504,7 @@ async def list_by_namespace(
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value, 0 AS value_truncated, confidence, version, pinned,
             pinned_by, char_limit,
-            created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
+            created_at, updated_at, expires_at, on_expire, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
@@ -2530,7 +2547,7 @@ async def _locate_then_preview(
             org, namespace, agent, user_id, session_id,
             memory_key, memory_type, value_len > 2048 AS value_truncated,
             confidence, version, pinned, pinned_by, char_limit,
-            created_at, updated_at, expires_at, valid_at, tombstoned_at, redacted_at,
+            created_at, updated_at, expires_at, on_expire, valid_at, tombstoned_at, redacted_at,
             status, requires_review, run_id, source_trace, tags, entities, files,
             evidence_count, recall_count, last_recalled_at, sensitivity,
             content_sha256, verified_by, verified_at, verified_sha256, verified_via, confirmed_at,
@@ -2748,6 +2765,7 @@ async def count_by_namespace(
     pinned_only: bool = False,
     conflicted_only: bool = False,
     undecided_only: bool = False,
+    deleted_only: bool = False,
     key_prefix: str | None = None,
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
@@ -2799,6 +2817,7 @@ async def count_by_namespace(
         pinned_only=pinned_only,
         conflicted_only=conflicted_only,
         undecided_only=undecided_only,
+        deleted_only=deleted_only,
         key_prefix=key_prefix,
         source_trace=source_trace,
         tag_filter=tag_filter,

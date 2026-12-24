@@ -8598,6 +8598,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
+        "clean_up_auto": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -31716,6 +31717,7 @@ class MemoryAutoRetirement(TypedDict, total=False):
     applied_policy: NotRequired[str]
     winner_capture_origin: NotRequired[str]
     retired_capture_origin: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class MemoryBacklinksInput(TypedDict, total=False):
@@ -35025,6 +35027,7 @@ class MemoryListInput(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -35071,6 +35074,7 @@ class MemoryListBody(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -35138,6 +35142,7 @@ class MemoryListEntry(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     updated_at: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[str]]
+    expired: NotRequired[bool]
     valid_at: NotRequired[Optional[str]]
     tombstoned_at: NotRequired[Optional[str]]
     status: NotRequired[str]
@@ -37285,6 +37290,7 @@ class MemoryStatus(TypedDict, total=False):
     memory_id: Required[str]
     status: Required[str]
     superseded_by: NotRequired[str]
+    expired: NotRequired[bool]
 
 
 class MemorySuggestChangeInput(TypedDict, total=False):
@@ -38590,6 +38596,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     curator_mode: NotRequired[Optional[str]]
     review_policy: NotRequired[Optional[str]]
     memory_protection: NotRequired[Optional[str]]
+    clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     memory_protection_ready: NotRequired[bool]
     protected_counts: NotRequired[Optional["ProtectedCounts"]]
     tag_registry: NotRequired[Optional[list[dict[str, Any]]]]
@@ -38921,6 +38928,7 @@ class NamespaceEntry(TypedDict, total=False):
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
     memory_protection: NotRequired[str]
+    clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     user_corrections: NotRequired[Optional[bool]]
     link_suggestions: NotRequired[Optional[bool]]
     classification: NotRequired[Literal["standard", "restricted"]]
@@ -39214,6 +39222,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
+    clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
@@ -39309,6 +39318,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
+    clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
@@ -39327,6 +39337,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
     memory_protection: NotRequired[str]
+    clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
 

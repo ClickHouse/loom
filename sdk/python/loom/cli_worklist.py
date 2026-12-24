@@ -19,7 +19,8 @@ or, for `conflict`, in how many open conflicts, and the role and the operation t
 it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
-the hash an accept takes), or the command that settles one: for `channel_pending_notice`
+the hash an accept takes; for `misleading_memory`, the listing that gives each memory's
+reports), or the command that settles one: for `channel_pending_notice`
 the server CLI's `loom knowledge source update`, which prints the channel's notice and the
 command that confirms it, with the dashboard place to use without it and how to settle a
 channel without reading it, the same for `channel_proposed`, whose channel a person adds
@@ -159,6 +160,10 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.change_requests limit:=100 --namespace {ns}",
         "it lists each memory with its current text, what is asked and the fingerprint"
         " `memory.change_request_decide` takes",
+    ),
+    "misleading_memory": (
+        "memory prune --group misleading --namespace {ns}",
+        "it lists each memory with how often agents reported and used it; `--apply` expires them",
     ),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (

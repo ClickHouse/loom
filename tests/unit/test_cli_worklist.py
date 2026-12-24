@@ -98,6 +98,10 @@ READS = {
         "it lists each memory with its current text, what is asked and the fingerprint"
         " `memory.change_request_decide` takes",
     ),
+    "misleading_memory": (
+        "memory prune --group misleading --namespace team",
+        "it lists each memory with how often agents reported and used it; `--apply` expires them",
+    ),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
         "; SEEDER: its producer, the cell after REF",
@@ -770,8 +774,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Sixteen kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 16
+    # Seventeen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 17
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -913,6 +917,7 @@ def test_the_commands_it_prints_parse(
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
         "definition_dispute": ("definitions", "disputes"),
+        "misleading_memory": ("memory", None),
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),

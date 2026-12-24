@@ -913,7 +913,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files."
+          "description": "Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0 = sized from the host's CPUs and free memory and the run's files. A LOOM_STORAGE=chdb run always uses one process."
         },
         "code_backport_gaps_budget_s": {
           "default": 1800.0,
@@ -6289,6 +6289,19 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds a namespace's classify_endpoint may take to answer a write's classification; past it the write keeps the caller's memory_type."
+        },
+        "memory_clean_up_behind_interval_s": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a pass that left namespaces for the next one: 500 done, or the pass's time over (1 to 3600)."
+        },
+        "memory_clean_up_interval_s": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between passes of the automatic clean-up, which expires at most 50 memories a UTC day in each namespace that turned it on (`clean_up_auto`)."
         },
         "memory_code_links_batch": {
           "default": 500,
