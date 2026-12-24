@@ -1342,6 +1342,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Connection settings, a sealed credential and the target's schema description; no
     # memory content. Removed so an erased namespace cannot be read again.
     "live_sources.delete": ("loom.live_sources",),
+    # A namespace's composite reads: an admin's descriptions and declarations, no memory
+    # value and no person. Every version is deleted, so an approved one stops serving its
+    # card and no other can be approved again by the digest the audit log keeps.
+    "knowledge_composites.delete": ("loom.knowledge_composites",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
     # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
@@ -1711,10 +1715,6 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_calibration_result": "calibrated thresholds per namespace; numbers only.",
     "loom.categories": "namespace taxonomy (name, description, summary) authored by the operator",
     "loom.memory_schemas": "admin-authored record schemas.",
-    "loom.knowledge_composites": (
-        "admin-authored composite read declarations; no person: who set, approved or "
-        "removed one is in the audit log."
-    ),
     "loom.memory_schema_fields": "fields of the admin-authored record schemas.",
     "loom.profile_schemas": (
         "admin-authored profile schemas: property names and descriptions; each user's "

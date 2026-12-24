@@ -107,10 +107,11 @@ STATE_TABLES: dict[str, str] = {
     # A mirror outlives a deleted name until a namespace erasure: a new owner of the name
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
-    # A composite read outlives a namespace erasure, and a new owner would take over each
-    # version not removed: an approved one serves its card to the name's readers, a pending
-    # one is listed to the next admin (`include_pending`), and a superseded one can be
-    # approved again by its digest, which the audit log keeps.
+    # A composite read outlives a deleted name until a namespace erasure: a new owner of
+    # the name would take over each version not removed. An approved one serves its card
+    # to the name's readers, a pending one is listed to the next admin
+    # (`include_pending`), and a superseded one can be approved again by its digest,
+    # which the audit log keeps.
     "loom.knowledge_composites": f"FINAL WHERE {_AT} AND state != 'removed'",
     "loom.code_repos": f"FINAL WHERE {_AT} AND active",
     # A repository's audience grants outlive its retirement until the erasure purges

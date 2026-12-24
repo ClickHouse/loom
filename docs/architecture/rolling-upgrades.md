@@ -17832,11 +17832,12 @@ in ClickHouse as before.
      `knowledge.get` of `catalog://<namespace>/composite/<name>` with the card when the
      reader is shown it; N-1 reads that address as a document's and answers
      `found: false`, and its `knowledge.catalog` lists no composite card. The rows name no
-     person and hold no memory content, so no erasure step reads them; an org deletion
-     N-1 runs reaches the table through its `org` column (`org_scope.org_tables`). A
-     rollback below 383 leaves the rows unread and N-1's next index refresh turns the
-     composite lines into tombstones; once N serves again, the next approve or remove in a
-     namespace writes them back, as does the namespace's next refresh.
+     person and hold no memory content; a namespace erasure deletes them from rule 795's
+     build on, and an org deletion N-1 runs reaches the table through its `org` column
+     (`org_scope.org_tables`). A rollback below 383 leaves the rows unread and N-1's next
+     index refresh turns the composite lines into tombstones; once N serves again, the
+     next approve or remove in a namespace writes them back, as does the namespace's next
+     refresh.
      `tests/unit/test_composite_ops.py` and `tests/unit/test_composite_cards.py` check the
      gates; the mixed-version gate does not check this rule.
 
@@ -19007,6 +19008,38 @@ in ClickHouse as before.
      `tests/integration/test_document_catalog_pg.py` and
      `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
      mixed-version gate does not check this rule.
+
+795. **A namespace erasure deletes its composite reads** (no migration, no stored form):
+     N's namespace erasure deletes every row of `loom.knowledge_composites` in the erased
+     namespaces, whatever its state (`knowledge_composites.delete`, after
+     `authority_copy.forget` and before `knowledge_catalog_index.delete`), so an approved
+     composite stops serving its card and no version can be approved again by the digest
+     the audit log keeps. N-1 has no such step: a namespace saga it runs while both
+     builds serve completes with the namespace's composites stored, an approved one still
+     serving its card to readers of the name and every version not removed approvable by
+     its digest. A saga N-1 started and N resumes runs the step, which N-1's checkpoint
+     does not list; a saga N started and N-1 resumes skips it if N had not reached it.
+     The census does not count the table (`STEP_ONLY_TABLES`), so neither build reopens
+     the step for its rows. Every namespace erasure a build without the step completed
+     left the rows, one N-1 completes after a rollback included: request each again once
+     N serves alone, before the name is reused. Where the name was reused already, a new
+     request would erase the new owner's namespace too, and no op removes a superseded
+     version (`knowledge.composite.remove` takes a pending version by its digest, or a
+     name's pending and approved ones), so the operator deletes the earlier owner's rows,
+     those set by the time the erasure being repaired completed (the `completed_at` that
+     `erasure.status` answers for it, in UTC):
+     `DELETE FROM loom.knowledge_composites WHERE org = '<org>' AND namespace = '<ns>' AND set_at <= toDateTime64('<completed_at>', 3, 'UTC')`.
+     A version the new owner set in the same words, or approved by an earlier digest, is
+     the earlier row: its admin sets it again, and approves it where it served. The
+     namespace's catalogue index keeps the deleted approved versions' lines until its next
+     refresh turns them into tombstones, though no card serves them, since a card reads
+     the approved versions live. No op refreshes the index alone; a change to one of the
+     namespace's catalogue cards refreshes it at once (a composite approve, a remove that
+     retires an approved version, a source's add, removal or card edit), and a governance
+     pass refreshes it once its last refresh is an hour old. Both builds read and write
+     rows of one form.
+     `tests/unit/test_erasure_late_steps.py` and `tests/unit/test_erasure_step_order.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
