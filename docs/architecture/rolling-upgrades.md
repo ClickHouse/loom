@@ -6630,23 +6630,22 @@ in ClickHouse as before.
      not check this rule.
 
 330. **A validation refusal's error list is bounded by N only** (no migration, no stored
-     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
-     of the MCP tool error of the same call in `structuredContent.errors` and of a
-     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
-     `ctx`, within the lengths of the
-     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
-     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
-     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
-     `msg` of the errors listed, which both builds serve, and reads an absent
-     `errors_more` as no error left out. The ledger row's and the code trace row's
-     error text are built from the list each build answers, so the same refused call
-     can read differently on the two builds; the code, the class and the
-     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
-     call sent only when the name can be listed; N-1 names it always. No fleet gate,
-     and a rollback leaves nothing behind.
+     form): N lists up to the first 20 errors of a 422 `VALIDATION_FAILED` in
+     `detail.errors`, of the MCP tool error of the same call in
+     `structuredContent.errors` and of a route's own 422 in `detail`. Each has `type`,
+     `loc`, `msg` and the scalar values of `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none has
+     `input`; `errors_more` counts the errors left out. N-1 lists every error, over HTTP
+     each with its `input`, and sends no count. A client reads `type`, `loc` and `msg`
+     of the errors listed, which both builds serve, and reads an absent `errors_more` as
+     no error left out. The ledger row's and the code trace row's error text are built
+     from the list each build answers, so the same refused call can read differently on
+     the two builds; the code, the class and the 200-character bound are the same. N's
+     MCP `ORG_MISMATCH` refusal names the org the call sent only when the name can be
+     listed; N-1 names it always. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_validation_refusal_bounds.py` and
-     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version gate
+     does not check this rule.
 
 331. **Clients read upstream change kinds they do not know** (no migration, no wire
      change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
@@ -18122,21 +18121,23 @@ in ClickHouse as before.
      rows do not hold, and `code.callers` and `code.callees` of its definitions can answer
      empty. N's name gate reads both scopes as a script definition's. N-1's reads N's as
      native: a script call in another file that N-1 derives while N's rows stand binds to
-     none of them, but a C++ or Rust call can bind one by its bare name, since the gate
-     keeps native definitions for a native caller, or find a name it bound alone ambiguous
-     and bind none. Either stays until a commit changes the calling file, as the runs below
-     do not read it. A call, base or Markdown reference in
-     another file names the id the name table held when its file was read, so once N
-     re-reads the top-level file, `code.callers` of the definition leaves out the files
-     read before. On N-1, a top-level file and the file of its name directly in `root/`
-     that hold one definition share its symbol row, since the key of `loom.code_symbols`
-     holds no path, and the row names the file indexed last. When N reads the top-level
-     file while the row names it, by a commit or the re-read, the file no longer holds the
-     key and N tombstones the row: the definition in `root/` then has no live symbol row
-     until its file is read again, and `loom code reconcile --heal` does not re-read that
-     file, whose chunks are current. A memory link keeps the name it was last read under.
-     N's local name of a top-level file's definition drops the top level's name before the
-     file's stem, `/` or `root` (`anchor.local_name`), so a link N-1 wrote as
+     none of them, and a call of these languages can bind the one other definition of its
+     name, since `_Rung.pick` then finds a single candidate; the second run below derives
+     every file of these languages again, so that edge does not outlast the runs. A C++ or
+     Rust call can bind one of N's rows by its bare name, since the gate keeps native
+     definitions for a native caller, or find a name it bound alone ambiguous and bind none.
+     Either stays until N derives that file's edges again, which the runs below do not do. A
+     call, base or Markdown reference in another file names the id the name table held when
+     its file was read, so once N re-reads the top-level file, `code.callers` of the
+     definition leaves out the files read before. On N-1, a top-level file and the file of
+     its name directly in `root/` that hold one definition share its symbol row, since the
+     key of `loom.code_symbols` holds no path, and the row names the file indexed last. When
+     N reads the top-level file while the row names it, by a commit or the re-read, the file
+     no longer holds the key and N tombstones the row: the definition in `root/` then has no
+     live symbol row until its file is read again, and `loom code reconcile --heal` does not
+     re-read that file, whose chunks are current. A memory link keeps the name it was last
+     read under. N's local name of a top-level file's definition drops the top level's name
+     before the file's stem, `/` or `root` (`anchor.local_name`), so a link N-1 wrote as
      `root.app::run` follows `/.app::run` at its file's next change and reads `moved`; N-1
      reads a link N wrote as `/.app::run` `missing` at its file's next change, until N
      serves and finds its name again. The JVM tier's converter of each build names a
@@ -18320,7 +18321,98 @@ in ClickHouse as before.
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
      mixed-version gate does not check this rule.
 
-774. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
+774. **A top-level Go package is named after the top level `/`** (no migration; the Go lane
+     is outside the extractor stamp). N names the definitions of a Go package at the top of
+     a repository under the scope `/.<clause>` (`/.main::Run` of `package main` in
+     `main.go`), and N-1 under `root.<clause>`, the scope the package of a top-level `root/`
+     directory with that clause has on both builds, so each such definition has another
+     symbol id, and its chunks other ids, on each build. Neither build re-reads a file
+     because the other indexed it: a top-level file keeps the symbol and chunk rows of the
+     build that indexed it last, and its edges are those of the build that derived them
+     last, which a dependents pass does without indexing the file again. A file that imports
+     the top-level package reads it under the scope of the build that derives its edges
+     (`lang_go.go_dir_scope`), so while the two differ, its calls bind none of the package's
+     definitions through the import, the top-level file's own edges name ids its symbol rows
+     do not hold, and `code.callers` and `code.callees` of its definitions can answer empty.
+     The name gate of each build reads both scopes as a script definition's. N's language
+     gate reads `/.` as the top level, so a Go call keeps N's rows where a `.go` file sits
+     at the top, and N-1's rows of a top-level package only where `root/` holds one, as N-1
+     does. N-1's reads no directory at `/`: a Go call that N-1 derives while N's rows stand
+     binds none of them, at its import or at the repository-wide rung, and can bind the one
+     other definition of its name there, such as that of a `root/` package of the same
+     clause; the second run below derives every Go file again, so that edge does not outlast
+     the runs. A call, base or Markdown reference in another file names the id the name
+     table held when its file was read, so once N re-reads the top-level file,
+     `code.callers` of the definition leaves out the files read before. A call of another
+     language whose name table is gated by class alone, such as a C# call, can bind a Go
+     definition by its bare name; such an edge keeps the id it named until that file's edges
+     are derived again, which the runs below do not do, since such a call does not reach Go
+     code. On N-1, a top-level package and a `root/` package of one clause share the symbol
+     row of a definition both declare with one signature, since the key of
+     `loom.code_symbols` holds no path, and the row names the file indexed last. When N
+     reads the top-level file while the row names it, by a commit or the re-read, the file
+     no longer holds the key and N tombstones the row: the definition in `root/` then has no
+     live symbol row until its file is read again, and `loom code reconcile --heal` does not
+     re-read that file, whose chunks are current. A memory link keeps the name it was last
+     read under. N's local name of a top-level Go file's definition drops the package scope
+     under either name of the top level, `/` or `root` (`anchor.local_name`), so a link N-1
+     wrote as `root.main::Run` follows `/.main::Run` at its file's next change and reads
+     `moved`; N-1 reads a link N wrote as `/.main::Run` `missing` at its file's next change,
+     or `moved` where the file is named after its package clause (`main.go`), until N serves
+     and finds its name again. The Go compiler tier's converter of each build names a
+     top-level package as that build's lane does, and a module keeps the compiler rows of
+     the pass that converted it last, so the two tiers' rows of a top-level package's
+     definitions do not fold until a pass of N converts its module, which the Go tier does
+     when a commit changes a `.go`, `go.mod` or `go.sum` file of the module. As soon as N
+     serves alone, re-read the top-level `.go` files with `loom code backfill --paths-file`
+     and `--embed`, then, once that run has finished, every Go and Markdown file the same
+     way with `--edges-second-pass`
+     ([after upgrading](../features/code-index/overview.md#language-support)). The second
+     run reads its files in list order, and until it reads a `root/` file whose row the
+     first run tombstoned, a caller of that `root/` package finds none of its definitions
+     and can bind the top-level one by its bare name. Its edge pass then derives the edges
+     of every listed file again against the finished name table: it parses each file a
+     second time and writes only the edges and declined sites that change. Rollback: the
+     same two runs on N-1 restore its names. `tests/unit/test_code_go_top_level.py` checks
+     N's names and ids, the importer edges, the language gate, that the `root/` re-read
+     restores the row a top-level read tombstones and that a call bound before it binds the
+     `root/` definition once derived again, `tests/unit/test_code_anchor.py` the link that
+     follows a definition across the two names, `tests/unit/test_code_link_deps.py` the code
+     a link's definition calls, and `tests/unit/test_scip_go_names.py` the compiler tier's
+     names; the mixed-version gate does not check this rule.
+
+775. **A validation refusal names a caller's key whole or not at all on N only** (no
+     migration, no statement; the text of `error` in the `args` map of a refused call's
+     row of `loom.agent_events` and of `error_text` in `loom.code_search_trace` changes
+     form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
+     `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
+     same call and the `detail` of a route's own 422. A key that cannot be listed (an
+     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
+     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
+     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
+     errors after the first only while the `loc`s listed take at most 16,384 bytes
+     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
+     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     of segments and `errors_more` as the count left out on both builds, and a client
+     that compares a `loc` with the keys it sent finds a long key whole on N and cut on
+     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
+     key or name segment that would take it past that, or that the 200-character bound
+     would change, ends the field at its parent with ` (at a name that is not shown)`, a
+     note that ends a listed `msg` moves to after the field, and the later errors follow
+     in order while each fits whole. N-1's rows join every error and cut the text at 200
+     characters, which can cut a key or drop the message. The code, the class and the
+     200-character bound are the same on both builds. Each build writes the rows of the
+     calls it serves and no build rewrites one, so the rows of a rollout hold both forms
+     for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
+     rule whose leaf names `error` in `args_equal` compares the text of the build that
+     wrote the row. The server package's client line reads the answer of either build.
+     No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py`,
+     `tests/unit/test_code_trace_decidable.py` and
+     `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
+     mixed-version gate does not check this rule.
+
+776. **A first index an N-1 ingest worker finishes** (`backfill_edges_owed:index` and
      `backfill_head:index` in `loom.code_index_state`, no migration): once every file is
      indexed, N resolves their edges again in slices before it writes `git_head`. N-1 knows
      neither the pass nor the pinned commit: it takes the cursor at the end as done and
