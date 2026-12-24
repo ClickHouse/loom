@@ -4151,10 +4151,10 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
             key, at = identity_key(e), (str(head.memory_id), int(head.version))
             await memory_repo.keep_history_row(key, *at, ch=run.ch)
             trace = _trace(run, e, int(head.version))
-            swept = str(e["swept"])
+            marker = str(e["swept"])  # a sweep's, or none for a delete's
             await handlers.carry_tombstone(
                 head,
-                expire_reason=swept,
+                expire_reason=marker,
                 trace=trace,
                 before=before,
                 types=types,
