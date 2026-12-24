@@ -225,9 +225,49 @@ write the run makes afterwards is labelled from them.
   bisect reads no vocabulary and no cause statements from it, and a review brief and a
   symbol history list no open issue that names a function.
 - **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
-  and `tracker.source.set_mapping` refuse a binding on Loom's store with `NOT_EXTERNAL`.
-  `tracker.source.set_mapping` refuses `store` and `store_spec` on any binding with
-  `store_switch_unsupported`: a binding keeps the store it was added with.
+  and a `tracker.source.set_mapping` with neither `store` nor `store_spec` refuse a binding
+  on Loom's store with `NOT_EXTERNAL`. Its mapping changes once it is
+  [switched back](#switching-stores) to its external database.
+
+## Switching stores
+
+`tracker.source.set_mapping` with `store` switches the store a binding reads; with
+`store_spec` alone it changes the spec of a binding on Loom's store. Only an admin of every
+namespace of the binding may send it, and `dry_run: true` checks and writes nothing.
+
+```bash
+loom call tracker.source.set_mapping org=acme name=code store=loom \
+  store_spec:='{"read_namespaces":["team"]}' dry_run:=true
+loom call tracker.source.set_mapping org=acme name=code store=external
+```
+
+- **To Loom's store.** `store: loom` takes a `store_spec`, or the one the binding kept from
+  an earlier switch, and runs the checks of an add on Loom's store. It answers 503
+  `rollout_incomplete` until every replica reads such bindings. While some items have no
+  host document id, so their id follows their address, it refuses 422
+  `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
+  source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
+  filled spec and the count.
+- **Back to the external database.** `store: external` probes the database the binding
+  keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
+  stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store
+  keeps no external database and refuses with `NO_EXTERNAL`.
+- **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
+  store the external connection, credential and mapping, on the external database the
+  spec. Switching back needs only `store`. `tracker.source.list` shows a binding on Loom's
+  store with the `host` and `database` it keeps, empty when it keeps none.
+- **When a switch is served.** Each request reads the store its binding names by the
+  binding's key, at most a second old, so every replica serves a switch from its next
+  request, with no restart. A replica whose registry snapshot still names the other store
+  reads the registry again once. A request that can read neither answers
+  `tracker_unavailable` rather than read the store the binding left.
+- **Item ids.** Ids do not change across a switch when the external database's
+  `upstream_id` is the item's host document id, as the [tracker feed](github-feed.md)
+  writes it: both stores then derive the same [item id](#item-ids).
+- **Audit.** Each switch writes one `tracker.source.store_switch` audit row in each
+  namespace of the binding before its registry row: the binding's name, `from`, `to`, the
+  spec's digest (`store_spec_sha256`), `ids_follow_addresses` and `allow_address_ids`. When
+  an audit row cannot be written, the binding is not switched.
 
 ## Checking a binding
 
@@ -267,7 +307,8 @@ binding's org: `loom call tracker.source.check name=<name> --org <org>`.
 
 `tracker.source.list` shows its row with `store: loom` and `mode: loom`, a closed breaker,
 no freshness counts and no feed, and its `store_spec` to an admin of every one of its
-namespaces.
+namespaces. The dashboard's Trackers list shows the same row, with a Store… action that
+checks and sends a switch, and a preview of one item as `tracker.item` returns it.
 
 ## Cache and erasure
 

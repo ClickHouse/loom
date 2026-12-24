@@ -11,8 +11,10 @@ once by the app layer (`server/tracker/app/source.py`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
@@ -77,15 +79,25 @@ async def no_rows() -> list[dict[str, Any]]:
     return []
 
 
+def _in_database(sql: str, was: str, now: str) -> str:
+    """`sql` with each table it names in database `was` named in `now` instead."""
+    return re.sub(rf"(?<![\w.]){re.escape(was)}\.", lambda _: f"{now}.", sql)
+
+
 class SourceGate(Protocol):
     """What a read needs from outside the store, for either store a binding reads (an
     external database, or Loom's own: `cfg.store`). `query_rows` raises
     `TrackerUnavailable` when the client cannot serve (breaker open,
     credential unset); `ensure_contract` raises `ContractFailed` when the
-    schema falls short. `read_scope` is what the caller reads of the binding, fixed once
-    per request; `edges` the strong links of items over Loom's store, read by their keys."""
+    schema falls short. `active_binding` is the namespace bound to the store its
+    binding reads now, which may be newer than the snapshot `cfg` came from (None: no
+    longer configured; `TrackerUnavailable` when it cannot be read). `read_scope` is what
+    the caller reads of the binding, fixed once per request; `edges` the strong links of
+    items over Loom's store, read by their keys."""
 
     async def refresh_sources(self) -> None: ...
+
+    async def active_binding(self, cfg: Any) -> Any | None: ...
 
     def configured(self, cfg: Any) -> bool: ...
 
@@ -148,6 +160,12 @@ class SourceBase:
         # what this request's caller reads of the binding (`read_scope`), read once
         self._read_scope: ReadScope | None = None
         self._scope_lock = asyncio.Lock()
+        # the store the binding reads now (`_bind`), read once, or its refusal; `_unbound_db`
+        # is the database a statement formatted before it names
+        self._bound = False
+        self._unbindable: TrackerUnavailable | None = None
+        self._bind_lock = asyncio.Lock()
+        self._unbound_db = self.db
 
     # -- guards ----------------------------------------------------------------
 
@@ -212,14 +230,16 @@ class SourceBase:
 
     @property
     def on_loom(self) -> bool:
-        """Whether the binding reads Loom's own store."""
+        """Whether the binding reads Loom's own store, as last read: the snapshot's word
+        until admission binds the store it reads now (`reads_loom`)."""
         return self.cfg is not None and self.cfg.store == "loom"
 
     async def reads_loom(self) -> bool:
-        """`on_loom` as the binding's reads see it: a namespace this process's snapshot
-        lacks is looked up after the refresh admission makes, so a caller that decides by
-        it before any read decides as the reads will."""
-        await self._look_up()
+        """Whether the binding reads Loom's own store, once admission bound the store it
+        reads now (`_bind`), for a reader that picks its path before its first read. When
+        admission refuses, the snapshot's word: the read that follows refuses alike."""
+        with contextlib.suppress(TrackerUnavailable):
+            await self._admit()
         return self.on_loom
 
     async def _look_up(self) -> None:
@@ -288,6 +308,7 @@ class SourceBase:
             raise TrackerUnavailable(
                 f"{self.org}/{self.namespace} is not a configured tracker namespace"
             )
+        await self._bind()
         if not _the_gate().configured(self.cfg):
             if self.cfg.store == "loom":
                 raise TrackerUnavailable(
@@ -310,6 +331,37 @@ class SourceBase:
                     f"{self.namespace} is configured restricted but its directory row is not"
                 )
         self._require_audience()
+
+    async def _bind(self) -> None:
+        """Bind the store the binding reads now, once per instance (a request), before
+        anything reads its endpoint or credential: a switch made on any replica is served
+        from the next request, whatever store this process's snapshot names. Raises
+        `TrackerUnavailable` when the binding is no longer configured or cannot be read,
+        to every reader of the request: the next request reads it again."""
+        async with self._bind_lock:
+            if self._bound:
+                return
+            if self._unbindable is not None:
+                raise self._unbindable
+            assert self.cfg is not None
+            try:
+                cfg = await _the_gate().active_binding(self.cfg)
+                if cfg is None:
+                    raise TrackerUnavailable(
+                        f"{self.org}/{self.namespace} is not a configured tracker namespace"
+                    )
+            except TrackerUnavailable as e:
+                self._unbindable = e
+                raise
+            self._unbound_db = self.db
+            self.cfg, self.db, self._bound = cfg, cfg.database, True
+
+    def _in_bound_database(self, sql: str) -> str:
+        """`sql` naming the database of the store admission bound: a statement formatted
+        before admission names the one the snapshot gave, which a switch made since left."""
+        if self._unbound_db and self._unbound_db != self.db:
+            return _in_database(sql, self._unbound_db, self.db)
+        return sql
 
     def _require_audience(self) -> None:
         """A restricted namespace serves nothing until a namespace admin declares
@@ -639,6 +691,7 @@ class SourceBase:
         binds (the digest keys them in the cache). A read whose rows are cached never
         renders it."""
         assert self.cfg is not None
+        sql = self._in_bound_database(sql)
         if self.cfg.store == "loom":
             spec = self.cfg.store_spec
             if spec is None:

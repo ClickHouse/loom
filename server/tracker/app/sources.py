@@ -38,10 +38,11 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.core.logging_config import request_id_var
 from server.core.secrets_at_rest import SealingUnavailable, root_names
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
-from server.observability import degradations
+from server.observability import audit, degradations
 from server.observability.metrics import record_tracker_edges_dropped
 from server.operations.base import Role, rank_role
 from server.settings import settings
@@ -644,7 +645,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
             if e.source == key
         ]
         if ep is not None and ep.store == "loom":
-            out.append(_loom_row(name, key, ep, ns_views))
+            out.append(_loom_row(name, key, ep, ns_views, registry_sources.find(input.org, name)))
             continue
         configured = ep is not None and sources.credential_configured(key)
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
@@ -680,23 +681,28 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     )
 
 
-def _loom_row(name: str, key: str, ep: Any, ns_views: list[dict[str, Any]]) -> dict[str, Any]:
+def _loom_row(
+    name: str, key: str, ep: Any, ns_views: list[dict[str, Any]], row: DbSource | None
+) -> dict[str, Any]:
     """A binding on Loom's store as the listing shows it, from its stored spec: configured
     when the spec parses, a breaker no external client can trip, no freshness (counts over
     Loom's store depend on the caller's reach, and the listing's are published to every
-    caller) and no feed. Its spec is shown to an admin of every one of its namespaces."""
+    caller) and no feed. Its spec is shown to an admin of every one of its namespaces. Its
+    host and database are those of the external database its registry `row` keeps for
+    switching back, empty for a binding added on Loom's store."""
     from server.tracker.domain import sources
 
     spec = store_loom.parse_spec(ep.store_spec_json)
     admin = current_auth() is None or (
         bool(ns_views) and all(v["held_role"] == "admin" for v in ns_views)
     )
+    kept = row if row is not None and row.host else None
     return {
         "name": name,
         "origin": sources.source_origin(key),
-        "host": "",
-        "port": 0,
-        "database": "",
+        "host": kept.host if kept else "",
+        "port": kept.port if kept else 0,
+        "database": kept.database if kept else "",
         "configured": spec is not None,
         "contract": _loom_contract_view(name, spec),
         "breaker": {"state": "CLOSED", "consecutive_failures": 0},
@@ -1530,20 +1536,15 @@ async def handle_tracker_source_set_mapping(
     checks as add (mapping over the live tables, a row read through each),
     then a new version of its registry row, written under the source's claim from the
     row as stored then (`_require_as_checked`). `mapping: null` returns it to
-    the views case."""
+    the views case. With `store` or `store_spec`, switch the store it reads
+    (`_switch_store`)."""
     from server.tracker.app import registry_sources
 
-    for field in ("store", "store_spec"):
-        if getattr(input, field) is not None:
-            raise ValidationError(
-                "this build does not switch a tracker's store; that needs every replica "
-                "upgraded to a release with tracker store switching",
-                reason="store_switch_unsupported",
-                field=field,
-            )
     _require_self_service()
     name = str(input.name).strip().lower()
     key, src = await _authority(input.org, name, "every")
+    if input.store is not None or input.store_spec is not None:
+        return await _switch_store(input, name, key, src)
     if src.store == "loom":
         raise ValidationError(
             f"{name!r} reads Loom's store, which takes no mapping", code="NOT_EXTERNAL"
@@ -1577,6 +1578,114 @@ async def handle_tracker_source_set_mapping(
     return TrackerSourceSetMappingOutput(
         name=name, contract=_contract_shown(report, name), dry_run=dry_run, written=not dry_run
     )
+
+
+STORE_SWITCH_EVENT = "tracker.source.store_switch"
+
+
+async def _switch_store(
+    input: TrackerSourceSetMappingInput, name: str, key: str, src: DbSource
+) -> TrackerSourceSetMappingOutput:
+    """Switch the store the binding `src` reads to `input.store` (its own store when only
+    `store_spec` is sent), keeping the other store's settings on the row for switching
+    back: Loom's store after the same checks as an add of its spec, and once every replica
+    reads such rows; the external database after the probe of its stored connection, with
+    the mapping sent (an omitted one keeps the stored mapping, `null` returns to views).
+    One `tracker.source.store_switch` audit row per namespace is written before the row,
+    so no switch lands unrecorded, and this process serves the switch from its next
+    request; every other one from the next request it reads the row on."""
+    from server.tracker.app import loom_reads, registry_sources
+
+    target = input.store or src.store
+    dry_run = bool(input.dry_run)
+    follow: int | None = None
+    spec: store_loom.StoreSpec | None = None
+    if target == "loom":
+        if input.mapping is not None:
+            raise ValidationError("store loom takes no mapping", code="BAD_INPUT")
+        spec = input.store_spec or store_loom.parse_spec(src.store_spec_json)
+        if spec is None:
+            raise ValidationError(store_loom.NEEDS_READ_NAMESPACES, code="BAD_STORE_SPEC")
+        await _require_store_fleet()
+        spec = store_loom.filled(spec)
+        report = dataclasses.replace(await _check_store_spec(input.org, spec), source=name)
+        follow = await loom_reads.ids_following_addresses(src, spec)
+        if follow and not dry_run and not input.allow_address_ids:
+            raise ValidationError(
+                f"{follow} items of {name!r} have no stable host id yet, so their ids would "
+                "change after a move or a later switch; retry once the source's sync has "
+                "recorded their ids, or send allow_address_ids",
+                code="IDS_FOLLOW_ADDRESSES",
+                ids_follow_addresses=follow,
+            )
+        mapping_json, spec_json = src.mapping_json, store_loom.spec_json(spec)
+    else:
+        if input.store_spec is not None:
+            raise ValidationError("store_spec applies to store loom only", code="BAD_INPUT")
+        if not src.host:
+            raise ValidationError(
+                f"{name!r} keeps no external database to switch to", code="NO_EXTERNAL"
+            )
+        sent = "mapping" in input.model_fields_set
+        mp = _parsed_mapping(input.mapping if sent else src.mapping_json)
+        _probe, report = await _probe_or_refuse(
+            host=src.host,
+            port=src.port,
+            secure=src.secure,
+            database=src.database,
+            user=src.user,
+            password=_stored_password(src),
+            key=key,
+            refuse_contract=not dry_run,
+            mapping=mp,
+        )
+        mapping_json = mp.to_json() if mp is not None else ""
+        spec_json = src.store_spec_json
+    out = TrackerSourceSetMappingOutput(
+        name=name,
+        contract=_contract_shown(report, name),
+        dry_run=dry_run,
+        written=not dry_run,
+        store=target,
+        store_spec=spec,
+        ids_follow_addresses=follow,
+    )
+    if dry_run:
+        return out
+    subject = acting_subject() or "anonymous"
+    async with source_change(input.org, name):
+        stored = await _stored(src)
+        _require_as_checked(stored, src, probed=True)
+        subject_of = {
+            "name": name,
+            "from": stored.store,
+            "to": target,
+            "store_spec_sha256": store_loom.spec_digest(spec) if spec is not None else "",
+            "ids_follow_addresses": follow,
+            "allow_address_ids": bool(input.allow_address_ids),
+        }
+        for ns in sorted(stored.namespaces):
+            await audit.emit_strict(
+                STORE_SWITCH_EVENT,
+                org=input.org,
+                namespace=ns,
+                actor=subject,
+                subject=subject_of,
+                request_id=request_id_var.get() or "",
+            )
+        switched = dataclasses.replace(
+            stored, store=target, store_spec_json=spec_json, mapping_json=mapping_json
+        )
+        await to_its_end_within_claims(
+            registry_sources.insert_source(switched),
+            name=f"tracker.source.set_mapping {name}",
+        )
+        # before the refresh: this process serves its own switch from the next request
+        registry_sources.forget_active(input.org, name)
+        await registry_sources.refresh_db_sources(force=True)
+        if target == "external":
+            contract_reports.remember(key, report)
+    return out
 
 
 async def handle_tracker_source_set_audience(
@@ -1942,7 +2051,7 @@ async def _stored(checked: DbSource) -> DbSource:
 
 def _probed(src: DbSource) -> tuple[Any, ...]:
     """What a probe of `src` connects to, signs in with and reads through, as its row
-    stores it: the sealed password, never the opened one."""
+    stores it: the sealed password, never the opened one, and the store it reads."""
     return (
         src.host,
         src.port,
@@ -1951,6 +2060,8 @@ def _probed(src: DbSource) -> tuple[Any, ...]:
         src.user,
         src.password_enc,
         src.mapping_json,
+        src.store,
+        src.store_spec_json,
     )
 
 
@@ -1959,8 +2070,9 @@ def _require_as_checked(stored: DbSource, checked: DbSource, *, probed: bool) ->
     claim, when it is not the row the call checked before it: when it names another
     namespace or classifies one otherwise than the caller's authority was decided on
     (`_authority`), or, for a call that `probed` the source, when another change replaced
-    its endpoint, credential or mapping since, so no credential and mapping are stored
-    together that no probe read through. The call sent again checks the row as it is."""
+    its endpoint, credential, mapping or store since, so no credential and mapping are
+    stored together that no probe read through, and no switch is decided on a store the
+    binding has left. The call sent again checks the row as it is."""
     restricted = {ns: bool(spec.get("restricted")) for ns, spec in stored.namespaces.items()}
     decided = {ns: bool(spec.get("restricted")) for ns, spec in checked.namespaces.items()}
     if restricted != decided or (probed and _probed(stored) != _probed(checked)):

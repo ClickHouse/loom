@@ -4,25 +4,32 @@ pass through.
 `tracker_source(org, namespace)` opens a namespace's source; `nearest_items`
 is the vector read over loom's own index of the record. `_AppGate` is what the
 store's admission and bounded read need from outside the store: the
-self-service registry's refresh, the QA client (credential and read) or, for a
-binding on Loom's store, `loom_gate`, the record-contract check, the directory's
-classification of a restricted namespace and the namespace's relation registry. It
-is installed when this package is imported.
+self-service registry's refresh and the store a binding reads now, the QA client
+(credential and read) or, for a binding on Loom's store, `loom_gate`, the
+record-contract check, the directory's classification of a restricted namespace and the
+namespace's relation registry. It is installed when this package is imported.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import logging
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from server.tracker.app import loom_gate
+from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import ReadScope
 from server.tracker.store import source as store_source
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import install_gate
+
+logger = logging.getLogger(__name__)
+
+_UNREAD = "the tracker binding could not be read"
 
 
 class _AppGate:
@@ -33,6 +40,43 @@ class _AppGate:
         from server.tracker.app import registry_sources
 
         await registry_sources.refresh_db_sources()
+
+    async def active_binding(self, cfg: Any) -> Any | None:
+        """`cfg` bound to the store its registry row names now (`active_store`, at most a
+        second old), None for a row that is gone or retired. The operator's JSON declares
+        external sources only, so its bindings read no row. When the row names another store
+        than this process's snapshot, one of the two is stale: the row is read again past the
+        cache, and when it still disagrees the snapshot is read again (the forced read a
+        registry write makes), since the store left behind has no endpoint for the other
+        store's reads. Raises `TrackerUnavailable` when the row cannot be read or the fresh
+        snapshot still disagrees: a read never falls back to the store the snapshot names,
+        which the binding may have just left."""
+        from server.tracker.app import registry_sources
+        from server.tracker.domain import sources
+        from server.tracker.domain.namespaces import tracker_namespace
+
+        if sources.source_origin(cfg.source) != "registry":
+            return cfg
+        org, name = cfg.org, sources.key_name(cfg.source)
+        try:
+            row = await registry_sources.active_store(org, name)
+            if row is not None and row.active and row.store != cfg.store:
+                registry_sources.forget_active(org, name)
+                row = await registry_sources.active_store(org, name)
+                if row is not None and row.active and row.store != cfg.store:
+                    await registry_sources.refresh_db_sources(force=True)
+                    cfg = tracker_namespace(cfg.org, cfg.namespace)
+                    if cfg is not None and cfg.store != row.store:
+                        raise TrackerUnavailable(_UNREAD)
+        except TrackerUnavailable:
+            raise
+        except Exception as e:
+            logger.warning("tracker: the binding's store read failed: %s", type(e).__name__)
+            raise TrackerUnavailable(_UNREAD) from e
+        if row is None or not row.active or cfg is None:
+            return None
+        spec = store_loom.parse_spec(row.store_spec_json) if row.store == "loom" else None
+        return dataclasses.replace(cfg, store=row.store, store_spec=spec)
 
     def configured(self, cfg: Any) -> bool:
         from server.tracker.domain import sources

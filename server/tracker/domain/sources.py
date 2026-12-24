@@ -151,7 +151,8 @@ class DbSource:
     # unwrapped in this process: `password` is '' until the snapshot is read again.
     password_waits: bool = False
     # `external` (the database above) or `loom` (Loom's own store, as `store_spec_json`
-    # says: host, database and credential are empty)
+    # says: host, database and credential are the external database kept for switching
+    # back, empty for a binding added on Loom's store)
     store: str = "external"
     store_spec_json: str = ""
 
@@ -311,8 +312,9 @@ def _operator(text: str) -> _Operator:
 def _endpoint_from_json(
     key: str, name: str, org: str, raw: Any, *, registry: bool = False
 ) -> TrackerEndpoint | None:
-    """A source's endpoint. A registry row on Loom's store has no host or database; every
-    other source needs both, the operator's always: its JSON declares external sources only."""
+    """A source's endpoint. That of a registry row on Loom's store has no host or database,
+    whatever external database the row keeps for switching back; every other source needs
+    both, the operator's always: its JSON declares external sources only."""
     if not isinstance(raw, dict):
         _warn_once(f"source:{key}", f"{_SETTING} source {key!r} is not an object")
         return None

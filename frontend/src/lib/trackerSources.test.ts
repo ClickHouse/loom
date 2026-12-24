@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { joinState } from "./joinActions";
 import {
+  advancedSpecFields,
+  advancedText,
   audienceOf,
   canAdminister,
+  healthLines,
+  keptLine,
+  loomAddBody,
+  readNamespaceChoices,
+  sourceFormProblems,
+  storeLine,
+  storeSpecBody,
+  switchedLine,
+  trackerStatus,
   contractRows,
   danglingLine,
   FEED_ERROR_TEXT,
@@ -410,5 +421,126 @@ describe("readiness", () => {
   it("says what each table's sample held", () => {
     expect(samplesLine({ github_issues: "zero", github_prs: "empty" })).toBe("github_issues zero, github_prs empty");
     expect(samplesLine(undefined)).toBe("");
+  });
+});
+
+describe("a tracker on Loom's store", () => {
+  const loom = (over: Partial<TrackerSource> = {}) =>
+    source({
+      store: "loom",
+      mode: "loom",
+      host: "",
+      port: 0,
+      database: "",
+      origin: "registry",
+      store_spec: { read_namespaces: ["a", "b"] },
+      ...over,
+    });
+
+  it("says the store it reads, and the external database it keeps for switching back", () => {
+    expect(storeLine(loom())).toBe("Loom's store · reads a, b");
+    expect(storeLine(loom({ store_spec: undefined }))).toBe("Loom's store");
+    expect(storeLine(source({ mode: "mapping" }))).toBe("your tables, mapped");
+    expect(storeLine(source({ mode: "views" }))).toBe("Loom's views");
+    expect(keptLine(loom())).toBe("");
+    expect(keptLine(loom({ host: "db.example.com", database: "team_db" }))).toBe(
+      "keeps team_db on db.example.com for switching back",
+    );
+    expect(keptLine(source())).toBe("");
+    expect(switchedLine("acme", "loom")).toBe(
+      "Every tracker op of acme answers from Loom's store on the next request.",
+    );
+  });
+
+  it("is failing only by its spec, and never reads as without a credential or paused", () => {
+    const failing = {
+      ok: false,
+      summary: "store_spec does not parse",
+      checked_at: "",
+      optional_present: [],
+      features: {},
+    };
+    for (const s of [loom({ contract: failing }), loom({ configured: false, contract: failing })]) {
+      const st = trackerStatus(s);
+      expect([st.tone, st.label]).toEqual(["danger", "store spec failing"]);
+      expect(st.detail).toContain("store_spec does not parse");
+    }
+    const open = trackerStatus(loom({ breaker: { state: "OPEN", consecutive_failures: 9 } }));
+    expect([open.tone, open.label, open.detail]).toEqual([
+      "ok",
+      "ready",
+      "Read from Loom's store, within each reader's own access.",
+    ]);
+    const unconfigured = trackerStatus(loom({ breaker: { state: "unconfigured", consecutive_failures: 0 } }));
+    expect(unconfigured.label).toBe("ready");
+    const registering = trackerStatus(loom({ namespaces: [ns({ registered: false })] }));
+    expect(registering.label).toBe("setting up");
+  });
+
+  it("counts what it holds, the address-following ids only when some are, and no unread namespace's name", () => {
+    const health = {
+      items: { issue: 6, change: 4 },
+      ids_follow_addresses: 0,
+      columns: { state: 0.984 },
+      links: { fixes: 3, references: 1 },
+      unreadable_namespaces: 0,
+    };
+    expect(healthLines(health)).toEqual([
+      "Items: 6 issues, 4 change requests",
+      "state: 98% of items",
+      "fixes: 3 links",
+      "references: 1 link",
+    ]);
+    const more = healthLines({ ...health, ids_follow_addresses: 2, unreadable_namespaces: 1 });
+    expect(more).toContain("2 items have no stable id yet; their ids follow their addresses until the next sync");
+    expect(more.at(-1)).toBe("1 read namespace is outside your access");
+  });
+
+  it("sends the read namespaces and only the Advanced fields edited, each parsed", () => {
+    const { value, problems } = advancedSpecFields({ columns: '{"state": "status"}', relations: "  ", kinds: "{" });
+    expect(value).toEqual({ columns: { state: "status" } });
+    expect(problems).toEqual(["Advanced: kinds is not JSON."]);
+    expect(storeSpecBody(["a"], value)).toEqual({ read_namespaces: ["a"], columns: { state: "status" } });
+    expect(advancedText(null, "kinds")).toBe("");
+    expect(advancedText({ read_namespaces: ["a"], relations: { fixes: "fixes" } }, "relations")).toBe(
+      '{\n  "fixes": "fixes"\n}',
+    );
+  });
+
+  it("adds with no endpoint or credential, and offers the namespaces the caller administers", () => {
+    const form = {
+      name: "acme",
+      host: "",
+      port: 8443,
+      secure: true,
+      database: "",
+      user: "",
+      password: "",
+      namespace: "tracker-acme",
+      repos: ["Acme/widgets"],
+      restricted: false,
+      join_policy: "open" as const,
+      audience_containers: "",
+      audience_values: "",
+    };
+    expect(sourceFormProblems(form, "loom", ["a"])).toEqual([]);
+    expect(sourceFormProblems(form, "loom", [])).toEqual(["Choose at least one namespace to read."]);
+    expect(sourceFormProblems(form)).toContain("Host is required.");
+    expect(loomAddBody("dev", form, { read_namespaces: ["a"] }, true)).toEqual({
+      org: "dev",
+      name: "acme",
+      store: "loom",
+      store_spec: { read_namespaces: ["a"] },
+      namespaces: [{ namespace: "tracker-acme", repos: ["Acme/widgets"], restricted: false, join_policy: "open" }],
+      dry_run: true,
+    });
+    const mine = [
+      { namespace: "team", role: "admin" },
+      { namespace: "docs", role: "admin", kind: "memory" },
+      { namespace: "tracker-acme", role: "admin", kind: "tracker" },
+      { namespace: "ops", role: "viewer" },
+      { namespace: "later", role: "admin", status: "pending" },
+    ];
+    expect(readNamespaceChoices(mine, ["kept"])).toEqual(["docs", "kept", "team"]);
   });
 });

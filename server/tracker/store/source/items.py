@@ -243,7 +243,7 @@ class ItemReads(SourceBase):
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
-        if self.on_loom:
+        if await self.reads_loom():
             return await self._loom_edges(
                 wanted, sorted({str(r) for r in rel_types or [] if r}) or None
             )
@@ -336,7 +336,7 @@ class ItemReads(SourceBase):
         repos = self.repos()
         if not repos or int(number) <= 0:
             return []
-        if self.on_loom:
+        if await self.reads_loom():
             refs = [f"{repo}#{int(number)}" for repo in repos]
             return await self._loom_duplicates(refs, max(1, min(int(limit), 50)))
         spellings, relations = await self._relation_arrays(REL_DUPLICATE_OF, REL_REFERENCES)

@@ -280,6 +280,11 @@ class _Src:
         if name in self.down:
             raise TrackerUnavailable(f"{name} OPEN")
 
+    on_loom = False  # an external database's binding
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     def repos(self):
         return [REPO]
 

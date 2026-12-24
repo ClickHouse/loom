@@ -1,0 +1,278 @@
+"""The store a tracker binding reads is the one its registry row names now: read by the
+binding's key at most a second old, so a switch made on any replica is served from the
+next request, whatever store this process's snapshot of the registry names. A read never
+falls back to the store the snapshot names when the row cannot be read or the two still
+disagree after both are read again."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from typing import Any
+
+import pytest
+
+import tests.unit._tracker_loom as tl
+from server.settings import settings
+from server.tracker.app import loom_gate, registry_sources
+from server.tracker.app import source as app_source
+from server.tracker.domain import sources, store_loom
+from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import tracker_namespace
+from server.tracker.domain.sources import DbSource
+from server.tracker.store.source import TrackerSource, base, qa_intel
+from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
+
+SPEC = store_loom.default_spec(tl.READ)
+
+
+def _external() -> DbSource:
+    """The binding's row on an external database."""
+    return dataclasses.replace(
+        tl.loom_row(),
+        host="db.example.com",
+        port=8443,
+        database="team_db",
+        user="ro",
+        store="external",
+        store_spec_json="",
+    )
+
+
+def _switched() -> DbSource:
+    """The same binding switched to Loom's store, keeping its external database."""
+    return dataclasses.replace(
+        _external(), store="loom", store_spec_json=store_loom.spec_json(SPEC)
+    )
+
+
+def _stored(s: DbSource) -> dict[str, Any]:
+    """`s` as the registry's read of active rows returns it."""
+    return {
+        "org": s.org,
+        "name": s.name,
+        "host": s.host,
+        "port": s.port,
+        "secure": s.secure,
+        "database": s.database,
+        "user": s.user,
+        "password_enc": "",
+        "namespaces_json": json.dumps(s.namespaces),
+        "created_by": "",
+        "mapping_json": s.mapping_json,
+        "created_at": None,
+        "store": s.store,
+        "store_spec": s.store_spec_json,
+    }
+
+
+@dataclasses.dataclass
+class Registry:
+    """The registry table: `row` is what a read by the binding's key finds now, `listed`
+    what a read of every active row returns (a replica that lags may list an older row)."""
+
+    row: DbSource | None
+    active: bool = True
+    listed: list[DbSource] | None = None
+    fail_point: bool = False
+    fail_list: bool = False
+    point_reads: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    refreshes: list[bool] = dataclasses.field(default_factory=list)
+    external: list[str] = dataclasses.field(default_factory=list)
+    loom: list[str] = dataclasses.field(default_factory=list)
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        assert "FROM loom.qa_sources FINAL" in sql and params is not None
+        self.point_reads.append(params)
+        if self.fail_point:
+            raise ConnectionError("unreachable")
+        row = self.row
+        if row is None or (params["org"], params["name"]) != (row.org, row.name):
+            return None
+        return {"store": row.store, "store_spec": row.store_spec_json, "active": self.active}
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> Registry:
+    """The app's gate over a registry whose snapshot holds the binding on an external
+    database; `registry.row` is its row now. External reads, Loom's store reads and the
+    snapshot's reads are recorded."""
+    reg = Registry(row=_external())
+    tl.bind(monkeypatch, _external())
+    tl.reach(monkeypatch, {"team": True})
+    monkeypatch.setattr(base, "_gate", app_source._AppGate())
+    monkeypatch.setattr("server.core.ch.get_client", lambda: reg)
+
+    real_refresh = registry_sources.refresh_db_sources
+
+    async def refresh(*, force: bool = False, ch: Any | None = None) -> Any:
+        reg.refreshes.append(force)
+        return await real_refresh(force=force, ch=ch)
+
+    async def read_rows(client: Any) -> list[dict[str, Any]]:
+        if reg.fail_list:
+            raise ConnectionError("unreachable")
+        listed = reg.listed if reg.listed is not None else [reg.row] if reg.row else []
+        return [_stored(s) for s in listed]
+
+    async def external_rows(sql: str, params: Any, **kw: Any) -> list[dict[str, Any]]:
+        reg.external.append(sql)
+        return [{"n": 1, "newest": ""}]
+
+    async def loom_rows(sql: str, params: Any, **kw: Any) -> list[dict[str, Any]]:
+        reg.loom.append(sql)
+        return [{"n": 2, "newest": ""}]
+
+    async def no_contract(cfg: Any) -> None:
+        return None
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh)
+    monkeypatch.setattr(registry_sources, "_read_rows", read_rows)
+    monkeypatch.setattr(qa_intel, "query_rows", external_rows)
+    monkeypatch.setattr(loom_gate, "query_rows", loom_rows)
+    monkeypatch.setattr("server.tracker.app.contract.ensure", no_contract)
+    yield reg
+    registry_sources.reset_for_tests()
+    sources.reset_for_tests()
+
+
+def _source() -> TrackerSource:
+    return TrackerSource(tl.ORG, tl.NAMESPACE)
+
+
+async def test_the_store_is_read_once_a_second_and_again_once_forgotten(registry) -> None:
+    first = await registry_sources.active_store(tl.ORG, tl.NAME)
+    assert await registry_sources.active_store(tl.ORG, tl.NAME) == first
+    assert first == registry_sources.ActiveStore("external", "", True)
+    assert len(registry.point_reads) == 1
+    registry.row = _switched()
+    registry_sources.forget_active(tl.ORG, tl.NAME)
+    again = await registry_sources.active_store(tl.ORG, tl.NAME)
+    assert again is not None and again.store == "loom" and len(registry.point_reads) == 2
+
+
+async def test_a_forget_during_the_read_keeps_nothing(registry, monkeypatch) -> None:
+    answer = registry.query_one
+
+    async def forgotten_meanwhile(sql: str, params: dict[str, Any] | None = None) -> Any:
+        registry_sources.forget_active(tl.ORG, tl.NAME)  # a write of the row landed
+        return await answer(sql, params)
+
+    monkeypatch.setattr(registry, "query_one", forgotten_meanwhile)
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    assert len(registry.point_reads) == 2
+
+
+async def test_a_binding_is_read_by_the_name_its_org_knows_it_by(registry) -> None:
+    assert sources.key_name(sources.registry_key("org-a", "tracker-x")) == "tracker-x"
+    await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.point_reads == [{"org": tl.ORG, "name": tl.NAME}]
+
+
+async def test_a_failed_read_of_the_row_refuses_and_is_read_again_next_time(registry) -> None:
+    registry.fail_point = True
+    with pytest.raises(TrackerUnavailable, match="could not be read"):
+        await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.external == [] and registry.loom == [] and registry.refreshes == []
+    registry.fail_point = False
+    await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert len(registry.point_reads) == 2 and len(registry.external) == 2
+
+
+@pytest.mark.parametrize("row", ["retired", "missing"])
+async def test_a_retired_or_missing_row_is_no_configured_namespace(registry, row: str) -> None:
+    if row == "retired":
+        registry.active = False
+    else:
+        registry.row = None
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.external == [] and registry.refreshes == []
+
+
+async def test_an_operator_source_reads_no_row(registry, monkeypatch) -> None:
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json({tl.REPO: "operator-ns"}, org=tl.ORG),
+    )
+    monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
+    sources.reset_for_tests()
+    cfg = tracker_namespace(tl.ORG, "operator-ns")
+    assert cfg is not None and sources.source_origin(cfg.source) == "config"
+    assert await app_source._AppGate().active_binding(cfg) is cfg
+    assert registry.point_reads == []
+
+
+async def test_a_switch_to_loom_is_served_on_the_next_request(registry) -> None:
+    registry.row = _switched()
+    first = _source()
+    assert first.db == "team_db" and not first.on_loom  # the snapshot's word
+    await first.item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [True]
+    assert first.on_loom and first.db == store_loom.LOOM_STORE_DB
+    assert first.cfg is not None and first.cfg.store_spec == SPEC
+    # each statement named the external database when formatted, and read Loom's store
+    assert registry.external == [] and len(registry.loom) == 2
+    assert not any("team_db" in sql for sql in registry.loom)
+    await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [True] and len(registry.point_reads) == 2
+
+
+async def test_a_switch_back_is_served_on_the_next_request(registry) -> None:
+    registry_sources.reset_for_tests([_switched()])
+    registry.row = _external()
+    s = _source()
+    assert s.on_loom
+    assert not await s.reads_loom()
+    assert registry.refreshes == [True] and s.db == "team_db"
+    await s.item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.loom == [] and len(registry.external) == 2
+    assert all("team_db.github_" in sql for sql in registry.external)
+    assert not any(store_loom.LOOM_STORE_DB in sql for sql in registry.external)
+    await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [True]
+
+
+async def test_a_snapshot_that_cannot_be_read_again_reaches_no_external_database(
+    registry,
+) -> None:
+    registry_sources.reset_for_tests([_switched()])
+    registry.row, registry.fail_list = _external(), True
+    with pytest.raises(TrackerUnavailable, match="could not be read"):
+        await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [True]
+    assert registry.external == [] and registry.loom == []
+
+
+async def test_a_stale_kept_store_is_read_again_before_the_snapshot(registry) -> None:
+    registry_sources.reset_for_tests([_switched()])
+    registry.row = _external()
+    await registry_sources.active_store(tl.ORG, tl.NAME)  # kept: external
+    registry.row = _switched()  # switched back on another replica within the second
+    await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert len(registry.point_reads) == 2 and registry.refreshes == []
+    assert len(registry.loom) == 2 and registry.external == []
+
+
+async def test_a_row_and_a_snapshot_that_still_disagree_refuse(registry) -> None:
+    # the row names Loom's store; the registry's listing lags on the external row
+    registry.row, registry.listed = _switched(), [_external()]
+    with pytest.raises(TrackerUnavailable, match="could not be read"):
+        await _source().item_counts(tl.ORG, tl.NAMESPACE)
+    assert len(registry.point_reads) == 2 and registry.refreshes == [True]
+    assert registry.external == [] and registry.loom == []
+
+
+def test_a_statement_is_moved_to_the_bound_database_by_its_qualified_names() -> None:
+    sql = (
+        "SELECT * FROM loom_store.github_issues FINAL"
+        " JOIN x_loom_store.edges ON 1 JOIN other.loom_store.t ON 1"
+        " WHERE id IN (SELECT id FROM loom_store.github_prs)"
+    )
+    assert base._in_database(sql, "loom_store", "team_db") == (
+        "SELECT * FROM team_db.github_issues FINAL"
+        " JOIN x_loom_store.edges ON 1 JOIN other.loom_store.t ON 1"
+        " WHERE id IN (SELECT id FROM team_db.github_prs)"
+    )

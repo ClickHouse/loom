@@ -23126,6 +23126,21 @@ fn tracker_source_set_mapping() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "tracker.source.set_mapping:written"
     );
+    assert_eq!(
+        encoded["store"],
+        serde_json::from_str::<serde_json::Value>("\"external\"").unwrap(),
+        "tracker.source.set_mapping:store"
+    );
+    assert_eq!(
+        encoded["store_spec"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.set_mapping:store_spec"
+    );
+    assert_eq!(
+        encoded["ids_follow_addresses"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.set_mapping:ids_follow_addresses"
+    );
 }
 #[test]
 fn tracker_source_set_audience() {

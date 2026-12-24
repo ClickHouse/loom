@@ -376,7 +376,7 @@ class PrReads(SourceBase):
         n = int(number)
         if n <= 0 or not repos:
             return []
-        if self.on_loom:
+        if await self.reads_loom():
             by_issue = await self._loom_fix_prs([ref_of(repo, n) for repo in repos])
             by_pr = {(p["repo"], p["pr_number"]): p for prs in by_issue.values() for p in prs}
             ordered = sorted(
@@ -453,7 +453,7 @@ class PrReads(SourceBase):
                 wanted[ref_of(held, int(n))] = (repo, int(n))
         if not wanted:
             return {}
-        if self.on_loom:
+        if await self.reads_loom():
             fixed = await self._loom_fix_prs(sorted(wanted))
             return {
                 wanted[sid]: [{k: v for k, v in p.items() if k in _ISSUE_FIX_KEYS} for p in prs]

@@ -150790,6 +150790,12 @@ pub struct TrackerSourceSetMappingOutput {
     pub dry_run: bool,
     #[serde(default = "default_tracker_source_set_mapping_output_written")]
     pub written: bool,
+    #[serde(default = "default_tracker_source_set_mapping_output_store")]
+    pub store: String,
+    #[serde(default = "default_tracker_source_set_mapping_output_store_spec")]
+    pub store_spec: Option<StoreSpec>,
+    #[serde(default = "default_tracker_source_set_mapping_output_ids_follow_addresses")]
+    pub ids_follow_addresses: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150974,6 +150980,12 @@ pub struct TrackerSourceSetMappingInput {
         deserialize_with = "present_nullable"
     )]
     pub store_spec: Option<Option<TrackerSourceSetMappingInputStoreSpec>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub allow_address_ids: Option<bool>,
 }
 impl TrackerSourceSetMappingInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -150984,6 +150996,7 @@ impl TrackerSourceSetMappingInput {
             dry_run: None,
             store: None,
             store_spec: None,
+            allow_address_ids: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -151016,6 +151029,10 @@ impl TrackerSourceSetMappingInput {
     }
     pub fn store_spec_null(mut self) -> Self {
         self.store_spec = Some(None);
+        self
+    }
+    pub fn allow_address_ids(mut self, allow_address_ids: bool) -> Self {
+        self.allow_address_ids = Some(allow_address_ids);
         self
     }
     pub async fn send(
@@ -175917,6 +175934,15 @@ fn default_tracker_source_set_mapping_output_dry_run() -> bool {
 }
 fn default_tracker_source_set_mapping_output_written() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_tracker_source_set_mapping_output_store() -> String {
+    serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_tracker_source_set_mapping_output_store_spec() -> Option<StoreSpec> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tracker_source_set_mapping_output_ids_follow_addresses() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_test_signal_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

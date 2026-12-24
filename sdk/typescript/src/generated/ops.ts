@@ -28382,14 +28382,16 @@ export interface TrackerSourceSetMappingInput {
   org: string;
   /** The tracker's name. */
   name: string;
-  /** As tracker.source.add's `mapping`. */
+  /** As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. */
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
-  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  /** Switch the tracker to this store; omitted keeps the store it reads. */
   store?: "external" | "loom" | null;
-  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  /** For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. */
   store_spec?: StoreSpec | null;
+  /** Switch to store loom although some items have no stable host id yet, so their ids follow their addresses. */
+  allow_address_ids?: boolean;
 }
 
 export interface TrackerSourceSetMappingOutput {
@@ -28397,6 +28399,9 @@ export interface TrackerSourceSetMappingOutput {
   contract?: Record<string, unknown>;
   dry_run?: boolean;
   written?: boolean;
+  store?: string;
+  store_spec?: StoreSpec | null;
+  ids_follow_addresses?: number | null;
 }
 
 export interface TrackerTestSignalInput {

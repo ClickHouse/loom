@@ -28,14 +28,16 @@ import contextlib
 import json
 import logging
 import time
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
+from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 from server.observability import degradations
 from server.settings import settings
@@ -288,8 +290,68 @@ def find(org: str, name: str) -> DbSource | None:
     return next((s for s in sources.registered() if s.org == org and s.name == name), None)
 
 
+# --- the store a binding reads now ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ActiveStore:
+    """A binding's store as its registry row holds it now."""
+
+    store: str
+    store_spec_json: str
+    active: bool
+
+
+# not a setting: how long after a store switch on another replica this process may still
+# serve the store the binding left
+_ACTIVE_TTL_S = 1.0
+# Keyed (org, name), the name the org knows the binding by, as the row is; never the key of
+# its endpoint. A missing row is kept too, as None.
+_ACTIVE: TtlCache[tuple[str, str], ActiveStore | None] = TtlCache(
+    _ACTIVE_TTL_S, name="tracker.active_store", maxsize=4096
+)
+
+
+async def active_store(org: str, name: str) -> ActiveStore | None:
+    """The store of the binding `org` knows as `name`, read by its key: at most a second
+    old in this process, so a switch made on any replica is served here within that
+    second. None when no row holds the name. A failed read raises and is not kept: the
+    caller refuses rather than read the store the snapshot names."""
+    from server.core.ch import get_client, sequential_reads, shared_work
+
+    hit = _ACTIVE.get((org, name), MISS)
+    if hit is not MISS:
+        return cast(ActiveStore | None, hit)
+    generation = _ACTIVE.generation
+    # A fill every request of the binding reads: outside any one request's best-effort
+    # lane, so a refusal there is never kept as everyone's answer
+    with shared_work(), sequential_reads():
+        row = await get_client().query_one(
+            f"SELECT store, store_spec, active FROM {TABLE} FINAL"
+            " WHERE org = {org:String} AND name = {name:String} LIMIT 1",
+            {"org": org, "name": name},
+        )
+    got = (
+        ActiveStore(
+            str(row["store"] or "external"), str(row["store_spec"] or ""), bool(row["active"])
+        )
+        if row
+        else None
+    )
+    # A `forget_active` while the read ran voids it: the read may predate the write.
+    _ACTIVE.put((org, name), got, generation=generation)
+    return got
+
+
+def forget_active(org: str, name: str) -> None:
+    """Drop the kept store of the binding `org` knows as `name`, after a write of its row:
+    the next request reads the row again."""
+    _ACTIVE.pop((org, name))
+
+
 def reset_for_tests(rows: list[DbSource] | None = None) -> None:
     global _LOADED_AT, _UNOPENED, _BEGUN, _HELD_FORCED, _FORCED_NEWEST
+    _ACTIVE.clear()
     _UNOPENED = frozenset()
     _BEGUN, _HELD_FORCED, _FORCED_NEWEST = 0, False, 0
     sources.set_registered(list(rows or []))
@@ -384,11 +446,14 @@ async def active_count(org: str, *, ch: Any | None = None) -> int:
 
 __all__ = [
     "TABLE",
+    "ActiveStore",
     "active_count",
+    "active_store",
     "deactivate_source",
     "decrypt_password",
     "encrypt_password",
     "find",
+    "forget_active",
     "insert_source",
     "read_registry",
     "refresh_db_sources",

@@ -427,7 +427,7 @@ async def links_record(src: Any, org: str, ns: str, *, issue: int, pr: int) -> d
     from server.tracker.domain.namespaces import ref_of, split_source_id
 
     try:
-        if src.on_loom:
+        if await src.reads_loom():
             nums = await _loom_fixes(src, org, ns, issue=issue, pr=pr)
         elif issue:
             rows = await src.fix_prs_of_issue(org, ns, issue)

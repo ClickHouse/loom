@@ -65,6 +65,9 @@ async def test_a_tracker_namespace_answers_itself_and_a_refused_binding_stays_as
 class _Src:
     on_loom = False  # an external database's source
 
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     def __init__(self) -> None:
         self.seen: list[str] = []
 

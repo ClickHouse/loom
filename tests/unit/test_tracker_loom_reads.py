@@ -704,6 +704,9 @@ class LoomSource:
     restricted: bool = False
     audience: tuple[str, ...] = ()
 
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     @property
     def cfg(self) -> TrackerNamespace:
         return TrackerNamespace(

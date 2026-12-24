@@ -129,14 +129,17 @@ class _Ch:
         self.active_sources = 0
         self.now_ns = time.time_ns  # ClickHouse's clock, which `next_version` reads
 
-    def _sources(self) -> list[dict[str, Any]]:
+    def _latest(self) -> dict[tuple[str, str], dict[str, Any]]:
         latest: dict[tuple[str, str], dict[str, Any]] = {}
         for r in self.inserted.get("loom.qa_sources", []):
             held = latest.get((r["org"], r["name"]))
             # The highest version is the row (RMT); of two at one version, the later insert.
             if held is None or r["version"] >= held["version"]:
                 latest[(r["org"], r["name"])] = r
-        return [r for r in latest.values() if r["active"]]
+        return latest
+
+    def _sources(self) -> list[dict[str, Any]]:
+        return [r for r in self._latest().values() if r["active"]]
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         p = dict(params or {})
@@ -160,6 +163,9 @@ class _Ch:
             return None  # the name holds no data with no registry row
         if "count() AS n FROM loom.qa_sources" in sql:
             return {"n": self.active_sources + len(self._sources())}
+        if "SELECT store, store_spec, active FROM loom.qa_sources" in sql:  # a binding's store
+            row = self._latest().get((p["org"], p["name"]))
+            return None if row is None else {k: row[k] for k in ("store", "store_spec", "active")}
         if "max(version) + 1" in sql and "FROM loom.qa_sources" in sql:  # `next_version`
             stored = [
                 r["version"] + 1
@@ -3006,6 +3012,7 @@ async def test_add_on_loom_binds_the_read_namespaces_without_an_endpoint(_cfg, m
     listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
     card = next(s for s in listed.sources if s["name"] == "clickstack")
     assert (card["store"], card["mode"], card["configured"]) == ("loom", "loom", True)
+    assert (card["host"], card["port"], card["database"]) == ("", 0, "")  # none kept
     assert card["store_spec"]["read_namespaces"] == [READ_NS]
     assert card["contract"]["ok"] and card["breaker"]["state"] == "CLOSED"
     checked = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
@@ -3157,7 +3164,7 @@ async def test_add_on_loom_waits_for_every_replica(_cfg, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_binding_on_loom_takes_no_credential_mapping_or_store_switch(
+async def test_a_binding_added_on_loom_takes_no_credential_or_mapping_and_keeps_no_database(
     _cfg, monkeypatch
 ) -> None:
     _loom_gates(monkeypatch)
@@ -3178,16 +3185,11 @@ async def test_a_binding_on_loom_takes_no_credential_mapping_or_store_switch(
         assert refused.value.to_detail()["code"] == "NOT_EXTERNAL"
     rows = _cfg.inserted["loom.qa_sources"]
     written = len(rows)
-    for field, value in (("store", "external"), ("store_spec", {"read_namespaces": [READ_NS]})):
-        with pytest.raises(ValidationError) as switch:
-            await handle_tracker_source_set_mapping(
-                TrackerSourceSetMappingInput(
-                    org=ORG, name="clickstack", mapping=None, **{field: value}
-                )
-            )
-        detail = switch.value.to_detail()
-        assert (detail["reason"], detail["field"]) == ("store_switch_unsupported", field)
-        assert "retry_after_s" not in detail
+    with pytest.raises(ValidationError) as switch:
+        await handle_tracker_source_set_mapping(
+            TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=None, store="external")
+        )
+    assert switch.value.to_detail()["code"] == "NO_EXTERNAL"
     assert len(rows) == written  # nothing written
 
 
@@ -3247,3 +3249,259 @@ async def test_removing_a_binding_on_loom_retires_its_row_with_its_store(_cfg, m
     assert retired["active"] is False and retired["store"] == "loom"
     assert retired["store_spec"] == added["store_spec"]
     assert store_loom.parse_spec(retired["store_spec"]) == store_loom.default_spec([READ_NS])
+
+
+# ---------------------------------------------------------------- switching a binding's store
+
+PUBLIC_PAIR = [
+    TrackerSourceNamespaceSpec(namespace="tracker-clickstack", repos=["ClickHouse/clickstack"]),
+    TrackerSourceNamespaceSpec(namespace="tracker-clickstack-docs", repos=["ClickHouse/docs"]),
+]
+
+
+async def _external_binding(
+    monkeypatch: pytest.MonkeyPatch, *, follow: int = 0, mapping: Any = None
+) -> list[Any]:
+    """An external binding of two public namespaces, with every replica reading Loom's
+    store and `follow` items whose id follows their address. Returns the mapping each probe
+    read through (each probe reads the views), and appends to it each binding counted."""
+    from server.core import ch as core_ch
+    from server.observability import audit
+    from server.tracker.app import loom_reads
+
+    _loom_gates(monkeypatch)
+    monkeypatch.setattr(audit, "get_client", core_ch.get_client)  # the fake, as patched
+    seen: list[Any] = []
+    real_probe = sources_app._probe_or_refuse
+
+    async def probe(**kw: Any) -> Any:
+        seen.append(kw["mapping"])
+        return await real_probe(**{**kw, "mapping": None})
+
+    async def ids_following(src_row: Any, spec: Any) -> int:
+        seen.append(("counted", src_row.store))
+        return follow
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", probe)
+    monkeypatch.setattr(loom_reads, "ids_following_addresses", ids_following)
+    over: dict[str, Any] = {"namespaces": PUBLIC_PAIR}
+    if mapping is not None:
+        over["mapping"] = mapping
+    await handle_tracker_source_add(_add_input(**over))
+    return seen
+
+
+def _switch(**over: Any) -> TrackerSourceSetMappingInput:
+    return TrackerSourceSetMappingInput(org=ORG, name="clickstack", **over)
+
+
+def _switches(ch: Any) -> list[dict[str, Any]]:
+    """The store switch audit rows, each subject parsed."""
+    return [
+        {**r, "subject": json.loads(r["subject"])}
+        for r in ch.inserted.get("loom.audit_log", [])
+        if r["event_type"] == "tracker.source.store_switch"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_to_loom_keeps_the_external_database_and_is_audited_first(
+    _cfg, monkeypatch
+) -> None:
+    from server.tracker.domain import store_loom
+    from server.tracker.domain.namespaces import tracker_namespace
+
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    order: list[str] = []
+    insert = ch.insert
+
+    async def ordered(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        order.append(table)
+        await insert(table, rows, *a, **kw)
+
+    monkeypatch.setattr(ch, "insert", ordered)
+    added = ch.inserted["loom.qa_sources"][-1]
+    out = await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    spec = store_loom.default_spec([READ_NS])
+    assert (out.store, out.store_spec, out.written, out.ids_follow_addresses) == (
+        "loom",
+        spec,
+        True,
+        0,
+    )
+    assert out.contract["mode"] == "loom" and out.contract["source"] == "clickstack"
+    row = ch.inserted["loom.qa_sources"][-1]
+    assert row["store"] == "loom" and store_loom.parse_spec(row["store_spec"]) == spec
+    kept = ("host", "port", "database", "user", "password_enc", "mapping_json", "created_at")
+    assert {k: row[k] for k in kept} == {k: added[k] for k in kept}
+    assert order == ["loom.audit_log", "loom.audit_log", "loom.qa_sources"]
+    switches = _switches(ch)
+    assert [r["namespace"] for r in switches] == ["tracker-clickstack", "tracker-clickstack-docs"]
+    assert {r["actor"] for r in switches} == {"alice"}
+    assert switches[0]["subject"] == {
+        "name": "clickstack",
+        "from": "external",
+        "to": "loom",
+        "store_spec_sha256": store_loom.spec_digest(spec),
+        "ids_follow_addresses": 0,
+        "allow_address_ids": False,
+    }
+    assert READ_NS not in json.dumps(switches[0]["subject"])
+    cfg = tracker_namespace(ORG, "tracker-clickstack")  # this process serves it at once
+    assert cfg is not None and cfg.store == "loom" and cfg.store_spec == spec
+    listed = await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    card = next(s for s in listed.sources if s["name"] == "clickstack")
+    assert (card["store"], card["host"], card["database"]) == (
+        "loom",
+        "cs.clickhouse.cloud",
+        "loom_qa",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_switch_back_probes_the_kept_database_with_the_mapping_kept_or_sent(
+    _cfg, monkeypatch
+) -> None:
+    from server.tracker.domain import mapping as m
+
+    ch = _cfg
+    raw = {"tables": {"github_issues": _MAPPED_ISSUES}}
+    stored = m.parse(raw).to_json()
+    seen = await _external_binding(monkeypatch, mapping=raw)
+    to_loom = _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    await handle_tracker_source_set_mapping(to_loom)
+    loom_spec = ch.inserted["loom.qa_sources"][-1]["store_spec"]
+    out = await handle_tracker_source_set_mapping(_switch(store="external"))
+    assert (out.store, out.store_spec, out.ids_follow_addresses) == ("external", None, None)
+    assert seen[-1].to_json() == stored  # omitted: the stored mapping, probed
+    row = ch.inserted["loom.qa_sources"][-1]
+    assert (row["store"], row["mapping_json"], row["store_spec"]) == ("external", stored, loom_spec)
+    assert seen.count(("counted", "external")) == 1  # the switch back counts nothing
+    back = _switches(ch)[-1]["subject"]
+    assert (back["from"], back["to"], back["store_spec_sha256"]) == ("loom", "external", "")
+    await handle_tracker_source_set_mapping(to_loom)
+    await handle_tracker_source_set_mapping(_switch(store="external", mapping=None))
+    assert seen[-1] is None and ch.inserted["loom.qa_sources"][-1]["mapping_json"] == ""
+    assert len(_switches(ch)) == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("over", "code", "says"),
+    [
+        ({"store": "loom"}, "BAD_STORE_SPEC", "store_spec.read_namespaces"),
+        (
+            {"store": "loom", "store_spec": {"read_namespaces": [READ_NS]}, "mapping": {}},
+            "BAD_INPUT",
+            "store loom takes no mapping",
+        ),
+        ({"store_spec": {"read_namespaces": [READ_NS]}}, "BAD_INPUT", "store loom only"),
+    ],
+)
+async def test_a_switch_refuses_what_its_store_cannot_take(
+    _cfg, monkeypatch, over: dict[str, Any], code: str, says: str
+) -> None:
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    with pytest.raises(ValidationError, match=re.escape(says)) as refused:
+        await handle_tracker_source_set_mapping(_switch(**over))
+    assert refused.value.to_detail()["code"] == code
+    assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_switch_answers_the_filled_spec_and_the_count_and_writes_nothing(
+    _cfg, monkeypatch
+) -> None:
+    from server.tracker.domain import store_loom
+
+    ch = _cfg
+    await _external_binding(monkeypatch, follow=3)
+    out = await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]}, dry_run=True)
+    )
+    assert (out.dry_run, out.written, out.ids_follow_addresses) == (True, False, 3)
+    assert out.store_spec == store_loom.default_spec([READ_NS])
+    assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
+
+
+@pytest.mark.asyncio
+async def test_ids_that_follow_addresses_refuse_a_switch_until_the_admin_allows_them(
+    _cfg, monkeypatch
+) -> None:
+    ch = _cfg
+    await _external_binding(monkeypatch, follow=3)
+    to_loom = {"store": "loom", "store_spec": {"read_namespaces": [READ_NS]}}
+    with pytest.raises(ValidationError, match="3 items of 'clickstack'") as refused:
+        await handle_tracker_source_set_mapping(_switch(**to_loom))
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["ids_follow_addresses"]) == ("IDS_FOLLOW_ADDRESSES", 3)
+    assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
+    out = await handle_tracker_source_set_mapping(_switch(**to_loom, allow_address_ids=True))
+    assert out.written and out.ids_follow_addresses == 3
+    subject = _switches(ch)[0]["subject"]
+    assert (subject["ids_follow_addresses"], subject["allow_address_ids"]) == (3, True)
+
+
+@pytest.mark.asyncio
+async def test_a_switch_to_loom_waits_for_every_replica(_cfg, monkeypatch) -> None:
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    _loom_gates(monkeypatch, fleet=False)
+    with pytest.raises(Exception, match="not every Loom server runs this version") as refused:
+        await handle_tracker_source_set_mapping(
+            _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+        )
+    assert getattr(refused.value, "status_code", 0) == 503
+    assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
+
+
+@pytest.mark.asyncio
+async def test_a_switch_whose_audit_row_fails_switches_nothing(_cfg, monkeypatch) -> None:
+    from server.observability import audit
+    from server.tracker.domain.namespaces import tracker_namespace
+
+    ch = _cfg
+    await _external_binding(monkeypatch)
+
+    async def unwritten(*a: Any, **kw: Any) -> str:
+        raise ConnectionError("the audit log is unreachable")
+
+    monkeypatch.setattr(audit, "emit_strict", unwritten)
+    with pytest.raises(ConnectionError):
+        await handle_tracker_source_set_mapping(
+            _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+        )
+    assert len(ch.inserted["loom.qa_sources"]) == 1
+    cfg = tracker_namespace(ORG, "tracker-clickstack")
+    assert cfg is not None and cfg.store == "external"
+
+
+@pytest.mark.asyncio
+async def test_a_switch_decided_on_a_store_the_binding_left_is_refused(_cfg, monkeypatch) -> None:
+    """Another replica switched the binding back while this call probed the database it
+    kept: the call writes nothing, and sent again checks the row as it is."""
+    ch = _cfg
+    await _external_binding(monkeypatch)
+    await handle_tracker_source_set_mapping(
+        _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
+    )
+    probe = sources_app._probe_or_refuse
+
+    async def switched_meanwhile(**kw: Any) -> Any:
+        got = await probe(**kw)
+        latest = ch.inserted["loom.qa_sources"][-1]
+        ch.inserted["loom.qa_sources"].append(
+            {**latest, "store": "external", "version": latest["version"] + 1}
+        )
+        return got
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", switched_meanwhile)
+    rows = len(ch.inserted["loom.qa_sources"])
+    with pytest.raises(GrantBusyError):
+        await handle_tracker_source_set_mapping(_switch(store="external"))
+    assert len(ch.inserted["loom.qa_sources"]) == rows + 1  # the other replica's row alone
+    assert [r["subject"]["to"] for r in _switches(ch)] == ["loom", "loom"]

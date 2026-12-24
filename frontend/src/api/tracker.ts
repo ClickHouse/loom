@@ -11,6 +11,8 @@ import type {
   TrackerSourceAddResult,
   TrackerSourceCheckResult,
   TrackerSourceListResponse,
+  TrackerStore,
+  TrackerStoreSwitchResult,
 } from "../lib/trackerSources";
 import type { RequestOpts } from "../api";
 
@@ -96,6 +98,8 @@ export interface TrackerItem {
   tracker: TrackerFact;
   /** The one-line `[qa]` rendering of the fact. */
   line: string;
+  /** On a tracker over Loom's store, the item's document; absent when it was not read. */
+  evidence?: { synced_from?: { name: string } | null };
 }
 
 export interface TrackerItemResponse {
@@ -242,6 +246,23 @@ export async function setTrackerMapping(
   dryRun = false,
 ): Promise<{ name: string; contract: TrackerSourceCheckResult["contract"]; dry_run: boolean; written: boolean }> {
   return post("/v1/tracker.source.set_mapping", { org, name, mapping, dry_run: dryRun });
+}
+
+/** Switch the store a registered tracker reads, or change its store spec: `store_spec` for
+ *  Loom's store, and on a switch to its external database a `mapping` (omitted keeps the
+ *  stored one). `allow_address_ids` accepts items whose ids follow their address. A dry run
+ *  checks and writes nothing. */
+export async function setTrackerStore(
+  org: string,
+  name: string,
+  change: {
+    store: TrackerStore;
+    store_spec?: Record<string, unknown>;
+    allow_address_ids?: boolean;
+  },
+  dryRun = false,
+): Promise<TrackerStoreSwitchResult> {
+  return post<TrackerStoreSwitchResult>("/v1/tracker.source.set_mapping", { org, name, ...change, dry_run: dryRun });
 }
 
 /** Declare which private rows one private namespace of a registered tracker reads (null

@@ -927,6 +927,22 @@ Before a rollback below this release, remove each binding on Loom's store with
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
+## Tracker store switching
+
+`tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
+`store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
+its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
+No migration is involved: a switch writes the store columns that bindings on Loom's store
+already use, and a switch to Loom's store waits until every replica reads them, as an add
+on Loom's store does. While replicas of the previous release still run:
+
+- a switch that lands on one of them answers 422 with `reason: "store_switch_unsupported"`
+  and changes nothing; send it again once every replica runs this release;
+- they serve a switch made on a replica of this release within
+  `tracker_sources_refresh_seconds` (60 by default), from their snapshot of the registry;
+- their `tracker.source.list` shows a binding on Loom's store with no host or database,
+  whatever external database it keeps.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is

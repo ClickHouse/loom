@@ -48176,7 +48176,7 @@ class TrackerSourceSetAudienceOutput(TypedDict, total=False):
 
 
 class TrackerSourceSetMappingInput(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, with the same checks as add; `mapping: null`"
 
     org: Required[str]
     name: Required[str]
@@ -48184,10 +48184,11 @@ class TrackerSourceSetMappingInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingBody(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, with the same checks as add; `mapping: null`"
 
     org: NotRequired[str]
     name: Required[str]
@@ -48195,6 +48196,7 @@ class TrackerSourceSetMappingBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingOutput(TypedDict, total=False):
@@ -48202,6 +48204,9 @@ class TrackerSourceSetMappingOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
+    store: NotRequired[str]
+    store_spec: NotRequired[Optional["StoreSpec"]]
+    ids_follow_addresses: NotRequired[Optional[int]]
 
 
 class TrackerTestSignalInput(TypedDict, total=False):

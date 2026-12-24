@@ -156,6 +156,9 @@ class LoomGate:
     async def refresh_sources(self) -> None:
         return None
 
+    async def active_binding(self, cfg: Any) -> Any:
+        return cfg
+
     def configured(self, cfg: Any) -> bool:
         return loom_gate.configured(cfg)
 

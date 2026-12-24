@@ -2056,6 +2056,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.tracker.api.models:TrackerSourceRemoveOutput.namespaces_under_legal_hold": "id",
     "server.tracker.api.models:TrackerSourceRotateOutput.contract": "server_text",
     "server.tracker.api.models:TrackerSourceSetMappingOutput.contract": "server_text",
+    "server.tracker.api.models:TrackerSourceSetMappingOutput.store": "enum",
     "server.tracker.api.models:TrackerTestSignalOutput.features": "count",
     "server.tracker.api.models:TrackerTestSignalOutput.infra": "count",
     "server.tracker.api.models:TrackerTestSignalOutput.prior": "count",
