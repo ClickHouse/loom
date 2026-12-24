@@ -60,7 +60,8 @@ async def test_a_member_of_a_named_group_is_admitted_only_by_held_membership(
 ) -> None:
     copy["reader"].return_value = ReaderIdentity("kim", frozenset({"kim@example.com"}), frozenset())
     assert await _admitted() == 0
-    assert copy["groups"].await_args.args[1] == [(MIRROR, SID, GROUP)]
+    # The group is asked for, with its source's over-cap row.
+    assert copy["groups"].await_args.args[1] == [(MIRROR, SID, ""), (MIRROR, SID, GROUP)]
     # The membership row a recording source never writes: only it would admit the member.
     copy["groups"].return_value = [
         {

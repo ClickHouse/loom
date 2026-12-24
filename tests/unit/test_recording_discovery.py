@@ -419,7 +419,7 @@ def test_an_account_over_the_bound_sweeps_no_summary_and_adds_no_link(
         return {"applied": False, "stored": True, "cursor": ""}
 
     def _spy(name: str, answer: Any) -> Any:
-        async def _call(*_: Any) -> Any:
+        async def _call(*_: Any, **__: Any) -> Any:
             ran.append(name)
             return answer
 
@@ -427,7 +427,7 @@ def test_an_account_over_the_bound_sweeps_no_summary_and_adds_no_link(
 
     monkeypatch.setattr(source_sync_recording, "_switches", _links_on)
     monkeypatch.setattr(source_sync_recording, "_links_first", _links_first)
-    monkeypatch.setattr(recording_summaries, "sweep_orphans", _spy("sweep", 0))
+    monkeypatch.setattr(recording_summaries, "sweep", _spy("sweep", None))
     monkeypatch.setattr(source_sync_recording, "_links_on_leg", _spy("links", {}))
     world.sources = [_account()]
     asyncio.run(source_sync.run_sync())
