@@ -3585,8 +3585,9 @@ def test_a_failed_evidence_batch_exits_1_and_stays_out_of_the_row_count(
 
 def _with_evidence_of_a_deleted_copy(tmp_path: Path, loom: _FakeLoom) -> Path:
     """A bundle of concepts `a` and `b` imported once, the copy of `a` then deleted at the
-    target, and the bundle again with its evidence: a chunk and a digest of session s1
-    that quote the text of `a`, and a chunk of session s2 that does not."""
+    target, and the bundle again with its evidence: a chunk of session s1 and the digest
+    of the default session, which repeats `a`, that quote the text of `a`, and a chunk of
+    session s2 that does not."""
     assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("b")])) == 0
     text = loom.rows[("okf-sync", "-", "a")]["value"]
     _deleted_at_the_target(loom, "a")
@@ -3595,8 +3596,8 @@ def _with_evidence_of_a_deleted_copy(tmp_path: Path, loom: _FakeLoom) -> Path:
         okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content=f"The user said: {text}"),
         okf_ev.ChunkRecord(session_id="s2", chunk_index=0, content="Another session."),
     ]
-    digests = [okf_ev.DigestRecord(session_id="s1", summary_text=text, key_facts=[text])]
-    for rel, file_text in okf_ev.plan_files(chunks, digests).items():
+    digest = okf_ev.DigestRecord("-", text, key_facts=[text], derived_from=["a"])
+    for rel, file_text in okf_ev.plan_files(chunks, [digest]).items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(file_text)
     return root
@@ -3630,7 +3631,7 @@ def test_evidence_that_holds_a_deleted_text_is_counted_apart_and_fails_no_run(
         assert skipped == [
             _SKIPPED_A,
             "  skipped evidence/s1/00000.md: refused by a previous deletion",
-            "  skipped digests/s1.md: refused by a previous deletion",
+            "  skipped digests/untitled.md: refused by a previous deletion",
         ]
         assert lines.index(skipped[-1]) < lines.index(f"  evidence: {evidence}")
         assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
@@ -3714,7 +3715,7 @@ def test_a_refused_chunk_at_an_index_two_files_hold_is_printed_with_no_file_the_
     assert [line for line in lines if line.startswith("  skipped ")] == [
         _SKIPPED_A,
         *(f"  skipped {name}: refused by a previous deletion" for name in named),
-        "  skipped digests/s1.md: refused by a previous deletion",
+        "  skipped digests/untitled.md: refused by a previous deletion",
     ]
     assert loom.evidence_written == written
     assert f"  evidence: {counted} refused by a previous deletion" in lines
@@ -3725,9 +3726,20 @@ def test_the_evidence_line_names_a_refused_item_once() -> None:
     evidence line: the target counts it among its `skipped` and names it apart."""
     ev = dict.fromkeys(("links_written", "digests_written", "edited", "failed"), 0)
     ev |= {"chunks_written": 1, "skipped": 3, "forgotten": 1}
-    assert cli_okf._evidence_line(ev, 4, 0) == (
+    assert cli_okf._evidence_line(ev, 4, 0, 0) == (
         "  evidence: 1/4 raw chunks (0 links), 0/0 session digests re-embedded by the "
         "server, 2 skipped, 1 refused by a previous deletion"
+    )
+
+
+def test_the_evidence_line_names_the_digests_not_sent_apart_from_the_skipped() -> None:
+    """Fails when a digest the import did not send is counted among the skipped, which
+    are the items the target skipped, or is left off the line or its total."""
+    ev = dict.fromkeys(("chunks_written", "links_written", "edited", "forgotten", "failed"), 0)
+    ev |= {"digests_written": 1, "skipped": 1}
+    assert cli_okf._evidence_line(ev, 0, 4, 2) == (
+        "  evidence: 0/0 raw chunks (0 links), 1/4 session digests re-embedded by the "
+        "server, 2 digest(s) not sent, 1 skipped"
     )
 
 
@@ -3742,15 +3754,15 @@ def _sent_digests(loom: _FakeLoom) -> list[tuple[str, list[str]]]:
 
 
 def _bundle_with_digests(root: Path, agents: Sequence[str | None]) -> Path:
-    """A bundle of concept `a`, a raw chunk, and a digest of session `s<n>` for each of
-    `agents` in turn, in a file that names that agent, or no agent for None."""
-    _bundle(root, [_entry("a")])
+    """A bundle of concept `a`, a raw chunk and, for each of `agents` in turn, the row
+    `k<n>` of session `s<n>` and that session's digest, which repeats the row, in files
+    that name that agent, or no agent for None."""
+    rows = [(f"k{n}", f"s{n}", agent or "") for n, agent in enumerate(agents, 1)]
+    _bundle(root, [_entry("a"), *(_entry(k, agent=a, session_id=s) for k, s, a in rows)])
     chunks = [okf_ev.ChunkRecord(session_id="s1", chunk_index=0, content="The user said so.")]
     files = okf_ev.plan_files(chunks, [])
-    for n, agent in enumerate(agents, 1):
-        digest = okf_ev.DigestRecord(
-            session_id=f"s{n}", summary_text=f"Digest {n}.", agent=agent or ""
-        )
+    for n, (key, session, agent) in enumerate(rows, 1):
+        digest = okf_ev.DigestRecord(session, f"Digest {n}.", agent=agent, derived_from=[key])
         files[digest.path] = okf_ev.digest_to_file(digest)
     for rel, text in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -3772,7 +3784,7 @@ def _bundle_with_digests(root: Path, agents: Sequence[str | None]) -> Path:
             ("ben", "-"),
             None,
             [("-", ["s2"]), ("ben", ["s1"])],
-            id="a digest of rows written under no agent",
+            id="a digest of rows written under the agent -",
         ),
         pytest.param(
             ("ben", None),
@@ -3806,9 +3818,10 @@ def test_an_import_sends_each_session_digest_under_its_own_agent_unless_it_names
     under another agent than that one, when a bundle with no digest sends a digest call,
     when the raw chunk goes under another agent than `okf-import` or `--agent`, or when
     the evidence line does not count the digests of every call. The ids `--agent given`
-    and `no digests` are controls: they hold before the calls are sent for each agent."""
+    and `no digests` are controls: neither depends on the agent a digest's file names."""
     root = _bundle_with_digests(tmp_path / "b", agents)
-    assert _run(root, agent=agent) == 0
+    # `--agent` puts a row in its own session, where its digest is stored, only when told.
+    assert _run(root, *(["--keep-sessions"] if agent else []), agent=agent) == 0
     assert _sent_digests(loom) == calls
     bodies = [body for op, body in loom.calls if op == "memory.import_evidence"]
     assert [body["agent"] for body in bodies if body.get("chunks")] == [agent or "okf-import"]
@@ -3889,11 +3902,12 @@ def test_a_digest_left_out_in_its_agents_call_is_printed_with_its_own_file(
     """Fails when, of two digest files of one session under two agents, one the target
     leaves out for a text deleted there is printed as `one of` the two files: the answer
     names a session, and the call that left the digest out carried one file of it."""
-    root = _bundle(tmp_path / "b", [_entry("a")])
+    rows = [_entry(f"k-{agent}", agent=agent, session_id="s1") for agent in ("ana", "ben")]
+    root = _bundle(tmp_path / "b", rows)
     (root / "digests").mkdir()
     for name, agent in (("s1", "ana"), ("s1-ben", "ben")):
         text = "A deleted text." if agent in deleted else f"A text {agent} keeps."
-        digest = okf_ev.DigestRecord(session_id="s1", summary_text=text, agent=agent)
+        digest = okf_ev.DigestRecord("s1", text, agent=agent, derived_from=[f"k-{agent}"])
         (root / "digests" / f"{name}.md").write_text(okf_ev.digest_to_file(digest))
     loom.refused.add("A deleted text.")
     assert _run(root, agent=None) == 0
@@ -3917,20 +3931,31 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
 
 
 @pytest.mark.parametrize(
-    ("flags", "user_id", "keep", "held", "sent"),
+    ("flags", "digest", "keep", "held", "sent"),
     [
         pytest.param(
-            {}, "-", _planned("ana", "-", "s1"), {}, True, id="its rows planned, no own row"
+            {}, {}, _planned("ana", "-", "s1"), {}, True, id="its rows planned, no own row"
         ),
         pytest.param(
-            {}, "-", _planned("ana", "-", "s1", "k1"), {}, False, id="a key not in the bundle"
+            {}, {}, _planned("ana", "-", "s1", "k1"), {}, False, id="a key not in the bundle"
         ),
         pytest.param(
-            {}, "-", _planned("ben", "-", "s1"), {}, False, id="its rows under another agent"
+            {}, {"derived_from": []}, _planned("ana", "-", "s1"), {}, False, id="it names no row"
+        ),
+        pytest.param(
+            {}, {}, _planned("ben", "-", "s1"), {}, False, id="its rows under another agent"
+        ),
+        pytest.param(
+            {},
+            {"agent": ""},
+            _planned("okf-import", "-", "s1"),
+            {},
+            True,
+            id="a file that names no agent, its rows under okf-import",
         ),
         pytest.param(
             {"agent": "okf-sync"},
-            "-",
+            {},
             _planned("okf-sync", "-", "-"),
             {},
             False,
@@ -3938,15 +3963,31 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {"agent": "okf-sync"},
-            "-",
+            {},
             _planned("okf-sync", "-", "s1"),
             {},
             True,
             id="--agent with --keep-sessions",
         ),
         pytest.param(
+            {"agent": "okf-sync", "session_id": "s1"},
+            {},
+            _planned("okf-sync", "-", "s1"),
+            {},
+            True,
+            id="--session-id names its session",
+        ),
+        pytest.param(
+            {"agent": "okf-sync", "session_id": "s9"},
+            {},
+            _planned("okf-sync", "-", "s9"),
+            {},
+            False,
+            id="--session-id names another session",
+        ),
+        pytest.param(
             {"agent": "okf-sync", "user_id": "al"},
-            "-",
+            {},
             _planned("okf-sync", "al", "s1"),
             {},
             True,
@@ -3954,7 +3995,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {"agent": "okf-sync"},
-            "al",
+            {"user_id": "al"},
             _planned("okf-sync", "-", "s1"),
             {},
             False,
@@ -3962,18 +4003,23 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {"agent": "okf-sync", "user_id": "-"},
-            "al",
+            {"user_id": "al"},
             _planned("okf-sync", "-", "s1"),
             {},
             False,
             id="--user-id -, a digest of a user",
         ),
         pytest.param(
-            {}, "al", _planned("ana", "al", "s1"), {}, True, id="a user's digest, its rows theirs"
+            {},
+            {"user_id": "al"},
+            _planned("ana", "al", "s1"),
+            {},
+            True,
+            id="a user's digest, its rows theirs",
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ana", "-", "s1", "later"): _OWN_TRACE},
             False,
@@ -3981,7 +4027,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ana", "-", "s1", "k1"): _OWN_TRACE},
             False,
@@ -3989,7 +4035,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ana", "-", "s1", "k1"): "okf:semantic/k1.md"},
             True,
@@ -3997,7 +4043,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ben", "-", "s1", "later"): _OWN_TRACE},
             True,
@@ -4005,7 +4051,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ana", "al", "s1", "later"): _OWN_TRACE},
             True,
@@ -4013,7 +4059,7 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
         ),
         pytest.param(
             {},
-            "-",
+            {},
             _planned("ana", "-", "s1"),
             {("ana", "-", "s2", "later"): _OWN_TRACE},
             True,
@@ -4022,26 +4068,32 @@ def _planned(agent: str, user_id: str, session_id: str, *keys: str) -> set[_Row]
     ],
 )
 def test_an_import_sends_a_digest_with_its_rows_into_a_session_the_target_did_not_write_in(
-    flags: dict[str, str], user_id: str, keep: set[_Row], held: dict[_Row, str], sent: bool
+    flags: dict[str, str],
+    digest: dict[str, Any],
+    keep: set[_Row],
+    held: dict[_Row, str],
+    sent: bool,
 ) -> None:
-    """A digest of `ana`'s session `s1` that repeats the rows `k1` and `k2`. Fails when
-    the import sends it though the bundle does not plan each of those rows under the
-    agent, user and session the target would store the digest under, or though the
-    target holds a live row no import wrote under them; or when it leaves the digest
-    out for a copy there, or for an own row of another agent, user or session. The
-    identity is the agent of the call (`--agent`, else the digest's), the user the
-    import names (`-` names none) else the digest's, and the digest's session."""
-    digest = okf_ev.DigestRecord(
-        session_id="s1",
-        summary_text="Two.",
-        agent="ana",
-        user_id=user_id,
-        derived_from=["k1", "k2"],
-    )
-    args = argparse.Namespace(**({"agent": None, "user_id": None} | flags))
+    """A digest of `ana`'s session `s1` that repeats the rows `k1` and `k2`, or one that
+    differs from it as `digest` says. Fails when the import sends it though it names no
+    row, though the bundle does not plan each row it names under the agent, user and
+    session the target would store the digest under, or though the target holds a live
+    row no import wrote under them; or when it does not send the digest for a copy
+    there, or for an own row of another agent, user or session. The identity is the
+    agent of the call (`--agent`, else the one the digest's file names, else
+    `okf-import`), the user the import names (`-` names none) else the digest's, and
+    the digest's session, whatever session `--session-id` puts the rows in."""
+    base = {
+        "session_id": "s1",
+        "summary_text": "Two.",
+        "agent": "ana",
+        "derived_from": ["k1", "k2"],
+    }
+    record = okf_ev.DigestRecord(**(base | digest))
+    args = argparse.Namespace(**({"agent": None, "user_id": None, "session_id": None} | flags))
     live = {row: {"source_trace": trace} for row, trace in held.items()}
-    split = cli_okf._split_digests([digest], args, live, keep)
-    assert split == (([digest], []) if sent else ([], [digest]))
+    split = cli_okf._split_digests([record], args, live, keep)
+    assert split == (([record], []) if sent else ([], [record]))
 
 
 def _bundle_with_two_sessions(root: Path) -> Path:
@@ -4070,6 +4122,14 @@ def _bundle_with_two_sessions(root: Path) -> Path:
             id="--agent with --keep-sessions",
         ),
         pytest.param(
+            ("--session-id", "s1"),
+            "okf-sync",
+            None,
+            [("okf-sync", ["s1"])],
+            "1/2",
+            id="--agent with --session-id",
+        ),
+        pytest.param(
             (), "okf-sync", ("okf-sync", "-"), [], "0/2", id="--agent, an own row under it"
         ),
         pytest.param(
@@ -4082,7 +4142,7 @@ def _bundle_with_two_sessions(root: Path) -> Path:
         ),
     ],
 )
-def test_an_import_counts_the_digests_it_leaves_out_as_skipped_and_prints_no_line_for_one(
+def test_an_import_counts_the_digests_it_does_not_send_and_prints_no_line_for_one(
     tmp_path: Path,
     loom: _FakeLoom,
     capsys: pytest.CaptureFixture[str],
@@ -4093,11 +4153,12 @@ def test_an_import_counts_the_digests_it_leaves_out_as_skipped_and_prints_no_lin
     counted: str,
 ) -> None:
     """Fails when an import sends a digest whose row it writes in another session than
-    the digest's (`--agent` puts every row in the default session unless
-    `--keep-sessions`), or the digest of a session in which the target holds a row no
-    import wrote; when it leaves out a digest whose row it writes in the digest's own
-    session; or when a digest it leaves out is not counted as skipped on the evidence
-    line, is printed with a line of its own, or makes the run exit 1."""
+    the digest's (`--agent` puts every row in the default session, or in the one
+    `--session-id` names, unless `--keep-sessions`), or the digest of a session in which
+    the target holds a row no import wrote; when it does not send a digest whose row it
+    writes in the digest's own session; or when a digest it does not send is left off
+    the evidence line, is counted there among the skipped, which are the target's, is
+    printed with a line of its own, or makes the run exit 1."""
     root = _bundle_with_two_sessions(tmp_path / "b")
     if own:
         loom.put(own[0], "edited", session_id=own[1], source_trace=_OWN_TRACE)
@@ -4105,21 +4166,28 @@ def test_an_import_counts_the_digests_it_leaves_out_as_skipped_and_prints_no_lin
     lines = capsys.readouterr().out.splitlines()
     assert _sent_digests(loom) == calls
     assert [line for line in lines if line.startswith("  skipped ")] == []
-    left_out = 2 - sum(len(sessions) for _, sessions in calls)
+    not_sent = 2 - sum(len(sessions) for _, sessions in calls)
     evidence = f"0/0 raw chunks (0 links), {counted} session digests re-embedded by the server"
-    assert f"  evidence: {evidence}" + (f", {left_out} skipped" if left_out else "") in lines
+    assert (
+        f"  evidence: {evidence}" + (f", {not_sent} digest(s) not sent" if not_sent else "")
+        in lines
+    )
 
 
 def test_a_dry_run_counts_the_digests_the_import_would_send(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a dry run counts a digest the import would leave out among those that
-    would be written, or sends a chunk or a digest: under `--agent` the import sends the
-    digest of the default session and leaves out the one of session `s1`."""
+    """Fails when a dry run counts a digest the import would not send among those that
+    would be written, does not say how many it would not send, says so of a bundle whose
+    digests it would all send, or sends a chunk or a digest: under `--agent` the import
+    sends the digest of the default session and not the one of session `s1`, and with
+    `--keep-sessions` both."""
     root = _bundle_with_two_sessions(tmp_path / "b")
     assert _run(root, "--dry-run", agent="okf-sync") == 0
-    printed = capsys.readouterr().out
-    assert ", 0 raw chunks and 1 session digests would be written to acme/dst" in printed
+    written = ", 0 raw chunks and 1 session digests would be written to acme/dst"
+    assert f"{written}, 1 digest(s) would not be sent, " in capsys.readouterr().out
+    assert _run(root, "--dry-run", "--keep-sessions", agent="okf-sync") == 0
+    assert "would not be sent" not in capsys.readouterr().out
     assert [op for op, _ in loom.calls if op == "memory.import_evidence"] == []
 
 

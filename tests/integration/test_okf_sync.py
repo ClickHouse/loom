@@ -1410,7 +1410,8 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     session under the import's agent, when its import does not count the two so, when an
     export does not count the copies or name the evidence it left out, or when the round
     with nothing changed adds a version to a row or changes a file. Each import sends
-    the folder's chunks and digests again, as any import does. The case also states what
+    the folder's chunks again, as any import does, and of its digests the one whose rows
+    it places in the digest's own session: the default session's. The case also states what
     the evidence export does with two digests of one session id: it serves the one
     written last, so dev-b's own export writes dev-b's digest before dev-b stores dev-a's
     and not after."""
@@ -1452,12 +1453,12 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     assert b_digest.is_file() and b.digests() == [("ben", "-", "-", ["b-fact"])]
     imported, exported = b.turn(a)
     assert "3 written, 0 unchanged, 0 failed (" in imported
-    # Both digests are sent and embedded. The import stores a digest where it finds the
-    # rows the digest repeats, under its agent in the digest's own session, and the copies
-    # are in session `-`: the default session's digest is stored, the named session's not.
+    # A digest travels with its rows: the import places every copy in session `-` under
+    # its agent, so it sends the default session's digest, which the target embeds and
+    # stores beside the copy it repeats, and does not send the named session's.
     evidence = (
         "  evidence: 1/1 raw chunks (1 links), "
-        "1/2 session digests re-embedded by the server, 1 skipped"
+        "1/2 session digests re-embedded by the server, 1 digest(s) not sent"
     )
     assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
     # The evidence export serves one digest for each session id, the one written last:
@@ -1532,7 +1533,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert ", 0 pruned" in imported
         assert "(0 new files, " in exported
         assert f", 0 removed), {copies} rows left out as copies (--own)" in exported
-    # The last import, dev-b's, sent dev-a's chunk and digests again.
+    # The last import, dev-b's, sent dev-a's chunk and the default session's digest again.
     assert evidence in imported.splitlines()
     after, versions_after, days_after = state()
     assert versions_after == versions
@@ -1779,7 +1780,8 @@ def _exported(machine: _Machine, out: Path, concepts: int) -> Path:
 
 
 def _evidence_lines(printed: str) -> list[str]:
-    """What an import printed of its evidence: each item it left out, then its count."""
+    """What an import printed of its evidence: each item the target left out, then the
+    counts."""
     return [
         line for line in printed.splitlines() if line.startswith(("  skipped ", "  evidence: "))
     ]
@@ -1843,7 +1845,7 @@ def test_a_bundle_coming_home_stores_no_digest_of_a_session_its_namespace_wrote_
     the export read them, unchanged, so the target takes it, as a new version written
     at the time of the import under no run, and the bundle's digest of two keys takes
     the place of the session's digest of three. Fails also when the evidence line does
-    not count the three digests as skipped, or when the import writes a row or exits
+    not count the three digests as not sent, or when the import writes a row or exits
     1."""
     url = control_plane_url
     old, held = _with_digests(url, mint_test_token, tmp_path)
@@ -1865,7 +1867,7 @@ def test_a_bundle_coming_home_stores_no_digest_of_a_session_its_namespace_wrote_
     assert "0 written, 5 unchanged, 0 failed (" in imported
     assert _evidence_lines(imported) == [
         "  evidence: 0/0 raw chunks (0 links), "
-        "0/3 session digests re-embedded by the server, 3 skipped"
+        "0/3 session digests re-embedded by the server, 3 digest(s) not sent"
     ]
     assert _digest_rows(ch_client, old) == rows
     assert old.digests() == grown

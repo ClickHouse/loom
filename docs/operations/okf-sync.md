@@ -386,11 +386,11 @@ of a user's rows. An import sends a digest only with its rows, into a session th
 machine did not write in ([Import](../features/integrations/okf.md#import)). The copies
 land under the import's agent, with no user, in session `-`, so the digest of that
 session alone has its rows where the importing Loom looks for them. The import's
-evidence line counts each digest it does not send as skipped
-(`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0. The
-import leaves the default session's digest out too while this machine holds a row of
-its own under the import's agent, such as a copy rewritten here
-([an edit of a copy](#an-edit-of-a-copy)).
+evidence line counts the digests it does not send
+(`0/1 session digests re-embedded by the server, 1 digest(s) not sent`) and the run
+exits 0. The import does not send the default session's digest either while this
+machine holds a row of its own under the import's agent, with no user, in session `-`,
+such as a copy rewritten here ([an edit of a copy](#an-edit-of-a-copy)).
 
 A machine that stores the other machine's digest of the default session no longer
 exports its own. The evidence export reads one digest for each session id, the one

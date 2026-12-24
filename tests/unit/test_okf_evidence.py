@@ -106,7 +106,7 @@ def test_a_digest_file_names_the_keys_in_the_order_the_digest_holds_them() -> No
     assert f"relates_to:\n{edges}" in text
 
 
-def test_a_digest_that_names_no_agent_keeps_none_through_its_file() -> None:
+def test_a_digest_that_names_no_agent_is_written_and_read_with_an_empty_agent() -> None:
     """Fails when a digest with no agent is written or read as one of the agent `-`, in
     a file that holds an empty `loom.agent` or none: an import sends a digest that names
     `-` under `-`, where its rows are, and one that names no agent under the import's

@@ -369,15 +369,20 @@ writes the mark in the chunk's file. Every import writes every chunk of its bund
 bundle that comes back to the namespace it was exported from marks that namespace's own
 chunks too: pass `--no-evidence` to leave them as they were written.
 A session digest travels with its rows, into a session the target did not write in. The
-import sends it under `--agent`, or without it under the agent its file names (`okf-import`
-for a file that names no agent), and only when two things hold under that agent, in the
-digest's own user and session: the import places there every row the digest repeats, and
-the target holds there no row of its own, one no import wrote. So a bundle that comes back
-to the namespace that wrote its rows sends no digest of a session that namespace wrote in,
-and an import with `--agent` sends the digest of a named session only with
-`--keep-sessions`. The evidence line counts a digest the import does not send as skipped,
-as it counts one the target skips: the importing Loom stores a digest only where it finds
-the rows the digest repeats.
+importing Loom stores a digest only where it finds the rows the digest repeats: under the
+agent of the call, the user the import names with `--user-id` or else the digest's own,
+and the digest's session. The import sends a digest under `--agent`, or without it under
+the agent its file names (`okf-import` for a file that names no agent), and only when two
+things hold under that agent, user and session: the import places there every row the
+digest repeats, and the target holds there no row of its own, one no import wrote. It
+sends no digest that names no row. So a bundle that comes back to the namespace that wrote
+its rows sends no digest of a session that namespace wrote in. An import with `--agent`
+places its rows in the default session with no user: it sends the digest of a named
+session only with `--keep-sessions` or with a `--session-id` that names the session, and
+the digest of a user's rows only with `--user-id`. The evidence line counts the digests
+the import did not send apart from the items the target skipped
+(`0/3 session digests re-embedded by the server, 3 digest(s) not sent`), and a dry run
+says how many it would not send.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable
@@ -710,10 +715,11 @@ to its fact and deleting a restored fact leaves its chunks. A session digest is 
 under the agent its file names, or under `--agent` when the import names one: the
 importing Loom stores a digest only where it finds the rows the digest repeats, and a
 restore puts each row back under its writer's agent. The importing Loom embeds every
-chunk, and every digest the import sends, again on every import: pass `--no-evidence` to
+chunk, and every digest the import sends, again on every import, and stores each of those
+digests again, as a new version with the time of the import: pass `--no-evidence` to
 later imports to skip that cost. An import after a later pull writes the new and changed
-rows, and nothing for a row that has not changed. It leaves out the digest of a session in
-which this machine has since written a row of its own. A
+rows, and nothing for a row that has not changed. It does not send the digest of a session
+in which this machine has since written a row of its own. A
 restored row is the bundle's copy (an `okf:` trace), so that import also puts its file
 back over an edit made to it on this machine that keeps the trace ([Import](#import)).
 
