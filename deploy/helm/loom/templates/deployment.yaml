@@ -128,9 +128,7 @@ spec:
       {{- with include "loom.faultProxyHostAliases" . }}
       {{- . | nindent 6 }}
       {{- end }}
-      {{- with include "loom.initContainers" (dict "root" .) }}
-      {{- . | nindent 6 }}
-      {{- end }}
+      {{- include "loom.initContainers" (dict "root" .) | nindent 6 }}
       containers:
         {{- include "loom.container" (dict "root" . "serves" true "resources" .Values.resources "resourcesPath" "resources" "faultProxy" true) | nindent 8 }}
       volumes:

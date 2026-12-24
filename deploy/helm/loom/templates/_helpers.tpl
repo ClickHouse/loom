@@ -1355,7 +1355,7 @@ ClickHouse, then the fault proxy sidecars. */}}
 {{- if $items }}
 initContainers:
 {{- range $items }}
-  {{- . | nindent 2 }}
+  {{- . | trim | nindent 2 }}
 {{- end }}
 {{- end }}
 {{- end }}
