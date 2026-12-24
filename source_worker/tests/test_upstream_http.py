@@ -1,6 +1,6 @@
 """The pinned HTTP call to an upstream origin: the class an answer keeps, what a
-request carries, the headers it sets over a caller's, and the deadline that bounds the
-whole call."""
+request carries, the headers it sets over a caller's, the deadline that bounds the
+whole call, and when each request of a mapped reader starts and ends (`Spacing`)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import httpx
 import pytest
 from loom_source_worker.budget import observation
 from loom_source_worker.sync_types import ReaderError
-from loom_source_worker.upstream_http import AGENT, Answer, PinnedOrigin, classify
+from loom_source_worker.upstream_http import AGENT, Answer, PinnedOrigin, Spacing, classify
 from mapped_fakes import ORIGIN, PIN, TOKEN, Origin, json_answer
 
 
@@ -177,3 +177,52 @@ async def test_a_path_that_leaves_the_origin_is_never_asked() -> None:
         with pytest.raises(ReaderError, match="^protocol$"):
             await _origin(site).request("GET", path, limit=100, deadline=_soon())
     assert site.requests == []
+
+
+class _Clock:
+    """A clock its sleep moves, or with `moves` off one no sleep moves, as a replay's."""
+
+    def __init__(self, *, moves: bool = True) -> None:
+        self.t, self.moves = 100.0, moves
+        self.waits: list[float] = []
+
+    def __call__(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        if self.moves:
+            self.t += seconds
+
+
+async def test_a_request_ends_its_own_timeout_after_its_wait() -> None:
+    """Fails when a request's deadline starts before its wait for its start: at a pace
+    slower than a timeout's worth of requests, the wait would spend the request's own
+    time."""
+    clock = _Clock()
+    spacing = Spacing(2.0, timeout_s=3.0, clock=clock, sleep=clock.sleep)
+    assert [await spacing.slot(1000.0) for _ in range(3)] == [103.0, 105.0, 107.0]
+    assert clock.waits == [2.0, 2.0]
+
+
+async def test_a_start_past_the_deadline_waits_for_the_deadline() -> None:
+    """Fails when a request that may start only past the deadline raises `timeout` at
+    once: a turn would end with that error while time is left, instead of at its own
+    bound."""
+    clock = _Clock()
+    spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
+    assert await spacing.slot(101.0) == 101.0
+    with pytest.raises(ReaderError, match="^timeout$"):
+        await spacing.slot(101.0)
+    assert clock.t == 101.0
+
+
+async def test_a_sleep_that_moves_no_clock_never_runs_the_starts_ahead() -> None:
+    """Fails when a start is counted from the one before it instead of read on the clock
+    after its wait: with a sleep that moves no clock, as a replay's, the next start
+    would run one interval further ahead with each request until none fits before the
+    deadline."""
+    clock = _Clock(moves=False)
+    spacing = Spacing(5.0, clock=clock, sleep=clock.sleep)
+    assert [await spacing.slot(130.0) for _ in range(20)] == [130.0] * 20
+    assert clock.waits == [5.0] * 19

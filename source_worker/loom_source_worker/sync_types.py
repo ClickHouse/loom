@@ -153,8 +153,8 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
-    # True: the reader's answers prove no removal yet, so the turn retires no copy its
-    # full listing leaves unnamed, and `removed` answers no `gone`.
+    # True: the reader's answers prove no removal, so the turn retires no copy its full
+    # listing leaves unnamed, and `removed` answers no `gone`.
     removal_needs_proof: bool
 
     def list_since(

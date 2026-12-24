@@ -42,9 +42,10 @@ mapping and no tool channel.
   each call a tool call, through a `ToolCaller`; and
   `source_worker/loom_source_worker/readers/http_mapped.py` (`HttpBinder`, `HttpSite`):
   each call an HTTP request to the profile's origin.
-- `source_worker/loom_source_worker/upstream_http.py` (`PinnedOrigin`, `classify`): the
-  one HTTP call to an upstream origin, and `upstream_mcp.py` (`McpSession`): the minimal
-  protocol session a service opens over it.
+- `source_worker/loom_source_worker/upstream_http.py` (`PinnedOrigin`, `classify`,
+  `Spacing`): the one HTTP call to an upstream origin and when each request starts and
+  ends, and `upstream_mcp.py` (`McpSession`): the minimal protocol session a service
+  opens over it.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
   `readers/html_text.py` (`to_markdown`): a page's title and text.
@@ -495,7 +496,7 @@ A reader that has neither listed an item nor read a document answers `unknown`, 
 does one whose evidence no longer reads. A `gone` answer takes at least one call after
 the fetch.
 
-A version 2 mapping proves no removal yet: `removed` answers `unknown` for every id and
+A version 2 mapping proves no removal: `removed` answers `unknown` for every id and
 makes no call, and the reader says `removal_needs_proof`, so the turn retires no copy a
 complete listing leaves unnamed. A listed item its listing's `tombstone` marks removed
 is skipped, and a fetch whose result its fetch's `tombstone` marks is `not_found`: each
@@ -536,10 +537,11 @@ covers the mapping, and the profile takes no other key.
 
 **Deadlines.** Every call ends by its own deadline, never past the step's: in a service
 worker `call_timeout_seconds` (30 by default) after it starts, and beside a host
-`HostLimits.call_timeout_s` (30 seconds by default). The tool listing runs inside the
-turn's first call, under that call's deadline. Over HTTP the deadline covers the
-connection, the answer's headers and every piece of its body. A call cut by it raises
-`timeout`.
+`HostLimits.call_timeout_s` (30 seconds by default). Beside a host the tool listing runs
+inside the turn's first call, under that call's deadline. A service's protocol session
+gives each of its requests that deadline instead, the requests that open it and list its
+tools included. Over HTTP the deadline covers the connection, the answer's headers and
+every piece of its body. A call cut by it raises `timeout`.
 
 **Classes.** Every answer is checked against `error_states` first, in order: the first
 whose matcher the answer meets ends the turn in its state (`needs_reconnect` as
@@ -568,9 +570,12 @@ an expired cursor, and the follow-ups of a fetch. The turn's share of the upstre
 budget allows the step's first call, and the reader awaits the share before each call
 after it (`sync_types.CallsPerStep`), so every call is one step of the share. The
 mapping's `pacing` spaces the calls at the upstream's own rate as well, one call at a
-time, and a call it would place past the deadline is `timeout`. A service's protocol
-session spaces each of its requests by it too: the requests that open the session and
-list its tools, inside the turn's first call and under its deadline, keep that rate.
+time, and a call's own deadline starts once its wait is over. A wait that would reach
+the step's deadline runs to it and raises `timeout`, so a turn cut there ends at its own
+bound. A service's protocol session sends requests of its own beside the calls, so the
+session spaces each of its requests by the pacing in the reader's place: the requests
+that open the session and list its tools keep that rate as well, and each waits for its
+start before its deadline starts.
 
 **Listing.** A listing with `levels` lists the scope's items, then each item's items
 under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,

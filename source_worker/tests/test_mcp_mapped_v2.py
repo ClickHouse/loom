@@ -221,12 +221,16 @@ async def test_a_stalled_session_ends_inside_the_call_timeout() -> None:
 
 async def test_the_mapping_pacing_spaces_every_request_of_the_session() -> None:
     """Fails when the requests that open the session and list its tools reach the server
-    back to back inside the turn's first call: a server that holds a strict rate would
-    refuse the start of every turn."""
+    back to back inside the turn's first call, which a server that holds a strict rate
+    would refuse, or when a request's deadline starts before its wait: at a pace slower
+    than three requests a call timeout, the first call of every turn would end
+    `timeout`."""
     server = ToolServer(list(_TOOLS), _Pages(["one"]))
-    raw = _mapping(pacing={"requests_per_second": 20})
-    site = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options(sleep=asyncio.sleep))
-    reader = site.reader(bound_to("mcp_mapped", raw))
+    raw = _mapping(pacing={"requests_per_second": 10})
+    options = server.options(sleep=asyncio.sleep, call_timeout_s=0.2)
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **options).reader(
+        bound_to("mcp_mapped", raw)
+    )
 
     await _pages(reader)
     await reader.fetch("one", deadline=_soon())
@@ -239,7 +243,54 @@ async def test_the_mapping_pacing_spaces_every_request_of_the_session() -> None:
         "tools/call",
     ]
     gaps = [later - earlier for earlier, later in zip(server.times, server.times[1:], strict=False)]
-    assert all(gap >= 0.045 for gap in gaps)
+    assert all(gap >= 0.095 for gap in gaps)
+
+
+async def test_a_session_whose_sleep_moves_no_clock_sends_every_request() -> None:
+    """Fails when the session's next start runs one interval further ahead with each
+    request while its sleep moves no clock, as a replay's does: a paced profile would
+    end `timeout` a few requests into its qualification."""
+    server = ToolServer(list(_TOOLS), _Pages(["a", "b", "c", "d", "e"]))
+    raw = _mapping(pacing={"requests_per_second": 0.2})
+    reader = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options()).reader(
+        bound_to("mcp_mapped", raw)
+    )
+
+    for document_id in _ids(await _pages(reader)):
+        await reader.fetch(document_id, deadline=_soon())
+
+    assert server.methods.count("tools/call") == 8
+    # Each request after the first waits for its start, never more than one interval.
+    paced = [wait for wait in server.waits if wait]
+    assert len(paced) == 10 and all(wait <= 5 for wait in paced)
+
+
+async def test_a_turn_cut_between_two_requests_of_the_session_ends_at_its_bound() -> None:
+    """Fails when the session refuses a request that may start only past the turn's
+    deadline at once, with time still left: the turn would end with `timeout` as its
+    error instead of at its own bound."""
+    clock = _Clock()
+    # The session's requests end on the turn's clock, which starts at the running loop's
+    # time: a request's own timeout runs on the loop.
+    started = clock.t = asyncio.get_running_loop().time()
+
+    async def sleep(seconds: float) -> None:
+        clock.t += seconds
+
+    tools = ToolServer(list(_TOOLS), _Pages(["one", "two", "three"]))
+    # One request every 1.25 s: the session opens and lists its tools at 0, 1.25 and
+    # 2.5, lists the first page at 3.75 and fetches at 5 and 6.25. The second page may
+    # start at 7.5, past the deadline at 7.
+    raw = _mapping(pacing={"requests_per_second": 0.8})
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **tools.options(clock=clock, sleep=sleep))
+    server = _Server()
+    server.turn_ends_in_s = sync.COMMIT_RESERVE_S + 7
+
+    report = await _turn(server, _Backend(site.reader(bound_to("mcp_mapped", raw))), clock=clock)
+
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.counts["uploaded"] == 2 and tools.methods.count("tools/call") == 3
+    assert clock.t == pytest.approx(started + 7)
 
 
 def _followed() -> dict[str, Any]:
@@ -639,7 +690,7 @@ async def test_an_expired_cursor_starts_the_listing_over_once() -> None:
 async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None:
     """Fails when an item the listing marks removed is fetched or put, or when a version
     2 mapping's complete listing retires a copy it does not name: such a mapping proves
-    no removal yet."""
+    no removal."""
     raw = _mapping()
     raw["list"]["tombstone"] = {"path": "$.state", "equals": ["deleted"]}
     pages = _Pages([])

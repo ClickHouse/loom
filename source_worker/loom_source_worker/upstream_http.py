@@ -14,6 +14,8 @@ included:
 - A call ends by its deadline: the connection, the headers and every piece of the body.
   Each wait for a connection or for the next bytes ends by `wait_s` as well.
 - A credential is a bearer token sent to the origin alone.
+
+`Spacing` says when each request of a mapped reader may start and by when it ends.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -51,6 +54,47 @@ _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_f
     404: "not_found",
     410: "not_found",
 }
+
+
+def loop_time() -> float:
+    """The running loop's clock, which a deadline is measured on."""
+    return asyncio.get_running_loop().time()
+
+
+class Spacing:
+    """When each request to one upstream may start and by when it ends, one request at a
+    time: `interval_s` after the one before it started at the soonest, and `timeout_s`
+    after it starts at the latest. A start is read on `clock` once its wait is over, so
+    a `sleep` that does not move `clock`, such as a replay's, sends each request at once
+    and never runs the next start further ahead of `clock` than `interval_s`."""
+
+    def __init__(
+        self,
+        interval_s: float = 0.0,
+        *,
+        timeout_s: float = REQUEST_TIMEOUT_S,
+        clock: Callable[[], float] = loop_time,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._interval_s, self._timeout_s = interval_s, timeout_s
+        self._clock, self._sleep = clock, sleep
+        # When the next request may start, on `clock`.
+        self._next = -math.inf
+
+    async def slot(self, deadline: float) -> float:
+        """Wait until the next request may start, and answer when it ends: `timeout_s`
+        after it starts, never past `deadline`. A wait that would reach `deadline` runs
+        to it and raises `timeout`, so a turn cut there ends at its own bound."""
+        now = self._clock()
+        if self._next > now:
+            if self._next >= deadline:
+                if deadline > now:
+                    await self._sleep(deadline - now)
+                raise ReaderError("timeout")
+            await self._sleep(self._next - now)
+            now = self._clock()
+        self._next = now + self._interval_s
+        return min(deadline, now + self._timeout_s)
 
 
 def is_path(value: str) -> bool:

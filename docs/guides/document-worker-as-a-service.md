@@ -775,7 +775,9 @@ other key.
 - Each call ends `call_timeout_seconds` after it starts, and each call of a turn, a
   follow-up or a page of a listing level included, waits for the turn's share of the
   upstream budget and for the mapping's `pacing`. The pacing spaces the requests that
-  open an `mcp_mapped` session and list its tools as well.
+  open an `mcp_mapped` session and list its tools as well, and each of those requests
+  ends `call_timeout_seconds` after it starts. The wait for the pacing comes before a
+  call's or a request's time starts.
 - An answer that matches one of the mapping's `error_states` ends the turn in that
   state. `upstream_disabled` reaches a Loom server that lists it among the claim's
   `server_features`, with the mapping's `action` for the upstream's admin; any other

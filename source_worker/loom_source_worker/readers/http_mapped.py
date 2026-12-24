@@ -75,6 +75,9 @@ class HttpBinder:
     `token` as its bearer token. A mapping with a tool call is refused with
     `ValueError`."""
 
+    # Each call is one request, which the reader spaces and ends.
+    spaces_requests = False
+
     def __init__(self, mapping: Mapping, origin: PinnedOrigin, *, token: Token | None) -> None:
         if transport(mapping) != "http":
             raise ValueError("the http_mapped reader makes HTTP requests only")

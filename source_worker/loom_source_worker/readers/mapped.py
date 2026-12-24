@@ -15,9 +15,10 @@ make more than one call: the pages of a listing level, and the follow-ups of a f
 The turn's share of its upstream budget allows a step's first call, and the reader
 awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, one call at a
-time, so the slower of the two holds. A service's protocol session spaces each of its
-requests by it too, so the requests that open the session and list its tools inside
-the turn's first call keep that rate (`upstream_mcp`).
+time, so the slower of the two holds, and a call's deadline starts once its wait is
+over. A service's protocol session sends requests of its own beside the calls, its
+opening and tool listing, so it spaces and ends each of its requests itself, and the
+reader ends a call through it by the step's deadline alone (`Binder.spaces_requests`).
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -30,7 +31,7 @@ text path its text is the record's rendering, and the listing gives it only its 
 id, revision and modified time, never a title, link, author or creation time that did
 not pass the profile.
 
-A version 2 mapping proves no removal here: `removed` answers no `gone` for one, and the
+A version 2 mapping proves no removal: `removed` answers no `gone` for one, and the
 turn retires nothing its full listing leaves unnamed (`removal_needs_proof`).
 """
 
@@ -90,7 +91,7 @@ from ..mapping_read import (
 )
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SyncAccess, SyncDocument
-from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, Token
+from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, Spacing, Token, loop_time
 from .html_text import to_markdown
 
 if TYPE_CHECKING:
@@ -122,6 +123,12 @@ class Reply:
 class Binder(Protocol):
     """One transport of the mapped reader. A failure raises `ReaderError`."""
 
+    # True: the transport spaces each of its requests by the mapping's pacing and ends
+    # each by its own deadline, as a protocol session does: it sends requests of its own
+    # beside the calls, its opening and tool listing. False: the reader spaces and ends
+    # each call, which is one request.
+    spaces_requests: bool
+
     async def verify(self) -> None:
         """Refuse `mapping_changed` unless the upstream serves every call the mapping
         pins as it pins it. The reader awaits it inside its first call, whose deadline
@@ -148,8 +155,18 @@ async def _go() -> None:
     """`before_call` of a reader no turn paces."""
 
 
-def _loop_time() -> float:
-    return asyncio.get_running_loop().time()
+def spacing(
+    mapping: Mapping,
+    *,
+    timeout_s: float,
+    clock: Callable[[], float] = loop_time,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> Spacing:
+    """The spacing of one turn's requests under `mapping`: at its `pacing`'s rate, each
+    ended `timeout_s` after it starts, on `clock` and waited with `sleep`."""
+    pacing = mapping.pacing
+    interval = 0.0 if pacing is None else 1 / pacing.requests_per_second
+    return Spacing(interval, timeout_s=timeout_s, clock=clock, sleep=sleep)
 
 
 def _now() -> datetime:
@@ -476,7 +493,7 @@ class MappedReader:
         items: list[str],
         scope: str,
         now: Callable[[], datetime] = _now,
-        clock: Callable[[], float] = _loop_time,
+        clock: Callable[[], float] = loop_time,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         call_timeout_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
@@ -493,15 +510,14 @@ class MappedReader:
         self._binder = binder
         self._items = list(items)
         self._scope = scope
-        self._now, self._clock, self._sleep = now, clock, sleep
-        self._call_timeout_s = call_timeout_s
+        self._now = now
+        # Spaces and ends each call of a binder that does not space its own requests.
+        self._spacing = spacing(mapping, timeout_s=call_timeout_s, clock=clock, sleep=sleep)
         # Set by the turn: awaited before each call of a step after its first.
         self.before_call: Callable[[], Awaitable[None]] = _go
         # Whether the turn allowed a step whose first call is still to be sent.
         self._stepped = False
         self._verified = False
-        # When the mapping's pacing allows the next call, on `clock`.
-        self._next_call = 0.0
         # The calls `list_since` may make still.
         self._pages_left = 0
         # What this reader's listing said of each id; a fetch falls back on it.
@@ -519,21 +535,6 @@ class MappedReader:
         self.fields_digest = self._profile.digest if self._profile is not None else ""
         self.field_counts = FieldCounts()
 
-    async def _pace(self, deadline: float) -> None:
-        """Wait until the mapping's pacing allows the next call; `timeout` when it allows
-        none before `deadline`."""
-        pacing = self._mapping.pacing
-        if pacing is None:
-            return
-        now = self._clock()
-        due = max(now, self._next_call)
-        if due >= deadline:
-            await self._sleep(max(deadline - now, 0.0))
-            raise ReaderError("timeout")
-        if due > now:
-            await self._sleep(due - now)
-        self._next_call = due + 1 / pacing.requests_per_second
-
     async def _call(
         self,
         call: Call,
@@ -544,19 +545,21 @@ class MappedReader:
         marker: str = PLACEHOLDER,
     ) -> Reply:
         """One call, once the turn's share and the mapping's pacing allow it, ended by
-        its own deadline. The first call of the turn verifies the mapping's calls first."""
+        its own deadline. The first call of the turn verifies the mapping's calls first.
+        A binder that spaces its own requests spaces and ends each of them, so the call
+        ends by the step's deadline alone."""
         if self._stepped:
             self._stepped = False
         else:
             await self.before_call()
-        await self._pace(deadline)
-        ends = min(deadline, self._clock() + self._call_timeout_s)
+        binder = self._binder
+        ends = deadline if binder.spaces_requests else await self._spacing.slot(deadline)
         try:
             async with asyncio.timeout_at(ends):
                 if not self._verified:
-                    await self._binder.verify()
+                    await binder.verify()
                     self._verified = True
-                return await self._binder.call(call, values, ends, marker=marker, at=at)
+                return await binder.call(call, values, ends, marker=marker, at=at)
         except TimeoutError:
             raise ReaderError("timeout") from None
 
@@ -1046,7 +1049,7 @@ class MappedSite(ABC):
     one turn, whose calls go to the profile's origin with its credential. A profile it
     does not admit raises `ValueError`. `transport`, `resolve` and `sleep` are what each
     request is sent with, the origin's name resolved with and a wait of the mapping's
-    pacing waited with; `call_timeout_s` bounds each call."""
+    pacing waited with, on `clock`; `call_timeout_s` bounds each call."""
 
     kind: ClassVar[Literal["tool", "http"]]
     own_keys: ClassVar[frozenset[str]] = frozenset()
@@ -1058,12 +1061,14 @@ class MappedSite(ABC):
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver = resolve_public_address,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = loop_time,
         call_timeout_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self.mapping = profiled_mapping(profile, self.kind, own_keys=self.own_keys)
         assert profile.upstream is not None  # checked by `profiled_mapping`
         self._upstream = profile.upstream
-        self._transport, self._resolve, self._sleep = transport, resolve, sleep
+        self._transport, self._resolve = transport, resolve
+        self._sleep, self._clock = sleep, clock
         self._owns_transport = transport is None
         self.call_timeout_s = call_timeout_s
 
@@ -1095,6 +1100,7 @@ class MappedSite(ABC):
             self.mapping,
             self.binder(origin, token),
             binding,
+            clock=self._clock,
             sleep=self._sleep,
             call_timeout_s=self.call_timeout_s,
         )

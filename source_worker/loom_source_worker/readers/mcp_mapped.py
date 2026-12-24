@@ -24,7 +24,7 @@ from ..mapping_read import size, transport
 from ..sync_types import ONE_DOCUMENT, ReaderError, ToolCaller, ToolDefinition, ToolResult
 from ..upstream_http import PinnedOrigin, Token, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, MappedSite, Reply
+from .mapped import MappedReader, MappedSite, Reply, spacing
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -58,13 +58,17 @@ def _sized(result: ToolResult, most: int) -> ToolResult:
 
 class McpBinder:
     """`Binder` over `caller`: a call of the mapping is a call of the tool it names,
-    its arguments filled from the template. A mapping with an HTTP call is refused with
-    `ValueError`."""
+    its arguments filled from the template. `spaces_requests` says that the caller
+    spaces and ends each of its requests itself (`Binder.spaces_requests`). A mapping
+    with an HTTP call is refused with `ValueError`."""
 
-    def __init__(self, mapping: Mapping, caller: ToolCaller) -> None:
+    def __init__(
+        self, mapping: Mapping, caller: ToolCaller, *, spaces_requests: bool = False
+    ) -> None:
         if transport(mapping) != "tool":
             raise ValueError("the mcp_mapped reader calls tools only")
         self._mapping, self._caller = mapping, caller
+        self.spaces_requests = spaces_requests
         # Each tool with every definition a call of the mapping pins it by.
         self._pins: dict[str, set[str]] = {}
         for call in mapping.calls():
@@ -133,17 +137,15 @@ class McpSite(MappedSite):
         self._path = path
 
     def binder(self, origin: PinnedOrigin, token: Token | None) -> McpBinder:
-        # The mapping's pacing spaces each request of the session as well: the reader
-        # paces only the calls, and the first of a turn opens the session and lists its
-        # tools before it.
-        pacing = self.mapping.pacing
+        # The session spaces and ends every request by the mapping's pacing, the ones
+        # that open it and list its tools inside the turn's first call included.
         session = McpSession(
             origin,
             self._path,
             token=token,
             limit=self.mapping.limits.max_result_bytes,
-            call_timeout_s=self.call_timeout_s,
-            interval_s=0.0 if pacing is None else 1 / pacing.requests_per_second,
-            sleep=self._sleep,
+            spacing=spacing(
+                self.mapping, timeout_s=self.call_timeout_s, clock=self._clock, sleep=self._sleep
+            ),
         )
-        return McpBinder(self.mapping, session)
+        return McpBinder(self.mapping, session, spaces_requests=True)
