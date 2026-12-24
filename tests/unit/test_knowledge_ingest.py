@@ -1623,6 +1623,38 @@ def test_an_upload_past_the_size_limit_is_refused_before_it_is_stored(
     assert world.uploads == {} and hashlib.sha256(SQL).hexdigest() not in world.originals
 
 
+class _Declared:
+    """A request that declares `size` for a body of three bytes, or for `body`."""
+
+    def __init__(self, size: str, body: bytes = b"abc") -> None:
+        self.headers = {"content-length": size}
+        self.body = body
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        yield self.body
+
+
+async def test_a_declared_size_is_read_from_ascii_digits_of_a_bounded_length() -> None:
+    """Fails when the declared size is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the route would raise an error that is no answer,
+    where text that is no size declares none, with the body held to the limit as it
+    streams, and a run of more than nineteen digits is a size past the limit."""
+    from fastapi import HTTPException
+
+    from server.knowledge.app.upload_routes import _read_body
+
+    assert await _read_body(_Declared("3"), 10) == b"abc"  # type: ignore[arg-type]
+    assert await _read_body(_Declared("0" * 18 + "3"), 10) == b"abc"  # type: ignore[arg-type]
+    assert await _read_body(_Declared("\u00b2"), 10) == b"abc"  # type: ignore[arg-type]
+    with pytest.raises(HTTPException) as refused:
+        await _read_body(_Declared("\u00b2", b"a" * 11), 10)  # type: ignore[arg-type]
+    assert refused.value.status_code == 413
+    for size in ("9" * 19, "9" * 20, "0" * 19 + "3", "9" * 5000):
+        with pytest.raises(HTTPException) as refused:
+            await _read_body(_Declared(size), 10)  # type: ignore[arg-type]
+        assert refused.value.status_code == 413, size[:24]
+
+
 def test_an_upload_over_the_request_cap_is_stored_whole_under_its_own_limit(
     client: Any, world: World
 ) -> None:

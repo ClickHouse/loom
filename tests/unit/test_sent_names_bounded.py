@@ -90,8 +90,8 @@ _ORG_SENTENCE = "org name is 2049 bytes, longer than the 2048 bytes an org name 
 # (`naming.fits_rule`): the first is at the bound a call may send, the second one past it.
 _OTHER = "Team_X" + "N" * (NAMESPACE_MAX_LEN - 6)
 _BOTH = _OTHER + "N"
-# The registry read of the rule for new names (`namespace_autoregister._registered`).
-_REGISTRY_READ = "FROM loom.namespaces\n"
+# The registry read of the rule for new names (`namespace_rows.registered`).
+_REGISTRY_READ = "AS present FROM loom.namespaces"
 
 
 def _token(org: str, *roles: Role, subject: str = "alice") -> AuthInfo:

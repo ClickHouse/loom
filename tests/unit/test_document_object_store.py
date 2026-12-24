@@ -23,7 +23,7 @@ import pytest
 from server.core import ch_params, object_store, pg
 from server.erasure.store import census as erasure_census
 from server.erasure.store import memory_names, steps_memory
-from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.owed_originals import JOB_SHAS, NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
 from server.settings import settings
@@ -2074,7 +2074,7 @@ def test_under_postgres_an_original_another_writers_unpublished_commit_names_sta
     # rows the fragment selects are pinned against Postgres in test_knowledge_pg_heads).
     [(sql, args)] = sent
     assert args == ("o", ["ns", "ns"], [shared, mine], "alice") and "user_id <> $4" in sql
-    assert NEEDS_ORIGINAL in sql and OWED_SHAS in sql and OPEN_JOB in sql
+    assert NEEDS_ORIGINAL in sql and OWED_SHAS in sql and OPEN_JOB in sql and JOB_SHAS in sql
 
 
 def test_an_erased_user_id_postgres_cannot_store_still_keeps_others_owed_originals(

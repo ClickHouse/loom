@@ -27,7 +27,7 @@ from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
-from server.memory.domain.provenance import classify_trace
+from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -172,7 +172,7 @@ async def _key_head(
             params[column] = value
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
-        "session_id, source_resource_id FROM loom.memory FINAL "
+        "session_id, source_resource_id, source_class FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
@@ -188,6 +188,39 @@ async def _key_head(
         "namespace": input.namespace,
         "memory_key": input.memory_key,
     }
+
+
+async def _source_memories(
+    ch: Any, input: MemoryEvidenceInput, src_ids: list[str], scope: ReadFilters
+) -> dict[str, dict[str, Any]]:
+    """The evidence of a derived row's links by id: a derived row (consolidation) cites the
+    memories it compressed, and their text is what a drift audit of the derived row
+    compares against, with each memory's class."""
+    if not src_ids:
+        return {}
+    src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
+    in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+    src_rows = await ch.query_all(
+        "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
+        "source_class FROM loom.memory FINAL "
+        f"WHERE org = {{o:String}} AND {in_label} "
+        "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
+        # a cited memory that is high is readable by key only
+        "AND sensitivity != 'high'" + scope_and(scope, src_params),
+        src_params,
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for r in src_rows:
+        val = r.get("value")
+        text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+        out[str(r.get("eid"))] = {
+            "role": "memory",
+            "observed_at": r.get("observed_at"),
+            "content": f"[{r.get('memory_key', '')}] {text}",
+            # Required: a statement that left the column out would read as trusted.
+            "source_class": fenced_class(str(r["source_class"])),
+        }
+    return out
 
 
 async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOutput:
@@ -215,12 +248,15 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     trust_row: Any = row
     value: Any = row.value if row is not None else None
     sensitivity = row.sensitivity if row is not None else ""
+    source_class = row.source_class if row is not None else ""
     # Under the `*` agent, get_by_key already read the key with these axes.
     if row is None and input.agent != "*" and "*" in (input.session_id, input.user_id):
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
             sensitivity = str(hit.get("sensitivity") or "")
+            # Required: a statement that left the column out would read as trusted.
+            source_class = str(hit["source_class"])
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
     links = await _belief_links(ch, input, memory_id)
@@ -241,28 +277,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
     ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
-    if src_ids:
-        # A derived row (consolidation) cites the memories it compressed; the "evidence" is
-        # their text, which is what a drift audit of the derived row compares against.
-        src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-        in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
-        src_rows = await ch.query_all(
-            "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at "
-            "FROM loom.memory FINAL "
-            f"WHERE org = {{o:String}} AND {in_label} "
-            "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
-            # a cited memory that is high is readable by key only
-            "AND sensitivity != 'high'" + scope_and(scope, src_params),
-            src_params,
-        )
-        for r in src_rows:
-            val = r.get("value")
-            text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-            ev_by_id[str(r.get("eid"))] = {
-                "role": "memory",
-                "observed_at": r.get("observed_at"),
-                "content": f"[{r.get('memory_key', '')}] {text}",
-            }
+    ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:
         ev = ev_by_id.get(str(link["eid"]), {})
@@ -280,6 +295,8 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
                 char_start=cs,
                 char_end=ce,
                 span=span,
+                # A derived item's source memory's class; a turn names none.
+                source_class=str(ev.get("source_class") or ""),
                 **evidence_turns.item_fields(ev),
             )
         )
@@ -296,6 +313,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         memory_key=input.memory_key,
         memory_id=memory_id,
         value=text[:2000],
+        source_class=fenced_class(source_class),
         items=items,
         truncated=n_links > len(page),
         cited=counts["cited"],

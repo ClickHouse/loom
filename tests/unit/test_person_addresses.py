@@ -9,7 +9,9 @@ between the holders are read whole however many there are, page by page."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -21,8 +23,9 @@ from server.memory.domain.person_identity import (
     PersonIdentity,
     email_keys,
 )
-from server.memory.store import entity_pairs
+from server.memory.store import entity_pairs, entity_records
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.person_records import ENDS, HOLDERS, ORG, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
@@ -305,9 +308,28 @@ async def test_identities_with_no_key_make_no_read(
 
 
 async def test_a_retired_record_past_the_window_is_no_holder(people: People) -> None:
-    people.records.append(Rec("people", "gone", "stream:chat", 0, ("k-gone",), retired=True))
+    window = settings.knowledge_entity_catalog_history_days
+    gone = Rec("people", "gone", "stream:chat", 0, ("k-gone",), retired_days_ago=window)
+    people.records.append(gone)
     assert await _addresses(("k-gone",)) == [None]
     assert HOLDERS in people.ch.calls[0].sql and "retired_at >" in people.ch.calls[0].sql
+
+
+async def test_a_retired_holder_stays_the_address_until_it_leaves_the_window(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record retired within `knowledge_entity_catalog_history_days` is served, so it
+    stays the address of the keys it holds; past the window it is no holder, and the
+    holder first seen earliest among the rest is the address."""
+    window = settings.knowledge_entity_catalog_history_days
+    hr = Rec("people-hr", "e100", "stream:directory", 0, ("k-ana",), retired_days_ago=45)
+    chat = Rec("people", "u0chat", "stream:chat", 1, ("k-ana",))
+    people.records += [hr, chat]
+    assert 45 < window
+    assert await _addresses(("k-ana",)) == [hr.address]
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 30)
+    assert await _addresses(("k-ana",)) == [chat.address]
+    assert [read["history_days"] for read in people.holders_reads()] == [window, 30]
 
 
 async def test_no_caller_bound_reads_nothing(people: People) -> None:
@@ -315,3 +337,130 @@ async def test_no_caller_bound_reads_nothing(people: People) -> None:
     with acting_as(None):
         assert await _addresses(("k-ana",)) == [None]
     assert people.ch.calls == []
+
+
+@pytest.fixture
+def gated(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The holders read, held until `gate` is set: the keys each read binds and the task
+    each runs in, in the order the reads start, and the errors the next reads raise once
+    let through."""
+    real = entity_records.person_holders
+    state: dict[str, Any] = {"gate": asyncio.Event(), "keys": [], "tasks": [], "fails": []}
+
+    async def holders(org: str, pairs: Any, keys: Any, **kwargs: Any) -> Any:
+        state["keys"].append(list(keys))
+        state["tasks"].append(asyncio.current_task())
+        await state["gate"].wait()
+        if state["fails"]:
+            raise state["fails"].pop()
+        return await real(org, pairs, keys, **kwargs)
+
+    monkeypatch.setattr(person_identity.entity_records, "person_holders", holders)
+    return state
+
+
+async def _started(gated: dict[str, Any], reads: int) -> None:
+    """Run the loop until `reads` holders reads have started."""
+    for _ in range(1000):
+        if len(gated["keys"]) >= reads:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError(f"{len(gated['keys'])} holders reads started, not {reads}")
+
+
+async def _settled(gated: dict[str, Any]) -> None:
+    """Run the loop until every holders read has ended, then one turn more, in which the
+    done callbacks each read's end scheduled run."""
+    for _ in range(1000):
+        if all(task.done() for task in gated["tasks"]):
+            await asyncio.sleep(0)
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("a holders read is still running")
+
+
+async def _looked_up(
+    memo: person_identity.HoldersMemo, *identities: tuple[str, ...]
+) -> list[str | None]:
+    return await person_identity.addresses(
+        ORG, [PersonIdentity(keys) for keys in identities], holders=memo
+    )
+
+
+async def test_a_lookup_awaits_the_holders_read_another_lookup_of_the_call_has_in_flight(
+    people: People, gated: dict[str, Any]
+) -> None:
+    """A lookup that starts while another lookup of the call reads a key's holders awaits
+    that read, and reads only the keys no lookup has read; a lookup under another reach
+    reads its own."""
+    ana = Rec("people", "ana", "stream:chat", 0, ("k-ana",))
+    ben = Rec("people-hr", "ben", "stream:directory", 1, ("k-ben",))
+    people.records += [ana, ben]
+    memo = person_identity.HoldersMemo()
+    try:
+        first = asyncio.create_task(_looked_up(memo, ("k-ana",)))
+        await _started(gated, 1)
+        second = asyncio.create_task(_looked_up(memo, ("k-ana",), ("k-ben",)))
+        await _started(gated, 2)
+        # the first read is still held when the second lookup starts its own
+        assert not first.done() and gated["keys"] == [["k-ana"], ["k-ben"]]
+        gated["gate"].set()
+        assert await first == [ana.address]
+        assert await second == [ana.address, ben.address]
+        people.reach["people-hr"] = False
+        assert await _looked_up(memo, ("k-ana",), ("k-ben",)) == [ana.address, None]
+    finally:
+        memo.release()
+    assert gated["keys"] == [["k-ana"], ["k-ben"], ["k-ana", "k-ben"]]
+    assert people.holders_reads()[-1]["pairs"] == [("people", "person")]
+
+
+async def test_a_failed_holders_read_is_read_again_by_the_next_lookup(
+    people: People, gated: dict[str, Any]
+) -> None:
+    """A failed read is forgotten whether a lookup awaited it or every lookup awaiting it
+    was cancelled before it failed, so the next lookup of the call reads the key again
+    instead of raising the old error."""
+    ana = Rec("people", "ana", "stream:chat", 0, ("k-ana",))
+    ben = Rec("people", "ben", "stream:directory", 1, ("k-ben",))
+    people.records += [ana, ben]
+    memo = person_identity.HoldersMemo()
+    try:
+        gated["gate"].set()
+        gated["fails"].append(RuntimeError("ClickHouse is unavailable"))
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await _looked_up(memo, ("k-ana",))
+        assert await _looked_up(memo, ("k-ana",)) == [ana.address]
+        # the only lookup awaiting a read is cancelled; the read then fails
+        gated["gate"] = asyncio.Event()
+        gated["fails"].append(RuntimeError("the read failed after its lookup left"))
+        waiting = asyncio.create_task(_looked_up(memo, ("k-ben",)))
+        await _started(gated, 3)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        gated["gate"].set()
+        await _settled(gated)
+        assert await _looked_up(memo, ("k-ben",)) == [ben.address]
+    finally:
+        memo.release()
+    assert gated["keys"] == [["k-ana"], ["k-ana"], ["k-ben"], ["k-ben"]]
+
+
+async def test_release_cancels_a_holders_read_still_running(
+    people: People, gated: dict[str, Any]
+) -> None:
+    """A read whose only lookup was cancelled runs on, shielded, until `release` cancels
+    it, so no read outlives the call."""
+    people.records.append(Rec("people", "ana", "stream:chat", 0, ("k-ana",)))
+    memo = person_identity.HoldersMemo()
+    waiting = asyncio.create_task(_looked_up(memo, ("k-ana",)))
+    await _started(gated, 1)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    (read,) = gated["tasks"]
+    assert not read.done()
+    memo.release()
+    await _settled(gated)
+    assert read.cancelled()

@@ -17,7 +17,7 @@ from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
 from server.core import ifc, invisible_chars, label_scope
@@ -63,7 +63,6 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.api.models_links import Graph
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
@@ -126,7 +125,7 @@ from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
 from server.settings import settings
@@ -144,7 +143,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
+# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
+# once the projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -1290,9 +1291,10 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     `links.derived`, the links the namespace's derived rules compute from the item join
     the graph (`links_derived.add`). The request is priced as the budget shape of the
     depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
-    walk when they walk."""
+    walk when they walk, unless the read noted a shape priced higher before it (`fresh`,
+    or `persons` for a discussion whose participants it looked up), which it keeps."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
@@ -1317,7 +1319,7 @@ async def _graph_alone(
     if input.draft is not None or input.draft_id is not None or input.fresh:
         return None
     walk = await item_links_read.read_links(input, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
     walk = await links_derived.add(input, walk)
@@ -1336,27 +1338,36 @@ async def _graph_alone(
     return output
 
 
+# What the `graph` key takes in a reply beside its value: `, "graph": `.
+_GRAPH_KEY_CHARS: Final = units.reply_chars({"graph": None}) - units.reply_chars(None)
+
+
 def _graph_room(
     output: KnowledgeGetOutput, input: KnowledgeGetInput
 ) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
-    is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
-    graph never leaves the text no room; None with no budget. A graph's share of the reply
-    is its own measure (`item_links_read.graph_chars`): it is one value of the measured
-    answer."""
+    is measured as the reply sends it (`_sent_chars`) with the room a page leaves
+    (`fetch_page.PAGE_MARGIN_CHARS`), and with text the least page of it
+    (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None with no
+    budget. An answer without text keeps that room only where the transport counts what it
+    adds (`ReplyBudget.sent_adds`, MCP): over HTTP it is measured as dumped, every null
+    with it, and adds no hint. The rest is measured without a graph, whose key the room
+    then holds (`_GRAPH_KEY_CHARS`): an empty graph is a value MCP leaves out. A graph's
+    share of the reply is its own measure (`item_links_read.graph_chars`), as dumped: it
+    is one value of the measured answer, and MCP only leaves more of it out."""
     budget = current_budget()
     if budget.chars is None:
         return None
-    empty = Graph(nodes=[], edges=[])
-    bare = output.model_copy(update={"graph": empty})
+    bare = output.model_copy(update={"graph": None})  # a graph that is None is not dumped
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
-        rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
+        margin = fetch_page.PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+        rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
-        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
+        text = _without_text(bare, input, req, budget)
         rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
-    room = rest + units.reply_chars(empty.model_dump(mode="json"))
+    room = rest - _GRAPH_KEY_CHARS
     fenced = budget.fences_copied_text
     return item_links_read.Room(
         room,
@@ -1533,10 +1544,10 @@ async def _discussion(
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
     without a row or for a document that is no meeting or chat. Its participants' person
-    addresses are looked up only with `persons`, when `fields` keep the discussion. A
-    failed map read fails a read that asked for turns, which an answer without them would
-    misstate; any other read answers with neither, and `degraded` names
-    `discussion_unread`."""
+    addresses are looked up only with `persons`, when `fields` keep the discussion, through
+    the holders memo of the call of several documents the read is an item of. A failed map
+    read fails a read that asked for turns, which an answer without them would misstate;
+    any other read answers with neither, and `degraded` names `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
@@ -1549,6 +1560,7 @@ async def _discussion(
             include_turns=input.include_turns,
             start=start,
             persons=persons,
+            holders=input._person_holders,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -1967,22 +1979,19 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
-    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.app import source_claims
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it. The keyed read is the one writes share, so
-    # the label condition is applied to the row it returns.
-    row = await documents_repo.get_one(
+    # A get right after an add must see it. The keyed reads are the ones writes share, so
+    # the label condition is applied to the rows they return: the newest the request
+    # admits, under the namespace or its derived shadow.
+    return await source_claims.served_document(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
-        own_write=True,
     )
-    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
-        return None
-    return row
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
@@ -2173,7 +2182,7 @@ def _planned(
     if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
+    without = _without_text(output, input, req, budget)
     output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
     room = budget.chars - output._beside_page
     try:
@@ -2224,16 +2233,12 @@ def _without_text(
     output: KnowledgeGetOutput,
     input: KnowledgeGetInput,
     req: fetch_page.PageRequest,
-    *,
-    fenced: bool,
+    budget: ReplyBudget,
 ) -> int:
-    """What the answer takes without its text, as `units.reply_chars` measures a reply:
-    with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name. When the transport sends it `fenced`
-    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
-    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
-    the fence its text sits in, and the line before the text block that says what the
-    markers mean."""
+    """What the answer takes without its text, as `budget` sends it (`_sent_chars`): with
+    every passage of the span at its offset in the text, and the longest `range`, count of
+    controls and `cut` the read can name, none of them empty; a document copied from
+    outside Loom with the fence its text sits in."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
@@ -2257,12 +2262,28 @@ def _without_text(
             ),
         }
     )
-    sent, note = skeleton.model_dump(mode="json"), 0
-    if fenced:
+    return _sent_chars(skeleton, budget) - len(_TEXT_STAND_IN)
+
+
+def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget) -> int:
+    """`output` as `units.reply_chars` measures a reply written as `budget` sends it
+    (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
+    the reply adds from the request; knowledge.get's own trims there only leave more out).
+    When the transport fences copied text (`ReplyBudget.fences_copied_text`, MCP), a
+    document copied from outside Loom is measured as the reply fences it
+    (`prompt_fence.fence_untrusted`), with the lines its text block writes before the JSON
+    (`lean_results.tool_text`): the one that says what the markers mean and the coverage
+    sentence of a read at another time. The room a page leaves
+    (`fetch_page.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note or
+    `include_per_item` count taken after the page is planned."""
+    sent, lead = budget.as_sent(output.model_dump(mode="json")), 0
+    if budget.fences_copied_text:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
         sent, count = prompt_fence.fence_untrusted(sent, nonce)
-        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
+        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+        coverage = output.history_coverage
+        lead += len(coverage.summary) + 1 if coverage is not None and coverage.summary else 0
+    return units.reply_chars(sent) + lead
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:

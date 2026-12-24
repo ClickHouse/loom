@@ -142,3 +142,64 @@ def test_last_commit_names_the_newest_commit_at_a_commit(wt: Path) -> None:
     ref = asyncio.run(gitrepo.last_commit(str(wt / ".git"), head, "a.py"))
     assert ref is not None and (ref.sha, ref.author) == (first, "ada")
     assert asyncio.run(gitrepo.last_commit(str(wt / ".git"), head, "none.py")) is None
+
+
+@pytest.mark.parametrize(
+    "when", ["\u00b2", "9" * 12, "9" * 13, pytest.param("9" * 5000, id="5000 digits")]
+)
+def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
+    """Fails when a commit line's time is read with `str.isdigit` alone, which passes
+    digits `int` refuses and sets no length. A file name may hold the record separator and
+    so start a block of its own: that block would raise out of the log read, or be read as
+    a commit, where any other block that is no commit line is skipped."""
+    sha, parent = "a" * 40, "b" * 40
+    log = f"\x1e{sha}\x1f{parent}\x1fada\x1f1700000000\x00\nsrc/odd\x1ename\x1f\x1f\x1f{when}\x00"
+    assert list(gitrepo._named_commits(log)) == [
+        (gitrepo.CommitRef(sha, "ada", 1700000000, parent=parent), ["src/odd"])
+    ]
+
+
+def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:
+    """Fails when the log is split with `str.splitlines`, which also breaks on separators a
+    subject can hold: a commit whose subject holds one would be left out, and a piece of a
+    subject read as a line of its own could put digits `int` refuses where the time
+    stands, which raised out of the read."""
+    one, two, three = "a" * 40, "b" * 40, "c" * 40
+    log = (
+        f"{one}\x1fFix x\u2028again\x1f1700000001\n"
+        f"{two}\x1fa\u2028x\x1fy\x1f\u00b2\u2028z\x1f1700000002\n"
+        f"{three}\x1fplain\x1f{'9' * 12}\n"
+    )
+    assert gitrepo._commit_meta(log) == {one: ("Fix x\u2028again", 1700000001)}
+
+
+def test_a_committer_time_no_datetime_holds_is_a_git_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a committer time is any run of digits: a time of twelve digits can be
+    past the last year a `datetime` holds, so a caller that turns it into a date raises an
+    error that is not git's, which is the one the callers handle. In a chain the head's
+    time is the one a caller dates by: an ancestor with none is left out, so one such
+    commit does not fail every read of the chain, and a head with none is git's error,
+    which names the commit."""
+    sha, parent = "a" * 40, "b" * 40
+    replies = {"-1": "1700000000\n", "--first-parent": f"{sha} 1700000000\n{parent} 1699999999\n"}
+
+    async def git(_dir: str, *args: str, **_kw: object) -> str:
+        return replies[args[1]]
+
+    monkeypatch.setattr(gitrepo, "_git", git)
+    assert asyncio.run(gitrepo.commit_time("/mirror", sha)) == 1700000000
+    assert asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5)) == [
+        (sha, 1700000000),
+        (parent, 1699999999),
+    ]
+    replies["-1"] = "9" * 12 + "\n"
+    replies["--first-parent"] = f"{sha} 1700000000\n{parent} {'9' * 12}\n"
+    with pytest.raises(gitrepo.GitError, match="Unix time"):
+        asyncio.run(gitrepo.commit_time("/mirror", sha))
+    assert asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5)) == [(sha, 1700000000)]
+    replies["--first-parent"] = f"{sha} {'9' * 12}\n{parent} 1699999999\n"
+    with pytest.raises(gitrepo.GitError, match=f"commit {sha[:12]} .*Unix time"):
+        asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5))
+    replies["--first-parent"] = f"{sha} \n"
+    with pytest.raises(gitrepo.GitError, match=f"commit {sha[:12]} .*Unix time"):
+        asyncio.run(gitrepo.first_parent_times("/mirror", sha, 5))

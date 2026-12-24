@@ -291,6 +291,14 @@ ORG_IDENTITY_MEMBERS = (
     "namespace = '' AND source_id IN ('org-identity', 'org-identity-direct') "
     "AND hasAny(members, {spellings:Array(String)})"
 )
+# A copy a person erasure left outside its reach (`loom.speaker_outside_rows`) of one of
+# the user's decisions or memories: a decision's `row_key` is the JSON list `[namespace,
+# agent, user, session, key]`, a memory's or shadow row's the same after its kind, and a
+# document's names no user.
+OUTSIDE_ROW_USER = (
+    "(kind != 'document'"
+    " AND JSONExtractString(row_key, if(kind = 'decision', 3, 4)) = {uid:String})"
+)
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased

@@ -6,13 +6,14 @@ ClickHouse-only path.
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
 its reason (`EXEMPT`), so a new op fails the census until it is classified. The four
 ops of a source worker's turn that refuse a caller that is no worker before any row
-(`_TURNS`) are sent as that caller and once more as a worker, where each answers 503
-the same way. ClickHouse answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
-of the configured repository, and the caller's open user-correction offers, a correction
-event and a decline, so a demotion, a document search, a grep, a covering read, a move and
-a user-correction decision reach the step that asks Postgres, and no other row. The only
-ClickHouse write allowed is a lease in `loom._migration_lock`, such as the per-key lease a
-write takes in ClickHouse, which the Postgres head replaces.
+(`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
+where each answers 503 the same way. ClickHouse answers a live shared copy, a matching
+chunk, a matching document and its clock, an anchor of the configured repository, and
+the caller's open user-correction offers, a correction event and a decline, so a
+demotion, a document search, a grep, a covering read, a move and a user-correction
+decision reach the step that asks Postgres, and no other row. The only ClickHouse write
+allowed is a lease in `loom._migration_lock`, such as the per-key lease a write takes in
+ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.auth import machines
 from server.core import ch, pg
 from server.core.leases import LOCK_TABLE
 from server.knowledge.app import source_worker_turns
@@ -737,12 +739,61 @@ def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
-def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(down: dict[str, Any]) -> None:
+def _fleet_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leaves out the poll's question whether the fleet is at a migration, a read of the
+    heartbeats that tries Postgres and answers False unread, so the attempts a case
+    counts are those of the poll's own reads."""
+
+    async def unread_fleet(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
+
+
+def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Fails when knowledge.source.worker.claim offers a caller that is no service account
-    # a turn, or writes a ClickHouse row for it.
+    # a turn, reads a source for it, or writes a ClickHouse row for it.
+    _fleet_unread(monkeypatch)
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "none", r.text
+    assert down["attempts"] == [], "the poll of no worker tried a Postgres read"
+    assert _writes(down["ch"].calls) == []
+
+
+def test_a_poll_whose_fleet_is_unread_is_answered_and_adds_no_feature(
+    down: dict[str, Any],
+) -> None:
+    # Fails when the poll's question whether the fleet is at a migration, a read of the
+    # heartbeats, Postgres's under its authority, fails the poll while Postgres is
+    # unreachable, or adds a feature for a fleet it could not read.
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "none", r.text
+    assert down["attempts"], "the fleet's question was answered without trying Postgres"
+    added = {
+        source_worker_turns.ACCESS_LISTS_FEATURE,
+        source_worker_turns.DISCOVERABILITY_FEATURE,
+        source_worker_turns.UPSTREAM_DISABLED_FEATURE,
+    }
+    assert not added & set(r.json()["server_features"]), r.text
+
+
+def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
+    down: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a worker's poll is answered from ClickHouse alone, or writes a ClickHouse
+    # row, while Postgres is unreachable. The caller rule is made to pass, so the poll
+    # goes on to read the sources assigned to the worker, Postgres's under its authority:
+    # with the fleet's question left out, the attempt asserted is that read's.
+    _fleet_unread(monkeypatch)
+    monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
+    r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
+    assert down["attempts"], "the poll answered 503 without trying Postgres"
     assert _writes(down["ch"].calls) == []
 
 

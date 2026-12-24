@@ -136,6 +136,10 @@ Preview one person's words and items across the sources of one or more namespace
 | `unchecked_namespaces` | `list[str]` | Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more chat member ids stored beside the person's emails than one read answers a namespace, holding more than 100 accounts whose identity names the person's email… |
 | `search_forms` | `list[str]` | Every form a text may name the person by, each once: what an identifier search reads. |
 | `derived_line` | `str` | How the erasure judges derived rows, the same words on every preview and receipt. |
+| `decisions_reach` | `Literal['org', 'scope']` | What your confirmation of this preview reaches of the decisions and derived rows counted outside your reach: `org` (an org-wide admin's), every one wherever it is, those in namespaces you cannot read included; `scope`, only those in the… |
+| `outside_rows` | `list[SpeakerOutsideRow]` | The rows earlier erasures of this person left outside their reach, in the namespaces you administer (a row stored in a derived shadow only where you read every namespace of its label), at most 500; a confirmation of this preview erases… |
+| `outside_rows_more` | `int` | Those rows not listed: past the 500, a shadow row whose label you cannot read, and, for an org-wide admin, those in namespaces it does not administer. |
+| `outside_line` | `str` | Who erases a copy an erasure leaves outside its reach: the same words on every preview and receipt. |
 
 ## `erasure.status`
 
@@ -205,6 +209,9 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
 | `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
 | `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
+| `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row. |
+| `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
+| `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
 
 ## `erasure.suppressions_list`
 
