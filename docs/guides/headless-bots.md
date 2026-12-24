@@ -791,7 +791,7 @@ bot's writes from them. For a bot:
   read by its exact identity; any other `user_id`, the handle in another case included, is
   refused 422 `person_entry_user`, whose message names the handle. Do not mix two
   people's reads in one run: such a write is refused 422 `label_too_wide` with `cause:
-  persons`.
+persons`.
 - A namespace whose `working_for` names the bot and that has a default label is read as the
   namespaces its default label names, so a bot's scratch namespace adds nothing of its own
   to a label.
@@ -831,7 +831,7 @@ TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_l
 enforced`, which it does once every live replica runs migration 394 and so stores labelled
 writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
 working-memory writes with its not-applied error, naming `write_labels` with nothing
-stored, and sends nothing. A replica below migration 405 still stores a working-memory
+stored, and sends nothing. A replica below migration 406 still stores a working-memory
 block unlabelled. The client keeps `enforced` for its life and reads `pending` again after
 30 s. The option guards only those ops, the writes that compute a label: every other write
 of content, such as `knowledge.add`, `memory.bulk_set`, `memory.update` and

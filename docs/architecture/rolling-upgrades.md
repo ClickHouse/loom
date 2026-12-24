@@ -18556,7 +18556,7 @@ in ClickHouse as before.
      checks that N reports `pending` beside an N-1 without the gate migration
      (`labelled_rows_across`).
 
-     The working-memory writes also wait for `405_working_memory_labels_gate.sql` (no
+     The working-memory writes also wait for `406_working_memory_labels_gate.sql` (no
      statement; `label_scope.LABELLED_BLOCKS_MIGRATION`): N stores a block whose label
      names a namespace in the target's shadow only once every live process runs it (503
      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and
