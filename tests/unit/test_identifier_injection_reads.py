@@ -71,8 +71,8 @@ class _TableCH:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     def _matches(self, r: dict[str, Any], params: dict[str, Any]) -> bool:
-        # The namespace condition is the label scope's (`label_scope.where`): one target,
-        # with no removal to leave out, binds its name as `ls_t0`.
+        # The namespace condition comes from `label_scope.where`, which binds a single
+        # target as `ls_t0`.
         if (
             r["org"] != params["org"]
             or r["namespace"] != params["ls_t0"]
