@@ -8,11 +8,15 @@ import {
   linkCounts,
   okChannelNames,
   proposeLine,
+  repositoryLine,
   slackChannelsOf,
   slackFollowLine,
+  STUCK_HINT,
+  stuckLine,
   teamLine,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
+  type KnowledgeSourceRepositoryState,
   type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
@@ -248,7 +252,31 @@ export function Coverage({
         !hidden && <WaitingCount detail={detail} />
       )}
       {!hidden && !!detail.teams?.length && <TrackerTeams detail={detail} />}
+      {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
     </div>
+  );
+}
+
+/** A github source's repositories: each one's status in words, why and its copies, and for
+ *  one whose listing is stuck at a page, since when and what to do. */
+function Repositories({ repositories }: { repositories: KnowledgeSourceRepositoryState[] }) {
+  return (
+    <section>
+      <SectionHeading label="Repositories" count={repositories.length} />
+      <ul className="space-y-1 text-sm">
+        {repositories.map((r) => (
+          <li key={r.repository}>
+            <span className="font-medium">{r.repository}</span>: {repositoryLine(r)}
+            {r.stuck_since && (
+              <div className="space-y-0.5 text-xs text-text-muted">
+                <p>{stuckLine(r)}</p>
+                <p>{STUCK_HINT}</p>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

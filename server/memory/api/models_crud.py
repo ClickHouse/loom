@@ -1070,6 +1070,9 @@ class MemoryStatus(BaseModel):
     status: str
     # The memory a `superseded` row is retired behind; empty otherwise.
     superseded_by: str = ""
+    # Past its `expires_at` and not swept yet: recall no longer serves it, and
+    # `memory.touch` with `clear_expiry` brings it back.
+    expired: bool = False
 
 
 class MemoryStatusesOutput(BaseModel):
@@ -1098,8 +1101,9 @@ class MemoryAutoRetirement(BaseModel):
     ts: datetime
     # Why it retired: `conflict_resolver`, `same_key_newest_wins`,
     # `newest_wins_contradiction`, `value_update`, `kept_in_review` (its writer kept a
-    # session memory that replaces it) or `decision_supersedes` (a decision.record named it
-    # in `supersedes`).
+    # session memory that replaces it), `decision_supersedes` (a decision.record named it
+    # in `supersedes`), or `clean_up_misleading` or `clean_up_unused` (the automatic clean-up
+    # expired it: nothing replaced it).
     reason: str
     memory_id: str
     memory_key: str
@@ -1122,11 +1126,15 @@ class MemoryAutoRetirement(BaseModel):
     applied_policy: str = ""
     winner_capture_origin: str = ""
     retired_capture_origin: str = ""
+    # Why the clean-up expired it ("Misled 3 times, used once"); empty on other paths.
+    detail: Annotated[str, CONTENT] = ""
 
 
 class MemoryAutoRetirementsOutput(AudienceEcho):
     # One row per retired memory, newest record first. `memory.statuses` tells which
-    # still stand; `memory.restore` undoes one.
+    # still stand; `memory.restore` undoes one. A memory the clean-up expired takes
+    # `memory.touch` with `clear_expiry` until the expiry sweep deletes it, and
+    # `memory.restore` after.
     rows: list[MemoryAutoRetirement] = Field(default_factory=list)
     # Pass back as `cursor` for the next, older page; None when this page is the last.
     next_cursor: str | None = None
@@ -1185,12 +1193,13 @@ class MemoryTouchInput(_Identity):
     memory_keys: list[str] = Field(default_factory=list, max_length=1000)
     # New expiry this many seconds from now; send it or `clear_expiry: true`, not both.
     ttl_seconds: int | None = Field(default=None, ge=1)
-    # "never expire" — expires_at becomes NULL.
+    # "never expire" — expires_at becomes NULL, and the row's `on_expire` and
+    # `expire_reason` go with it.
     clear_expiry: bool = False
     # Optionally re-declare the post-action alongside the new expiry.
     on_expire: Literal["", "tombstone", "demote", "anonymize"] = ""
     # Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`);
-    # '' keeps the row's reason.
+    # '' keeps the row's reason, unless `clear_expiry` drops it.
     expire_reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
 
     @field_validator("expire_reason")
@@ -1344,9 +1353,13 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # assistant alone. Hidden from the MCP listing: agents meet undecided rows labelled in
     # search.
     undecided_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Only deleted rows within the 14-day grace window, and rows past an expiry that deletes
+    # them (`expired`), newest first whatever `sort_by` says. Hidden from the MCP listing:
+    # it is a recovery view.
+    deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `protected`, `instruction_refs`, the scope fields
-    # and the code state. Empty = every field. See MemoryGetInput.fields.
+    # `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope
+    # fields and the code state. Empty = every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1386,6 +1399,8 @@ class _MemoryListEntry(
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
+        if not self.expired:
+            data.pop("expired", None)
         without_unscoped_fields(data)
         without_unset_code_state(data)
         without_unset_trust(data, self)
@@ -1408,6 +1423,9 @@ class _MemoryListEntry(
     # Last write to this key; distinct from created_at. NULL = never updated.
     updated_at: datetime | None = None
     expires_at: datetime | None = None
+    # Past its `expires_at` and waiting for the sweep to delete it: recall no longer serves
+    # it. Left out unless true.
+    expired: bool = False
     valid_at: datetime | None = None  # real-world time the fact became true; NULL = unsupplied
     tombstoned_at: datetime | None = None  # None for live rows
     # Lifecycle state from loom.memory.status, so a superseded row served on

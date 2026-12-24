@@ -99,13 +99,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
-    # one that does not keep the memory protection names it.
+    # one that does not keep the memory protection or the automatic clean-up names it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
+        "clean_up_auto": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",

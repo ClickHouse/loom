@@ -1388,6 +1388,10 @@ HTTP 404, raised as `server.core.errors.NotFoundError`. Category `input`, retrya
 
 Raised in `server/code/app/repo_admin.py`.
 
+#### `RETENTION_APPLIES`
+
+HTTP 422, raised as `server.core.errors.RetentionAppliesError`. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)… Category `input`, retryable: no.
+
 #### `RETRY_BUDGET_EXHAUSTED`
 
 HTTP 503, raised as `server.core.errors.RetryBudgetExhaustedError`. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).

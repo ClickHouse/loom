@@ -12086,6 +12086,11 @@ fn namespace_register() {
         "namespace.register:memory_protection"
     );
     assert_eq!(
+        encoded["clean_up_auto"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.register:clean_up_auto"
+    );
+    assert_eq!(
         encoded["document_rules"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:document_rules"
@@ -12331,6 +12336,11 @@ fn namespace_get() {
         encoded["memory_protection"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:memory_protection"
+    );
+    assert_eq!(
+        encoded["clean_up_auto"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:clean_up_auto"
     );
     assert_eq!(
         encoded["memory_protection_ready"],

@@ -3048,6 +3048,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
             ("classification", "classification"),
+            ("clean_up_auto", ""),
             ("document_auto_anchors", "document_rules"),
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
@@ -88399,6 +88400,8 @@ pub struct MemoryAutoRetirement {
     pub winner_capture_origin: String,
     #[serde(default = "default_memory_auto_retirement_retired_capture_origin")]
     pub retired_capture_origin: String,
+    #[serde(default = "default_memory_auto_retirement_detail")]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99780,6 +99783,12 @@ pub struct MemoryListEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expired: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub valid_at: Option<Option<String>>,
@@ -100286,6 +100295,12 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub deleted_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub fields: Option<Vec<String>>,
     #[serde(
         default,
@@ -100346,6 +100361,7 @@ impl MemoryListInput {
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
+            deleted_only: None,
             fields: None,
             known_version: None,
             include_per_item: None,
@@ -100553,6 +100569,10 @@ impl MemoryListInput {
     }
     pub fn undecided_only(mut self, undecided_only: bool) -> Self {
         self.undecided_only = Some(undecided_only);
+        self
+    }
+    pub fn deleted_only(mut self, deleted_only: bool) -> Self {
+        self.deleted_only = Some(deleted_only);
         self
     }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -108329,6 +108349,8 @@ pub struct MemoryStatus {
     pub status: String,
     #[serde(default = "default_memory_status_superseded_by")]
     pub superseded_by: String,
+    #[serde(default = "default_memory_status_expired")]
+    pub expired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113006,6 +113028,17 @@ pub enum NamespaceGetOutputCodeChangePolicy {
     Revise,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceGetOutputCleanUpAuto {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "misleading_and_unused")]
+    MisleadingAndUnused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ProtectedCounts {
@@ -113107,6 +113140,8 @@ pub struct NamespaceGetOutput {
     pub review_policy: Option<String>,
     #[serde(default = "default_namespace_get_output_memory_protection")]
     pub memory_protection: Option<String>,
+    #[serde(default = "default_namespace_get_output_clean_up_auto")]
+    pub clean_up_auto: Option<NamespaceGetOutputCleanUpAuto>,
     #[serde(default = "default_namespace_get_output_memory_protection_ready")]
     pub memory_protection_ready: bool,
     #[serde(default = "default_namespace_get_output_protected_counts")]
@@ -114452,6 +114487,17 @@ pub enum NamespaceEntryVisibility {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum NamespaceEntryCleanUpAuto {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "misleading_and_unused")]
+    MisleadingAndUnused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceEntryClassification {
     #[serde(rename = "standard")]
     Standard,
@@ -114493,6 +114539,8 @@ pub struct NamespaceEntry {
     pub review_policy: String,
     #[serde(default = "default_namespace_entry_memory_protection")]
     pub memory_protection: String,
+    #[serde(default = "default_namespace_entry_clean_up_auto")]
+    pub clean_up_auto: NamespaceEntryCleanUpAuto,
     #[serde(default = "default_namespace_entry_user_corrections")]
     pub user_corrections: Option<bool>,
     #[serde(default = "default_namespace_entry_link_suggestions")]
@@ -115583,6 +115631,17 @@ pub enum NamespaceRegisterOutputClassification {
     Restricted,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterOutputCleanUpAuto {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "misleading_and_unused")]
+    MisleadingAndUnused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterOutput {
@@ -115599,6 +115658,8 @@ pub struct NamespaceRegisterOutput {
     pub review_policy: String,
     #[serde(default = "default_namespace_register_output_memory_protection")]
     pub memory_protection: String,
+    #[serde(default = "default_namespace_register_output_clean_up_auto")]
+    pub clean_up_auto: NamespaceRegisterOutputCleanUpAuto,
     #[serde(default = "default_namespace_register_output_document_rules")]
     pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_register_output_attribution_preview")]
@@ -116087,6 +116148,17 @@ pub enum NamespaceRegisterInputMemoryProtection {
     People,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputCleanUpAuto {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "misleading")]
+    Misleading,
+    #[serde(rename = "misleading_and_unused")]
+    MisleadingAndUnused,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInput {
@@ -116348,6 +116420,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub clean_up_auto: Option<Option<NamespaceRegisterInputCleanUpAuto>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub archived_on: Option<Option<String>>,
     #[serde(
         default,
@@ -116432,6 +116510,7 @@ impl NamespaceRegisterInput {
             curator_mode: None,
             review_policy: None,
             memory_protection: None,
+            clean_up_auto: None,
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
@@ -116778,6 +116857,14 @@ impl NamespaceRegisterInput {
     }
     pub fn memory_protection_null(mut self) -> Self {
         self.memory_protection = Some(None);
+        self
+    }
+    pub fn clean_up_auto(mut self, clean_up_auto: NamespaceRegisterInputCleanUpAuto) -> Self {
+        self.clean_up_auto = Some(Some(clean_up_auto));
+        self
+    }
+    pub fn clean_up_auto_null(mut self) -> Self {
+        self.clean_up_auto = Some(None);
         self
     }
     pub fn archived_on(mut self, archived_on: impl Into<String>) -> Self {
@@ -161091,6 +161178,9 @@ fn default_memory_auto_retirement_winner_capture_origin() -> String {
 fn default_memory_auto_retirement_retired_capture_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_auto_retirement_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_auto_retirements_output_rows() -> Vec<MemoryAutoRetirement> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -163774,6 +163864,9 @@ fn default_memory_stack_output_stale_dropped() -> Integer {
 fn default_memory_status_superseded_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_status_expired() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_memory_statuses_output_rows() -> Vec<MemoryStatus> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -164488,6 +164581,9 @@ fn default_namespace_get_output_review_policy() -> Option<String> {
 fn default_namespace_get_output_memory_protection() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_clean_up_auto() -> Option<NamespaceGetOutputCleanUpAuto> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_memory_protection_ready() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164674,6 +164770,9 @@ fn default_namespace_entry_review_policy() -> String {
 }
 fn default_namespace_entry_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_entry_clean_up_auto() -> NamespaceEntryCleanUpAuto {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_entry_user_corrections() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
@@ -164882,6 +164981,9 @@ fn default_namespace_register_output_review_policy() -> String {
 }
 fn default_namespace_register_output_memory_protection() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_register_output_clean_up_auto() -> NamespaceRegisterOutputCleanUpAuto {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut> {
     serde_json::from_str("null").expect("schema default")

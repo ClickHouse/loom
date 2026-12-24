@@ -6,9 +6,10 @@
 // query. Injects the records the session was not shown since its last
 // compaction (lib/shown-records.mjs; each plane's under its tag, memories that
 // answer alone under none): the home namespace's only when memory is not
-// abstaining and its retrieval_confidence clears the bar, the rows of the
-// namespaces the user took up after them, on the server's own verdict for
-// each namespace (lib/prompt-recall.mjs). Whole
+// abstaining and its retrieval_confidence clears the bar, the person's own
+// private notes about the namespace by the same rule on the verdict of their
+// own search, the rows of the namespaces the user took up after them, on the
+// server's own verdict for each namespace (lib/prompt-recall.mjs). Whole
 // records (one is cut, at a sentence and with its key, only when it is the one
 // record there is to give), and none that states code as it was before a
 // change the checkout's HEAD already holds. A record linked to a file of the
@@ -48,8 +49,8 @@
 //   LOOM_PROMPT_CONTEXT=off            never, whatever the mode above, and no team
 //                                      vocabulary (the install option `prompt_context`)
 //   LOOM_VOCABULARY=off                no team vocabulary (the install option `vocabulary`)
-//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip the home namespace's records below this
-//                                      retrieval_confidence
+//   LOOM_PROMPT_RECALL_MIN_CONF=0.5    skip the home namespace's records and the private
+//                                      notes below this retrieval_confidence
 //   LOOM_PROMPT_RECALL_TOP_K=3         hits per plane
 //   LOOM_PROMPT_RECALL_BUDGET=600      context.pack token_budget
 //   LOOM_PROMPT_RECALL_MAX_CHARS=1600  injected text cap; a record that does not fit is left

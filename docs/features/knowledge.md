@@ -408,8 +408,14 @@ operation.
   private repositories the source holds when it is given, so one added or made private
   later needs it again. Not in the dashboard's Add a source form yet. The Library lists
   the source; each repository's state is in the `repositories` sync block of
-  `knowledge.source.list` and `knowledge.source.inspect`, and `ops.incidents` names the
-  repositories of a failing source that could not be read. An issue is retired once its
+  `knowledge.source.list` and `knowledge.source.inspect`, in
+  `loom knowledge source inspect` and in the source's details under **Repositories**,
+  and `ops.incidents` names the repositories of a failing source that could not be read.
+  A listing page that GitHub keeps failing with a server error or no answer, asked again
+  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
+  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
+  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
+  show **Stuck** with what to do. An issue is retired once its
   own lookup answers it deleted or moved to another repository, once an ignore list
   leaves it out, or once its repository leaves the items or the installation; an issue a
   failing or rate-limited read left out stays
@@ -6628,6 +6634,10 @@ they say. Agents never read a marked passage:
   holds hidden text; a hidden slide or sheet refuses no original.
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
+- A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
+  property, replaced document or decision, and no repository. `knowledge.get` answers
+  `properties` and `rests_on` null, and only the documents a write's `replaces` field
+  named in `replaces`, when the text it serves leaves part of the frontmatter out.
 - A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
   without it: no match, link, key, facet value or count comes from it. A write still
   derives links from it, so the dry run may list fewer links than the write adds, and a
@@ -7466,7 +7476,13 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text.
+no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
+original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
+bot or an agent wrote, or a turn one wrote that holds it
+([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
+and `property_equals` read is parsed with the hidden passages blanked, so a property a
+hidden line declares is in neither; a record parsed by an earlier build holds it until
+the document's record is parsed again.
 
 ## Checking a quote
 

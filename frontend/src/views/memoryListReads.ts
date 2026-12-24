@@ -44,6 +44,7 @@ const MEMORIES_LIST_FIELDS = [
   "user_id",
   "session_id",
   "tombstoned_at",
+  "expires_at",
   "verified_by",
   "verification",
   "status",
@@ -80,6 +81,7 @@ export const APPLIES: Partial<Record<string, "session" | "branch" | "person" | "
 function listRequest(filter: ListFilter, showDeleted: boolean) {
   return {
     include_tombstoned: showDeleted,
+    deletedOnly: showDeleted,
     tags: filter.tags,
     pinnedOnly: filter.status === "pinned" && !showDeleted,
     conflictedOnly: filter.status === "conflicted" && !showDeleted,
