@@ -4741,6 +4741,11 @@ fn memory_record_write() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.record.write:finding"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.record.write:source_class"
+    );
 }
 #[test]
 fn memory_record_query() {

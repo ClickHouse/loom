@@ -761,7 +761,8 @@ async def evidence_page(
     paged by the keyset `cursor`, the last row's (observed_at, evidence_id)). Each turn is
     one row however many extraction windows kept it: its first copy written, chosen before
     the page is cut, so a turn never shows on two pages, with that copy's `source_class`.
-    `matched` is how many of `counted` it holds. The copies are collapsed over every candidate, so the sort is not a top-N."""
+    `matched` is how many of `counted` it holds. The copies are collapsed over every
+    candidate, so the sort is not a top-N."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"lim": int(limit), "off": int(offset) if order == "relevance" else 0}
     terms = where(f, params, table=EVIDENCE)

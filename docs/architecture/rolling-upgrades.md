@@ -19112,6 +19112,30 @@ in ClickHouse as before.
      `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
      N's side; the mixed-version gate does not check this rule.
 
+799. **Typed records, their conflicts and recalled turns store their class**
+     (`404_record_turn_source_class.sql`, Postgres `161_record_source_class.sql`). Both
+     add a `source_class` column, '' by default: to `loom.memory_records`,
+     `loom.memory_record_versions` (with `memory_record_versions_mv`),
+     `loom.memory_record_conflicts` and `loom.memory_evidence`, and to the Postgres
+     `records` heads. N stores the class of each write there. N-1 knows no such column
+     and leaves it '' on every row it writes or copies (a record, its superseded and
+     restamped versions, a head, a conflict, a turn), which N reads as `imported`, as it
+     reads a row written before the column: N fences such a record's `record`, both
+     values of such a conflict, a write's `fold` over such a record and such a turn's
+     `content`, and a write on N that keeps such a record's values stores it `imported`.
+     N's answers of `memory.record.query`, `memory.record.history`,
+     `memory.record.conflicts`, `memory.record.write` and `memory.recall` name a
+     `source_class`; N-1's name none, which a client reads as `""`, and N-1 serves that
+     text unfenced, so while both builds serve, the same call reads it fenced from N and
+     unfenced from N-1; over HTTP both serve it as stored. N's `memory.record.write`
+     takes a `source_class`; N-1 names it in `ignored_args` and stores the record with no
+     class, which N reads as `imported`, so a declared downgrade is never read as Loom's
+     own text. A rollback leaves the columns for N to read again, and the rows N-1 wrote
+     meanwhile read as copied. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_record_write_cas.py` and
+     `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
