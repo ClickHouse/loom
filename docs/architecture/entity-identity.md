@@ -318,8 +318,10 @@ the person's erasure.
 ### One person address per reader
 
 An identity is turned into a person address when it is read, never when it is written, so
-an address never names a record its reader cannot read and never goes stale when a record
-retires (`server/memory/app/person_identity.py`, `addresses`):
+an address never names a record its reader cannot read
+(`server/memory/app/person_identity.py`, `addresses`). The read serves a record while it is
+live and for `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days after it retires (default
+180):
 
 1. The candidates are the served records of the org's person kinds (`EntitySpec.person`),
    in the namespaces the reader may read (viewer, under the request's audience), that hold
@@ -336,7 +338,10 @@ retires (`server/memory/app/person_identity.py`, `addresses`):
    end that several `same` decisions keep another record over stands for none when any of
    those records is a candidate, whatever order the decisions are read in.
 4. The address is the candidate first seen earliest, then by address. `first_seen`
-   survives refreshes and takeovers, so the address holds while that record lives.
+   survives refreshes and takeovers, so the address holds while that record is served:
+   live, or retired within the history window. Once a retired record leaves the window it
+   is no candidate, and the address is the candidate first seen earliest among the rest,
+   or none.
 5. With no candidate, no address is served and the quoted name stands. More than 64
    candidates, or a key of the identity's own that more than 64 readable records hold, is
    a shared identity and is served none (`loom.person.address` counts each outcome).
@@ -353,6 +358,11 @@ unread. A `different` read after the hop can narrow it, but the narrowed hop kee
 the identity's own hop as first read, so it never takes a key that hop's bound left out. An
 identity's address therefore depends on its own holders alone, never on the other
 identities read in the same call.
+
+A `knowledge.get` of several documents looks up each document's participants alone, and
+its lookups share the holders they read (`HoldersMemo`): each key's holders are read once
+in the call, for the reader's reach, and dropped when the call ends. Each document is still
+served the addresses its own lookup chooses.
 
 The person records of the readable person-kind namespaces are ordered by record, and the
 keys they hold are hashes, so the rows that hold a key are spread over the whole table and

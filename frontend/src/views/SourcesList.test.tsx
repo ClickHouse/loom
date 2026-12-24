@@ -49,6 +49,7 @@ const sources = vi.hoisted(() => ({
   knowledgeSourceHeld: vi.fn(),
   // Unanswered, as on a deployment with no source worker: the Worker accounts entry is hidden.
   listWorkerAccounts: vi.fn(),
+  listWorkerProfiles: vi.fn(),
   workerCapabilities: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
@@ -237,6 +238,24 @@ describe("SourcesList", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["Held values…", "Privacy and retention…", "Retire"]);
+  });
+
+  it("reads a mirrored source's transcription codes as lines without numbers", async () => {
+    const listed = LISTED.sources[0]!;
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        {
+          ...listed,
+          access: "mirrored",
+          sync: { ...listed.sync, transcription_codes: ["no_extractor", "pending_transcription"] },
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const waiting = await screen.findByText("Some files wait for transcription");
+    const reason = screen.getByText("Not transcribed: no extractor or transcriber for this file type");
+    for (const line of [waiting, reason]) expect(line.textContent).not.toMatch(/\d/);
   });
 
   it("shows a reader no section when the read fails", async () => {
@@ -1691,7 +1710,10 @@ describe("SourcesList", () => {
   });
 
   describe("a person's own worker accounts", () => {
-    afterEach(() => sources.listWorkerAccounts.mockReset());
+    afterEach(() => {
+      sources.listWorkerAccounts.mockReset();
+      sources.listWorkerProfiles.mockReset();
+    });
 
     // Fails when a deployment with no source worker, a caller the server refuses or a
     // server without the op shows an entry that opens on nothing, or an error for it.
@@ -1715,6 +1737,8 @@ describe("SourcesList", () => {
         // One row is asked for: the answer's status is all the entry reads.
         expect(sources.listWorkerAccounts).toHaveBeenCalledWith("acme", "docs", { limit: 1 }, expect.anything());
         expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+        // The administrator's entry needs the accounts' answer too.
+        expect(screen.queryByRole("button", { name: "Worker profiles" })).toBeNull();
         expect(screen.queryByRole("alert")).toBeNull();
         panel.remove();
       },
@@ -1743,6 +1767,51 @@ describe("SourcesList", () => {
           expect.anything(),
         ),
       );
+      panel.remove();
+    });
+
+    // Fails when a collection's administrator has no way to its approvals, when drawing
+    // the entry costs a request, when it asks for the accounts again, or when it stays
+    // usable after the session ended.
+    it("an administrator is offered Worker profiles beside Worker accounts, and it asks nothing until it is pressed", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      sources.listWorkerProfiles.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
+      const panel = section(true);
+      const entry = await within(panel).findByRole("button", { name: "Worker profiles" });
+      const accounts = within(panel).getByRole("button", { name: "Worker accounts" });
+      expect(accounts.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      act(() => useStore.setState({ sessionExpired: true }));
+      expect(entry).toBeDisabled();
+      act(() => useStore.setState({ sessionExpired: false }));
+      await waitFor(() => expect(entry).toBeEnabled());
+      expect(sources.listWorkerProfiles).not.toHaveBeenCalled();
+      await userEvent.click(entry);
+      expect(await screen.findByRole("dialog", { name: "Worker profiles" })).toBeInTheDocument();
+      // The dialog reads its own page, and the accounts are not asked for again.
+      await waitFor(() =>
+        expect(sources.listWorkerProfiles).toHaveBeenCalledWith(
+          "acme",
+          "docs",
+          { limit: 20, after: null },
+          expect.anything(),
+        ),
+      );
+      expect(sources.listWorkerProfiles).toHaveBeenCalledTimes(1);
+      expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+      panel.remove();
+    });
+
+    // Fails when a member the server would refuse is offered the administrator's entry.
+    it("a member who is no administrator is offered Worker accounts alone", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({ status: "ok", profiles: [] });
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
+      const panel = section();
+      expect(await within(panel).findByRole("button", { name: "Worker accounts" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Worker profiles" })).toBeNull();
+      expect(sources.listWorkerProfiles).not.toHaveBeenCalled();
       panel.remove();
     });
 
@@ -1776,6 +1845,7 @@ describe("SourcesList", () => {
       });
       expect(sources.listWorkerAccounts).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Worker profiles" })).toBeNull();
     });
 
     // Fails when a Library load pays for the probe: its closed section draws no entry.

@@ -3364,6 +3364,18 @@
           "type": "boolean",
           "description": "True marks this process as the deployment itself: its compose files set LOOM_DEPLOYMENT=1, and every other process sets LOOM_INSTANCE_LABEL instead (e.g. `iso:<worktree>:<port>`, `ci:integration`). A process with neither refuses to start, so every ledger row is attributable."
         },
+        "deployment_residency_statement": {
+          "default": "",
+          "maxLength": 2000,
+          "type": "string",
+          "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
+        },
+        "doctor_rollback_scan_timeout_s": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads of the request ledger and the audit rows, and the labelled state's read of every row of each labelled table. Past it the line fails; raise it where a scan runs longer."
+        },
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
@@ -5541,9 +5553,10 @@
         },
         "live_sources_max_per_namespace": {
           "default": 50,
+          "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live sources one namespace may hold; another add is refused."
+          "description": "Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all."
         },
         "live_sql_approval_role": {
           "default": "admin",
@@ -5710,7 +5723,7 @@
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",
-          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain."
+          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity source."
         },
         "mcp_always_load_tools": {
           "default": "auto",
@@ -8712,7 +8725,7 @@
           "default": 2.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one readiness check may take; a slower check fails."
+          "description": "Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once."
         },
         "reads_llm_free": {
           "default": false,
@@ -9997,7 +10010,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds tracker.source_check waits for a source's contract check."
+          "description": "Seconds tracker.source_check waits for a source's contract check, and on a binding over Loom's store for each of its health statements."
         },
         "tracker_source_connect_timeout_s": {
           "default": 5.0,

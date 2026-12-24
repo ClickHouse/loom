@@ -49,7 +49,7 @@ def _ch(*, registered: bool = False, stored_in: str = "") -> RecordingCH:
     """Answers the registry read (a row when `registered`) and the in-use read (a row
     when its statement reads the table `stored_in`, the one table holding the name)."""
     ch = RecordingCH(strict=False)
-    ch.on("FROM loom.namespaces\n", [{"present": 1}] if registered else [])
+    ch.on("AS present FROM loom.namespaces", [{"present": 1}] if registered else [])
     if stored_in:
         ch.on(re.compile(_reads_table(stored_in)), [{"in_use": 1}])
     return ch

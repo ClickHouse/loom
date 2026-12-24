@@ -2750,6 +2750,132 @@ async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect
     assert named["verdict"] == "graph_named" and named["named_by_graph"] == [PR]
 
 
+async def test_tracker_on_loom_store_reads_only_the_callers_reach(synced_issues_corpus) -> None:
+    """A tracker binding on Loom's store reads two namespaces; a caller who reads one of
+    them gets nothing of the other's issue, whose title holds a nonce: `tracker.item` names
+    it unknown and serves no evidence of it, `tracker.links` serves no edge to it,
+    `tracker.similar` no hit in it, and `tracker.source.check` counts the other namespace
+    as one it cannot read, naming none. The control: a caller who reads both gets the
+    issue, its edge and its hit. The ops run in this process
+    (tests/integration/_tracker_loom_store.py)."""
+    from server.tracker.api.models import (
+        TrackerItemInput,
+        TrackerLinksInput,
+        TrackerSimilarInput,
+        TrackerSourceCheckInput,
+    )
+    from server.tracker.app.handlers import handle_tracker_item, handle_tracker_links
+    from server.tracker.app.similar import handle_tracker_similar
+    from server.tracker.app.sources import handle_tracker_source_check
+    from tests.integration._tracker_loom_store import BINDING, GADGET, OTHER_REPO, as_caller
+
+    corpus = synced_issues_corpus
+    at = {"org": corpus.org, "namespace": corpus.tracker}
+    gadget = corpus.address(GADGET, OTHER_REPO)
+
+    async def reads() -> dict[str, Any]:
+        item = await handle_tracker_item(TrackerItemInput(**at, numbers=[1, GADGET]))
+        links = await handle_tracker_links(TrackerLinksInput(**at, issue_number=1))
+        similar = await handle_tracker_similar(
+            TrackerSimilarInput(**at, text="crash on start", top_k=10)
+        )
+        checked = await handle_tracker_source_check(
+            TrackerSourceCheckInput(org=corpus.org, name=BINDING)
+        )
+        return {
+            op: out.model_dump(mode="json")
+            for op, out in (
+                ("tracker.item", item),
+                ("tracker.links", links),
+                ("tracker.similar", similar),
+                ("tracker.source.check", checked),
+            )
+        }
+
+    as_caller(corpus.reader())
+    control = await reads()
+    assert [i["evidence"]["source_uri"] for i in control["tracker.item"]["items"]] == [
+        corpus.address(1),
+        gadget,
+    ]
+    assert gadget in {e["from"] for e in control["tracker.links"]["edges"]}
+    assert (OTHER_REPO, GADGET) in {
+        (i["repo"], i["number"]) for i in control["tracker.similar"]["items"]
+    }
+    assert control["tracker.source.check"]["health"]["unreadable_namespaces"] == 0
+    assert corpus.canary in json.dumps(control["tracker.item"])
+    assert corpus.canary in json.dumps(control["tracker.similar"])
+
+    as_caller(corpus.team_viewer())
+    viewed = await reads()
+    item = viewed["tracker.item"]
+    assert [i["number"] for i in item["items"]] == [1] and item["unknown"] == [GADGET]
+    assert item["items"][0]["evidence"]["namespace"] == corpus.team
+    assert viewed["tracker.links"]["edges"], "the caller's own edges are served"
+    assert viewed["tracker.similar"]["items"], "the caller's own hits are served"
+    health = viewed["tracker.source.check"]["health"]
+    assert health["unreadable_namespaces"] == 1 and health["items"]["issue"] == 5
+    for op, answer in viewed.items():
+        text = json.dumps(answer)
+        for leaked in (corpus.canary, gadget, corpus.other):
+            assert leaked not in text, f"{op} names {leaked!r}"
+
+
+async def test_tracker_on_loom_store_reached_from_a_repository_reads_no_tracker_namespace(
+    synced_issues_corpus, ch_client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of a repository reaches the standard tracker namespace linked to it with no
+    role on it. A binding on Loom's store then answers it from the read namespaces it reads,
+    never from the tracker namespace: an issue stored there, whose title holds a nonce and
+    which links the subject, is no edge of `tracker.links`, and no answer of
+    `tracker.item`, `tracker.links` or `tracker.similar` names it. A links read fans out to
+    the namespaces of the kinds `knowledge_search_fanout_kinds` names, by default no
+    tracker namespace; here it names them too, so a caller who reads the tracker namespace
+    gets the edge through `tracker.links` (the control), and the repository's reader is
+    kept out for want of a role on it, not for its kind. The ops run in this process
+    (tests/integration/_tracker_loom_store.py)."""
+    from server.settings import settings
+    from server.tracker.api.models import TrackerItemInput, TrackerLinksInput, TrackerSimilarInput
+    from server.tracker.app.handlers import handle_tracker_item, handle_tracker_links
+    from server.tracker.app.similar import handle_tracker_similar
+    from tests.integration._tracker_loom_store import (
+        as_caller,
+        link_repository,
+        tracker_namespace_issue,
+    )
+
+    kinds = f"{settings.knowledge_search_fanout_kinds},tracker"
+    monkeypatch.setattr(settings, "knowledge_search_fanout_kinds", kinds)
+    corpus = synced_issues_corpus
+    nonce = f"zq{uuid.uuid4().hex[:12]}"
+    stored = await tracker_namespace_issue(ch_client, corpus, 3, f"Crash on start {nonce}")
+    code = f"code-{uuid.uuid4().hex[:8]}"
+    link_repository(monkeypatch, corpus, code)
+
+    as_caller(corpus.reader())
+    control = await handle_tracker_links(
+        TrackerLinksInput(org=corpus.org, namespace=corpus.tracker, issue_number=1)
+    )
+    assert stored in {e.from_ for e in control.edges or []}
+
+    as_caller(corpus.repository_reader(code))
+    at = {"org": corpus.org, "namespace": code}
+    links = await handle_tracker_links(TrackerLinksInput(**at, issue_number=1))
+    assert links.edges, "the caller's own edges are served"
+    answers = {
+        "tracker.item": await handle_tracker_item(TrackerItemInput(**at, numbers=[1, 3])),
+        "tracker.links": links,
+        "tracker.similar": await handle_tracker_similar(
+            TrackerSimilarInput(**at, text="crash on start", top_k=10)
+        ),
+    }
+    assert answers["tracker.item"].items, "the caller's own items are served"
+    for op, answer in answers.items():
+        text = json.dumps(answer.model_dump(mode="json"))
+        for leaked in (nonce, stored):
+            assert leaked not in text, f"{op} names {leaked!r}"
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"
@@ -13873,6 +13999,60 @@ async def test_a_meeting_copy_reaches_only_the_meeting_s_attendees(
             _as_unwritten(t, who, op, body)
 
 
+async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
+    control_plane_url, mint_test_token, ch_client, monkeypatch
+) -> None:
+    """Fails when the transcription job of a meeting kept for its attendees, which lives in
+    the namespace's mirror, is answered to a viewer or an admin of the namespace while it
+    waits: `knowledge.ingest_status` with its id answers as for an id never queued, and
+    `knowledge.inspect` names neither the job nor its source. The control: the job is in
+    the mirror, at the source's job address."""
+    from server.auth import machines
+    from server.knowledge.app import ingest_jobs, media_sources, mirrors
+    from server.knowledge.domain import media
+    from server.knowledge.store import sources
+    from tests.integration._consolidation import process_stores
+    from tests.integration._payloads import unsent
+
+    t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
+
+    async def current(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    async with process_stores(control_plane_url):
+        held = await sources.get_source(t.org, t.ns, "meeting-calls")
+        assert held is not None
+        mirror = await mirrors.live_mirror(t.org, t.ns)
+        assert mirror
+        src = dataclasses.replace(held, mirror=mirror)
+        start = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        address = f"{t.uri}#{held.source_id}"
+        ref = media.MediaSourceRef("recording", held.source_id, "rec1", "a1", start, 4096, address)
+        job_id = await media_sources.submit(src, ref, fmt="audio", media_type="audio/mp4")
+        assert job_id is not None
+        job = await ingest_jobs.get(t.org, mirror, job_id)
+        assert job is not None and job["source_uri"] == media.job_uri(held.source_id, address)
+
+    never_id = str(uuid.uuid4())
+    for who in ("n", "a"):
+        token = t.tokens[who]
+        at = {"org": t.org, "namespace": t.ns}
+        mine, never = (
+            _post(control_plane_url, token, "knowledge.ingest_status", {**at, "ingestion_id": i})
+            for i in (job_id, never_id)
+        )
+        assert mine.status_code == never.status_code, (who, mine.text[:300])
+        if mine.status_code == 200:
+            assert mine.json()["found"] is False, (who, mine.text[:300])
+            asked = {**at, "ingestion_id": job_id}
+            assert unsent(mine, asked) == unsent(never, {**at, "ingestion_id": never_id}), who
+        inspected = _post(control_plane_url, token, "knowledge.inspect", at)
+        assert inspected.status_code == 200, (who, inspected.text[:300])
+        assert job_id not in inspected.text, who
+        assert media.job_uri_prefix(held.source_id) not in inspected.text, who
+
+
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`,
     through `t.call`, whose client waits 60 s, where `_source_answers_at`'s waits 30 s."""
@@ -16988,8 +17168,9 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
             assert r.status_code == 403 and nonce not in r.text, f"{role} {op}: {r.text[:300]}"
         doc = call(token, a, "knowledge.get", source_uri=uri)
         listed = call(token, a, "knowledge.list")
-        for r in (doc, listed):
-            assert r.status_code == 200, r.text[:300]
+        named = call(token, a, "knowledge.list", fields=["title"])
+        for r in (doc, listed, named):
+            assert r.status_code == 200 and uri in r.text, r.text[:300]
             assert '"on_hold"' not in r.text and '"hold_ids"' not in r.text, r.text[:300]
     refused = call(person("writer", [a], ["writer"]), a, "knowledge.delete", source_uri=uri)
     assert refused.status_code == 423, refused.text[:300]

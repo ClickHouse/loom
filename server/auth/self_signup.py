@@ -54,7 +54,7 @@ from server.core import (
     pg_registry,
     write_deadline,
 )
-from server.core.ch import get_client, sequential_reads, set_query_tag
+from server.core.ch import decision_reads, get_client, sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import GrantBusyError
 from server.core.principals import is_public
@@ -273,20 +273,9 @@ def valid_signup_email(email: str) -> bool:
 async def _claim_checked(
     input: SelfSignupInput, org: str, namespace: str, subject: str, ch: Any
 ) -> SelfSignupOutput:
-    if pg.enabled():
-        taken = await pg_registry.exists(org, namespace)
-    else:
-        existing = await ch.query_one(
-            """
-            SELECT toString(ifNull(owner_email, '')) AS owner
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
-        taken = existing is not None
-    if taken or await directory().in_use(org, namespace, ch=ch):
+    if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
+        org, namespace, ch=ch
+    ):
         raise _name_claimed(namespace)
     await refuse_empowered(ch, org, namespace)
 
@@ -351,7 +340,8 @@ async def _claim_checked(
 async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
     """Whether an active password account of `org` already has `contact_email`. One email
     is one human: sharing it across accounts lets login pick one arbitrarily, an
-    account-takeover surface."""
+    account-takeover surface. A decision statement: a sign-up provisions an account for an
+    email it answers False for."""
     if pg.enabled():
         return await pg_registry.matches(
             f"org = $1 AND {pg_registry.equals(pg_registry.folded('contact_email'), '$2')} "
@@ -359,17 +349,18 @@ async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
             org,
             contact_email,
         )
-    existing = await ch.query_one(
-        """
-        SELECT count() AS n
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String}
-          AND lower(contact_email) = {ce:String}
-          AND active = 1
-          AND password_hash != ''
-        """,
-        params={"org": org, "ce": contact_email},
-    )
+    with decision_reads():
+        existing = await ch.query_one(
+            """
+            SELECT count() AS n
+            FROM loom.namespaces FINAL
+            WHERE org = {org:String}
+              AND lower(contact_email) = {ce:String}
+              AND active = 1
+              AND password_hash != ''
+            """,
+            params={"org": org, "ce": contact_email},
+        )
     return bool(existing and int(existing.get("n") or 0) > 0)
 
 
@@ -546,7 +537,9 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         sql = _HELD_TASKS + _CH_TASK_EVENT_POSTED
     else:
         sql = _HELD_ACCOUNTS + _HELD_TOKENS + _HELD_TASKS + _CH_TASK_POSTED
-    held = await ch.query_one(sql + admins, params={"org": org, "name": name})
+    # A decision statement: a claim takes a name it finds nothing held under.
+    with decision_reads():
+        held = await ch.query_one(sql + admins, params={"org": org, "name": name})
     if held is not None:
         raise _name_claimed(name)
 
@@ -780,20 +773,9 @@ async def _provision_agent(
     from server.auth.authz import identity_write
 
     ch = get_client()
-    if pg.enabled():
-        taken = await pg_registry.exists(org, namespace)
-    else:
-        existing = await ch.query_one(
-            """
-            SELECT 1 AS x
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
-        taken = existing is not None
-    if taken or await directory().in_use(org, namespace, ch=ch):
+    if await namespace_rows.registered(org, namespace, ch=ch) or await directory().in_use(
+        org, namespace, ch=ch
+    ):
         raise _name_claimed(namespace)
     # A person claims the account later under the name, as its subject.
     await refuse_empowered(ch, org, namespace)

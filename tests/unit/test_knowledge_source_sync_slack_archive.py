@@ -31,7 +31,7 @@ from server.clients import slack as slack_client
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, org_quota
-from server.core.errors import OverloadedError, SecretRefusedError
+from server.core.errors import OverloadedError, QuotaExceededError, SecretRefusedError
 from server.knowledge.app import (
     archive_leg,
     screening,
@@ -55,6 +55,7 @@ from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_U
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home
 from server.knowledge.store import archive_imports, documents
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit import test_knowledge_source_slack as slack_tests
 from tests.unit.archive_jobs_fake import FakeJobs
@@ -128,6 +129,13 @@ class Leg:
 
     def row(self, job: JobRow) -> JobRow:
         return self.jobs.of(job.job_id).job
+
+    def run_counts(self, job: JobRow) -> ArchiveCounts:
+        """An import's counts without the channels it found changed since the preview, so
+        they compare with the preview's."""
+        counts = ArchiveCounts.from_json(self.row(job).counts)
+        counts.extra.pop("changed_channels", None)
+        return counts
 
     def confirm(self, job: JobRow) -> None:
         row = self.row(job)
@@ -846,6 +854,43 @@ def test_a_preview_plans_no_more_documents_than_the_org_s_room_takes(
     row, counts = _preview(world, leg, src, monkeypatch)
 
     assert row.state == "previewed" and reads == [(ORG, org_quota.DOCUMENTS)]
+    # The org's limit held the day back, not the source's bound: its count says so.
+    assert (counts.documents, counts.skipped, counts.messages) == (2, {"org_full": 1}, 3)
+
+
+def test_a_preview_plans_no_more_documents_than_the_source_s_bound_takes(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Three old days to plan, room for two under the source's document bound and no org
+    # limit: the third day is held back by the source's bound, which its count names.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD + timedelta(days=d), f"day {d}") for d in range(3)]
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed"
+    assert (counts.documents, counts.skipped, counts.messages) == (2, {"source_full": 1}, 3)
+
+
+def test_a_document_past_both_limits_counts_the_source_s(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Room for two under the source's bound and two under the org's limit (8 of 10): the
+    # third day is past both, and the source's bound, checked first, names it.
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_msg(OLD + timedelta(days=d), f"day {d}") for d in range(3)]
+
+    async def counted(org: str, unit: str) -> int:
+        return 8
+
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 2)
+    monkeypatch.setattr(org_quota, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(org_quota, "limit", lambda org, unit: 10)
+    monkeypatch.setattr(org_quota, "counted_usage", counted)
+    monkeypatch.setattr(org_quota, "_hints", {})
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed"
     assert (counts.documents, counts.skipped, counts.messages) == (2, {"source_full": 1}, 3)
 
 
@@ -1060,6 +1105,34 @@ def test_a_write_the_secret_policy_refuses_is_counted_and_the_import_goes_on(
     assert leg.row(job).state == "done"
     assert counts.skipped["secret_refused"] == 2 and counts.documents == 1
     assert _metadata(docs, NEXT_DAY)[0]["source_import_job"] == job.job_id
+
+
+def test_a_write_past_the_org_s_documents_limit_counts_org_full_for_the_rest(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The org reached its limit after the leg read its room: the store refuses the first
+    # write, and the leg holds the rest back under the org's limit, never the source's.
+    src = _added(world, links=LINKS)
+    _channels(world)
+    world.slack.messages[DESIGN].append(_msg(OLD + timedelta(days=1), "next day"))
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    real = source_sync_slack.discussion_writes.write_item
+
+    async def write_item(src: KnowledgeSource, f: Any, item: Any, **kw: Any) -> bool:
+        if item.meta.address == OLD_DAY:
+            raise QuotaExceededError("documents", 10, 10, 1, "2026-09-01T00:00:00+00:00")
+        return await real(src, f, item, **kw)
+
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    _turn(world, src, monkeypatch)
+
+    counts = ArchiveCounts.from_json(leg.row(job).counts)
+    assert leg.row(job).state == "done"
+    assert counts.skipped["org_full"] == 3 and counts.documents == 0
+    assert "source_full" not in counts.skipped
+    assert OLD_DAY not in docs.written() and NEXT_DAY not in docs.written()
 
 
 def test_an_import_spends_its_own_allowance_and_goes_on_next_turn(

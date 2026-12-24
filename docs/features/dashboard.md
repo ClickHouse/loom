@@ -414,9 +414,10 @@ For the kind **Google Drive**, **File types to pull** takes the types to read as
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
 by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
 `*.gsheet`. A chip under the field per type Loom reads adds its pattern, **Use the
-default file types** puts the default patterns back, and Check and Add stay off while
-the field names a type Loom can't read, a file name, a path, a wildcard, or nothing
-([the patterns](knowledge.md#document-sources)).
+default file types** puts the default patterns back, an audio or video pattern adds a
+line saying every file of that kind is pulled and transcribed, and Check and Add stay
+off while the field names a type Loom can't read, a file name, a path, a wildcard, or
+nothing ([the patterns](knowledge.md#document-sources)).
 
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier
@@ -595,6 +596,14 @@ A connected account there also offers **Add a source** wherever the section offe
 dialog names the source, takes how it is read and its resources, typed or picked from
 the account's list, and adds it only after a preview
 ([registering a worker source](knowledge.md#registering-a-worker-source)).
+
+A collection administrator also sees **Worker profiles** there: the worker profiles the
+operator provisions for the organization, each by its whole worker id and profile digest,
+with the modes and team reads the operator allows, the field profile the operator states
+under **What leaves the worker**, and what the collection approves. **Save approval** and
+**Revoke approval** each ask first, and a change of an approval and a revoke both say
+that every source already registered on the profile in the collection ends
+([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
 
 Above the rows the section says how many of the place's sources assigned to a worker
 subject were not verified for more than a day, and how many lost their copies to the age
@@ -2421,6 +2430,22 @@ order, with a sentence for it (`knowledge.access.explain`). It is offered to the
 administrator and a platform administrator, and stays off until both fields hold text. It
 never shows the item's title or text, and changing either field clears the answer. A
 server that does not explain access yet says so and shows no answer.
+
+In **Jobs**, a Slack source's history imports show under **History import of** the
+source's name. The newest one's state is a status line, followed by the error it ended on
+and what to do about it, or why it waits. Below come its job id with **Copy job id**, its
+figures and who confirmed it. The figures are the preview's before the import starts
+("Will write 120 documents"), and the written count against the preview's as it rises; a
+job that ended before its import started, such as one stopped while queued, shows what its
+preview would have written. Skipped messages and day files never read are listed per
+reason, with the channels the source does not read live and those that changed since the
+preview. A preview waiting for its confirmation shows its **Confirm by** time and the
+command that confirms it, with **Copy the confirm command**: the dashboard does not import
+or confirm one, the command line that uploaded the export does. **Stop import**
+(**Discard preview** for a preview) asks first; **Undo import**, on the newest import that
+wrote documents while no job is open, counts what an undo would remove and then asks for
+the source's name. Up to four earlier jobs follow, one line each, and the details are read
+again every 15 seconds while a job is open.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a
@@ -4598,6 +4623,10 @@ routes serve the dashboard; they are not an integration surface.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a
   worker source's selection, reads it when it is opened, searched or paged, for the
   person's own worker account, and keeps no answer.
+- `knowledge.source.worker_profiles` and `knowledge.source.worker_approve`: the **Worker
+  profiles** dialog reads a page of profiles when it opens, is paged, has sent a change
+  or **Retry** is pressed after a failed read, with the admin role on the collection, and
+  sends one approval for each confirmed press, with the generation it read.
 - `question.answer`: the **Answer a question** dialog of a question's panel on the Tasks
   page sends it, with the writer role on the question's namespace.
 - `decision.precedents`: a question's panel reads the precedents like it when it opens,

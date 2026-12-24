@@ -6,7 +6,7 @@ identity tuple, never content — and the memory_webhook_deliver worker POSTs it
 later (server/memory/workers/webhook_deliver.py). No network call is made on
 the request path. A namespace with no webhook pays no outbox insert; the only
 cost is the registry read below, once per process per refresh interval, which
-the first write after the interval waits for.
+the first write after the interval waits for, 5 seconds at most.
 
 Which namespaces have webhooks is a per-process copy of loom.memory_webhooks,
 read again every `memory_webhook_refresh_seconds`: a webhook registered on

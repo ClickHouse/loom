@@ -361,6 +361,8 @@ def test_a_mirrored_source_declares_the_orgs_evidence_with_its_dry_runs_hash(
 
     preview = _post(control_plane_url, host, UPDATE, {**at, **org_evidence, "dry_run": True})
     assert preview.status_code == 200, preview.text[:300]
+    # The dry run reads the mirror's lists, so the server's flag leads its answer.
+    assert next(iter(preview.json())) == "mirrored" and preview.json()["mirrored"] is True
     shown = preview.json()["group_evidence"]
     assert (shown["mode"], shown["identity_source"]) == ("org", [HOME, "notes"]), shown
     digest = shown["preview_sha256"]

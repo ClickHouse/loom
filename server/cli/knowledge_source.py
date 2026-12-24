@@ -1,9 +1,11 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
-and its `worker-*` commands: a namespace's document sources over a running server's
-`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
-and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
-starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`,
+`import-archive` and its `worker-*` commands: a namespace's document sources over a running
+server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
+source and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push`
+reads, starts, confirms and ends the change notifications a source's provider sends; its
+commands are in `server.cli.knowledge_source_push`. `import-archive` uploads a chat
+source's workspace export, previews its import and confirms it, and cancels or undoes an
+import; it is in `server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
 source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
 one that reads named people needs `--participants-notified`, worded as Slack's notice;
@@ -68,7 +70,7 @@ import shlex
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
@@ -253,6 +255,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
     _register_push(ssub)
+    _register_archive(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
     _register_worker_capabilities(ssub)
@@ -317,6 +320,13 @@ def _register_push(ssub: Any) -> None:
     from server.cli.knowledge_source_push import register_knowledge_source_push_cli
 
     register_knowledge_source_push_cli(ssub)
+
+
+def _register_archive(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_archive import register_knowledge_source_archive_cli
+
+    register_knowledge_source_archive_cli(ssub)
 
 
 def _register_add(ssub: Any) -> None:
@@ -959,9 +969,9 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
         action="append",
         default=None,
         help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
-        f"txt, csv, html), {then}; linear: the data sets of the team and workspace items "
-        "given beside it (issues, projects, project_updates, documents, customer_requests), "
-        "comma-separated; repeatable",
+        f"txt, csv, html, audio, video), {then}; linear: the data sets of the team and "
+        "workspace items given beside it (issues, projects, project_updates, documents, "
+        "customer_requests), comma-separated; repeatable",
     )
 
 
@@ -2010,14 +2020,16 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
-def _utc_minute(raw: Any) -> str:
-    """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+def _minute(raw: Any, zone: tzinfo | None = UTC) -> str:
+    """An ISO time of an answer to the minute in `zone`, the local zone for None, as
+    `2026-12-13 15:05 UTC`: UTC when it names no offset, and as sent when it does not
+    read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
-    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return at.astimezone(zone).strftime("%Y-%m-%d %H:%M %Z")
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2059,7 +2071,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
                 continue
             line = (
                 f"{name}: {change.get('documents', 0)} documents will be deleted at "
-                f"{_utc_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
+                f"{_minute(change.get('deletes_at'))} ({_one_line(str(change.get('id')))})."
             )
             stop = _cancel_command(args, stored_name, change)
             if change.get("confirmed_by") is not None and stop:

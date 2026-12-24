@@ -5,6 +5,7 @@ frames, mentions, the upstream vector) and tracker.duplicate_check's gold.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -331,20 +332,24 @@ class SimilarReads(SourceBase):
         before: datetime | None,
         exclude: str = "",
         max_numbers: int = 10,
+        refs: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """The items a report names by number (≤ `max_numbers`, 10 for the
         mentions leg; the vector leg hydrates its 50 hits through the same
         keyed read), as candidates in the wire shape —
         keyed reads of the issue and PR tables under the wall, in the order
-        of `numbers`."""
+        of `numbers`. Each number is read in every repository of the namespace;
+        with `refs` (`container#number`, ≤ `max_numbers`), only the items they
+        name, so a caller that knows each item's repository reads no other's."""
         repos = self.repos()
-        nums = sorted({int(n) for n in numbers if int(n) > 0})[: max(1, min(int(max_numbers), 200))]
+        cap = max(1, min(int(max_numbers), 200))
+        nums = sorted({int(n) for n in numbers if int(n) > 0})[:cap]
         if not repos or not nums:
             return []
-        refs = [f"{repo}#{n}" for repo in repos for n in nums]
+        wanted = sorted(set(refs))[:cap] if refs else [f"{r}#{n}" for r in repos for n in nums]
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
         excl = "AND source_id != {exclude:String}" if exclude else ""
-        params: dict[str, Any] = {"refs": refs}
+        params: dict[str, Any] = {"refs": wanted}
         if before:
             params["before"] = before
         if exclude:
@@ -372,9 +377,9 @@ class SimilarReads(SourceBase):
             "similar_mentions",
             " UNION ALL ".join(parts),
             params,
-            cache_key=["mentions", refs, sorted(kinds), before, exclude],
+            cache_key=["mentions", wanted, sorted(kinds), before, exclude],
             budget_ms=self._similar_budget(),
-            bound=ItemBound(refs=tuple(refs)),
+            bound=ItemBound(refs=tuple(wanted)),
         )
         out = [similar_row(r) for r in rows]
         order = {n: i for i, n in enumerate(numbers)}

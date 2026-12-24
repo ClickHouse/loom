@@ -123,6 +123,9 @@ async def _post(
 
 _BUILTIN_COHERE_DEFAULT_MODEL = "rerank-english-v3.0"
 _COHERE_API_URL = "https://api.cohere.com/v2/rerank"
+# The upstream `builtin:cohere` sends candidates' text to, as an evidence pack's residency
+# file names it.
+COHERE_ORIGIN = _COHERE_API_URL
 
 _RERANK_SYSTEM_PROMPT = """Re-rank memory excerpts by how well they answer a query.
 

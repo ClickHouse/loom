@@ -1,6 +1,7 @@
 """A speaker erasure's world in memory, for the unit tests of its saga and its release
 runner: live and deleted discussion documents, legal holds, the decisions that quote the
-person, the write-ahead items and preview records, and every write a step makes.
+person, the write-ahead items and preview records, the copies earlier erasures left
+outside their reach, and every write a step makes.
 `World.install` puts it in place of the stores `speaker_saga` reads and writes; a rewrite
 stores the renderer's output as the next head, so a later read sees what the saga left.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -25,12 +27,14 @@ from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import (
+    outside_rows,
     speaker_code_rows,
     speaker_items,
     speaker_suppressions,
     steps_ledgers,
     steps_memory,
 )
+from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
@@ -368,6 +372,12 @@ class World:
     # and count ran with.
     entity_rows: dict[str, int] = field(default_factory=dict)
     entity_scopes: list[tuple[list[str], list[str] | None]] = field(default_factory=list)
+    # loom.speaker_outside_rows: (namespace, row key, erasure that left it) -> the row
+    outside: dict[tuple[str, str, str], OutsideRow] = field(default_factory=dict)
+    # the version each of those rows was last written at
+    outside_versions: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    # key -> the texts of a served decision, as `texts_of` answers them
+    decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -856,6 +866,57 @@ class World:
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
+        async def texts_of(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, list[str]]:
+            return {k: list(w.decision_texts[k]) for k in keys if k in w.decision_texts}
+
+        async def record_outside(
+            org: str, erasure_id: str, rows: Sequence[Left], person: Sequence[str], **kw: Any
+        ) -> None:
+            w.calls.append("record_outside")
+            version = kw.get("version") or time.time_ns()
+            for r in rows:
+                k = (r.namespace, r.row_key, erasure_id)
+                if (w.outside_versions.get(k) or 0) > version:
+                    continue  # the table keeps a row's highest version
+                w.outside_versions[k] = version
+                w.outside[k] = OutsideRow(
+                    r.namespace,
+                    r.row_key,
+                    erasure_id,
+                    r.kind,
+                    r.basis,
+                    tuple(sorted(person)),
+                    tuple(sorted(r.runs_sha256)),
+                    r.label_set_id,
+                )
+
+        async def for_person(
+            org: str, namespaces: Any, person: Any, *, kinds: Any, limit: int, **kw: Any
+        ) -> list[OutsideRow]:
+            after = kw.get("after")
+            found = [
+                r
+                for r in w.outside.values()
+                if not r.removed_by
+                and r.kind in kinds
+                and set(r.person_sha256) & set(person)
+                and (namespaces is None or r.namespace in namespaces)
+                and (after is None or r.key > after)
+            ]
+            return sorted(found, key=lambda r: r.key)[:limit]
+
+        async def mark_removed(org: str, keys: Any, erasure_id: str, **kw: Any) -> int:
+            marked = 0
+            for k in set(keys):
+                r = w.outside.get(k)
+                if r is not None and not r.removed_by:
+                    w.outside[k] = dataclasses.replace(
+                        r, removed_by=erasure_id, person_sha256=(), runs_sha256=()
+                    )
+                    w.outside_versions[k] = time.time_ns()
+                    marked += 1
+            return marked
+
         async def late_edges(
             org: str, ns: str, revisions: Mapping[str, int], since: Any
         ) -> list[MemoryKey]:
@@ -1022,6 +1083,10 @@ class World:
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
         monkeypatch.setattr(speaker_decisions, "residue", residue)
+        monkeypatch.setattr(speaker_decisions, "texts_of", texts_of)
+        monkeypatch.setattr(outside_rows, "record", record_outside)
+        monkeypatch.setattr(outside_rows, "for_person", for_person)
+        monkeypatch.setattr(outside_rows, "mark_removed", mark_removed)
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
         monkeypatch.setattr(hold_waits.store, "write", write_waits)
         monkeypatch.setattr(hold_waits.store, "stored_rows", stored_rows)

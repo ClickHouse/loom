@@ -192,6 +192,9 @@ class ReplacedMemory(BaseModel):
     # with the user's, without decision:proposed. [] for a high row, which is never
     # revised.
     kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # How its text entered memory, as the row stores it, `imported` for a row that names
+    # none (`provenance.fenced_class`).
+    source_class: str = ""
 
 
 class MemoryProposal(BaseModel):
@@ -301,6 +304,9 @@ class MemoryProposal(BaseModel):
     # The one parenthetical a printed line carries before its text, `(undecided)` or
     # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
     label: str = ""
+    # How its text entered memory, as the row stores it, `imported` for a row that names
+    # none (`provenance.fenced_class`); `source.source_class` is the class as stored.
+    source_class: str = ""
 
 
 class MemoryProposalsOutput(AudienceEcho):

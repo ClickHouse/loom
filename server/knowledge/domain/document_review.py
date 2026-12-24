@@ -124,7 +124,6 @@ ROUTES: tuple[Route, ...] = (
         (
             "knowledge.source.worker.put",
             "knowledge.source.worker.commit",
-            "knowledge.source.worker.stored",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
             "knowledge.source.exclude",
@@ -168,11 +167,12 @@ _RETENTION = (
     "(internal:retention), deletes the documents past it"
 )
 _LINKS = (
-    "writes a person's labels on sampled links or a person's assertion of a link, and no document"
+    "stores an extractor's sampled links and a person's labels on them, or a person's "
+    "assertion of a link, and no document"
 )
 _COMPOSITES = (
-    "stores, approves or retires a declared set of reads and its catalogue card, and "
-    "writes no document"
+    "stores, approves, discards or retires a declared set of reads and its catalogue card, "
+    "and writes no document"
 )
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
@@ -266,6 +266,10 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     "knowledge.source.worker.renew": (
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
+    ),
+    "knowledge.source.worker.stored": (
+        "lists the copies a worker source holds and renews the turn's share of its "
+        "source's upstream budget; it writes no document"
     ),
     "knowledge.source.worker.put_identities": (
         "writes a worker source's users as entity records and its groups' members, which "

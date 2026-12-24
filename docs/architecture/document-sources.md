@@ -31,7 +31,7 @@ register which kind is in [credentials](#credentials). `add` on an inactive name
 answers `NAMESPACE_INACTIVE`, and `add` and `update` answer `ERASURE_RUNNING` (409,
 retryable) while an erasure that will still run names the namespace, so no source writes
 into a mirror the erasure is clearing. A source on a repository's trunk code namespace
-still tags each document `repo:<id>`, so the repository's `code.context` and
+still tags each document `repo:<id>`, so the repository's `code.context_pack` and
 `loom_search` legs read them as today; on any other namespace, a branch namespace
 included, it does not. A person's own place (a `col-me-…` collection, a `personal-…` or
 `u-…` namespace, a namespace claimed at sign-up) holds no source (`PERSONAL_NAMESPACE`):
@@ -306,9 +306,10 @@ fail and the stamp moves.
   covers them.
 
 Every kind of source holds the refusal the same way: the shared-folder store, the
-project tracker, the page store and recordings through `hold_for_checks`, and a source
-read through the operator's worker by counting the copy refused and keeping its stored
-text. `tests/unit/test_knowledge_source_sync.py` fails when a kind's write leaves the
+project tracker, the page store and recordings through `hold_for_checks`, a transcribed
+copy through the listing that reads its ended job ([source media jobs](#source-media-jobs)),
+and a source read through the operator's worker by counting the copy refused and keeping
+its stored text. `tests/unit/test_knowledge_source_sync.py` fails when a kind's write leaves the
 refusal unhandled.
 
 An assigned source's `knowledge.source.worker.put` answers the 409 to the worker, which
@@ -600,6 +601,106 @@ member ids with a paused Slack source's token, since an erasure must not miss a 
 messages for a pause; its calls draw on the budget of a source not paused when one holds
 the same token. A worker source keeps its own pause in its registration or assignment
 ([a worker subject's turn](#a-worker-subjects-turn)).
+
+### Source media jobs
+
+A recording source with `transcribe: true` and a Drive source whose `include` names
+`audio` or `video` never fetch media in their turn. Every turn counts the source's items
+with a job still open as its `pending_transcription` (`ingest_jobs.open_media_items`, one
+count by the source's job address prefix that reads no job, through the open jobs' index
+`loom.knowledge_jobs_open` under the Postgres authority), so an item queued by an earlier
+turn counts until its job ends; a turn that fails before it counts keeps the stored count,
+and a mirrored source's row keeps showing `pending_transcription`. A turn that lists a
+media item reads the source's latest job of each item
+(`ingest_jobs.latest_media_jobs`, by the same prefix, through
+`loom.knowledge_jobs_by_source` under the Postgres authority) in pages of the lowest job
+addresses, at most `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a page: the first page once, and
+the next ones only when a listed item's job address sorts past the last one read, so every
+item is judged by its own job. Then for each media item whose transcript is not written:
+
+- **Counts it and fetches nothing** when no transcriber takes the format (`no_extractor`).
+  A file whose listed size passes `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` is given up
+  `too_large`, a recording's as a Drive file's.
+- **Leaves it pending** while the item's job at the listed revision is open. A job of an
+  older revision does not hold the item: a job of the new one is queued beside it, and
+  since the queue runs one address's jobs in order, the older one ends first
+  (`source_changed` or `superseded`).
+- **Gives it up** on its revision as `transcription_failed:<code>` once its job at that
+  revision failed or was cancelled, until `media.resubmits` queues it again: a job past
+  a bound (`too_long`, `too_large`) once the operator raises that bound above the one the
+  job met; one of a terminal code (`no_speech`, `corrupt`, `format_mismatch`,
+  `secret_refused`, `write_refused`) never at that revision; any other at a full listing
+  24 hours after it ended. A Drive file that changed during its job (`source_changed`)
+  is listed at its new revision, so the next listing queues it at once; a meeting's
+  revision is its start, which a change at the store does not move, so a meeting whose
+  job ended `source_changed` waits for that full listing. Ended jobs expire, while the
+  source's sync state keeps the reason the item was given up with: a terminal code there
+  keeps the item given up with no job, and any other code whose job expired is queued
+  again at the next full listing.
+- **Records it held** when its job at the listed revision ended `checks_required`: a
+  required regression suite held the copy's text. The job keeps the suite's entry in its
+  media record (`media.held`), and the listing records it as a turn records a held
+  write (`hold_entry`), so the source's `sync.checks_held` names the address and
+  the `content_sha256` results are recorded under, and later turns skip the item with no
+  job. Only a listing that names the item reads that job: for an unchanged item, the
+  next full listing. A turn that reads the suite's release (`_read_held`) lists in full
+  and queues it again, and the new job transcribes the media again: the ended job's
+  transcript is swept, and no op serves it. A transcriber that gives other text gives
+  another hash, which the suite holds again, so results recorded for the listed hash
+  release the item only when it transcribes to the same text; a suite that stops
+  covering the address releases it whatever the text.
+- **Keeps the stored copy** when the item's job at the listed revision ended
+  `superseded` (the store's transcript was written first), and, for a meeting, when its
+  copy holds the store's own transcript: no job replaces a store transcript.
+- **Skips it** when a title or participant rule keeps a meeting out. The turn judges it on
+  its topic, and on its participants (one read) only when a participant rule needs them,
+  before any job, as it judges a meeting it writes before downloading the transcript.
+- **Queues a job** otherwise: an ingestion job in `home(src)[0]`, the namespace or the
+  source's mirror, at the address `media:<source id>:<digest of the item's address>`, with
+  no file name or title, actor the sync worker, class `imported`, and the item's kind,
+  address, revision and file id in its media record (`media.source`), with, for a meeting
+  a scope by user listed, the key of that user, which its copy names as a transcript's
+  does. A new item takes room under the turn's document bound, so one turn cannot queue
+  a whole folder past it.
+
+The job, on any replica, opens the item again: a recording's details and a fresh download
+address (the listing's may have expired), or the Drive file's metadata, each request in a
+draw scope of the source's upstream budget. It streams the bytes from the store's own HTTPS
+hosts (`_vendor.stream_capped`: every redirect checked against those hosts, the bearer
+sent only to the first origin, cut at the media bound) to the transcriber, and stores none
+of them. A job whose source no longer transcribes its media (`transcribe` turned off, its
+kind removed from a Drive `include`) ends before any read. The write runs under the
+source's turn lease and its governance gate, opened before anything else is read: it
+reads the item's head in `home(src)` and leaves a store transcript in place
+(`superseded`); for a new copy it asks the org's room; only then does it read the stored
+transcript and the item's title, time and access from the store, and write the
+transcript through `discussion_writes.write_item` at the item's address. A recording's
+machine copy has the revision `stt:<start>`: an incremental listing counts it unchanged
+unless the listing shows a transcript file, and a full listing describes it again, so a
+store transcript made since replaces it there. A Drive copy keeps the file's revision. A
+store that answers 429 or a turn that holds the lease puts the job back to wait
+(`rate_limited`, `source_busy`) without spending an attempt, and so does a governance
+gate that cannot decide yet (a control, rule, exclusion, suppression, hold or opt-out
+read that failed, or the org at its documents limit) or a credential checkout that does
+not answer in time. A `source_busy` wait starts at a minute and doubles while the source
+stays busy, to an hour. A write the gate refuses fails the job `write_refused`. A
+required regression suite that holds the copy's text is no wait, since it holds until an
+administrator records results: it fails the job `checks_required`, which the next listing
+that names the item records held (above). An item gone or changed at the store cancels it
+(`source_changed`); a refused credential fails it (`credential_invalid`).
+
+**Mirrored sources.** A mirrored source's job is a mirror row, run inside the private
+scope: its quota and ledger rows are the mirror's, it takes no share of the namespace's
+cost cap, and no log, metric, span or pass figure carries it. Its namespace row shows only
+`transcription_codes`, the codes its last turn saw, without counts.
+
+**What a pass costs.** A turn adds one count of the source's open media items, and one
+read of its jobs when it lists a media item, with one more for each further page of job
+addresses its items fall in. Each job adds the item's detail read, the download and, at
+write time, one more detail read, all charged to the source's upstream budget. A
+recording's machine copy costs its detail reads (at most two store requests) and one of
+the pass bound once a full listing, and nothing on an incremental one; no summary is read
+beside it.
 
 ## A source a worker syncs for an agent
 
@@ -2266,7 +2367,12 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. An indexed read uses the same local approval
+model waits and under the source lease. The process that runs the workers reads the
+signing keyring and the revocation list at its start and keeps both current, whether it
+also serves requests or is the workers' own process; a turn that starts while either is
+unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
+pass tries again; `loom knowledge sync` reads neither at its start, so a crawl source's
+turn is refused there. An indexed read uses the same local approval
 without opening a credential or contacting Google. Only a complete union listing stamped
 with the source generation admits copies; updating a registration cannot reuse its old
 listing. A check reports delegation standing without document titles or counts.
@@ -2587,7 +2693,7 @@ the public fallback. No reranking provider receives the provisional pools.
 - **Legs with the check:** `knowledge.search`, `get`, `outline`, `list`, `download`,
   `synthesize`, `knowledge.inspect` (titles), `knowledge.source.inspect` (a mirrored
   source's documents), the `search.query` knowledge and repository-docs legs,
-  `code.context`'s docs section, `context.pack`, `memory.stack`, `memory.ask` and the
+  `code.context_pack`'s docs section, `context.pack`, `memory.stack`, `memory.ask` and the
   assistant (which calls the same handlers under its answer token, delegated from the
   caller's). A `get`, `outline` or `download` of a mirrored address the reader may not
   see answers `found=false`, as for an absent one.
@@ -2641,10 +2747,33 @@ the public fallback. No reranking provider receives the provisional pools.
   and the chat route, `POST /v1/assistant/chat/completions`, which carries the flag in
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
-  tools answered. A mirror leg answers nothing to a client that does not declare it
-  honours the flag. The declaration is a promise that text of a private source reaches
-  nothing the client sends later on its own, so each client declares only where that
-  holds:
+  tools answered. While mirrored sources are on, both transports refuse every
+  session-content op of a client that does not declare that it honours the flag, with
+  409 `SESSION_PROTECTION_REQUIRED` before the op runs ([the refusal](#the-session-rule);
+  `gates.session_content`, `session_admission.require`). Two legs with the check are
+  session-content ops, `knowledge.search` and `context.pack`, so such a client reads
+  nothing through them. Every other stored mirror leg answers any signed-in client and
+  flags the answer, whether it declares or not: the other legs with the check above, and
+  the reads that count a source's copies in the mirror for an administrator (the
+  `reads_as` and `group_evidence: org` dry runs of `knowledge.source.update`, and
+  `knowledge.source.worker_assign_preview`). The legs themselves ask for the declaration
+  only of an assistant answer token (`source_access._reads_mirrors`).
+  Three more reads answer a client that does not declare no mirrored text:
+  - a live search of the caller's connected sources, which `search.query` answers
+    `not_declared` (`live_search._refusal`); on `knowledge.search` the 409 comes first;
+  - `knowledge.source.live` and the source worker setup operations
+    (`knowledge.source.worker_profiles`, `worker_approve`, `worker_accounts`,
+    `worker_enroll`, `worker_preview`, `worker_register`, `worker_resources`,
+    `worker_capabilities`, `worker_link`, `worker_unlink` and `worker_disconnect`),
+    which answer `denied` (`mcp_worker_protected`, `mcp_worker_approval`);
+  - the assistant, whose answer token reads mirrors only when its caller declared
+    (`server/assistant/app/runtime.py`).
+
+  The refusal keeps a client that does not declare from passing on by itself what it
+  read; what its agent chooses to write is that reader's own write ([threat
+  model](#threat-model)). The declaration is a promise that text of a private source
+  reaches nothing the client sends later on its own, so each client declares only where
+  that holds:
   - The `loom` commands of the server package declare when standard output is a terminal
     and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
     token): a person reads the output and the process ends with nothing left to send. A
@@ -2684,6 +2813,7 @@ the public fallback. No reranking provider receives the provisional pools.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the
     assistant writes nothing from that turn into anything it shares.
+
 - **The session rule** keeps a session that saw a mirrored answer from sending it on
   ([the session rule](#the-session-rule)).
 - **The sync and the workers write nothing outside the mirror.** The mirrored sync's
@@ -3014,19 +3144,19 @@ latch absent sends five statements with two KeeperMap writes; under the Postgres
 a proof is one Postgres read, or for `ensure` one transaction. The window bounds them per
 process.
 
-A latch another process sets is read by every request that arrives 5 seconds or more
-after the write was acknowledged, and a latch the mirror-erase command deletes refuses
-for up to 5 seconds more. The window lets no mirrored content reach a client that does
-not declare protection. The first mirrored `add` waits until every live process reports
-the switch on, so a process with the switch off that is live beside mirrored content
-started after that `add`, and its proofs read the row the processes with the switch on
-wrote. Only a lost row, or a restore of a copy without it, lets such a process read an
-absence beside mirrored content. A process with the switch on repairs the row at its
-startup and heartbeat, and for its requests at most once in 5 seconds, so a repair by
-requests can come up to 5 seconds after the first request that follows the loss. A process
-with the switch off keeps an absence it read for up to 5 seconds after any repair. The
-window thus adds up to 10 seconds to a repair by requests, and at most 5 seconds to a
-repair at startup or heartbeat.
+A latch another process sets is read by every request that arrives 5 seconds or more after
+the write was acknowledged, and a latch the mirror-erase command deletes refuses for up to
+5 seconds more. The window admits no session-content op of a client that does not declare
+protection beside mirrored content. The first mirrored `add` waits until every live
+process reports the switch on, so a process with the switch off that is live beside
+mirrored content started after that `add`, and its proofs read the row the processes with
+the switch on wrote. Only a lost row, or a restore of a copy without it, lets such a
+process read an absence beside mirrored content. A process with the switch on repairs the
+row at its startup and heartbeat, and for its requests at most once in 5 seconds, so a
+repair by requests can come up to 5 seconds after the first request that follows the loss.
+A process with the switch off keeps an absence it read for up to 5 seconds after any
+repair. The window thus adds up to 10 seconds to a repair by requests, and at most 5
+seconds to a repair at startup or heartbeat.
 
 The proof runs in a task of its own that carries no request's context: no request's
 traffic class, quota key or cancellation reaches it. A request that disconnects leaves
@@ -3202,15 +3332,20 @@ directory adds beyond the source's own evidence, and counts every match
 admits them all. One statement matches the entries the copies name with the directory's live
 groups before it orders and cuts them, so a match named less often than entries the
 directory does not hold is still listed or counted; only the listed matches have their
-members counted. The confirm sends the dry run's `preview_sha256`, which holds while the
-source's version and the designated source are unchanged. The declaration and the
-designation are two people's acts: the declaration trusts whichever source the org admin
-designates, and both are journalled as widenings. A group entry matches a directory group
-by its stable id; by one of the group's addresses only where the source declares the
-directory authoritative; and never by a display name, so a group the directory knows only
-by its name admits nobody. Only a source whose copies are mirrored may declare it
-(`group_evidence_unmirrored` otherwise), so no dry run of a source with no group entry
-confirms what a later switch to mirrored access admits.
+members counted. The dry run of `org` is marked as a request that touches a mirror, and
+its answer carries `mirrored: true` ([the mirror](#the-mirror)), whether or not the
+namespace has a mirror yet, so the flag tells nothing of what the namespace holds. The
+confirm sends the dry run's `preview_sha256`, which holds while the source's version and
+the designated source are unchanged. The declaration and the designation are two people's
+acts: the declaration trusts whichever source the org admin designates, and both are
+journalled as widenings. A group entry matches a directory group by its stable id; by one
+of the group's addresses only where the source declares the directory authoritative; and
+never by a display name, so a group the directory knows only by its name admits nobody.
+Only a source whose copies are mirrored may declare it (`group_evidence_unmirrored`
+otherwise), so no dry run of a source with no group entry confirms what a later switch to
+mirrored access admits. On a source assigned to a worker only the subject that assigned it
+declares it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration
+refuses it (`SOURCE_WORKER_OWNED`).
 
 A designated source's turn writes under the org's key (namespace `''` of
 `loom.knowledge_group_members`) whatever its `access`: each group's own members
@@ -3253,7 +3388,11 @@ next turn. An alias the turn holds out is not proved again, so the turn retires 
 directory group it did not list keeps no address or held group, so it matches no group
 entry. That retirement, and the count of readers past the per-reader cap, run after the
 turn is proved again but outside the sources lease, whose hold is bounded for a few
-statements: they admit no one, and remove only what the turn did not list.
+statements: they admit no one, and remove only what the turn did not list. The
+retirement's directory alias pages hold the org's alias lease, as every alias change does,
+so a user erasure's alias delete lands wholly before or after each page. When another
+change holds the lease past 10 s, the page's call answers 503 `GRANT_BUSY`: the turn ends
+unfinished, and the next turn reads the whole directory again.
 
 Each write of the turn holds its source's sources lease from its proof that the source is
 still designated and active, and its read of two keep-out lists, to its insert: the
@@ -4192,7 +4331,15 @@ A previewed job writes nothing until a namespace admin confirms its preview; the
 turns then import it, writing each planned document at the address live sync writes. The
 op writes a job, and a turn reads one, only once every live process runs the migration
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy.
+parts and the guard that keeps live sync off an imported copy. The server CLI's
+`loom knowledge source import-archive` runs the whole flow for a person
+([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
+and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
+run checks it before the org's job cap that the job counts toward, then reads the limits
+and that cap from the op's probe, all before it uploads anything; it then uploads the
+export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo`
+pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
@@ -4238,13 +4385,18 @@ principal and the hash, asks the source for a turn and audits
 `knowledge.source.archive_import.confirm` with the preview's documents and messages. The
 job reads `queued`, and the answer carries `confirmed_by` and `confirmed_at`. A confirm of
 a hash already confirmed, two sent at once included, answers the job again with no row,
-turn or audit. `knowledge.source.inspect` lists a chat source's newest five jobs in
-`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
-writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
-under the sources lease. A job in a state this build knows then reads ended at once and
-frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
-job in a later build's state is ended by that build. A failure there is logged and the
-removal goes on, and a job it left open stalls after seven days.
+turn or audit. `knowledge.source.inspect` lists up to five of a chat source's jobs in
+`archive_imports`, newest first, to the namespace's admins, and `[]` to anyone else: of
+the 20 newest, which the open-job check reads too, its open job, a preview waiting for its
+confirm and those that last moved (their row, a confirm or an undo). An older job an undo
+moves stays listed while the undo runs and once it ends, so whoever follows it, and an
+import that checks for an open job before it uploads, finds it; undos of older jobs never
+push out a preview that can still be confirmed. A source's removal writes a `cancel` with
+reason `source_removed` on each of its open and previewed jobs under the sources lease. A
+job in a state this build knows then reads ended at once and frees its parts (a job whose
+undo waits or runs reads the ended state under the undo); a job in a later build's state
+is ended by that build. A failure there is logged and the removal goes on, and a job it
+left open stalls after seven days.
 
 **The preview.** After its live legs, a source's turn runs the archive leg
 (`server/knowledge/app/archive_leg.py`) on the source's oldest `previewing` job, with the
@@ -4303,11 +4455,14 @@ Each planned document meets, in order:
   a day's message), retention (`retention`, by the message for a thread), the source's
   rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote);
-- the source's refuse policy on its render (`secret_refused`); a detector failure holds
-  the text, as a write's screen does, so the item stays planned;
-- the room the source's document bound (`knowledge_source_max_documents`, less the
-  copies it holds) and the org's documents limit leave (`source_full`), the org's count
-  read once a leg.
+- the namespace's keep-out entries (`excluded: person`, by the message);
+- the source's refuse policy on the text the write would store, without the boilerplate
+  the source's profile strips (`secret_refused`); a detector failure holds the text, as a
+  write's screen does, so the item stays planned;
+- the room the source's document bound leaves (`knowledge_source_max_documents`, less
+  the copies it holds: `source_full`), then the room the org's documents limit leaves
+  (its own limit, else `org_default_max_documents`: `org_full`), the org's count read
+  once a leg.
 
 A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on another
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
@@ -4336,14 +4491,17 @@ same order (the channel-days each day file plans, then the threads rooted on tha
 under the same rules, and writes each document they keep by live sync's own write of a
 thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
 actor, the source's tag, the names the export holds and the job's id in
-`source_import_job`. Each write reads the address's head first, under either
+`source_import_job`. A member-access source's private channel is written in the
+namespace's mirror with the access list of the channel's members, as its live copies
+are. Each write reads the address's head first, under either
 storage authority: a copy this job wrote counts as written with no second write, which
 makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A
 write the source's refuse policy stops counts as `secret_refused`, one the store or the
 source's rules refuse as `write_refused`, and one past the org's documents limit as
-`source_full`, and the import goes on. The leg saves after each day file it wrote from,
-so the checkpoint names the last day file whose writes all returned. A killed process or
+`org_full`, as is every later document of the leg, and the import goes on. The leg
+saves after each day file it wrote from, so the checkpoint names the last day file whose
+writes all returned. A killed process or
 a failed turn walks again the day files since the last save, and writes none of them
 twice, since each write reads the address's head first. A turn's leg writes at most `ARCHIVE_DOCUMENTS_PER_TURN`
 (2,000) documents, checked at each day file, an allowance of its own beside its leg time:
@@ -4354,6 +4512,23 @@ next day file, and what it wrote stays. A cancel can read a job queued, and answ
 cancelled, while a leg starts it, so the leg reads the decisions again once its row reads
 `running`, and the import's first day file reads them too: a cancel found then ends the
 job before it writes.
+
+**Keep-out entries.** A document the import writes passes through the namespace's
+keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
+an entry's messages are stored as the placeholder turn, and each is counted once as
+`excluded: person`, a count that names no one, however the document then ends, a refusal
+of the secret screen included. A document an entry erased whole stays out while its text,
+stripped by the source's profile, still writes one of the person's forms, as the write
+refuses it, and the messages the earlier rules left in it count `excluded: person`. The
+preview counts them by the same function that shapes the stored text
+(`discussion_writes.as_stored`: the entries, then the profile's strip rules), with nothing
+written, so a preview and its import agree. Under an entry the leg looks up every person
+a document shows before it counts the entry's messages or writes it, since an entry may
+name a person by email or name alone: a member name the turn cannot read pauses the leg
+(`participants_unreadable`) rather than write their messages. A legal hold on the
+document keeps it whole and counts nothing kept out. An entry removed later brings no
+message back: the stored copy holds the placeholder, and a second import of the export
+counts its documents `already_imported`.
 
 **The undo.** An undo removes the documents a job wrote that nothing has written since.
 `undo_job` with `dry_run` names a job that ended `done`, `cancelled`, `failed` or
@@ -4476,11 +4651,13 @@ it from a partial answer. A `store_deleted` removal of it that rests only on the
 longer returning an old message is dropped and counted, and the turn logs the count. A
 message Slack shows deleted (its tombstone, or a thread it returns with nothing left to
 write) removes it as it removes any copy. Evidence about the channel still reaches it: a
-channel turned private or shared, or deleted, has its archived copies removed with the
-rest, a channel dropped from the source has them retired, and the opt-out reaction, the
-exclusion rules, retention, privacy removal and an admin's delete reach them as they
-reach any copy. A live write of the address drops the key, and the address is live
-sync's from then on.
+channel turned private or shared has its archived copies removed with the rest as
+`channel_change`, a deleted one as `store_deleted`, at most
+`CHANNEL_REMOVALS_PER_TURN` (500) a turn, and a channel dropped from the source has them
+retired. The opt-out reaction, a later exclusion or rule, the retention sweep (by the
+messages' own time, which the copy keeps), privacy removal and an admin's delete reach
+them as they reach any copy. A live write of the address drops the key, and the address
+is live sync's from then on.
 
 ### A revoked token
 
@@ -5726,9 +5903,10 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
-  an SDK, and `inspect` lists the source's jobs to its admins
-  ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP, an
+  SDK or the server CLI's `loom knowledge source import-archive`, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)), which
+  `loom knowledge source inspect` prints.
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -5992,11 +6170,25 @@ statements and census keys against these, and its tests pin each one:
 
 ## Rolling upgrades
 
-- **Clients.** A client built before `mirrored: true` declares nothing, so a mirror leg
-  answers it nothing until it is upgraded, and [the refusal](#the-session-rule) refuses
-  its session-content ops; a third-party MCP client is refused the same way. Mirrored
-  sources stay off (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has
-  rolled out the plugins, CLI, SDKs and hooks that honour the flag.
+- **Source media.** `transcribe` on a recording source and `audio` or `video` in a Drive
+  source's `include` are refused `rollout_incomplete` until every live process runs
+  `404_source_media_gate.sql`, and no source media job is queued before then. After a
+  rollback, an older build's Drive turn fails on a stored `include` that names `audio` or
+  `video`; its transcribe workers fail an open source media job with no transcript yet
+  (`original_gone`, since no upload backs it), and its ingest workers publish one that
+  already holds its transcript as an upload's document at the job's `media:` address,
+  outside the source. So before a rollback the operator turns transcription off on every
+  source, which ends each open job at its next run, and waits until no source media job
+  is open ([rolling upgrades](rolling-upgrades.md), rule 801).
+- **Clients.** A client built before `mirrored: true` declares nothing. While mirrored
+  sources are on, [the refusal](#the-session-rule) refuses its session-content ops,
+  `knowledge.search` and `context.pack` included, so it cannot pass on by itself what it
+  read ([threat model](#threat-model)). Every other stored mirror leg answers it with the
+  flag it does not read, and a live search, `knowledge.source.live` and the assistant
+  answer it no mirrored text until it declares. A third-party MCP client, which cannot
+  declare, is answered and refused the same way. Mirrored sources stay off
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has rolled out the
+  plugins, CLI, SDKs and hooks that honour the flag.
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
@@ -6450,8 +6642,10 @@ Each implementing pull request lists its own; these pin the model:
     request.
   - The dashboard's `knowledge.get` and the assistant's `memory.ask` of an admitted
     mirrored document answered with `mirrored: true`.
-  - A later turn of a session that saw `mirrored: true` not captured, and a client
-    that does not declare the flag answered nothing by a mirror leg.
+  - A later turn of a session that saw `mirrored: true` not captured; a client that
+    does not declare the flag refused `knowledge.search` with 409 while mirrored
+    sources are on, and answered `knowledge.get` with `mirrored: true` all the same;
+    and `knowledge.source.live` refusing it without the declaration.
   - A capture hook recording no turn whose answer carries `mirrored: true`.
   - A plugin session over a collection with an active mirrored source and no admitted
     hit flagged all the same, its next turn not captured.

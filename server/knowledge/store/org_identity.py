@@ -357,6 +357,11 @@ async def evidence_matches(
             "WHERE org = {org:String} ORDER BY entry, gid LIMIT {per:UInt32} BY entry) "
             f"WHERE entry != gid AND gid IN ({live})"
         )
+    # No label condition: no labelled row reaches a mirror. Only `knowledge.upsert` computes a
+    # label, and every other write keeps the label of the row it copies. The two writes that
+    # choose a namespace, `knowledge.upsert` and `knowledge.move`, store in the one the call
+    # names (an upsert also in its derived shadow), and the gate refuses every call that
+    # names a mirror.
     rows = await _client(ch).query_all(
         "SELECT entry, gid, how, items, count() OVER () AS matched "
         "FROM (SELECT g AS entry, count() AS items FROM loom.documents FINAL "

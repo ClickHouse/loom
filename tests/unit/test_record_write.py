@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +19,7 @@ from server.core.errors import DerivationPendingError
 from server.memory.app import labels
 from server.memory.domain.labels import LabelSet
 from server.memory.store import label_sets
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
@@ -115,6 +117,38 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
 
 def _label(entries: tuple[str, ...] = (), removed: tuple[str, ...] = ()) -> LabelSet:
     return LabelSet(entries, removed, "bot", "agent")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_new_removal_entry_is_read_and_stored_on_clickhouse(
+    store: _CH, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry read and the insert run on clickhouse-local: the read binds each key as
+    a tuple, the only form ClickHouse parses for a `Tuple` parameter, so the entry is
+    stored whole and read back by its key alone, and an entry the read does not name is
+    not read."""
+    kept = KeptCH(tmp_path, ddl("label_removals"))
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    await labels.record_write(ORG, "team", _label(removed=("handbook#0:everyone",)), actor="sa:x")
+    stored = await kept.query_all("SELECT * EXCEPT version FROM loom.label_removals FINAL")
+    assert stored == [
+        {
+            "org": ORG,
+            "namespace": "team",
+            "removed_namespace": "handbook",
+            "incarnation": 0,
+            "rule": "everyone",
+            "est_rows": 0,
+            "counted_at": NOW,
+            "cleared": 0,
+            "actor": "sa:x",
+        }
+    ]
+    # An entry the read does not ask for, beside one that is not stored.
+    await labels.record_write(ORG, "team", _label(removed=("archive#0:everyone",)), actor="sa:x")
+    keys = [("handbook", 0, "everyone"), ("wiki", 0, "everyone")]
+    held = await label_sets.removal_entries(ORG, "team", keys)
+    assert held == {keys[0]: label_sets.HeldRemoval(0, NOW, False, "sa:x")}
 
 
 async def test_a_set_and_a_removal_are_each_one_waited_insert(store: _CH) -> None:

@@ -163,7 +163,7 @@ def test_the_pure_steps_of_the_carrying_writers_keep_unknown_keys() -> None:
     assert held is not None
     _keeps(holds.admit(held, "source-doc:s-1:page-1"))
     native = dict(_KEPT)
-    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat())
+    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat(), transcribing=False)
     _keeps(native)
 
 

@@ -33,18 +33,27 @@ from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
+from fastapi import HTTPException
 
 from server.auth import (
+    agents,
     alias_rows,
     aliases,
     authz,
     ceiling_access,
     consent,
+    identity_index,
+    jit,
+    local_orgs,
     namespace_labels,
+    namespace_rows,
+    org_claims,
+    personal_namespace,
     reader_identity,
     revocation,
     scim,
     scim_people,
+    self_signup,
 )
 from server.auth.alias_rows import AliasClaim
 
@@ -53,7 +62,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import journal_widening
+from server.cli import doctor_rollback, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -68,9 +77,12 @@ from server.core import (
     grant_cache,
     idempotency,
     lease_writes,
+    org_admins,
+    pg,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LABEL_READER_MIGRATION
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -79,6 +91,7 @@ from server.erasure.app import (
     saga_steps,
     speaker_derived,
     speaker_entries,
+    speaker_outside,
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
@@ -87,6 +100,7 @@ from server.erasure.store import (
     census,
     derived_rows,
     hold_waits,
+    outside_rows,
     removal_markers,
     speaker_code_rows,
     speaker_items,
@@ -107,6 +121,7 @@ from server.erasure.store.speaker_items import (
     Item,
     decision_item,
     dumps,
+    key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification, namespace_kinds
@@ -114,7 +129,7 @@ from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers
+from server.identity.store import instance_transfers, namespace_census
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -215,6 +230,8 @@ from server.memory.store import (
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from server.tracker.app import loom_gate
+from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
@@ -314,6 +331,36 @@ async def _label_sets_read() -> None:
     """The loader's read of a shadow's label sets, past this process's copy."""
     namespace_labels._shadow_sets.clear()
     await namespace_labels.shadow_sets("acme", ["c~derived"])
+
+
+async def _through(module: Any, read: Awaitable[Any], client: _SettingsRecorder) -> None:
+    """`read`, with `module`'s own binding of `get_client` answering `client`."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(module, "get_client", lambda: client)
+        await read
+
+
+async def _held_name(client: _SettingsRecorder) -> None:
+    """A claim's read of what holds a name, its live org admin branch included. The
+    recorder's row holds the name, so the claim is refused."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(org_admins, "local", lambda: True)
+        with pytest.raises(HTTPException):
+            await self_signup.refuse_empowered(client, "acme", "team")
+
+
+async def _rollback_check(client: _SettingsRecorder) -> None:
+    """`loom doctor --rollback-to` below the reader release: its reads of the bot writers,
+    the registered bots and the labelled state, which decide whether a rollback is safe.
+    The doctor sends each over HTTP with `ch.query_settings()`."""
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        client.sent.append((" ".join(sql.split())[:120], ch.query_settings()))
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -755,6 +802,64 @@ async def _speaker_derived_step(client: _SettingsRecorder) -> None:
     assert any("HAVING max(redacted_at IS NOT NULL) = 0" in r for r in read), read
 
 
+async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
+    """`speaker.decisions`' judgement of the copies left outside a reach: a decision of the
+    preview record, on its listed source's runs; one an earlier erasure left that the reach
+    holds; and one the confirmation leaves, naming the person, its texts and its sources'
+    runs read to record it. Then the copies the step counts for its receipt, those it
+    marks once purged, and those a replay writes again. The step purges, keeps, records
+    and marks by what they answer."""
+    uri = "zoom://acme/meetings/planning"
+    here = key_text((sw.NS, "extractor", "-", "-", "k1"))
+    there = key_text(("ops", "extractor", "-", "-", "k2"))
+    earlier = "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4"  # the erasure that left `there`
+    items = {
+        PREVIEW_DERIVED: (sw.NS, here, {"kind": "decision", "source_keys": [uri]}),
+        PREVIEW_DOC: (sw.NS, uri, {"matched": ["h1"]}),
+        PREVIEW_RUNS: (sw.NS, uri, {"runs": ["r1"]}),
+        speaker_outside.LEFT: ("ops", there, {"kind": "decision", "basis": "names", "version": 1}),
+        speaker_outside.JUDGED: (
+            "ops",
+            outside_rows.judged_item_key(there, earlier),
+            {"kind": "decision"},
+        ),
+    }
+
+    def item(p: dict[str, Any]) -> Rows:
+        if (found := items.get(p["kind"])) is None:
+            return []
+        ns, key, value = found
+        return [{"namespace": ns, "key": key, "value": dumps(value)}]
+
+    held = {
+        "namespace": "ops",
+        "row_key": there,
+        "erasure_id": earlier,
+        "kind": "decision",
+        "basis": "quotes",
+        "label_set_id": 0,
+        "person_sha256": [],
+        "runs_sha256": [],
+        "recorded_at": sw.WHEN,
+        "removed_by": "",
+    }
+    answers = {"FROM loom.speaker_erasure_items": item, "FROM loom.speaker_outside_rows": [held]}
+    found = dataclasses.replace(sw.decision("k2", uri, ns="ops", naming=True), sources=(uri,))
+    run = _speaker_run()
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        await speaker_outside.judge_decisions(run, [(sw.NS, found)], lambda: speaker_saga.Runs(run))
+        await speaker_outside.note_recorded(run, "speaker.decisions", ("decision",))
+        await speaker_outside.mark(run, ("decision",))
+        await speaker_outside.restore(run, ("decision",))
+    # The copies earlier erasures left, then the row the mark reads; the record's source
+    # and the left decision's, loaded live then deleted, once each.
+    assert sum("FROM loom.speaker_outside_rows" in r for r in read) == 2, read
+    assert sum("FROM loom.documents" in r for r in read) == 4, read
+    assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
+
+
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
@@ -992,6 +1097,18 @@ async def _alias_holders(client: _SettingsRecorder) -> None:
             "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
         )
     assert len(client.sent) == 2
+
+
+async def _alias_removal_reread(client: _SettingsRecorder) -> None:
+    """A retirement page's re-read of the directory aliases it picked, which keeps one
+    changed since the pick, under the org's alias lease, stood in."""
+    picked = alias_rows.AliasRow(
+        "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(alias_rows.leases, "cluster_lease", _held)
+        await alias_rows.remove_unchanged("acme", [picked])
+    assert len(client.sent) == 1
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
@@ -1615,6 +1732,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "speaker derived step": _speaker_derived_step,
+    "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
@@ -1724,6 +1842,56 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["team"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a name or an org holds rows decides whether a new owner may claim it.
+    "name in use": lambda c: namespace_census.in_use(
+        "acme",
+        "team",
+        ["loom.memory"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "org in use": lambda c: namespace_census.org_in_use("acme", ch=c),  # type: ignore[arg-type]
+    # Whether a name is registered and who owns it, which a claim reads before the in-use
+    # check: a sign-up's and a first write's, an auto-claim's, JIT's, a workload trust's,
+    # the directory row the other paths read, and the org admin row JIT reads.
+    "namespace registry row check": lambda c: namespace_rows.registered("acme", "team", ch=c),
+    "JIT registry row": lambda c: _through(jit, jit.registry_row("acme", "team"), c),
+    "JIT org admin row": lambda c: _through(org_admins, jit.admin_row_live("acme", "team"), c),
+    "workload trust registry row": lambda c: _through(
+        agents, agents._registry_row("acme", "bot-team"), c
+    ),
+    "org claim account check": lambda c: _through(
+        namespace_rows, org_claims._account_exists("acme", "team"), c
+    ),
+    # What else a claim reads before it provisions: what holds the name, whether the email
+    # has an account, JIT's accounts of the email, and whether the org has any row.
+    "name held": _held_name,
+    "sign-up email in use": lambda c: self_signup.email_in_use(c, "acme", "ada@example.com"),
+    "JIT accounts of an email": lambda c: _through(
+        jit, jit.accounts_naming("acme", "ada@example.com"), c
+    ),
+    "org registry rows": lambda c: identity_index.holds_registry_rows("acme"),
+    # Whether an owner grant was ever written, which decides whether one is written over a
+    # revoked one: a workload trust's and JIT's.
+    "workload trust owner grant": lambda c: _through(
+        agents, agents._granted("acme", "bot-team", "ada"), c
+    ),
+    "JIT owner grant": lambda c: _through(
+        jit, jit._ever_granted("acme", {"namespace": "team", "owner": "ada"}), c
+    ),
+    # An org's own row, which decides its create, update, delete, claim and in-use check.
+    "org row": lambda c: _through(local_orgs, local_orgs._read("acme"), c),
+    "personal namespace owner": lambda c: personal_namespace.namespace_owner(c, "acme", "team"),
+    "namespace directory row": lambda c: namespaces_repo.fetch_row(
+        "acme",
+        "team",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The bench names the collector erases with no recheck.
+    "bench gc candidates": lambda c: namespace_census.bench_gc_candidates(
+        idle_hours=24,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
     "verified aliases": lambda c: aliases.verified_tie("acme", "ada", ch=c),
@@ -1743,14 +1911,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
         "acme", after=("", ""), limit=10
     ),
-    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
-        "acme",
-        [
-            alias_rows.AliasRow(
-                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
-            )
-        ],
-    ),
+    "directory alias removal re-read": _alias_removal_reread,
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
@@ -1855,6 +2016,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         ["kb/notes.md"],
         ch=c,
+    ),
+    # A tracker binding's statement over Loom's store while a native withhold applies in a
+    # read namespace (`ReadScope.decides`): what it leaves out decides what the caller reads.
+    "tracker statement under a native withhold": lambda c: loom_gate.query_rows(
+        "SELECT 1",
+        {},
+        scope=ReadScope("d", ("team",), decides=True),
+        tag="items",
+        max_execution_s=1.0,
+        query_settings=None,
     ),
     "revocation entries": lambda c: revocation_queue.of_sources(
         "acme",
@@ -2552,6 +2723,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "removal entries of a labelled write": lambda c: label_sets.removal_entries(
         "acme", "c", [("e1", 0, "everyone")]
     ),
+    # The copies earlier person erasures left that a confirmation erases, and which of
+    # them it marks judged.
+    "outside rows a confirmation erases": lambda c: outside_rows.for_person(
+        "acme",
+        ["ops"],
+        ["a" * 64],
+        kinds=["decision"],
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "outside rows a confirmation marks": lambda c: outside_rows.mark_removed(
+        "acme",
+        [("ops", '["ops","extractor","-","-","k1"]', "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4")],
+        "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rollback check": _rollback_check,
 }
 
 

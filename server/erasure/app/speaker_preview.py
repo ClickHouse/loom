@@ -75,7 +75,7 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
-from server.erasure.app import speaker_derived
+from server.erasure.app import speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
@@ -86,7 +86,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
-from server.erasure.domain.scope_sentences import DERIVED_LINE
+from server.erasure.domain.scope_sentences import DERIVED_LINE, OUTSIDE_LINE
 from server.erasure.domain.scopes import (
     MAX_IDENTIFIERS,
     MAX_PREVIEW_DOCUMENTS,
@@ -740,7 +740,10 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    return _output(input, preview_id, answered, unchecked_ns, ids.logins)
+    outside = await _left_outside(
+        org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
+    )
+    return _output(input, preview_id, answered, unchecked_ns, ids.logins, outside)
 
 
 def _output(
@@ -749,8 +752,10 @@ def _output(
     answered: list[SpeakerPreviewNamespace],
     unchecked_ns: list[str],
     logins: Sequence[str],
+    outside: Mapping[str, Any],
 ) -> ErasureSpeakerPreviewOutput:
-    """The answer from the blocks answered and the namespaces left unsearched."""
+    """The answer from the blocks answered, the namespaces left unsearched and the fields
+    of the rows outside the caller's reach (`_left_outside`)."""
     matched_any = any(b.documents or b.code_rows for b in answered)
     # A mirror whose count the caller may not see is a place the answer could not check.
     unchecked_any = bool(unchecked_ns) or any(
@@ -767,7 +772,29 @@ def _output(
         unchecked_namespaces=unchecked_ns,
         search_forms=_search_forms(input, logins, answered),
         derived_line=DERIVED_LINE,
+        **outside,
     )
+
+
+async def _left_outside(
+    org: str,
+    caller: AuthInfo | None,
+    person: sm.ClearPerson,
+    namespaces: Sequence[str],
+    may_admin: Callable[[str], Awaitable[bool]],
+) -> dict[str, Any]:
+    """The answer's fields of the decisions and derived rows outside the caller's reach:
+    what its confirmation reaches (an org-wide caller's, every namespace, as
+    `speaker_saga.authorize` decides), and the rows earlier erasures of the person left,
+    read in every namespace for an org-wide caller and in those it names for another."""
+    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
+    return {
+        "decisions_reach": "org" if org_wide else "scope",
+        "outside_rows": left.rows,
+        "outside_rows_more": left.more,
+        "outside_line": OUTSIDE_LINE,
+    }
 
 
 async def _recorded_block(
@@ -854,7 +881,7 @@ async def _derived(
     """Each answered block's derived rows and their record rows, once every block has
     ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
     of every block, and the erasure's reach is the widest the request may carry, as the
-    confirmation reaches a derived row (`speaker_saga.in_reach`): the org for an org
+    confirmation reaches a derived row (`scopes.in_reach`): the org for an org
     admin, else the namespaces answered here and the mirrors their lines offer. A row in
     a mirror the request leaves is counted outside the reach at the confirmation."""
     blocks = {b.namespace: b for b in answered}
@@ -897,12 +924,14 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
 @dataclass
 class _Derived:
     """A decision the block found: its key, whether it quotes the person on any page, the
-    documents it was found from, and whether its namespace is outside the caller's reach."""
+    documents it was found from, whether its namespace is outside the caller's reach, and
+    per document the keyed hashes of its quotes of the person's turns there."""
 
     key: MemoryKey
     quoting: bool
     sources: set[str]
     outside: bool
+    quotes: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -1027,17 +1056,20 @@ async def _namespace_block(
 
 def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
     """One preview_derived row per decision the block found: listed, counted past its cap,
-    or counted outside the caller's reach, with the documents it was found from."""
+    or counted outside the caller's reach, with the documents it was found from and the
+    keyed hashes of its quotes of the person's turns in each."""
     rows: list[Item] = []
     for mid, f in sorted(block.derived.items()):
         state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
-        value = {
+        value: dict[str, Any] = {
             "kind": "decision",
             "basis": "quotes" if f.quoting else "names",
             "state": state,
             "namespace": f.key[0],
             "source_keys": sorted(f.sources),
         }
+        if f.quotes:
+            value["quotes"] = {uri: sorted(h) for uri, h in f.quotes.items()}
         rows.append((speaker_items.PREVIEW_DERIVED, ns, key_text(f.key), dumps(value)))
     return rows
 
@@ -1224,6 +1256,8 @@ async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecisio
         seen.quoting |= f.quoting
         if f.source_uri:
             seen.sources.add(f.source_uri)
+        for uri, text in f.turn_quotes:
+            seen.quotes.setdefault(uri, set()).update(sm.quote_hashes(ctx.input.org, [text]))
         if not await ctx.may_admin(ns):
             seen.outside = True
             block.outside.add(f.memory_id)

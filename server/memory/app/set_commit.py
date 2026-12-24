@@ -6,6 +6,7 @@ the phases; `_handle_memory_set` in server/memory/app/write.py orders them."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -53,6 +54,7 @@ from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
@@ -335,11 +337,9 @@ class _SetWrite:
     hold_mark: str = ""
     # The key's head as read where the row lands, of whichever label set wrote it, under
     # Postgres a deleted head too: what the version is drawn above and the commit holds
-    # the write to (`commit_set_rows`). `existing` is the live head the write continues.
+    # the write to (`commit_set_rows`). `existing` is the version the request is served,
+    # under either name (`labels.split_key`), which the write continues.
     head: Any = None
-    # For a write stored apart, the target's live head at the key, which a reader of both
-    # names is served the new row in place of.
-    target_head: Any = None
     writer_actor: str = ""
     source_class: str = ""
     # The evidence class the row stores: the caller's once every live process stores it,
@@ -374,6 +374,13 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+    # The key's live versions under its target and derived shadow (`labels.key_pair`):
+    # those under the other name than the row's are tombstoned once it is stored.
+    pair: Pair[MemoryRow] | None = None
+    # The label the row stores: the write's computed label (`MemorySetInput._label`) with
+    # the served version's added (`labels.stored_label`), which selects the name it lands
+    # in; None for an unlabelled row. The audit row records the computed label alone.
+    label: LabelSet | None = None
 
     @property
     def stored_in(self) -> str:
@@ -432,23 +439,23 @@ async def commit_set_rows(
     verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
-    write to: `pg_memory.write_recheck`, and for a conditional write stored apart the
-    target's head it was checked against too (`_target_guard`)."""
-    held = write_recheck(
-        w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
-    )
-    guard = _target_guard(w)
-    beside = heads_unchanged(guard)
-
-    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
-        if key in guard:
-            beside(key, head)
-        else:  # the memory.set's own key
-            held(head)
-
+    write to: `pg_memory.write_recheck`, and the key under the other name than the row's
+    too (`_other_name_guard`)."""
+    compare = bool(w.input.if_match_sha256)
+    held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
+    guard = _other_name_guard(w)
+    beside = {
+        key: (
+            write_recheck(head, rows[0], compare=compare, restates=w.restated)
+            if head is not None
+            else functools.partial(heads_unchanged(guard), key)
+        )
+        for key, head in guard.items()
+    }
     admission = Admission(
         generations=dict(w.generations),
-        recheck=recheck,
+        # The memory.set's own key, and the other name's.
+        recheck=lambda key, head: beside.get(key, held)(head),
         head_keys=tuple(guard),
         absent_keys=tuple(k for k, head in guard.items() if head is None),
     )
@@ -496,15 +503,20 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
-def _target_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
-    """The target's live head a conditional write stored apart checked its precondition
-    against, by its key (None: no live head): the commit holds the write to it as an
-    unlabelled conditional write of the key is held, so a row created or changed there
-    since sends the write back. With no head read the commit judges the target's
-    generation too (`Admission.absent_keys`). Empty for any other write."""
-    if not (w.input.if_match_sha256 and w.stored_apart):
-        return {}
-    return {identity_key({**w.memory_row, "namespace": w.input.namespace}): w.target_head}
+def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
+    """The key under the other name than the row's that the commit holds the write to, with
+    the head it read there (None: none). The version the request is served there
+    (`_SetWrite.existing`, which the guards and the precondition read) is held as the
+    write's own head is, so a write under that name since, a conditional one included,
+    sends this one back. A conditional write stored apart that is served no version is
+    held to the target having no live head, its generation judged too
+    (`Admission.absent_keys`), so a row created there since sends it back. Empty for any
+    other write."""
+    if w.existing is not None and w.existing is not w.head:
+        return {identity_key(w.existing): w.existing}
+    if w.input.if_match_sha256 and w.stored_apart:
+        return {identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
+    return {}
 
 
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:

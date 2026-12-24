@@ -358,7 +358,8 @@ before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
 
-Two query rules keep `FINAL` correct:
+Two query rules keep `FINAL` correct. The first holds for the fact leg's head test too,
+which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
 
 - Filter identity columns in `PREWHERE` or before `FINAL`; keep row-state predicates
   (`tombstoned_at`, `status`, expiry, validity) in `WHERE` after `FINAL`. A state
@@ -953,6 +954,61 @@ distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
 placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
+
+### The fact leg's head test
+
+The fact leg reads each row's newest version without `FINAL`, which merges the namespace's
+parts in sort-key order: where a namespace's versions spread over many parts, that merge
+costs more than the distances. The leg tests each row against a set of every identity's
+128-bit hash (`sipHash128`) with the highest version of its rows, read over the identity
+columns the read tests and grouped by the hash (`fact_sql.head_test_sql`). The codes plan
+stays as it is, under a step that builds the set. The statement sends
+`enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
+the table's parts, and a revision written meanwhile is in both or in neither.
+
+The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
+and the filter holds sets that subqueries build (the head test among them), whose rows
+change while the parts do not.
+
+Two cases differ from `FINAL`:
+
+- Of two identities with one hash, only the one with the higher newest version is read: the
+  other drops out of the leg, and no superseded row passes. The set holds the rows of the
+  namespace and its readable shadows, so a writer that writes two such identities hides only
+  a row of its own; to hide another writer's row it needs an identity with that row's hash.
+- Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
+  keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
+  hit. Two metadata copies of one read row written at once tie, and so can a status mirror
+  that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
+  is written above any such copy and never ties.
+
+Medians of the reduced fact read, the 360 nearest active rows of the scope by the bare
+distance, on 3,072-dim vectors after two warm-up runs, which returned the same rows as
+`FINAL` in each case:
+
+| Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
+| ------- | --------------- | --------------------- | ----- | --------- | ------- |
+| 113,447 | 29%             | 150                   | off   | 220 ms    | 484 ms  |
+| 80,000  | none            | 14                    | off   | 102 ms    | 139 ms  |
+| 340,000 | none            | 63 over 13 partitions | off   | 363 ms    | 480 ms  |
+| 340,000 | none            | 13, one a partition   | off   | 320 ms    | 337 ms  |
+| 340,000 | none            | 63 over 13 partitions | on    | 290 ms    | 300 ms  |
+| 340,000 | none            | 13, one a partition   | on    | 236 ms    | 169 ms  |
+| 23,520  | 40%             | 28 over 6 partitions  | on    | 92 ms     | 103 ms  |
+
+Measured on ClickHouse 26.12 on every layout above but the 63-part one, the reduced read
+returned the same rows with the cache off as with it on, its median at most 4 ms higher; the
+table's medians were measured with the cache on.
+
+The set reads the identity columns of every version the identity tests select: alone, it
+took 39 to 61 ms and 30 to 34 MiB at 340,000 rows, and grows with the rows it reads. Where
+every partition is one part, `FINAL` merges one part per partition, and the set costs more
+than that merge. Without the codes, the head test held 13% to 37% of `FINAL`'s memory.
+bm25_hybrid's neighbour read (`_nearest_within_sql`) holds the head test twice: with the
+codes it took 463 ms against 346 ms under `FINAL` on the 13-part layout, 583 against 680 ms
+on 63 parts and 173 against 225 ms on the 23,520-key namespace, with the same rows.
+`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
+parts of their own.
 
 ### Vector classes
 
@@ -1772,10 +1828,10 @@ in the vector similarity index cache, or a read loads it from disk. On this serv
 graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
-The codes-first read is what cuts a large namespace's scan instead: at 100k rows and
-more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and
-under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
-primary-key ranges a read selects and resolves versions under `FINAL`.
+The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
+worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
+and serves only each row's newest version.
 
 ### The memory vector index
 
@@ -3374,8 +3430,10 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
@@ -3387,6 +3445,9 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A readiness check is the exception: its answer is cached for every probe and op, so its
+statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
+`ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
@@ -3800,7 +3861,13 @@ showed, read once a namespace and kept for the steps and the census that read it
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
 document and those read back from the person's changes), every read of `speaker.derived`
-(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+(`speaker_derived.step`), the judgement of the copies a person erasure leaves outside its
+reach and of those earlier erasures left there (`speaker_outside.judge_decisions`: the
+preview record's decisions, the copies its reach holds, and the texts and sources' runs of
+those it leaves), the count of the copies it recorded for the receipt, their marks and
+their writes again under replay (`speaker_outside.note_recorded`, `mark` and `restore`),
+and the reads of the recorded copies a confirmation judges and marks
+(`outside_rows.for_person`, `outside_rows.mark_removed`), the read of whether a confirmed preview record holds a derived
 row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
 the org deletion's residue count, the residue count of a released hold's documents and the
 whole speaker release runner, the reads of the legal holds an erasure works beside, which
@@ -3833,10 +3900,24 @@ of a namespace's withhold cards, their sources and clocks, and of the tags of th
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
-idempotency replay read, the keyed revision lookup of a memory update resend and the read
-of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
-by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
-own).
+in-use checks of a namespace name and of an org, which decide whether a new owner may
+claim it (`namespace_census.in_use`, `namespace_census.org_in_use`), the reads a claim
+makes beside them (the check for a row that a sign-up, an org owner claim's redeem and a
+first write's registration share, `namespace_rows.registered`, what holds a name,
+`self_signup.refuse_empowered`, whether an email has an account,
+`self_signup.email_in_use`, the owner the personal-namespace auto-claim reads, JIT's
+registry row and its accounts of an email, `jit.accounts_naming`, whether an org holds
+any registry row, `identity_index.holds_registry_rows`, the row a workload trust's
+exchange reads, and a namespace's directory row, `namespaces.fetch_row`), the check for
+a live org admin row, which grants org admin authority and which JIT reads too
+(`org_admins.is_admin`), whether an owner grant was ever written, which decides whether
+one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
+row, which decides its create, update, delete and claim (`local_orgs`), the listing of
+idle bench namespaces, whose names the collector erases without a recheck
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
+lookup of a memory update resend and the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):
@@ -3852,10 +3933,11 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache: a sequential read is not a decision read, so the mirror
-candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. Two registry reads keep it too: the repository counts of a quota report and
-the join policy the retirement row of an operator entry keeps.
+Other reads keep the cache, except the fact leg's statement, which turns it off for a reason
+of its own ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not
+a decision read, so the mirror candidate stream, whose every candidate still passes the
+permission check, keeps what the cache skips. Two registry reads keep it too: the repository
+counts of a quota report and the join policy the retirement row of an operator entry keeps.
 Of the reads of legal holds that only fill an answer, those with a statement of their
 own keep it (the holds an admin's document and source reads show, a hold's counts by
 source and by repository, the pages of the hold ops, the head tags of the document
@@ -3876,7 +3958,8 @@ or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
   rows addressed by a global id (`erasure_requests`, `oauth_state`) and tables with no
   tenant columns (caches, `idempotency`, `revoked_tokens`, `worker_status`).
 - A `ReplacingMergeTree` version row carries every persisted column; row-state predicates
-  run after `FINAL`.
+  run after version resolution: `FINAL`, or the fact leg's head test, whose set takes
+  identity tests alone ([the fact leg's head test](#the-fact-legs-head-test)).
 - No expression is aliased with the name of a column its `WHERE` filters on.
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.

@@ -1812,6 +1812,18 @@ class KnowledgeSourceSync(BaseModel):
         "only once the store answers it missing, which may be when the store deletes it for "
         "good. Null when none is held.",
     )
+    pending_transcription: int | None = Field(
+        default=None,
+        description="Media items handed to transcription and not yet written as copies; "
+        "null for a source that transcribes nothing.",
+    )
+    transcription_codes: list[str] | None = Field(
+        default=None,
+        description="A source whose copies live in its namespace's mirror (a participants "
+        "audience, a mirrored Drive source): which of pending_transcription, no_extractor and "
+        "transcription_failed:<code> its last turn saw, without counts, since a mirror's "
+        "figures stay in it; null for every other source.",
+    )
     revocation: KnowledgeSourceRevocation | None = Field(
         default=None,
         description="The purge that a revocation of the source's credential started "
@@ -2887,7 +2899,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video] (default docs, slides, "
+        "pdf, pptx; audio and video files are transcribed)}; "
         "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, scope: ids|users (default ids), ids: [1-20 "
@@ -2897,14 +2910,17 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "to the people whose meetings it reads (never stored), transcripts: all|cloud (default "
         "all: a meeting with no cloud transcript is read from its meeting transcript), "
         "summaries: true to copy the store's summary of each meeting as a machine-authored "
-        "document derived from its transcript (default false)}; every recording option goes "
-        "in config, none in kind_options.",
+        "document derived from its transcript (default false), transcribe: true to "
+        "transcribe from its audio a meeting that still has no transcript once it settled, "
+        "by the deployment's speech-to-text service (default false)}; every recording option "
+        "goes in config, none in kind_options.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
-        "(default docs, slides, pdf, pptx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, "
+        "audio and video (transcribed by the deployment's speech-to-text service) (default "
+        "docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -3153,37 +3169,40 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     `knowledge_source_acl_stale_seconds` (`copies` `withheld_after_acl_bound`), and a
     namespace source's follow its card's `deletion_lag_action`. A request or change
     notification meanwhile waits for the source's first sync after the resume, which
-    goes on from its stored cursor. A worker source takes no other change but its card
-    and, assigned to a worker subject, `rate_budget`: a source worker's registration for
-    its owner, with writer, or a namespace admin, and a source assigned to a worker
-    subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else), whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
-    any kind, for a namespace admin, sent with no other change; a text that instructs
-    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
-    is written. Changed `examples` are run at once, as a plain reader of the namespace,
-    and the catalogue card shows the outcome. `modes`, `lag_bounds` and `terms` set the
-    source's contract the same way, as card fields: a rung whose words the source has
-    not proven, or above what its terms allow, is refused naming why (BAD_CONFIG
-    `rung_unproven`, `terms_ceiling`), `delegated` is refused as not built
-    (`mode_not_built`), and a bound or terms looser than the spec's are refused.
-    `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
-    for a connected source its owner, sent with no other change but `paused` on a source
-    assigned to a worker subject. `reads_as` maps bot identity labels to the principals
-    a mirrored source's lists name, for a namespace admin, sent with no other change but
-    `dry_run` or `preview_sha256`; the answer names each label no active bot of the org
-    declares (`labels_without_bot`). A mapping names a service identity, a shared
-    identity or a group, never a person: a `user:` target it adds that Loom knows as a
-    person (a verified email or alias of an account) answers 422 VALIDATION_FAILED
-    `reads_as_person`, since a bot reads as a person only through that person's
-    consented delegation. A mapping that adds a target widens who reads the copies:
-    `dry_run` answers, per label and target, the copies whose list names it
-    (`reads_as_preview`) and the `preview_sha256` that confirms it; the change without
-    that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one that no
-    longer matches it `preview_changed`. A change that only removes targets needs none.
-    `recheck_after_s` sets, for a namespace admin and sent with no other change, the age
-    of a per-item copy's access list past which a read asks the source live before
-    serving the copy, and withholds it when the source gives no answer."""
+    goes on from its stored cursor. Beside `paused`, a worker source takes only its card
+    and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
+    and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
+    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    registration is paused or resumed by its owner, with writer, or by a namespace
+    admin, and a source assigned to a worker subject by the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
+    who alone, as a namespace admin, sets its `discover_org_wide` and `group_evidence`.
+    The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
+    `authority`, `examples`) set the source's card, of any kind, for a namespace admin,
+    sent with no other change; a text that instructs agents or links to another origin,
+    or a tag Loom sets itself, is refused and nothing is written. Changed `examples` are
+    run at once, as a plain reader of the namespace, and the catalogue card shows the
+    outcome. `modes`, `lag_bounds` and `terms` set the source's contract the same way,
+    as card fields: a rung whose words the source has not proven, or above what its
+    terms allow, is refused naming why (BAD_CONFIG `rung_unproven`, `terms_ceiling`),
+    `delegated` is refused as not built (`mode_not_built`), and a bound or terms looser
+    than the spec's are refused. `rate_budget` sets the source's declared upstream rate,
+    for a namespace admin, and for a connected source its owner, sent with no other
+    change but `paused` on a source assigned to a worker subject. `reads_as` maps bot
+    identity labels to the principals a mirrored source's lists name, for a namespace
+    admin, sent with no other change but `dry_run` or `preview_sha256`; the answer names
+    each label no active bot of the org declares (`labels_without_bot`). A mapping names
+    a service identity, a shared identity or a group, never a person: a `user:` target
+    it adds that Loom knows as a person (a verified email or alias of an account)
+    answers 422 VALIDATION_FAILED `reads_as_person`, since a bot reads as a person only
+    through that person's consented delegation. A mapping that adds a target widens who
+    reads the copies: `dry_run` answers, per label and target, the copies whose list
+    names it (`reads_as_preview`) and the `preview_sha256` that confirms it; the change
+    without that hash answers 409 PRECONDITION_FAILED `preview_required`, and with one
+    that no longer matches it `preview_changed`. A change that only removes targets
+    needs none. `recheck_after_s` sets, for a namespace admin and sent with no other
+    change, the age of a per-item copy's access list past which a read asks the source
+    live before serving the copy, and withholds it when the source gives no answer."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -3232,14 +3251,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     include: list[str] | None = Field(
         None,
         description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
-        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
+        "sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default "
+        "unchanged.",
         fail_fast=True,
     )
     config: dict[str, Any] | None = Field(
         default=None,
         description="Recording only: the whole config, replacing the stored one and checked "
         "as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, "
-        "transcripts, summaries); default unchanged.",
+        "transcripts, summaries, transcribe); default unchanged.",
     )
     mine_decisions: bool | None = Field(
         None,
@@ -3968,7 +3988,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
-        description="A chat source's newest five archive import jobs, newest first; namespace "
+        description="Up to five of a chat source's archive import jobs, newest first: its "
+        "open job, a preview waiting for its confirm and those that changed last; namespace "
         "admins only, [] for anyone else.",
     )
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)

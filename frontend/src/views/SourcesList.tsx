@@ -86,6 +86,7 @@ import {
   waitingNote,
   recordingWindowLines,
   syncCounts,
+  transcriptionCodeLines,
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
@@ -179,6 +180,9 @@ const SourcePrivacyDialog = lazy(() =>
 );
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
+);
+const WorkerProfilesDialog = lazy(() =>
+  import("../flows/WorkerProfilesDialog").then((m) => ({ default: m.WorkerProfilesDialog })),
 );
 const WorkerCapabilitiesDialog = lazy(() =>
   import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
@@ -336,6 +340,9 @@ function SourceRow({
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
   // A recording source read by scope: where its listing stands, in days and users.
   const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
+  // A source whose copies live in a mirror: whether media waits for the transcriber and
+  // why some went untranscribed, without the mirror's figures.
+  const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -498,7 +505,7 @@ function SourceRow({
             )}
           </div>
         )}
-        {windowLines.map((line) => (
+        {[...windowLines, ...transcriptionLines].map((line) => (
           <div key={line} className="text-xs text-text-muted tabular-nums break-words">
             {line}
           </div>
@@ -758,6 +765,10 @@ function ScopedSourcesList({
   // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // The collection's approvals of worker profiles, for its administrator: offered beside
+  // the accounts entry, whose answer says the deployment has a source worker, and read
+  // only once it is pressed.
+  const [profilesOpen, setProfilesOpen] = useState(false);
   // The account of a registered worker source whose server's capabilities are open.
   const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
@@ -1191,6 +1202,11 @@ function ScopedSourcesList({
               Worker accounts
             </Button>
           )}
+          {accountsEntry && manageable && (
+            <Button type="empty" htmlType="button" disabled={expired} onClick={() => setProfilesOpen(true)}>
+              Worker profiles
+            </Button>
+          )}
         </div>
       )}
       {accountsOpen && (
@@ -1203,6 +1219,11 @@ function ScopedSourcesList({
             onAdded={reload}
             onClose={() => setAccountsOpen(false)}
           />
+        </Suspense>
+      )}
+      {profilesOpen && (
+        <Suspense fallback={null}>
+          <WorkerProfilesDialog org={org} namespace={namespace} onClose={() => setProfilesOpen(false)} />
         </Suspense>
       )}
       {supports && (

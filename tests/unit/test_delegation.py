@@ -26,32 +26,12 @@ from server.core import grant_cache
 from server.core.principals import EVERYONE, PUBLIC
 from server.operations.base import Role, grant_rank
 from tests.unit.delegation_tokens import CONSENT, delegation_token
+from tests.unit.restricted_directory import RESTRICTED, RestrictedDirectory
 
 ORG, OTHER = "o", "other"
 # Taken before tests/unit/conftest.py stubs it out for the fakes that have no store.
 _REFUSE_A_REVOKED_PARENT = delegation._refuse_a_revoked_parent
-RESTRICTED = "r-secret"
 DAY = 86400
-
-
-class _Directory:
-    async def is_restricted(self, org: str, ns: str) -> bool:
-        return ns == RESTRICTED
-
-    async def restricted_set(self, org: str) -> frozenset[str]:
-        return frozenset({RESTRICTED})
-
-    def config_classification(self, org: str, ns: str) -> str:
-        return "restricted" if ns == RESTRICTED else "standard"
-
-    def code_entry(self, org: str, ns: str) -> None:
-        return None
-
-    async def trunk_of(self, org: str, namespace: str) -> str:
-        return ""  # no branch takes a trunk's readers
-
-    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
-        return {}
 
 
 class _CH:
@@ -94,8 +74,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [subject]
 
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
-    monkeypatch.setattr(authz, "directory", lambda: _Directory())
-    monkeypatch.setattr(context, "directory", lambda: _Directory())
+    monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
+    monkeypatch.setattr(context, "directory", lambda: RestrictedDirectory())
     monkeypatch.setattr(delegation, "creator_account_active", account_active)
     monkeypatch.setattr(delegation, "creator_best_grant", best_grant)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", aliases)
@@ -501,7 +481,7 @@ async def test_an_unreadable_classification_keeps_the_token_role_cap(world, monk
     mint stays inside the parent token's role, as the gate would."""
     world["grants"][(ORG, "a", "alice")] = Role.ADMIN
 
-    class _Down(_Directory):
+    class _Down(RestrictedDirectory):
         async def is_restricted(self, org: str, ns: str) -> bool:
             raise ClassificationUnavailable("down")
 
@@ -612,7 +592,7 @@ async def test_a_consent_recorded_at_admin_holds_writer_once_the_namespace_is_re
     token = verify_token(delegation_token("alice", ORG, ns_roles=dict(recorded)))
     assert await _highest(token, "b") == Role.ADMIN
 
-    class _BRestricted(_Directory):
+    class _BRestricted(RestrictedDirectory):
         async def is_restricted(self, org: str, ns: str) -> bool:
             return ns in (RESTRICTED, "b")
 
