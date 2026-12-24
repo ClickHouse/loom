@@ -39,6 +39,13 @@ def test_an_unwired_lookup_raises_the_unavailable_class(unwired: None) -> None:
         directory.directory()
 
 
+def test_a_block_of_one_derivation_opens_unwired(unwired: None) -> None:
+    """Fails when a caller about to ask the gate about many namespaces cannot open the
+    block in a process with no directory: each lookup inside raises as it does outside."""
+    with directory.code_entries_once(), pytest.raises(directory.ClassificationUnavailable):
+        directory.directory()
+
+
 @pytest.mark.asyncio
 async def test_the_authorization_gate_refuses(
     unwired: None, monkeypatch: pytest.MonkeyPatch

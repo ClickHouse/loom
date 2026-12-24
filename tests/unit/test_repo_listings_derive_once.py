@@ -520,9 +520,9 @@ async def test_the_namespaces_a_refusal_may_name_derive_the_configured_entries_o
     assert derivations == [1], f"one listing derived the operator's entries {derivations[0]} times"
 
 
-# Entries of `o` a label names: the caller reads the first three, which the org reads.
-ORG_READ = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
-UNREAD = ["code-gears", "code-safe", "code-vault"]
+# Entries of `o` a label names: the caller reads those the org reads, none of the others.
+ORG_READABLE = ["code-widgets-26-1", "code-widgets", "code-widgets-26-2"]
+NOT_ORG_READABLE = ["code-gears", "code-safe", "code-vault"]
 
 
 def _label_state(
@@ -552,10 +552,12 @@ async def test_a_label_scope_derives_the_configured_entries_once_for_its_shadow(
 ) -> None:
     """A label set of the shadow names entries of `o`: the scope asks the gate about each,
     and each check asks for the entry's classification and whether the org reads it."""
-    _label_state(monkeypatch, sets=((1, tuple(f"{ns}#0" for ns in ORG_READ + UNREAD)),))
+    _label_state(
+        monkeypatch, sets=((1, tuple(f"{ns}#0" for ns in ORG_READABLE + NOT_ORG_READABLE)),)
+    )
     with acting_as(_member()):
         scope = await namespace_labels.request_scope("o", ("personal",))
-    assert scope.allowed == {f"{ns}#0" for ns in ORG_READ}
+    assert scope.allowed == {f"{ns}#0" for ns in ORG_READABLE}
     assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
 
 
@@ -564,11 +566,15 @@ async def test_a_label_scope_derives_the_configured_entries_once_for_its_removal
 ) -> None:
     """Removal entries of the target name entries of `o` under `org_readable`: the scope
     asks whether the org reads each, and the gate about each whose rule lapsed."""
-    removals = tuple(Removal("personal", ns, 0, "org_readable") for ns in ORG_READ + UNREAD)
+    removals = tuple(
+        Removal("personal", ns, 0, "org_readable") for ns in ORG_READABLE + NOT_ORG_READABLE
+    )
     _label_state(monkeypatch, removals=removals)
     with acting_as(_member()):
         scope = await namespace_labels.request_scope("o", ("personal",))
-    assert scope.unheld == {"personal": tuple(sorted(f"{ns}#0:org_readable" for ns in UNREAD))}
+    assert scope.unheld == {
+        "personal": tuple(sorted(f"{ns}#0:org_readable" for ns in NOT_ORG_READABLE))
+    }
     assert derivations == [1], f"one label scope derived the entries {derivations[0]} times"
 
 

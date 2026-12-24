@@ -393,7 +393,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if found is not None:
         request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
         return found
-    # Each gate check below reads the configured code entries: derive them once for all.
+    # Each gate check below reads the configured code entries: derive them once per scope.
     with directory.code_entries_once():
         found = await _scope(org, targets, await _removals(org))
         if targets is not None:
