@@ -1077,7 +1077,10 @@ Another digest, selection or item is refused `BAD_CONFIG` naming the field. The 
 account needs the writer role on the namespace: a claim offers a turn only in a
 namespace its token writes. Add `--access mirrored` when each document carries the list
 of people who may read it (its `access`): a document without one is then not stored and
-is counted `access_missing`.
+is counted `access_missing`. Search trusts a stored list for the source's
+`permission_lag_bound_s` after its `checked_at`, so a session sends a document again,
+with its current list, once the list its copy holds is older than half that bound, even
+at the same revision.
 
 ### Run a session
 
@@ -1137,12 +1140,20 @@ claimed turn ended and the session raises `NotAppliedError`.
   ([a held retirement](#a-held-retirement)).
 - **Incremental** (the default): the session adds and changes documents and retires none.
 - `finish(complete=False)` ends either kind partial: nothing is retired.
+- A full session that names no document retires nothing: `finish()` ends its turn partial
+  and raises `PushError` with the code `EMPTY_LISTING`, as an empty set is more likely an
+  export that failed than a source to empty. Remove the source to retire every copy.
 
 A push source's turn is full only when its owner asks for a full one: the age of its last
 full listing, which makes other sources' turns full, never does, so an incremental load
 is never read as the whole set. A full request waits until a full session serves it, so
 an incremental session that claims the turn it made full, such as after a full session's
 process stopped before its commit, ends that turn partial and leaves the request waiting.
+A full session's `sync_now` makes a plain request that waits a full one. When a running
+turn holds the plain request, the full one waits beside it, and should that turn end
+partial, a full session can still claim a turn that is not full: it ends that turn
+complete, which answers the plain request and retires nothing, and raises `PushError`.
+Run it again.
 
 No worker runs a push source on a timer, so its copies are served only while its owner's
 sessions keep ending without an error. Once the source's last turn without an error
@@ -1173,9 +1184,9 @@ for chunk in chunks(pages, 20_000):
         await push.finish()
 
 async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
-    await push.keep(page.id for page in pages if not page.changed)
+    due = set(await push.keep(page.id for page in pages if not page.changed))
     for page in pages:
-        if page.changed:
+        if page.changed or page.id in due:
             await push.put(document(page))
     await push.finish()
 ```
@@ -1183,6 +1194,12 @@ async with PushSession(agent, namespace="handbook", source="pages", full=True) a
 The full session sends ids alone for the kept documents, so it fits one turn, and it
 retires the copies whose documents the set no longer holds. The source's `max_documents`
 bounds its copies as any source's: a new document past it is counted `over_cap`.
+
+On a mirrored source, a kept document whose stored list is older than half the source's
+`permission_lag_bound_s` needs its list sent again: `keep()` returns those ids, which
+the session still names, and `put()` sends each with its current `access`. A kept
+document left unsent keeps its copy, which search stops serving once its list is older
+than the bound. On any other source `keep()` returns no id.
 
 ### Owner webhook and derived documents
 

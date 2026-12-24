@@ -211,9 +211,11 @@ async def handle_knowledge_source_worker_put_batch(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
     turn = await turns.with_mirror(turn, any(e.access is not None for e in input.entries))
-    lane = _Lane(
-        turn, input.entries, derived=await source_push_turns.source_derived(turn.src, turn.config)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not all(map(write_labels.declares, input.entries)) and (
+        await source_push_turns.source_derived(turn.src, turn.config)
     )
+    lane = _Lane(turn, input.entries, derived=derived)
     src = turn.src
     if lane.home:
         async with turns.mirror_scope(src, lane.home):

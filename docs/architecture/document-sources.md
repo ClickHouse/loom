@@ -972,8 +972,12 @@ counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,
 when its listing completed or it failed, and leaves one made during the turn for the
-next. A paused source is not claimed and refuses `sync_now` by name: `SOURCE_PAUSED`
-(409), with a message that names the resume.
+next. A `sync_now` with `full` over a plain request that waits records a full request,
+stamped then, in its place, or, while a turn that started with the plain request runs,
+beside it as `full_again`, as an exclusion's request is recorded
+([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
+and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
+resume.
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone

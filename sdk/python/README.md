@@ -218,7 +218,9 @@ stored at its revision, sends the rest in batches and records the progress. A fu
 session (`full=True`) replaces the source's set: `finish()` retires every copy it did not
 name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a large
 set with incremental sessions, then run one full session that names the unchanged
-documents with `keep()`:
+documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
+stored access list is older than half the source's `permission_lag_bound_s`: send those
+again with `put()`, with their current `access`.
 
 ```python
 from loom import PushSession
@@ -232,8 +234,8 @@ for chunk in chunks(pages, 20_000):  # the first load, a turn each
         await push.finish()
 
 async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
-    await push.keep(p.id for p in pages if not p.changed)
-    for page in (p for p in pages if p.changed):
+    due = set(await push.keep(p.id for p in pages if not p.changed))
+    for page in (p for p in pages if p.changed or p.id in due):
         await push.put(
             {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
         )

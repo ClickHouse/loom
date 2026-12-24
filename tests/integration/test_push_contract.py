@@ -17,11 +17,9 @@ its case runs in CI's auth-on step. A table source's load signalled with
 
 from __future__ import annotations
 
-import asyncio
 import json
 import secrets
 import time
-from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -30,9 +28,8 @@ from loom import Agent
 from loom.push_session import PUSH_PROFILE_DIGEST, PushDocument, PushSession
 
 from server.core.webhook_secrets import webhook_secret_org_prefix
-from server.knowledge.domain.source_contract import content_bound_s
 from server.memory.domain.webhook_events import ERASURE_NOTICE
-from server.settings import settings
+from tests.integration._eventually import until_searchable
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.fixtures.access import READER, Principal, access, session
 from tests.integration.test_source_worker_turn_ch import (
@@ -81,19 +78,6 @@ def _page(document_id: str, revision: str = "r1", *, word: str = "tide") -> Push
         "revision": revision,
         "mime_type": "text/markdown",
     }
-
-
-async def until_searchable(found: Callable[[], bool], since: float) -> None:
-    """Asks `found` once a second until it holds; fails once the content lag bound of a
-    source on this deployment (its sync interval times the age objective factor, as the
-    catalogue's content clock reads it) has passed since `since`."""
-    bound = content_bound_s(
-        settings.knowledge_source_sync_interval_seconds,
-        settings.knowledge_source_age_objective_factor,
-    )
-    while not found():
-        assert time.monotonic() - since <= bound, f"not searchable within {bound} s"
-        await asyncio.sleep(1)
 
 
 def _sync(base: str, token: str, org: str) -> dict[str, Any]:

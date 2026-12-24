@@ -235,12 +235,18 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
+def declares(entry: Declares) -> bool:
+    """Whether `entry` sends its own `labels` or `derived_from_run`: its source's
+    `derived` flag then changes nothing (`source_entry_declaration`)."""
+    return entry.labels is not None or bool(entry.derived_from_run)
+
+
 def source_entry_declaration(entry: Declares, *, derived: bool) -> Declared:
     """The declaration an entry a source carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
     `labels: []`, unless the source carries content built from Loom reads (`derived`, its
     card's flag), which refuses it (422 `derivation_required`, cause `derived_source`)."""
-    if entry.labels is not None or entry.derived_from_run:
+    if declares(entry):
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
     if derived:

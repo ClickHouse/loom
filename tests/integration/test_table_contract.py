@@ -31,9 +31,9 @@ from loom_source_worker.loom_client import HttpLoom
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 
+from tests.integration._eventually import until_searchable
 from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
 from tests.integration.fixtures.access import READER, Principal, session
-from tests.integration.test_push_contract import until_searchable
 from tests.integration.test_service_worker_turn import (
     _WORDS,
     DOCS,

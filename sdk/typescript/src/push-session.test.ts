@@ -22,7 +22,7 @@ import { Transport } from "./transport.js";
 
 type Json = Record<string, unknown>;
 type Sent = { op: string; body: Json; key: string };
-type Copy = { revision: string; searchable: boolean };
+type Copy = { revision: string; searchable: boolean; access_checked_at?: string };
 
 class FakeTurn {
   readonly sent: Sent[] = [];
@@ -31,6 +31,8 @@ class FakeTurn {
   claims: Json[] = [];
   turnEndsInS = 600;
   fullTurn: boolean | undefined;
+  // More of the claimed source, such as its access and permission lag bound.
+  source: Json = {};
   absentHeld = 0;
   putBatch: (ids: string[]) => Json[] | undefined = () => undefined;
   private askedFull = false;
@@ -61,7 +63,7 @@ class FakeTurn {
       status: "claimed",
       claim: "claim-1",
       turn_ends_in_s: this.turnEndsInS,
-      source: { namespace: "docs", name: "pages", full: this.fullTurn ?? this.askedFull },
+      source: { namespace: "docs", name: "pages", full: this.fullTurn ?? this.askedFull, ...this.source },
     };
     return this.features === undefined ? answer : { ...answer, server_features: this.features };
   }
@@ -312,13 +314,69 @@ describe("PushSession", () => {
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
   });
 
+  // The turn started with a plain request that still waited: its empty listing answers that
+  // request, so the next session's full request is the one that waits.
   it("ends a turn that is not full when a full one was asked for", async () => {
     const { fake, bot } = harness();
     fake.fullTurn = false;
+    stores(fake, ["old"]);
     await expect(PushSession.open(bot, FULL)).rejects.toThrow("not full");
+    const commits = fake.ops("knowledge.source.worker.commit");
+    expect(commits).toEqual([expect.objectContaining({ done: true, listing: "complete", observations: [] })]);
+    expect(commits[0]).not.toHaveProperty("absence_checked");
+    expect(fake.copies.has("old")).toBe(true);
+  });
+
+  it("retires nothing from a full session that names no document, and says so", async () => {
+    const { fake, bot } = harness();
+    stores(fake, ["old"]);
+    const err = await PushSession.run(bot, FULL, (push) => push.finish()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ code: "EMPTY_LISTING" });
+    expect((err as Error).message).toContain("names no document");
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
-      expect.objectContaining({ done: true, listing: "partial" }),
+      expect.objectContaining({ done: true, listing: "partial", observations: [] }),
     ]);
+    expect(fake.copies.has("old")).toBe(true);
+  });
+
+  it("sends the last commit however little of the turn is left", async () => {
+    const { fake, bot } = harness();
+    fake.turnEndsInS = 20;
+    const result = await PushSession.run(bot, OPTS, (push) => push.finish());
+    expect(result.status).toBe("ok");
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([
+      expect.objectContaining({ done: true, listing: "complete", error: "" }),
+    ]);
+  });
+
+  it("sends a mirrored copy whose list is due again, and keep() answers such a copy for put()", async () => {
+    const { fake, bot } = harness();
+    fake.source = { access: "mirrored", permission_lag_bound_s: 3600 };
+    const now = Date.now();
+    const fresh = new Date(now - 10 * 60_000).toISOString();
+    const stale = new Date(now - 40 * 60_000).toISOString();
+    const checked: [string, string][] = [
+      ["fresh", fresh],
+      ["stale", stale],
+      ["kept-fresh", fresh],
+      ["kept-stale", stale],
+      ["kept-unread", ""],
+    ];
+    for (const [id, at] of checked) fake.copies.set(id, { revision: "r1", searchable: true, access_checked_at: at });
+    const access = { emails: ["a@example.com"], checked_at: new Date(now).toISOString() };
+    const result = await PushSession.run(bot, FULL, async (push) => {
+      expect(await push.keep(["kept-fresh", "kept-stale", "kept-unread"])).toEqual(["kept-stale", "kept-unread"]);
+      await expect(push.put({ ...doc("kept-fresh"), access })).rejects.toThrow("once");
+      for (const id of ["fresh", "stale", "kept-stale"]) await push.put({ ...doc(id), access });
+      return push.finish();
+    });
+    const sent = fake
+      .ops("knowledge.source.worker.put_batch")
+      .flatMap((b) => b.entries as { document_id: string }[])
+      .map((e) => e.document_id);
+    expect(sent).toEqual(["stale", "kept-stale"]);
+    expect(result).toMatchObject({ written: 2, unchanged: 2, retired: 0 });
   });
 
   // A full request still waits, so the turn is full: the incremental session's listing names

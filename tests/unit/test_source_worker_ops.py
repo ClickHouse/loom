@@ -1372,6 +1372,38 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
     assert world.state_writes == 1
 
 
+def test_a_full_request_over_a_waiting_plain_one_starts_a_full_turn(world: _World) -> None:
+    """Fails when a full sync request leaves a plain one that waits as it is, so the turn
+    it starts lists only what changed, or takes over the stamp of the plain request a
+    running turn started with, so that turn's commits read it as full."""
+    world.assign()
+    _done(_claim().claim)  # the first turn lists everything
+    world.tick(60)
+    _sync_now()
+    plain = world.detail()["requested_at"]
+    world.tick(60)
+    _sync_now(full=True)
+    asked = world.detail()
+    assert asked["full"] is True and asked["requested_at"] != plain
+    turn = _claim()
+    assert turn.source.full
+    _done(turn.claim)
+    # A plain request a running turn started with keeps its stamp, and the full one
+    # waits beside it until that turn ends.
+    world.tick(60)
+    _sync_now()
+    running = _claim()
+    assert not running.source.full
+    stamp = world.detail()["requested_at"]
+    world.tick(5)
+    _sync_now(full=True)
+    during = world.detail()
+    assert (during["requested_at"], during["full"], during["full_again"]) == (stamp, False, True)
+    _done(running.claim)
+    assert world.detail()["full"] is True
+    assert _claim().source.full
+
+
 def test_list_and_inspect_show_every_viewer_the_turns_state(
     world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3562,7 +3594,8 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
 ) -> None:
     """Fails when an upload of a table source whose card says `derived` is stored without
     `labels` or `derived_from_run`, when one that sends `labels: []` is refused, when its
-    audit row names the copy's address, or when the flag is read for another reader."""
+    audit row names the copy's address, or when the flag is read for an upload that
+    declares, which it cannot change, or for another reader."""
     src = world.assign(reader="table")
     cards: list[tuple[str, str, str]] = []
 
@@ -3584,12 +3617,12 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
     assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
-    assert cards == [(HOME, src.name, src.source_id)] * 2
+    assert cards == [(HOME, src.name, src.source_id)]
     # A source of another reader keeps no such flag: its card is not read.
     world.assign("maps")
     claim = _claim().claim
     assert _put(claim, {**_upload("page-1"), "name": "maps"}).status == "stored"
-    assert len(cards) == 2
+    assert len(cards) == 1
 
 
 def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(

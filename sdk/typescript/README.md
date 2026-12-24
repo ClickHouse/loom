@@ -512,7 +512,9 @@ stored at its revision, sends the rest in batches and records the progress. A fu
 session (`full: true`) replaces the source's set: `finish()` retires every copy it did
 not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
 large set with incremental sessions, then run one full session that names the unchanged
-documents with `keep()`:
+documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
+stored access list is older than half the source's `permission_lag_bound_s`: send those
+again with `put()`, with their current `access`.
 
 ```ts
 import { type Agent, PushSession } from "@clickhouse/loom";
@@ -532,8 +534,8 @@ async function pushPages(bot: Agent, pages: Page[]) {
     bot,
     { namespace: "handbook", source: "pages", full: true },
     async (push) => {
-      await push.keep(pages.filter((p) => !p.changed).map((p) => p.id));
-      for (const page of pages.filter((p) => p.changed)) await push.put(doc(page));
+      const due = new Set(await push.keep(pages.filter((p) => !p.changed).map((p) => p.id)));
+      for (const page of pages.filter((p) => p.changed || due.has(p.id))) await push.put(doc(page));
       return push.finish(); // status "ok", or "held" when the share guard holds a loss
     },
   );

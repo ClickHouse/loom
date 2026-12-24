@@ -3569,7 +3569,10 @@ async def _request_assigned_sync(
     operator alone, the request is a full one that accepts the retirement a turn held.
     It is always written, with a stamp of its own in place of a request that waits: a
     turn already running started before that stamp, so only a turn claimed after the
-    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
+    acceptance retires under it, and it ends with that turn (`schedule.ended`).
+    A full request over a plain one that waits asks for more, as an update's does
+    (`request_full_turn`): it replaces that request, or waits beside it while a turn that
+    started with it runs, so a plain request never answers a full one."""
     async with sources_lease(input.org, input.namespace):
         fresh = await _fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
@@ -3582,6 +3585,7 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
+        waiting = domain.json_object(state.get("detail", ""))
         # A turn compares the stamp with when its lease was taken.
         stamp = _request_stamp()
         if input.accept_absent:
@@ -3590,8 +3594,10 @@ async def _request_assigned_sync(
             # (`full_again`) is answered by this one.
             asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
             await _update_state(fresh, state, {**asked, "full_again": False})
-        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+        elif not waiting.get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+        elif input.full and waiting.get("full") is not True:
+            await request_full_turn(fresh, state=state)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -3680,16 +3686,18 @@ async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> boo
     return True
 
 
-async def request_full_turn(src: KnowledgeSource) -> None:
+async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds. An assigned source's is a new request, stamped now: a turn already running
+    holds, on its sync state `state` when the caller read it under that lease.
+    An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
     which that turn's commits know the request, and with it whether the turn is full,
     as their own (`schedule.own_request`); the new request is kept beside it as
     `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a full request that already waits."""
-    state = await _read_state(src)
+    if state is None:
+        state = await _read_state(src)
     if not domain.is_assigned(src):
         if not _full_request_waiting(state):
             await _update_state(src, state, _asked(full=True))

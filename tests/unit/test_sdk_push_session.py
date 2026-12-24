@@ -12,6 +12,7 @@ import base64
 import gzip
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -30,6 +31,8 @@ class FakeTurn:
         self.claims: list[dict[str, Any]] = []
         self.turn_ends_in_s = 600
         self.full_turn: bool | None = None
+        # More of the claimed source, such as its access and permission lag bound.
+        self.source: dict[str, Any] = {}
         self.absent_held = 0
         self.put_batch: Callable[[list[str]], list[dict[str, Any]] | None] = lambda ids: None
         self._asked_full = False
@@ -65,7 +68,7 @@ class FakeTurn:
                 "status": "claimed",
                 "claim": "claim-1",
                 "turn_ends_in_s": self.turn_ends_in_s,
-                "source": {"namespace": "docs", "name": "pages", "full": full},
+                "source": {"namespace": "docs", "name": "pages", "full": full, **self.source},
             }
         )
         if self.features is not None:
@@ -338,14 +341,85 @@ async def test_a_source_not_due_is_claimed_again_after_the_wait(
 
 
 async def test_a_turn_that_is_not_full_ends_when_a_full_one_was_asked_for() -> None:
+    """The turn started with a plain request that still waited: its empty listing answers
+    that request, so the next session's full request is the one that waits."""
     fake = FakeTurn()
     fake.full_turn = False
+    fake.store(["old"])
     agent = await _agent(fake)
     with pytest.raises(PushError, match="not full"):
         async with PushSession(agent, namespace="docs", source="pages", full=True):
             pass
     [commit] = fake.ops("knowledge.source.worker.commit")
-    assert commit["done"] and commit["listing"] == "partial"
+    assert (commit["done"], commit["listing"], commit["observations"]) == (True, "complete", [])
+    assert "absence_checked" not in commit and "old" in fake.copies
+
+
+async def test_a_full_session_that_names_no_document_retires_nothing_and_says_so() -> None:
+    fake = FakeTurn()
+    fake.store(["old"])
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+            await push.finish()
+    assert caught.value.code == "EMPTY_LISTING" and "names no document" in str(caught.value)
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert (commit["done"], commit["listing"], commit["observations"]) == (True, "partial", [])
+    assert "old" in fake.copies
+
+
+async def test_the_last_commit_is_sent_however_little_of_the_turn_is_left() -> None:
+    """Fails when a session whose work is done ends its turn failed because less than the
+    margin is left, instead of sending the commit that ends it."""
+    fake = FakeTurn()
+    fake.turn_ends_in_s = 20
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        result = await push.finish()
+    assert result.status == "ok"
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert (commit["done"], commit["listing"], commit["error"]) == (True, "complete", "")
+
+
+async def test_a_mirrored_copy_whose_list_is_due_is_sent_again() -> None:
+    """Fails when a mirrored copy at the document's revision whose access list is older
+    than half the source's permission lag bound counts unchanged instead of being sent with
+    the document's list, when a copy with a fresh list is sent, or when keep() hides such a
+    copy instead of answering it for put()."""
+    fake = FakeTurn()
+    fake.source = {"access": "mirrored", "permission_lag_bound_s": 3600}
+    now = datetime.now(UTC)
+    fresh = (now - timedelta(minutes=10)).isoformat()
+    stale = (now - timedelta(minutes=40)).isoformat()
+    for document_id, checked_at in (
+        ("fresh", fresh),
+        ("stale", stale),
+        ("kept-fresh", fresh),
+        ("kept-stale", stale),
+        ("kept-unread", ""),
+    ):
+        fake.copies[document_id] = {
+            "revision": "r1",
+            "searchable": True,
+            "access_checked_at": checked_at,
+        }
+    access = {"emails": ["a@example.com"], "checked_at": now.isoformat()}
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages", full=True) as push:
+        due = await push.keep(["kept-fresh", "kept-stale", "kept-unread"])
+        assert due == ["kept-stale", "kept-unread"]
+        with pytest.raises(ValueError, match="once"):
+            await push.put({**_doc("kept-fresh"), "access": access})
+        for document_id in ("fresh", "stale", "kept-stale"):
+            await push.put({**_doc(document_id), "access": access})
+        result = await push.finish()
+    sent = [
+        e["document_id"]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+        for e in b["entries"]
+    ]
+    assert sent == ["stale", "kept-stale"]
+    assert (result.written, result.unchanged, result.retired) == (2, 2, 0)
 
 
 async def test_an_incremental_session_ends_a_full_turn_partial() -> None:
