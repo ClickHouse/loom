@@ -2626,59 +2626,72 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     }
   };
 
-  const unavailableKey = (r: AutoResolvedRow) => {
-    if (outcome.get(entryKey(r)) === "restored") return null;
-    return r.current?.status === "deleted" ? "Deleted" : r.current?.expired ? "Expired" : null;
+  // A memory can be the replacement in one record and retired in another.
+  const unavailable = useMemo(() => {
+    const states = new Map<string, AutoResolvedRow["current"]>();
+    for (const r of rows ?? []) {
+      if (r.current) states.set(r.memory_id, r.current);
+      if (r.replacement) states.set(r.superseded_by, r.replacement);
+    }
+    for (const r of rows ?? []) if (outcome.get(entryKey(r)) === "restored") states.delete(r.memory_id);
+    return (id: string) => {
+      const state = states.get(id);
+      return state?.status === "deleted" ? "Deleted" : state?.expired ? "Expired" : null;
+    };
+  }, [rows, outcome]);
+  const undoState = (r: AutoResolvedRow) => {
+    const state = outcome.get(entryKey(r)) ?? (CLEAN_UP_REASONS.includes(r.reason) ? cleanUpState(r) : null);
+    if (state === "gone" || state === "too_late") return state;
+    if (state === "restored" || undoneBefore(r)) return "restored";
+    if (state === "undo") return "undo";
+    // Without the row it retired behind, an Undo could only be an unguarded restore.
+    if (!r.superseded_by) return null;
+    return known(r) ? "undo" : "checking";
   };
+  const opensMemory = (r: AutoResolvedRow) =>
+    !unavailable(r.memory_id) ||
+    (r.superseded_by && r.superseded_by_key && !CLEAN_UP_REASONS.includes(r.reason) && !unavailable(r.superseded_by));
   const inspected = useStore((s) => s.inspectedMemoryKey);
   const nav = useRowNav({
-    enabled:
-      active &&
-      !inspected &&
-      !!rows?.some(
-        (r) => !unavailableKey(r) || (r.superseded_by && r.superseded_by_key && !CLEAN_UP_REASONS.includes(r.reason)),
-      ),
+    enabled: active && !inspected && !!rows?.some((r) => opensMemory(r) || undoState(r) === "undo"),
   });
-  const retiredKey = (r: AutoResolvedRow) => {
-    const unavailable = unavailableKey(r);
-    if (unavailable) {
+  const memoryLink = (kind: "retired" | "replacement", id: string, key: string, primary: boolean) => {
+    const reason = unavailable(id);
+    if (reason) {
       return (
         <div className="text-sm text-text-muted">
-          <span className="block break-all font-mono text-xs">{r.memory_key}</span>
-          <span>{unavailable}</span>
+          <span className="block break-all font-mono text-xs">{key}</span>
+          <span>{reason}</span>
         </div>
       );
     }
-    return <MemoryKey primary kind="retired" beginLookup={beginLookup} memoryId={r.memory_id} memKey={r.memory_key} />;
+    return <MemoryKey primary={primary} kind={kind} beginLookup={beginLookup} memoryId={id} memKey={key} />;
   };
 
   const status = (r: AutoResolvedRow) => {
-    const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
-    const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
+    const o = undoState(r);
     if (o === "gone") {
       return <span className="text-sm text-text-muted">Changed since</span>;
     }
     if (o === "too_late") {
       return <span className="text-sm text-text-muted">Can no longer be restored</span>;
     }
-    if (o === "restored" || undoneBefore(r)) {
+    if (o === "restored") {
       return (
         <span className="inline-flex items-center gap-1 text-sm text-success">
           <Icon name="check" size="sm" aria-hidden="true" /> Restored
         </span>
       );
     }
-    if (o !== "undo") {
-      // Without the row it retired behind, an Undo could only be an unguarded restore.
-      if (!r.superseded_by) return null;
-      if (!known(r)) return <span className="text-sm text-text-muted">Checking…</span>;
-    }
+    if (o === null) return null;
+    if (o === "checking") return <span className="text-sm text-text-muted">Checking…</span>;
     return (
       <Unavailable reason={restoreReason}>
         <Button
           type="secondary"
           htmlType="button"
           iconLeft="history"
+          data-row-open={opensMemory(r) ? undefined : ""}
           onClick={() => undo(r)}
           disabled={busy.has(entryKey(r))}
           aria-label={`Undo retirement of ${r.memory_key}`}
@@ -2730,7 +2743,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: retiredKey(r) },
+              { label: memoryLink("retired", r.memory_id, r.memory_key, true) },
               {
                 label: (
                   <span className="text-sm">
@@ -2743,13 +2756,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
                 ) : r.superseded_by && r.superseded_by_key ? (
-                  <MemoryKey
-                    kind="replacement"
-                    primary={!!unavailableKey(r)}
-                    beginLookup={beginLookup}
-                    memoryId={r.superseded_by}
-                    memKey={r.superseded_by_key}
-                  />
+                  memoryLink("replacement", r.superseded_by, r.superseded_by_key, !!unavailable(r.memory_id))
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}

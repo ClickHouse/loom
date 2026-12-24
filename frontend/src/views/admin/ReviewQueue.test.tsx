@@ -4376,6 +4376,33 @@ describe("ReviewQueue", () => {
       expect(screen.getByText("Changed since")).toBeTruthy();
     });
 
+    it("moves through cleanup rows even when Undo is their only action", async () => {
+      await show(cleaned("swept", deleted), cleaned("waiting", expired));
+      const first = undo("swept")!;
+      const second = undo("waiting")!;
+      first.focus();
+      expect(second.tabIndex).toBe(-1);
+      await userEvent.keyboard("{ArrowDown}");
+      expect(second).toHaveFocus();
+      expect(first.tabIndex).toBe(-1);
+      expect(restoreMemory).not.toHaveBeenCalled();
+      expect(clearMemoryExpiry).not.toHaveBeenCalled();
+    });
+
+    it("keeps a replacement's status and link consistent with its own retirement", async () => {
+      await show(
+        retired("first", { superseded_by: "id-swept", superseded_by_key: "swept", replacement: deleted }),
+        retired("second", { superseded_by: "id-expired", superseded_by_key: "expired", replacement: expired }),
+        cleaned("swept", deleted),
+      );
+      expect(screen.getAllByText("Deleted")).toHaveLength(2);
+      expect(screen.getByText("Expired")).toBeVisible();
+      expect(screen.queryByRole("button", { name: /Open replacement memory/ })).toBeNull();
+      await userEvent.click(undo("swept")!);
+      expect(await screen.findByRole("button", { name: "Open replacement memory swept" })).toBeVisible();
+      expect(screen.getByRole("button", { name: "Open retired memory swept" })).toBeVisible();
+    });
+
     it("offers no Undo of an expiry or a delete that came after one, or that may have", async () => {
       await show(
         cleaned("expired_again", { ...expired, ...since }),
