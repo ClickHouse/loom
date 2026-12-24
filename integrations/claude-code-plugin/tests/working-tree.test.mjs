@@ -273,11 +273,17 @@ test("source that names a secret without holding one is sent", () => {
     `token[ids[1]] = "${value}"`,
     `local a = [[b]]\ntoken[ids[1]] = [[${value}]]`,
     `local open = "[["\nlocal token = [[${value}]]`,
+    `local open = "[["\ntoken[ids[1]] = "${value}"`,
+    `-- see [[\ntoken[ids[1]] = "${value}"`,
+    `s:find("[[", 1, true)\ntoken[ids[1]] = "${value}"`,
+    `token = "[[${value}"`,
+    `--[==[\nlocal token = [[${value}]]\n]==]`,
   ])
     assert.equal(holds(text, "a.lua"), true, text);
   assert.equal(holds("local token = [[]] .. read(index0001)", "a.lua"), false, "the literal ends at its brackets");
   assert.equal(holds("local token = seen[ids[index0001]]", "a.lua"), false);
   assert.equal(holds(`{ password: |||\n    ${value}\n  ||| }`, "a.libsonnet"), true);
+  assert.equal(holds(`{ password: "|||${value}" }`, "a.jsonnet"), true, "a quoted literal stays whole");
   assert.equal(holds("{ password: |||\n    ${secret2024}\n  ||| }", "a.jsonnet"), false);
 });
 

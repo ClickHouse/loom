@@ -1590,23 +1590,19 @@ const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|
  *  so a quote in it is escaped. */
 const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
 
-/** Lua `text` with its long strings in quotes. A `]]` that ends none closes two indexes and
- *  stays: a quote in `token[ids[1]] = "…"` would part the name from its literal. */
-function luaText(text) {
-  let open; // the `=` signs of the long string being read
-  return text.replace(/\[(=*)\[|\](=*)\]/g, (found, start, end) => {
-    if (start === undefined && end !== open) return found;
-    open = start;
-    return start === undefined ? '"' : '"""';
-  });
-}
+// A Lua long string where SECRET_LITERAL_RE looks for a literal, to its end or its first
+// bracket. A `[[` elsewhere, in a quoted string or a comment, opens none, and a `]]` can
+// close two indexes: a quote in `token[ids[1]] = "…"` would part the name from its literal.
+const LUA_LITERAL_RE = /([=:>]\s*)\[(=*)\[(\s*[^[\]\n]*)(\]\2\])?/g;
+const luaText = (text) =>
+  text.replace(LUA_LITERAL_RE, (_, before, level, body, end) => `${before}"""${body}${end ? '"' : ""}`);
 
 /** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
  *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
 function plainQuotes(text, path) {
   if (/\.ipynb$/i.test(path)) return notebookText(text);
   if (/\.lua$/i.test(path)) return luaText(text);
-  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/\|\|\|-?/g, '"""') : text;
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/([=:>]\s*)\|\|\|-?/g, '$1"""') : text;
 }
 
 /** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
