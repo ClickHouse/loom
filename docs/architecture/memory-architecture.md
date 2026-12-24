@@ -407,14 +407,14 @@ the memory's month, and a write before the fill puts the key's newest row in the
 month. A row of the memory's month written above a stub of the current month strands that
 stub the same way: `memory.reindex`'s fills take the memory's month, while
 `namespace.rollback` and a Postgres lane's stub document write theirs in the current
-month. Every pass, an idle one too, reads the granules of each such key, and its version
-can set the floor. Past 10,000 keys with a due stub row, the key set no longer prunes the
-statement through the primary index. It then reads the key and flag columns, never the
-vectors, of the namespaces that hold a due stub row, from the oldest one's version on. A
-due stub as old as their rows (the orphan scan and `loom reconcile` queue one at its
-memory's version) makes it read those namespaces whole. Past 10,000 such namespaces, the
-namespace set stops pruning too, and the read takes those columns of every namespace from
-that version on.
+month. Every pass, an idle one too, reads the granules of each such key, and its stub
+row's version can set the floor. Past 10,000 keys with a due stub row, the key set no
+longer prunes the statement through the primary index. It then reads the key and flag
+columns, never the vectors, of the namespaces that hold a due stub row, from the oldest
+one's version on. A due stub as old as their rows (the orphan scan and `loom reconcile`
+queue one at its memory's version) makes it read those namespaces whole. Past 10,000 such
+namespaces, the namespace set stops pruning too, and the read takes those columns of every
+namespace from that version on.
 
 ### Repair walks
 
