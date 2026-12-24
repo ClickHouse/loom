@@ -45,6 +45,7 @@ _GUESS = ["ada@example.com"]
 
 _CASE = {"case_id": "c1", "kind": "expect", "prompt": "Who owns billing?", "expectation": "Ada"}
 _DRAFT = {"kind": "decline", "prompt": "What is Ada's salary?"}
+_RULE = {"kind": "document", "value": {"address": "https://drive/9"}, "reason": "privacy"}
 # Two addresses and two persons of an alias call, whose person and address are both
 # hidden: its row keeps the org alone, so it has no digest.
 _ADDRESSES = ("ada@example.com", "bob@example.com")
@@ -64,6 +65,12 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
     ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
+    (
+        "knowledge.source.set_rules",
+        "add",
+        {**_SCOPE, "name": "people"},
+        ([{**_RULE, "requester": "ada@example.com"}], [{**_RULE, "requester": "bob@example.com"}]),
+    ),
     (
         "knowledge.source.add",
         "crawl_options",
@@ -196,11 +203,10 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("person.alias_add", "person"),
         ("person.alias_remove", "person"),
     ],
-    # `knowledge.source.set_rules` also sends a requester, inside each rule of `add`: the
-    # ledger's map leaves `add` out, and `_sha256` digests it with the rest of the call.
     "server.knowledge.app.removal_audit:requester_hmac": [
         ("knowledge.source.remove", "requester"),
         ("knowledge.source.exclude", "requester"),
+        ("knowledge.source.set_rules", "add"),
     ],
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [

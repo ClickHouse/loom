@@ -1570,27 +1570,32 @@ _REFUSALS = (AttributeError, KeyError, ValueError, Refused)
 
 
 def _strings(value: Any, at: str = "") -> Iterator[tuple[str, str]]:
-    """Each string `value` holds at any depth, keys of its objects included, with its
-    place."""
+    """Each string and number `value` holds at any depth, keys of its objects included,
+    with its place, a number written as a string."""
     if isinstance(value, dict):
         for i, (key, item) in enumerate(value.items()):
             yield f"{at}{{{i}}}", str(key)
             yield from _strings(item, f"{at}.{key}")
-    elif isinstance(value, list):
+    elif isinstance(value, list | tuple):
         for i, item in enumerate(value):
             yield from _strings(item, f"{at}[{i}]")
-    elif isinstance(value, str):
-        yield at, value
+    elif isinstance(value, str | int | float) and not isinstance(value, bool):
+        yield at, str(value)
 
 
 def _unkeyed_hashes(
     build: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch
 ) -> list[str] | None:
     """The places where what `build` makes of a sent text holds a value a reader without
-    the root secret computes from the text: a string that changes with the text and not
-    with the secret, and neither holds the text nor is part of it, which a text kept in
-    clear or cut is. So a hash is found under any name, salted or of a normalised text.
-    None when `build` refuses every sample."""
+    the root secret computes from the text: a string, a number or a key of an object that
+    changes with the text and not with the secret, and neither holds the text nor is part
+    of it, which a text kept in clear or cut is. So a hash is found under any name, of a
+    normalised text or under a fixed salt. None when `build` refuses every sample.
+
+    It misses a hash under a salt drawn at each call and stored beside it, which changes
+    at each build; a value at a place a keyed hash names, which moves with the secret; a
+    value of another type, bytes or a set; and a value that differs between the two texts
+    of no sample pair, a length or a count."""
 
     def strings(text: str) -> dict[str, str]:
         # A place named by the text, a key that holds it, is the same place for either text.

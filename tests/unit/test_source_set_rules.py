@@ -31,6 +31,7 @@ from server.knowledge.app import document_removals, source_controls, source_rule
 from server.knowledge.app import source_governance as gov
 from server.knowledge.app import source_set_rules as op
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.removal_audit import requester_hmac
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
@@ -1153,6 +1154,24 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
         ["pc_1"],
     )
     assert subject["added"][0]["rule_id"] == "r_1"
+
+
+def test_a_document_rule_s_audit_row_holds_its_requester_s_address_as_a_keyed_hash(
+    w: GovWorld,
+) -> None:
+    """Fails when a document rule's audit row names the requester's email address in clear
+    or by a hash a reader computes without the root secret
+    (`removal_audit.requester_hmac`)."""
+    _mirrored(w)
+    doc = _document("https://drive/9", reason="legal", requester="Ada@Example.com")
+    body = KnowledgeSourceSetRulesInput(
+        org=ORG, namespace="legal", name=NAME, add=[doc], dry_run=True
+    )
+    dry = asyncio.run(op.handle_knowledge_source_set_rules(body))
+    subject = op.set_rules_audit_subject(body, dry.model_dump(mode="json"))
+    keyed = {"hmac": requester_hmac(ORG, "legal", "ada@example.com")}
+    assert (subject["added"][0]["reason"], subject["added"][0]["requester"]) == ("legal", keyed)
+    assert "example.com" not in json.dumps(subject).lower()
 
 
 # ---- reason, requester and mirrored sources ----

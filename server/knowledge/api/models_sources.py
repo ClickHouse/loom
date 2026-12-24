@@ -769,7 +769,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[RuleInput] = Field(
+    # A document rule's requester address the audit row holds as a keyed hash
+    # (`removal_audit.requester_hmac`): the ledger keeps nothing of the rules.
+    add: Annotated[list[RuleInput], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_RULE_CHANGES,
         description="Rules to add, at most 20; default none.",

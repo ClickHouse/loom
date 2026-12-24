@@ -35,11 +35,17 @@ def address_sha256(source_uri: str) -> str:
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
-    """The keyed hash a removal's audit row holds a requester's email address as:
-    `audit.keyed` of the compact JSON `[org, namespace, address]`, the address case-folded
-    as the requester is stored. Any viewer of the namespace reads the row and it outlives
-    the requester's erasure, so an unkeyed hash would confirm a guessed address; no reader
-    compares it."""
+    """The keyed hash a removal's audit row holds a requester's email address as: the hex
+    HMAC-SHA-256 of the compact JSON `[org, namespace, address]`, the address case-folded
+    as the requester is stored, under the key `audit.keyed` derives from the root secret
+    and the label `removal-requester-audit`. Any viewer of the namespace reads the row and
+    it outlives the requester's erasure, so an unkeyed hash would confirm a guessed
+    address; no reader compares it. The namespace is in the hashed value because only a
+    caller who may change a source there makes the server hash a chosen address in it:
+    whoever may change a source's exclusion list, by an exclusion that changes nothing,
+    and a namespace admin, by a `knowledge.source.set_rules` dry run, each writing a row
+    that names them. A guess hashed in one namespace matches no row of another, so one
+    requester's rows in two namespaces hold two values."""
     scoped = json.dumps([org, namespace, address], separators=(",", ":"), ensure_ascii=False)
     return audit.keyed(REQUESTER_AUDIT_LABEL, scoped)
 
