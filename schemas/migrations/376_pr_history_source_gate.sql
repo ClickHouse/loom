@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that reads
+-- a GitHub entry's pull request history from the repository its remote names
+-- (`PR_HISTORY_SOURCE_MIGRATION` in server/code/app/pr_history_source.py). What an entry
+-- named after another repository holds is deleted, and its own history read, only once every
+-- live process runs this version (`machines.fleet_at`): an older build would read the other
+-- repository's history into it again.

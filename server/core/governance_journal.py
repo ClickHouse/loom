@@ -773,6 +773,27 @@ _PATHS: dict[str, PathRule] = {
             "the next ask answers again"
         ),
     ),
+    "code.pr_history_source": PathRule(
+        "housekeeping",
+        frozenset(
+            {
+                "loom.code_pr_history",
+                "loom.code_gh_items",
+                "loom.code_pr_reviews",
+                "loom.code_pr_decision_reads",
+                "loom.code_review_briefs",
+                "loom.code_index_state",
+            }
+        ),
+        "worker",
+        reason=(
+            "deletes, once per entry, the pull request history an older build read from the "
+            "repository the entry is named after, not the one its remote names, with its "
+            "cursors, before the entry's own history is read: copies of what the code host "
+            "holds; a restore brings back the rows without the record of the step, which "
+            "then runs again; also run by the `loom code backfill-*` commands"
+        ),
+    ),
     # A writer can store a procedure under a mined decision's key: `memory.set` keeps the
     # key's memory id and takes the caller's type, and the cascade reads heads by identity.
     "decision.cascade": PathRule(

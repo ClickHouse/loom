@@ -362,6 +362,7 @@ def command(
     from server.code.store import index
 
     repo, written = _repo()
+    repo.get_state.return_value = ""  # no cursor, and no other repository recorded
     repo._ch = AsyncMock()
     repo._ch.query_all.return_value = [{"pr_number": 7}, {"pr_number": 8}]
 

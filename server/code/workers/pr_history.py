@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from server.code.app import pr_decision_queue, run_links
+from server.code.app import pr_decision_queue, pr_history_source, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.domain.index import git_history
@@ -166,16 +166,7 @@ async def _run(result: CodePrHistoryResult) -> None:
                 result.note = f"{cfg.label}: no git_head watermark yet; run `loom code backfill`"
                 continue
             async with _entry_lease(cfg):
-                keep = KeepOut(cfg, WORKER_ACTOR)
-                if cfg.pr_source == "git":
-                    await sync_git(cfg, repo, result)
-                elif await _sync_repo(cfg, repo, result, keep):
-                    walkable.append(cfg)
-                if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
-                    await _sync_items(cfg, repo, result, keep)
-                    await _fill_pr_heads(cfg, repo, result)
-                # After the ledger and the PR heads are current; the trunk entry's alone.
-                await run_links.resolve_pending(cfg, repo, result)
+                await _sync_entry(cfg, repo, result, walkable)
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
@@ -188,6 +179,26 @@ async def _run(result: CodePrHistoryResult) -> None:
         # the other pods walk none.
         walkable = configured if leader.runs_deployment_part() else []
     await _backfill_windows(walkable, repo, budget, result)
+
+
+async def _sync_entry(
+    cfg: Any, repo: Any, result: CodePrHistoryResult, walkable: list[Any]
+) -> None:
+    """One entry's sync, under its lease; an entry whose forge answered joins `walkable`."""
+    if waits := await pr_history_source.settle(cfg, repo):
+        result.note = waits
+        logger.info("code_pr_history: %s", waits)
+        return
+    keep = KeepOut(cfg, WORKER_ACTOR)
+    if cfg.pr_source == "git":
+        await sync_git(cfg, repo, result)
+    elif await _sync_repo(cfg, repo, result, keep):
+        walkable.append(cfg)
+    if cfg.pr_source == "github":  # issues, PR heads and reviews are GitHub's alone
+        await _sync_items(cfg, repo, result, keep)
+        await _fill_pr_heads(cfg, repo, result)
+    # After the ledger and the PR heads are current; the trunk entry's alone.
+    await run_links.resolve_pending(cfg, repo, result)
 
 
 def _not_read(cfg: Any) -> str:
@@ -240,6 +251,10 @@ async def _backfill_windows(
             continue
         pass_context.set_namespace(cfg.namespace)
         try:
+            # A lease holder also walks entries another pod syncs.
+            if waits := await pr_history_source.settle(cfg, repo):
+                result.note = waits
+                continue
             step = await walk_window(
                 cfg,
                 repo,

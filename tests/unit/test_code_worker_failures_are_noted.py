@@ -114,8 +114,10 @@ async def test_a_pr_history_repo_failure_makes_the_pass_partial(
     from server.code.workers import pr_history as w
 
     monkeypatch.setattr(w, "_sync_repo", _boom)
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: "a" * 40 if key == "git_head" else ""
     with (
-        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=[_Cfg()]),
     ):
         ctx = await _noted(w.run_pass)

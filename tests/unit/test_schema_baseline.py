@@ -442,6 +442,7 @@ def test_the_journal_files() -> None:
         "363_vector_centroids.sql",
         "364_context_plane_columns.sql",
         "365_source_pause_gate.sql",
+        "376_pr_history_source_gate.sql",
     ]
 
 

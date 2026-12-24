@@ -845,6 +845,11 @@ async def test_a_link_recheck_runs_only_the_repositories_of_its_shard(
     assert ran == ["code-b"]
 
 
+def _no_state() -> Any:
+    """A store whose namespaces hold no state row."""
+    return SimpleNamespace(get_state=AsyncMock(return_value=""))
+
+
 async def _pr_history_legs(
     monkeypatch: pytest.MonkeyPatch, holders: list[str] | None = None
 ) -> list[tuple[str, str]]:
@@ -876,7 +881,7 @@ async def _pr_history_legs(
         return False
 
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
-    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _no_state)
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
     monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
     monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
@@ -976,7 +981,8 @@ async def test_a_leader_that_loses_the_workers_lease_stops_its_history_walk(
     monkeypatch.setattr(pr_history, "walk_window", walk)
     budget = SimpleNamespace(exhausted=lambda: False)
     entries = [repo_config(namespace=n) for n in ("code-a", "code-b")]
-    await pr_history._backfill_windows(entries, object(), budget, pr_history.CodePrHistoryResult())
+    result = pr_history.CodePrHistoryResult()
+    await pr_history._backfill_windows(entries, _no_state(), budget, result)
     assert stops == [False, True], "the walk stops, and the next entry's is not started"
 
 

@@ -19,11 +19,24 @@ def _cli_actor() -> str:
     return f"cli:{getpass.getuser()}"
 
 
+async def _connect_github(args: argparse.Namespace, cfg: Any) -> bool:
+    """Connect, and have the history the entry holds be its remote's
+    (`pr_history_source.settle`); False, with the reason on stderr, when it must wait."""
+    from server.code.app import pr_history_source
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    await connect_code_plane(get_client(), args)
+    if waits := await pr_history_source.settle(cfg, CodeRepo()):
+        print(waits, file=sys.stderr)
+        return False
+    return True
+
+
 async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
     from server.code.workers.pr_history import walk_window
-    from server.core.ch import get_client
     from server.settings import settings
 
     cfg = _repo_cfg(args)
@@ -47,7 +60,8 @@ async def _backfill_prs(args: argparse.Namespace) -> int:
             "expect rate-limit stops, re-run to resume",
             file=sys.stderr,
         )
-    await connect_code_plane(get_client(), args)
+    if not await _connect_github(args, cfg):
+        return 1
     # The entry's own namespace, as the Forgejo walk and the other backfills write: with
     # no --namespace, _repo_cfg may answer the first configured entry.
     step = await walk_window(
@@ -159,7 +173,6 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo
     from server.code.store.pr_reviews_rows import review_rows
-    from server.core.ch import get_client
 
     cfg = _repo_cfg(args)
     if cfg.pr_source != "github":
@@ -172,7 +185,8 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    await connect_code_plane(get_client(), args)
+    if not await _connect_github(args, cfg):
+        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     rows = await repo._ch.query_all(
@@ -225,7 +239,6 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo, build_row
-    from server.core.ch import get_client
     from server.settings import settings
 
     cfg = _repo_cfg(args)
@@ -236,7 +249,8 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     if not cfg.github_token:
         print("backfill-items: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2
-    await connect_code_plane(get_client(), args)
+    if not await _connect_github(args, cfg):
+        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     if args.since:
@@ -298,7 +312,6 @@ async def _backfill_items(args: argparse.Namespace) -> int:
 async def _backfill_assignees(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, merged_pr_assignees
     from server.code.store.index import CODE_PR_COLS, CodeRepo, build_row
-    from server.core.ch import get_client
 
     cfg = _repo_cfg(args)
     if cfg.pr_source != "github":
@@ -308,7 +321,8 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     if not cfg.github_token:
         print("backfill-assignees: LOOM_CODE_GITHUB_TOKEN required", file=sys.stderr)
         return 2
-    await connect_code_plane(get_client(), args)
+    if not await _connect_github(args, cfg):
+        return 1
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     try:

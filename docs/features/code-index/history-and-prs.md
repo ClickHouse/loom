@@ -85,6 +85,14 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+A GitHub entry's history is that of the repository its remote names, whatever the entry is
+named. An entry that holds another repository's history, because an older version read the
+repository it is named after or because the operator moved its remote, has that history
+deleted once, before the next read, and collected again from the window's start. During a
+rolling upgrade this waits until every server runs the new version, and the entry's history
+is not read meanwhile
+([rolling upgrades](../../architecture/rolling-upgrades.md), rule 709).
+
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
 folded entry per decision. The worker reads a PR's lexemes, linked issues and stored

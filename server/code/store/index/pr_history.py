@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, TypedDict, cast
 
-from server.code.store.index.base import CodeRepoBase
+from server.code.store.index.base import CodeRepoBase, _fenced
 from server.code.store.index.sql import (
     _branch_predicate,
     _head_bound,
@@ -58,6 +58,18 @@ _AUTHOR_ROWS = f"""
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND pr_number IN {_CHANGES}
 """
 
+# What is read from an entry's code host, and what is kept by PR number from those rows and
+# is built again from the rows that replace them: the descriptions queued for read-back, the
+# review briefs and the backport verdicts. Each with the column that names the entry.
+_HISTORY_TABLES = {
+    "loom.code_pr_history": "namespace",
+    "loom.code_gh_items": "namespace",
+    "loom.code_pr_reviews": "namespace",
+    "loom.code_pr_decision_reads": "namespace",
+    "loom.code_review_briefs": "namespace",
+    "loom.code_backport_gaps": "code_namespace",
+}
+
 
 class PrFacts(TypedDict):
     """One merged PR's ledger row as the convention rules read it. `target_branch` is ''
@@ -76,6 +88,25 @@ class PrFacts(TypedDict):
 
 class PrHistoryMixin(CodeRepoBase):
     """The merged-PR ledger."""
+
+    async def delete_pr_history(self, org: str, ns: str) -> int:
+        """Delete every version of the namespace's `_HISTORY_TABLES` rows, and answer how many
+        there were. A tombstone would not do: the history walk reads no PR again that the
+        ledger holds a tombstone of (`pr_numbers_merged_on`)."""
+        params, deleted = {"org": org, "ns": ns}, 0
+        for table, column in _HISTORY_TABLES.items():
+            scope = f"org = {{org:String}} AND {column} = {{ns:String}}"
+            row = await self._ch.query_one(
+                f"SELECT count() AS n FROM {table} WHERE {scope}", params
+            )
+            if n := int((row or {}).get("n") or 0):
+                with _fenced():
+                    await self._ch.execute(
+                        f"DELETE FROM {table} WHERE {scope} SETTINGS lightweight_deletes_sync = 2",
+                        params=params,
+                    )
+                deleted += n
+        return deleted
 
     async def merge_commits_of(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
         """The ledger's merge commit for each PR, one statement."""

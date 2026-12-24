@@ -16270,6 +16270,25 @@ in ClickHouse as before.
      record of the resume. `tests/unit/test_source_pause.py` checks the gate; the
      mixed-version gate does not check this rule.
 
+709. **A GitHub entry's pull request history comes from the repository its remote names**
+     (`376_pr_history_source_gate.sql`, no statement;
+     `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
+     issues and review comments from the repository the entry is named after, so an entry
+     named `org/app` over the remote `fork/app` holds `org/app`'s. Before N reads such an
+     entry (one whose name and remote name two repositories, compared without case) for the
+     first time, `pr_history_source.settle` deletes its rows of `code_pr_history`,
+     `code_gh_items`, `code_pr_reviews`, `code_pr_decision_reads`, `code_review_briefs`
+     and `code_backport_gaps` and its three cursors, then writes the repository it reads from now on as the
+     `pr_history_source` row of `loom.code_index_state`, under a lease of its own; a step
+     cut short has no row and is done again. While `machines.fleet_at` finds a live replica
+     below the migration, N neither deletes nor reads such an entry, and the pass and the
+     backfill commands say so: N-1 would read `org/app` into it again. Every other entry is
+     read as before and gets no row, which N-1 ignores. Rolled back to N-1, such an entry
+     reads by its name again, from the cursors N left; before N serves again, remove the
+     entry and add it again, since the row says its history is the remote's.
+     `tests/unit/test_pr_history_source.py` and `tests/integration/test_pr_history_source.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

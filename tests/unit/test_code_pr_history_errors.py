@@ -308,8 +308,10 @@ async def _pass_order(
         return None
 
     ctx = pass_context.begin("code_pr_history", resume_cursor=resume)
+    repo = AsyncMock()
+    repo.get_state.side_effect = lambda org, ns, key: "a" * 40 if key == "git_head" else ""
     with (
-        patch("server.code.store.index.CodeRepo", return_value=AsyncMock()),
+        patch("server.code.store.index.CodeRepo", return_value=repo),
         patch("server.code.domain.index.repos.configured_repos", return_value=entries or _three()),
         patch.object(w, "_pass_budget", return_value=budget),
         patch.object(w, "_sync_repo", _sync),
