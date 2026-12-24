@@ -21,6 +21,7 @@ from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.memory.domain.lock import locked_predicate
+from server.memory.domain.protection import protected_sql
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
@@ -287,7 +288,8 @@ async def find_orphan_duplicates(
 
 # A time limit can pass between the preview check and promotion of the last copy.
 _HELD = (
-    f"(pinned OR {locked_predicate(now='now64(3)')} OR sensitivity = 'high'"
+    f"(pinned OR {protected_sql()} OR {locked_predicate(now='now64(3)')}"
+    " OR sensitivity = 'high'"
     " OR expires_at IS NOT NULL OR valid_to IS NOT NULL)"
 )
 

@@ -934,6 +934,22 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
         )
 
 
+def test_duplicate_group_bulk_review_leaves_human_verified_text_in_place(tenant: _Tenant) -> None:
+    verified = {"content_sha256": SHA_A, **_verified(SHA_A)}
+    first = tenant.row("verified-original", "active", **verified)
+    tenant.row("newer-copy", "duplicate", duplicate_of=first)
+    second = tenant.row("unverified-original", "active")
+    tenant.row("verified-copy", "duplicate", duplicate_of=second, **verified)
+    third = tenant.row("edited-original", "active", content_sha256=SHA_B, **_verified(SHA_A))
+    tenant.row("copy-of-edit", "duplicate", duplicate_of=third)
+    groups = tenant.call("memory.dedup_list")["clusters"]
+    assert {c["canonical_id"]: bool(c["bulk_revision"]) for c in groups} == {
+        first: False,
+        second: False,
+        third: True,
+    }
+
+
 def test_duplicate_group_bulk_review_preserves_a_redirect_outside_the_page(tenant: _Tenant) -> None:
     current = tenant.row("current", "active")
     middle = tenant.row("middle", "duplicate", duplicate_of=current)
