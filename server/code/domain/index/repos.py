@@ -1337,6 +1337,37 @@ def token_refusal(cfg: Any) -> str:
     return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
 
 
+def skipped_entries() -> list[RepoConfig] | None:
+    """The operator's entries the loader skipped for an error, each with the clone and the
+    checkout it names or would get and no more to rely on: no job may take those for its
+    own. None when LOOM_CODE_REPOS_JSON is no JSON array, so no entry is known."""
+    base, raw = _scalar_repo(settings), settings.code_repos_json.strip()
+    try:
+        entries = json.loads(raw or "[]")
+    except ValueError:
+        entries = None
+    if not isinstance(entries, list):
+        return None
+    named = [_skipped_entry(e, base) for e in entries if isinstance(e, dict)]
+    if not raw and base.repo:
+        named = [base]
+    read = {(c.org, c.namespace, c.git_dir, c.scip_checkout_dir) for c in _operator_entries()}
+    return [c for c in named if (c.org, c.namespace, c.git_dir, c.scip_checkout_dir) not in read]
+
+
+def _skipped_entry(e: dict[str, Any], base: RepoConfig) -> RepoConfig:
+    ns, repo = str(e.get("namespace") or ""), str(e.get("repo") or base.repo)
+    return replace(
+        base,
+        org=str(e.get("org") or base.org),
+        namespace=ns,
+        repo=repo,
+        git_dir=_entry_clone_fields(e, ns, repo, base)[0],
+        scip_checkout_dir=str(e.get("scip_checkout_dir") or _default_checkout_dir(base, ns)),
+        scip_producer=str(e.get("scip_producer") or base.scip_producer),
+    )
+
+
 def local_repos() -> list[RepoConfig]:
     """The configured entries this deployment indexes itself."""
     return [c for c in configured_repos() if not externally_indexed(c)]

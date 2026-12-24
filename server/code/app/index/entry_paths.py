@@ -20,6 +20,8 @@ logger = logging.getLogger("loom.code_index.entry_paths")
 HOLDS_ENTRY_PATH = (
     "holds the checkout or the mirror of an entry; give each a directory outside the others"
 )
+# Why no tree is taken or removed while no entry's directories are known.
+UNREAD = "LOOM_CODE_REPOS_JSON is not a JSON array, so it may be a directory of an entry"
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,11 +77,23 @@ def entry_paths(cfgs: Iterable[RepoConfig]) -> set[str]:
     }
 
 
-def configured_paths() -> Held:
-    """`held` for every configured entry: what no job may remove for its name alone."""
-    from server.code.domain.index.repos import configured_repos
+def every_entry() -> list[RepoConfig]:
+    """The configured entries and the ones the loader skipped, whose directories stay theirs."""
+    from server.code.domain.index.repos import configured_repos, skipped_entries
 
-    return held(entry_paths(configured_repos()))
+    return [*configured_repos(), *(skipped_entries() or ())]
+
+
+def unread() -> str:
+    """`UNREAD` while the operator's entries are not known, else ''."""
+    from server.code.domain.index.repos import skipped_entries
+
+    return UNREAD if skipped_entries() is None else ""
+
+
+def configured_paths() -> Held:
+    """`held` for `every_entry`: what no job may remove for its name alone."""
+    return held(entry_paths(every_entry()))
 
 
 def holds_entry_path(
@@ -91,9 +105,9 @@ def holds_entry_path(
     tree's own `.git`, which neither git command touches, may be a mirror. `untracked` is for a
     tree that is not cleaned: a directory in it that no commit tracks, or ''. A forced checkout
     writes nothing there, and a path that leads back to `tree` loses nothing to one."""
-    from server.code.domain.index.repos import configured_repos, entry_checkout
+    from server.code.domain.index.repos import entry_checkout
 
-    paths = {p for c in (cfg, *configured_repos()) for p in (c.git_dir, entry_checkout(c))}
+    paths = {p for c in (cfg, *every_entry()) for p in (c.git_dir, entry_checkout(c))}
     if untracked is not None:
         paths = {p for p in paths if os.path.realpath(p) != os.path.realpath(tree)}
     git = os.path.join(os.path.realpath(tree), ".git")
@@ -153,6 +167,8 @@ def keeps(path: str | os.PathLike[str], kept: Held | None = None) -> str:
     unless the caller judges by other entries. A link is judged by its own place: removed,
     it takes nothing from what it leads to."""
     kept = kept or configured_paths()
+    if why := unread():
+        return why
     if os.path.islink(path):
         found = kept.has_place(path)
     elif why := no_directory(path):

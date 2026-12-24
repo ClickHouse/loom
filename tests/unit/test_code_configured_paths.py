@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -31,8 +32,10 @@ from server.code.app.index import (
     tier_checkout,
 )
 from server.code.app.index.tier_health import ToolOutputError
+from server.code.domain.index import repos
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
 from server.code.domain.index.repos import (
+    RepoConfig,
     checkout_for,
     default_checkout_dir,
     sibling_checkout,
@@ -86,8 +89,6 @@ def _reads_as(path: str | os.PathLike[str]) -> Path:
 
 
 def _entries(monkeypatch: pytest.MonkeyPatch, *cfgs: Any) -> None:
-    from server.code.domain.index import repos
-
     monkeypatch.setattr(repos, "configured_repos", lambda: list(cfgs))
 
 
@@ -591,3 +592,119 @@ def test_a_checkout_that_is_not_there_yet_is_made_where_its_path_leads(
     _entries(monkeypatch, cfg)
     assert compiler_tier.shared_tree(cfg, "clang") == ""
     assert compiler_tier.shared_tree(cfg, "go") == ""
+
+
+def _operator(monkeypatch: pytest.MonkeyPatch, *entries: dict[str, Any]) -> None:
+    """The entries as the loader reads them from the operator's JSON."""
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+
+
+# What makes the loader skip an entry, beside the paths it names.
+SKIPPED: dict[str, dict[str, Any]] = {
+    "credential": {"git_remote": "https://user:pw@example.com/o/b.git"},
+    "indexer": {"indexer": "nobody"},
+    "namespace": {"namespace": "a.b"},
+    "no-namespace": {"namespace": ""},
+    "duplicate": {"namespace": "held"},
+}
+
+
+@pytest.fixture(params=SKIPPED)
+def skipped(request: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The entry `held` runs the JVM tier; the loader skips the one beside it, which works in
+    `checkout` with its mirror at `mirror`."""
+
+    def enter(checkout: Path, mirror: Path) -> RepoConfig:
+        monkeypatch.setattr(settings, "code_scip_jvm_cache", str(tmp_path / "cache"))
+        own = {"org": "o", "repo": "o/held", "namespace": "held", "scip_producer": "jvm"}
+        own |= {"scip_checkout_dir": f"{tmp_path}/held", "git_dir": f"{tmp_path}/held.git"}
+        broken = {"org": "o", "repo": "o/b", "namespace": "b"}
+        broken |= {"scip_checkout_dir": str(checkout), "git_dir": str(mirror)}
+        _operator(monkeypatch, own, broken | SKIPPED[request.param])
+        (cfg,) = repos.configured_repos()
+        assert repos.config_error_count() == 1
+        return cfg
+
+    return enter
+
+
+def _cache(tmp_path: Path) -> Path:
+    held = tmp_path / "cache" / "o" / "held"
+    held.mkdir(parents=True)
+    tier_caches.write_marker(held, tier_caches.MARKER, "jvm", "a test cache")
+    return held
+
+
+@pytest.mark.parametrize("inner", ["tree", "work/tree", "m2/x.git"])
+def test_a_jvm_pass_keeps_the_directories_of_an_entry_the_loader_skipped(
+    tmp_path: Path, skipped: Any, inner: str
+) -> None:
+    from server.code.workers import scip_jvm_delta
+
+    held = _cache(tmp_path)
+    _old(held / inner)
+    at, away = held / inner, tmp_path / "away"
+    cfg = skipped(*((away, at) if inner.endswith(".git") else (at, away)))
+    with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
+        scip_jvm_delta.prepare_jvm_dirs(cfg, full=True)
+    assert (at / "kept.txt").read_text() == "edited\n"
+
+
+def test_a_skipped_entry_elsewhere_stops_no_tier_and_no_clean_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skipped: Any
+) -> None:
+    from server.code.workers import scip_jvm_delta
+
+    held = _cache(tmp_path)
+    (held / "dep.jar").write_text("x")
+    cfg = skipped(tmp_path / "b", tmp_path / "b.git")
+    for full in (False, True):
+        dirs = scip_jvm_delta.prepare_jvm_dirs(cfg, full=full)
+        tier_caches.remove_tree(dirs.work)
+    assert not (held / "dep.jar").exists()
+    for producer in TIER_PRODUCERS:
+        assert compiler_tier.shared_tree(cfg, producer) == ""
+    left = _old(tmp_path / "held.git.partial-1-2")
+    bootstrap._drop_stale_clones(cfg.git_dir)
+    assert not left.exists()
+
+
+def test_no_job_takes_a_tree_of_an_entry_the_loader_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, skipped: Any
+) -> None:
+    for name in ("held/sub", "held.go", "held.git.partial-1-2", "scip_old", "theirs/x.git"):
+        _old(tmp_path / name)
+    cfg = skipped(tmp_path / "held" / "sub", tmp_path / "away")
+    assert "holds the checkout" in compiler_tier.shared_tree(cfg, "jvm")
+    with pytest.raises(ToolOutputError, match="holds the checkout"):
+        tier_checkout.own_checkout(cfg, tmp_path / "held", "jvm", fresh=True)
+    cfg = skipped(tmp_path / "held.go", tmp_path / "away")
+    assert "another entry's checkout" in compiler_tier.shared_tree(cfg, "go")
+    assert compiler_tier.others_tree(cfg, "clang", tmp_path / "held.go")
+    cfg = skipped(tmp_path / "scip_old", tmp_path / "held.git.partial-1-2")
+    bootstrap._drop_stale_clones(cfg.git_dir)
+    monkeypatch.setattr(settings, "code_scip_work_dir", str(tmp_path))
+    scip_full.work_dir()
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path / "theirs"))
+    cfg = skipped(tmp_path / "away", tmp_path / "theirs" / "x.git")
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", True)
+    gone = repo_config(namespace="gone", git_dir=f"{tmp_path}/theirs/x.git")
+    assert not asyncio.run(retire.remove_mirror_if_orphaned(gone, [cfg]))
+    for name in ("held.git.partial-1-2", "scip_old", "theirs/x.git"):
+        assert (tmp_path / name / "kept.txt").exists(), name
+
+
+def test_nothing_is_taken_or_removed_while_the_entries_do_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scalar entry stands in for the array, and no directory is known to be nobody's."""
+    left = _old(tmp_path / "held.git.partial-1-2")
+    cfg = repo_config(scip_checkout_dir=f"{tmp_path}/app", git_dir=f"{tmp_path}/held.git")
+    _entries(monkeypatch, cfg)
+    monkeypatch.setattr(settings, "code_repos_json", "[{")
+    assert "not a JSON array" in compiler_tier.shared_tree(cfg, "clang")
+    assert "not a JSON array" in compiler_tier.others_tree(cfg, "clang", tmp_path / "x")
+    bootstrap._drop_stale_clones(cfg.git_dir)
+    assert left.exists()

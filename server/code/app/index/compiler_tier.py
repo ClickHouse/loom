@@ -35,9 +35,11 @@ from server.code.app.index.entry_lock import (
 )
 from server.code.app.index.entry_paths import (
     HOLDS_ENTRY_PATH,
+    every_entry,
     holds_entry_path,
     no_directory,
     physical,
+    unread,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
@@ -678,10 +680,8 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
     edits. Paths are compared resolved, so a link whose target is still missing counts. The
     entry's own checkout may be a link, and so may a parent, which both share. Workers run
     this in a thread."""
-    from server.code.domain.index.repos import configured_repos
-
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
-    if why := no_directory(base) or no_directory(tree):
+    if why := no_directory(base) or no_directory(tree) or unread():
         return why
     if tree == base:
         return f"it {HOLDS_ENTRY_PATH}" if _moves_entry_path(cfg, tree) else ""
@@ -691,7 +691,7 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
         return "it is a link; give the tier a directory of its own"
     if _same_tree(tree, base):
         return "it is the entry's own checkout; give the tier a directory of its own"
-    if any(_same_tree(tree, entry_checkout(c)) for c in configured_repos()):
+    if any(_same_tree(tree, entry_checkout(c)) for c in every_entry()):
         return "it is another entry's checkout; give each entry a directory of its own"
     if holds_entry_path(cfg, tree):
         return f"it {HOLDS_ENTRY_PATH}"
@@ -705,13 +705,17 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     there, or it holds an entry's path (`_moves_entry_path`). A folder inside such a
     tree counts, and so does one whose `.git` leads to it. Run in a thread, as
     `shared_tree`."""
-    from server.code.domain.index.repos import local_repos
+    from server.code.domain.index.repos import local_repos, skipped_entries
 
+    if why := unread():
+        return why
     git_dir = _checkout_git_path(tree, "--absolute-git-dir")
     top = _checkout_git_path(tree, "--show-toplevel")  # what a forced checkout in it moves
     named = {str(tree), str(git_dir.parent if git_dir else tree), str(top or tree)}
-    for c in (cfg, *local_repos()):
-        own = ("clang", producer) if (c.org, c.namespace) == (cfg.org, cfg.namespace) else ()
+    skipped = skipped_entries() or []  # one can repeat the caller's namespace
+    for c in (cfg, *local_repos(), *skipped):
+        same = (c.org, c.namespace) == (cfg.org, cfg.namespace) and c not in skipped
+        own = ("clang", producer) if same else ()
         for p in runnable_producers(c):
             its = checkout_for(c, p)
             if p not in TIER_PRODUCERS or not any(_same_tree(t, its) for t in named):

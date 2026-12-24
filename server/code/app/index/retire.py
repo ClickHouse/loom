@@ -22,7 +22,7 @@ import os
 from typing import Any
 
 from server.code.app.index.entry_paths import entry_paths, held, physical, remove_dir
-from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.repos import externally_indexed, skipped_entries
 
 logger = logging.getLogger("loom.code_index.retire")
 
@@ -127,11 +127,12 @@ def mirror_still_used(git_dir: str, org: str, namespace: str, repos: list[Any]) 
 
 
 def _others(org: str, namespace: str, repos: list[Any]) -> list[Any]:
+    """The other entries that may keep a directory here, the ones the loader skipped too."""
     return [
         c
         for c in repos
         if not (c.org == org and c.namespace == namespace) and not externally_indexed(c)
-    ]
+    ] + (skipped_entries() or [])
 
 
 def _under_self_service_root(git_dir: str) -> bool:
