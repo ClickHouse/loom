@@ -407,7 +407,8 @@ async def evidence_recorded_by(
             "ns": namespace,
             "ids": unanswered,
             "agent": agent,
-            # One row per id at most, so the bound cuts no answer.
+            # One row per id at most, so the bound cuts no answer. Once every id has answered
+            # it can end the read early; it sets no bound on what the read costs.
             "lim": len(unanswered),
             **usage_window_params(),
         },
