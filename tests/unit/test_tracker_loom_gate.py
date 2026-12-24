@@ -227,6 +227,19 @@ async def test_the_digest_follows_everything_the_caller_reads(
     assert len({first.digest, narrower.digest, standard.digest}) == 3
 
 
+async def test_the_read_namespaces_derived_rules_are_bound_and_hashed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No row stored under a derived rule's name is a link, whichever read finds it: the
+    scope carries the names, and a rule registered since gives another digest."""
+    plain = await loom_gate.read_scope(_cfg())
+    assert plain.rule_names == () and plain.params["lg_rule_names"] == []
+    tl.reach(monkeypatch, {"team": True, "vault": True}, restricted=("vault",), rules=("closes",))
+    ruled = await loom_gate.read_scope(_cfg())
+    assert ruled.rule_names == ("closes",) and ruled.params["lg_rule_names"] == ["closes"]
+    assert ruled.digest != plain.digest
+
+
 async def test_an_unparsed_spec_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     tl.bind(monkeypatch, tl.loom_row(raw_spec='{"read_namespaces": []}'))
     cfg = _cfg()
@@ -276,6 +289,21 @@ async def test_two_callers_never_share_a_cached_read(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(settings, "tracker_loom_store_cache_ttl_s", 0.0)
     await read()
     assert len(gate.statements) == 6
+
+
+async def test_a_cached_read_renders_no_statement(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    rendered: list[str] = []
+    rewrite = store_loom.rewrite
+
+    def counted(sql: str, *args: Any, **kwargs: Any) -> Any:
+        rendered.append(sql)
+        return rewrite(sql, *args, **kwargs)
+
+    monkeypatch.setattr(store_loom, "rewrite", counted)
+    for _ in range(2):  # the second read is a hit of the rows cache
+        await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+    assert len(rendered) == len(gate.statements) == 2
 
 
 async def test_a_read_of_the_binding_is_kept_by_no_cache(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -146,6 +146,13 @@ def test_an_address_template_outside_the_form_is_refused(address: str) -> None:
             "read_namespaces": ["team"],
             "tables": {"release_items": {"family": "issue", "explode": "release"}},
         },
+        {  # items of a family the spec does not read
+            "read_namespaces": ["team"],
+            "kinds": {
+                "issue": {"kind": "github", "address": "github://{container}/issues/{number}"}
+            },
+            "tables": {"checks": {"family": "change", "columns": {"head_ref": "item:base_branch"}}},
+        },
         {"read_namespaces": ["team"], "unknown": 1},
     ],
 )
@@ -293,13 +300,19 @@ def test_every_value_is_a_bound_parameter() -> None:
     assert "zzfixes" in scope.params["lg_rel_names"]
 
 
-def test_a_refs_bound_names_each_family_address_and_a_larger_one_is_refused() -> None:
+def test_a_refs_bound_names_a_table_s_family_addresses_and_a_larger_one_is_refused() -> None:
     spec = store_loom.default_spec(["team"])
     scope = _scope(spec)
     sql = f"SELECT source_id, title FROM {DB}.github_issues FINAL"
     out, extra = store_loom.rewrite(sql, spec, scope, ItemBound(refs=("acme/widgets#3", "bad")))
-    assert extra == {"lg_bound": ["github://acme/widgets/issues/3", "github://acme/widgets/pull/3"]}
-    assert "{lg_bound:Array(String)}" in out
+    assert extra == {"lg_issue_bound": ["github://acme/widgets/issues/3"]}
+    assert "{lg_issue_bound:Array(String)}" in out
+    both = f"{sql} UNION ALL SELECT source_id, title FROM {DB}.github_prs FINAL"
+    out, extra = store_loom.rewrite(both, spec, scope, ItemBound(refs=("acme/widgets#3",)))
+    assert extra == {
+        "lg_issue_bound": ["github://acme/widgets/issues/3"],
+        "lg_change_bound": ["github://acme/widgets/pull/3"],
+    }
     many = tuple(f"acme/widgets#{i}" for i in range(store_loom.BOUND_REFS_MAX + 1))
     with pytest.raises(ValueError, match="at most"):
         store_loom.rewrite(sql, spec, scope, ItemBound(refs=many))
@@ -325,6 +338,34 @@ def test_a_facet_bound_applies_only_where_one_text_facet_holds_the_column() -> N
         issues, RELEASES, scope, ItemBound(facet=("primary_component", ("x",)))
     )
     assert extra == {} and "lg_bf" not in out
+
+
+def test_a_projection_reads_its_facets_once_and_a_bound_one_by_item() -> None:
+    """Every facet column comes from one read; a bound read takes it from the item-keyed
+    table, where the field-keyed one would read each field whole."""
+    spec = store_loom.default_spec(["team"])
+    scope = _scope(spec)
+    sql = f"SELECT state, base_branch, merged_at, is_merged FROM {DB}.github_prs FINAL"
+    whole, _ = store_loom.rewrite(sql, spec, scope)
+    assert whole.count("FROM loom.document_facets FINAL") == 1
+    assert "document_facet_items" not in whole
+    bound, _ = store_loom.rewrite(sql, spec, scope, ItemBound(refs=("acme/widgets#1",)))
+    assert bound.count("FROM loom.document_facet_items FINAL") == 1
+    assert "FROM loom.document_facets FINAL" not in bound
+    by_value, _ = store_loom.rewrite(
+        f"SELECT issue_number FROM {DB}.release_items WHERE status = 'x'",
+        RELEASES,
+        _scope(RELEASES),
+        ItemBound(facet=("release_version", ("1.2",))),
+    )
+    # the items holding the value, by the field-keyed table's (field, value) key, the one
+    # set the document and facet reads both take; their facets by item
+    driving = (
+        "FROM loom.document_facets FINAL WHERE org = {lg_org:String}"
+        " AND namespace IN {lg_ns_all:Array(String)} AND field = {lg_bf:String}"
+    )
+    assert by_value.count("FROM loom.document_facets FINAL") == by_value.count(driving) == 2
+    assert by_value.count("FROM loom.document_facet_items FINAL") == 1
 
 
 def test_a_projection_is_rendered_once_per_shape() -> None:

@@ -245,9 +245,11 @@ class ReadScope:
     source only `digest` is set: the namespace's scope digest. Over Loom's store it holds the
     binding's read namespaces the caller may read, their derived shadows the label scope
     admits, the condition that admits a document row (`label_sql`, built by
-    `label_scope.namespaces_sql`), each family's address prefixes and every bound value of
-    the store's statements (`params`). `digest` hashes all of it: it is part of every
-    cached read's key, so two callers who read different rows never share an entry."""
+    `label_scope.namespaces_sql`), each family's address prefixes, every bound value of
+    the store's statements (`params`) and the derived rules' names of the read namespaces,
+    under which no stored row is a link (`rule_names`). `digest` hashes all of it: it is
+    part of every cached read's key, so two callers who read different rows never share an
+    entry."""
 
     digest: str
     namespaces: tuple[str, ...] = ()
@@ -257,6 +259,7 @@ class ReadScope:
     label_sql: str = "0"
     prefixes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     params: Mapping[str, Any] = field(default_factory=dict)
+    rule_names: tuple[str, ...] = ()
 
     @property
     def shape(self) -> str:

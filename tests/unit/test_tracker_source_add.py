@@ -2979,10 +2979,15 @@ def _loom_input(**over: Any) -> TrackerSourceAddInput:
 
 
 def _loom_gates(
-    monkeypatch: pytest.MonkeyPatch, *, fleet: bool = True, admin: bool | None = True
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    fleet: bool = True,
+    admin: bool | None = True,
+    rules: tuple[str, ...] = (),
 ) -> None:
-    """Every replica reads the binding (or not), and the caller administers each read
-    namespace (False: does not; None: the grant could not be read)."""
+    """Every replica reads the binding (or not), the caller administers each read
+    namespace (False: does not; None: the grant could not be read), and each read
+    namespace registers `rules` as derived rules."""
     from server.auth import authz, machines
     from server.identity.app import namespace_ontology
     from server.identity.domain import relations
@@ -2995,7 +3000,8 @@ def _loom_gates(
         return admin
 
     async def load_relations_of(org: str, names: Any) -> dict[str, Any]:
-        return {ns: relations.index(()) for ns in names}
+        derived = [relations.RelationDef(r, derived='{"path":[],"project":""}') for r in rules]
+        return {ns: relations.index(derived) for ns in names}
 
     monkeypatch.setattr(machines, "require_fleet", require_fleet)
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -3108,6 +3114,17 @@ async def test_add_on_loom_refuses_what_it_cannot_bind(
     with pytest.raises(ValidationError, match=re.escape(says)) as refused:
         await handle_tracker_source_add(_loom_input(**over))
     assert refused.value.to_detail()["code"] == code
+    assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(_cfg, monkeypatch) -> None:
+    """A derived rule's links are computed at read: no read of the binding finds one."""
+    _loom_gates(monkeypatch, rules=("closes",))
+    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}
+    with pytest.raises(ValidationError, match="'closes' is a derived rule") as refused:
+        await handle_tracker_source_add(_loom_input(store_spec=spec))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
 
 

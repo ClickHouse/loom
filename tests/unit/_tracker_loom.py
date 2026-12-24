@@ -31,6 +31,8 @@ REPO = "acme/widgets"
 READ = ("team",)
 
 Respond = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
+# a derived rule's definition: its links are computed at read
+RULE = '{"path":[],"project":""}'
 
 
 def no_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -88,10 +90,12 @@ def reach(
     *,
     restricted: Sequence[str] = (),
     strong: Sequence[tuple[str, str]] = (),
+    rules: Sequence[str] = (),
 ) -> None:
     """The caller's view verdict of each read namespace (False for any other), which read
     namespaces the directory classifies restricted, the `(namespace, asserter)` extractor
-    versions whose links serve strong, and no label loader: the plain filter."""
+    versions whose links serve strong, the relations each read namespace registers as
+    derived rules, and no label loader: the plain filter."""
     from server.identity.app import namespace_classification
     from server.knowledge.app import link_audits
     from server.knowledge.app.item_links_read import StrongOnly
@@ -105,9 +109,13 @@ def reach(
     async def downgrade_for(org: str, namespaces: Any) -> StrongOnly:
         return StrongOnly(frozenset(strong))
 
+    async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index([relations.RelationDef(r, derived=RULE) for r in rules])
+
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
+    monkeypatch.setattr(loom_gate, "load_relations", load_relations)
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(settings, "auth_required", False)
 

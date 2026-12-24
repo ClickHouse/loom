@@ -24,11 +24,12 @@ credential and no feed job.
   `relations` maps to edge types, each end followed through a `moved` alias. A lead link,
   a removed link and a link whose validity ended are not edges, nor is a link of an
   extractor version that the
-  [links audit](../../architecture/links.md#extractor-audits) serves as a lead. The reads
-  that follow one item's links, such as `tracker.item`'s record, take no link of an item
-  stored in a derived shadow, because Loom's link reads admit no shadow row, and no link
+  [links audit](../../architecture/links.md#extractor-audits) serves as a lead, nor a row
   stored under the name of a derived rule that a read namespace registers, since a rule's
-  links are computed at read. A list read that joins the whole `edges` table takes both.
+  links are computed at read. The reads that follow one item's links, such as
+  `tracker.item`'s record, take no link of an item stored in a derived shadow, because
+  Loom's link reads admit no shadow row. A list read that joins the whole `edges` table
+  takes such a link when the caller's label scope reads the shadow.
 - **Derived tables.** A table of `tables` is built from one family's items: one row per
   item, or one per value of its `explode` facet. Its columns read facets (`facet:<field>`),
   item columns (`item:<column>`, `item:container`) or the exploded value (`explode`),
@@ -99,7 +100,8 @@ The answer carries the spec the binding stores, with every default written out:
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror or derived namespace, a kind that is no source
 kind or keeps no numbered items (only `github` item addresses end in a number), an address
-outside its kind's, and a relation no read namespace registers, each with `BAD_STORE_SPEC`.
+outside its kind's, a relation no read namespace registers, and a relation a read namespace
+registers as a derived rule, each with `BAD_STORE_SPEC`.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
 not end with `{number}`, a namespace named twice, an unknown column or table, or two edge
@@ -179,12 +181,15 @@ holds namespace names, kinds, facet fields and relation names, and no content.
 
 ## Load
 
-A read by item ref or by one column's values reads only those items' rows: the statement
-binds their addresses against the documents' primary key, or a facet value against the
-facets' key. A list read with neither, such as counts by severity, reads every item of
-the namespace's containers. `bench/tracker_store_load.py` loads a store of a given size
-on a dedicated ClickHouse and measures each tracker op's latency against its budget; it
-makes no provider call.
+A read by item ref or by one column's values reads about one granule of each table per
+item it names, whatever the store's size. A read by ref binds the items' addresses
+against the documents' primary key and reads their facets from the facet rows keyed by
+item, in one read for every facet column. A read by value first finds the items holding
+the value by the facets' `(field, value)` key, then reads those items the same way. A list
+read with neither, such as counts by severity, reads every item of the namespace's
+containers, and each facet field it reads whole. `bench/tracker_store_load.py` loads a
+store of a given size on a dedicated ClickHouse and measures each tracker op's latency
+against its budget; it makes no provider call.
 
 ## Related
 

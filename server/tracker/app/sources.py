@@ -1196,6 +1196,14 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
                 f"relation {missing[0]!r} is not registered in any read namespace",
                 code="BAD_STORE_SPEC",
             )
+        # a rule's links are computed at read: the binding reads stored links only
+        rules = sorted(wanted & {n for ix in registered.values() for n in ix.derived_names})
+        if rules:
+            raise ValidationError(
+                f"relation {rules[0]!r} is a derived rule of a read namespace; a binding "
+                "reads stored links only",
+                code="BAD_STORE_SPEC",
+            )
 
 
 async def _write_source(

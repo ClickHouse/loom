@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.settings import settings
 from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.source import TrackerSource
@@ -100,6 +101,11 @@ _BY_VALUE = re.compile(r"(release_version = \{v:String\}|primary_component = \{c
 _DOCUMENTS = "FROM loom.documents FINAL"
 
 
+def _addresses(params: dict[str, Any]) -> list[str]:
+    """The item addresses a statement's refs bound names, of every family it reads."""
+    return [a for k, v in params.items() if k.startswith("lg_") and k.endswith("_bound") for a in v]
+
+
 def _items(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """A row for each statement that names refs or a release, so a reader's next
     statement runs."""
@@ -142,13 +148,13 @@ async def test_a_statement_that_names_its_items_reads_only_them(gate) -> None:
     unbound = set()
     for s in gate.statements:
         if _BY_REFS.search(s.sql) and not _NOT_BY_REFS.search(s.sql):
-            if "lg_bound" not in s.params:
+            if not _addresses(s.params):
                 unbound.add(s.tag)
         elif _BY_VALUE.search(s.sql) and _DOCUMENTS in s.sql and "lg_bv" not in s.params:
             unbound.add(s.tag)
     assert unbound == set()
     assert {"items_issues", "issue_text", "release", "open_issues"} <= {
-        s.tag for s in gate.statements if "lg_bound" in s.params or "lg_bv" in s.params
+        s.tag for s in gate.statements if _addresses(s.params) or "lg_bv" in s.params
     }
 
 
@@ -157,7 +163,7 @@ async def test_only_the_named_list_statements_read_a_whole_projection(gate) -> N
     whole = {
         s.tag
         for s in gate.statements
-        if _DOCUMENTS in s.sql and "lg_bound" not in s.params and "lg_bv" not in s.params
+        if _DOCUMENTS in s.sql and not _addresses(s.params) and "lg_bv" not in s.params
     }
     assert whole <= WHOLE, sorted(whole - WHOLE)
 
@@ -170,9 +176,9 @@ async def test_a_reader_that_follows_links_reads_the_items_own(gate, reader: str
 
 
 def _bound_parts(gate: tl.LoomGate, tag: str) -> list[int]:
-    """The number of refs each `tag` statement's bound names, smallest first."""
-    families = len(SPEC.kinds or {})
-    return sorted(len(s.params["lg_bound"]) // families for s in gate.statements if s.tag == tag)
+    """The number of refs each `tag` statement's bound names, smallest first: each names
+    the addresses of the one family it reads."""
+    return sorted(len(_addresses(s.params)) for s in gate.statements if s.tag == tag)
 
 
 def _bound_rows(keep: Callable[[str], bool]) -> tl.Respond:
@@ -183,7 +189,7 @@ def _bound_rows(keep: Callable[[str], bool]) -> tl.Respond:
         family = "issue" if "'issue' AS" in sql else "change"
         kind = "issue" if family == "issue" else "pr"
         rows = []
-        for address in params.get("lg_bound", ()):
+        for address in _addresses(params):
             found = store_loom.ref_of_address(SPEC, address)
             if found is not None and found[0] == family and keep(ref := found[1]):
                 n = int(ref.rpartition("#")[2])
@@ -239,6 +245,23 @@ async def test_similar_items_read_nothing(gate) -> None:
     )
     assert out.items == [] and not out.tracker_unavailable
     assert out.legs and set(out.legs.values()) == {"not_computed"}
+    assert gate.statements == [] and gate.edge_calls == []
+
+
+async def test_similar_items_answer_unavailable_with_tracker_reads_off(
+    monkeypatch: pytest.MonkeyPatch, gate
+) -> None:
+    """The kill switch holds for a binding on Loom's store as for any: every leg answers
+    `tracker_unavailable`, and nothing is read."""
+    from server.tracker.api.models import TrackerSimilarInput
+    from server.tracker.app.similar import handle_tracker_similar
+
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    out = await handle_tracker_similar(
+        TrackerSimilarInput(org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash", issue_number=7)
+    )
+    assert out.items == [] and out.tracker_unavailable
+    assert out.legs and set(out.legs.values()) == {"tracker_unavailable"}
     assert gate.statements == [] and gate.edge_calls == []
 
 

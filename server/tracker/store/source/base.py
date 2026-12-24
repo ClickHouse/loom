@@ -215,6 +215,12 @@ class SourceBase:
         """Whether the binding reads Loom's own store."""
         return self.cfg is not None and self.cfg.store == "loom"
 
+    async def admit(self) -> None:
+        """Admission alone, for a caller that answers from no read: the kill switch, the
+        configuration, and a restricted namespace's classification and audience, as every
+        read passes them first."""
+        await self._admit()
+
     async def reads_loom(self) -> bool:
         """`on_loom` as the binding's reads see it: a namespace this process's snapshot
         lacks is looked up after the refresh admission makes, so a caller that decides by
@@ -575,15 +581,17 @@ class SourceBase:
             )
             return [row for part in parts for row in part]
         scope = await self.read_scope()
-        sql, params, ttl_cap = self._statement(tag, sql, params, scope, bound)
         args = json.dumps(cache_key, sort_keys=True, default=str)
         key = (
             f"{self.org}|{self.namespace}|{self.cfg.store}|{self.cfg.scope_key}|{scope.digest}"
             f"|{tag}|{args}"
         )
+        # a deleted or erased document leaves the answers over Loom's store within this bound
+        ttl_cap = float(settings.tracker_loom_store_cache_ttl_s) if self.on_loom else None
         hit = _cache.get(key) if ttl_cap != 0 else None
         if hit is not None:
             return hit
+        sql, params = self._statement(tag, sql, params, scope, bound)
         started = time.monotonic()
         gate = _the_gate()
         ms = budget_ms if budget_ms else int(settings.tracker_live_budget_ms)
@@ -630,10 +638,10 @@ class SourceBase:
         params: dict[str, Any],
         scope: ReadScope,
         bound: store_loom.ItemBound | None,
-    ) -> tuple[str, dict[str, Any], float | None]:
+    ) -> tuple[str, dict[str, Any]]:
         """A contract statement as the binding's store reads it, with the scope values it
-        binds (the digest keys them in the cache), and the cap on how long its rows are
-        cached; None leaves the reader's own time."""
+        binds (the digest keys them in the cache). A read whose rows are cached never
+        renders it."""
         assert self.cfg is not None
         if self.cfg.store == "loom":
             spec = self.cfg.store_spec
@@ -646,17 +654,14 @@ class SourceBase:
                 log.warning("tracker %s: the store-loom rewrite refused: %s", tag, e)
                 raise TrackerUnavailable(f"{tag}: {caller_text(e)}") from e
             params = {**params, **extra}
-            # a deleted or erased document leaves the answers within this bound
-            ttl_cap: float | None = float(settings.tracker_loom_store_cache_ttl_s)
         else:
             # The statement names the contract's columns; the
             # source's report says how this source spells them
             report = contract_reports.cached(self.cfg.credential)
             if report is not None:
                 sql = report.rewrite(sql, self.db)
-            ttl_cap = None
         bound_scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
-        return sql, {**params, **bound_scope}, ttl_cap
+        return sql, {**params, **bound_scope}
 
     async def _resolve_ids(
         self,

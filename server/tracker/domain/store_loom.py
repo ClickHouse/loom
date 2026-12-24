@@ -27,7 +27,7 @@ import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Any, Final
 
 from pydantic import Field, ValidationError, field_validator, model_validator
@@ -155,7 +155,9 @@ class StoreSpec(ClosedModel):
     """What a tracker binding on Loom's store reads; only `read_namespaces` is required.
 
     The rest defaults to the github kind's issues and change requests, their state, merge
-    time and base branch facets, and links named as the contract's relations."""
+    time and base branch facets, and links named as the contract's relations. A spec is a
+    value: nothing changes one in place (`filled` builds a new one), so its stored text is
+    rendered once."""
 
     read_namespaces: list[str] = Field(
         ..., min_length=1, max_length=1000, description="The namespaces whose documents it reads."
@@ -235,6 +237,8 @@ class StoreSpec(ClosedModel):
         for name, table in self.tables.items():
             if name not in DERIVABLE:
                 raise ValueError(f"tables.{name}: not a table a spec derives")
+            if self.kinds is not None and table.family not in self.kinds:
+                raise ValueError(f"tables.{name}: the spec reads no {table.family} items")
             have = COLUMNS_READ[name]
             sources = list(table.columns.values())
             for col, source in table.columns.items():
@@ -251,6 +255,12 @@ class StoreSpec(ClosedModel):
             if explodes != (table.explode is not None):
                 raise ValueError(f"tables.{name}: explode needs an explode source and vice versa")
         return self
+
+    @cached_property
+    def stored(self) -> str:
+        """The spec as the registry row stores it: canonical JSON, which keys its report
+        and its projections."""
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
 
 def _item_family(column: str) -> str | None:
@@ -287,7 +297,9 @@ def filled(spec: StoreSpec) -> StoreSpec:
     relations = spec.relations
     if relations is None:
         relations = {r: r for r in CONTRACT_RELATIONS}
-    return spec.model_copy(update={"kinds": kinds, "columns": columns, "relations": relations})
+    return StoreSpec.model_validate(
+        {**spec.model_dump(), "kinds": kinds, "columns": columns, "relations": relations}
+    )
 
 
 def default_spec(read_namespaces: Sequence[str]) -> StoreSpec:
@@ -297,11 +309,11 @@ def default_spec(read_namespaces: Sequence[str]) -> StoreSpec:
 
 def spec_json(spec: StoreSpec) -> str:
     """The spec as the registry row stores it: canonical JSON."""
-    return json.dumps(spec.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    return spec.stored
 
 
 def spec_digest(spec: StoreSpec) -> str:
-    return hashlib.sha256(spec_json(spec).encode()).hexdigest()[:16]
+    return hashlib.sha256(spec.stored.encode()).hexdigest()[:16]
 
 
 @lru_cache(maxsize=256)
@@ -407,7 +419,7 @@ def report(spec: StoreSpec) -> ContractReport:
     """The contract report of a binding on Loom's store: what it provides and which
     columns it holds, for `provides`, `has_column` and the templates' readiness. Its
     projections are rendered per request (`rewrite`), never through this report."""
-    return _report(spec_json(spec))
+    return _report(spec.stored)
 
 
 def report_for(spec: StoreSpec, source: str, *, checked_at: float = 0.0) -> ContractReport:
@@ -509,23 +521,26 @@ def _field_param(spec: StoreSpec, fld: str) -> str:
     return f"{{lg_f{_facet_fields(spec).index(fld)}:String}}"
 
 
-def _number_sql(value: str) -> str:
-    return (
-        f"max(if(value_type IN ('number', 'boolean', 'duration'), value_number, "
-        f"toFloat64OrZero({value})))"
+def _of_field(spec: StoreSpec, fld: str) -> str:
+    """The condition that selects facet field `fld`'s rows."""
+    return f"field = {_field_param(spec, fld)}"
+
+
+def _aggregate(family: str, rows: str) -> str:
+    """An item's facet rows that the condition `rows` selects, as one contract family."""
+    number = (
+        "maxIf(if(value_type IN ('number', 'boolean', 'duration'), value_number,"
+        f" toFloat64OrZero(value)), {rows})"
     )
-
-
-# The aggregate of one item's facet rows per contract family.
-_AGGREGATE: Final[Mapping[str, str]] = {
-    "String": "min(value)",
-    "Array(String)": "arraySort(groupUniqArray(value))",
-    "UInt": f"toUInt64({_number_sql('value')})",
-    "Int": f"toInt64({_number_sql('value')})",
-    "Float": _number_sql("value"),
-    "DateTime": "toDateTime64(max(if(value_type = 'datetime', value_time, "
-    "parseDateTime64BestEffortOrZero(value, 3, 'UTC'))), 3)",
-}
+    return {
+        "String": f"minIf(value, {rows})",
+        "Array(String)": f"arraySort(groupUniqArrayIf(value, {rows}))",
+        "UInt": f"toUInt64({number})",
+        "Int": f"toInt64({number})",
+        "Float": number,
+        "DateTime": "toDateTime64(maxIf(if(value_type = 'datetime', value_time,"
+        f" parseDateTime64BestEffortOrZero(value, 3, 'UTC')), {rows}), 3)",
+    }[family]
 
 
 def _one_value(v: str, family: str) -> str:
@@ -555,30 +570,38 @@ def _of_values(a: str, family: str) -> str:
 
 @dataclass(frozen=True)
 class _Bound:
-    """A bound as one projection renders it: the document filter and the facet filter."""
+    """A bound as one projection renders it: the filter of its item reads, and the table
+    its facet reads take. An unbound read takes each field's rows whole from the
+    field-keyed table; a bound one takes its items' rows from the item-keyed one, whose
+    key prunes by address where the field-keyed table would read the field's every row."""
 
-    documents: str = ""
-    facets: str = ""
+    items: str = ""
+    facets: str = "loom.document_facets"
+
+
+def _family_of(spec: StoreSpec, table: str) -> Family:
+    """The family whose items a mapped item or derived table reads."""
+    if table in ITEM_TABLES:
+        return "issue" if table == "github_issues" else "change"
+    return spec.tables[table].family
 
 
 def _render_bound(spec: StoreSpec, table: str, bound: ItemBound | None) -> _Bound:
     if bound is None:
         return _Bound()
     if bound.refs:
+        family = _family_of(spec, table)
         return _Bound(
-            " AND source_uri IN {lg_bound:Array(String)}",
-            " AND source_uri IN {lg_bound:Array(String)}",
+            f" AND source_uri IN {{lg_{family}_bound:Array(String)}}", "loom.document_facet_items"
         )
     if bound.facet is not None and _bound_field(spec, table, bound.facet[0]) is not None:
+        # the items holding one of the values: a read of the field-keyed table's key prefix
         driving = (
             "SELECT namespace, source_uri FROM loom.document_facets FINAL"
             " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
             " AND field = {lg_bf:String} AND value IN {lg_bv:Array(String)} AND removed = 0"
         )
-        return _Bound(
-            f" AND (namespace, source_uri) IN ({driving})",
-            f" AND source_uri IN (SELECT source_uri FROM ({driving}))",
-        )
+        return _Bound(f" AND (namespace, source_uri) IN ({driving})", "loom.document_facet_items")
     return _Bound()
 
 
@@ -611,7 +634,7 @@ def _documents(family: Family, scope: ReadScope, wanted: Sequence[str], bound: _
         f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
         " AND superseded_at IS NULL AND empty(access_keys)"
         f" AND ({prefixes or '0'}) AND match(source_uri, {{lg_{family}_re:String}})"
-        f"{bound.documents}"
+        f"{bound.items}"
     )
 
 
@@ -636,15 +659,18 @@ def _core(family: Family, col: str) -> str | None:
     }.get(col)
 
 
-def _facet_join(spec: StoreSpec, alias: str, fld: str, value: str, bound: _Bound) -> str:
-    """One facet field's rows of each item, aggregated by `value`, as a left join of `d`."""
+def _facet_join(spec: StoreSpec, fields: set[str], values: Sequence[str], bound: _Bound) -> str:
+    """The `fields`' rows of each item, aggregated into `values` (each `<aggregate> AS
+    <name>`), as a left join `fv` of `d`: one read of every field the projection takes."""
+    if not fields:
+        return ""
+    listed = ", ".join(_field_param(spec, f) for f in sorted(fields))
     return (
-        " LEFT JOIN (SELECT namespace, source_uri, toUInt8(1) AS present,"
-        f" {value} AS v FROM loom.document_facets FINAL"
+        f" LEFT JOIN (SELECT namespace, source_uri, {', '.join(values)} FROM {bound.facets} FINAL"
         " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
-        f" AND field = {_field_param(spec, fld)} AND removed = 0{bound.facets}"
-        f" GROUP BY namespace, source_uri) AS {alias}"
-        f" ON {alias}.namespace = d.namespace AND {alias}.source_uri = d.source_uri"
+        f" AND field IN ({listed}) AND removed = 0{bound.items}"
+        " GROUP BY namespace, source_uri) AS fv"
+        " ON fv.namespace = d.namespace AND fv.source_uri = d.source_uri"
     )
 
 
@@ -659,35 +685,38 @@ def _item_projection(
 ) -> str:
     """A family's item table: the referenced columns only, each mapped facet column from
     its facet, each other one at its contract default. `extra` are facet fields read whole,
-    each as `x_<i>`, an `Array(String)` of its values (a derived table's sources)."""
+    each as `x_<i>`, an `Array(String)` of its values (a derived table's sources). A
+    column's facet tells "no value" (`p_<column>`) from a value that is a zero."""
     table = ITEM_TABLE[family]
     facets = _item_columns(spec, table)
     have = COLUMNS_READ[table]
     select: list[str] = []
-    joins: list[str] = []
+    fields: set[str] = set()
+    values: list[str] = []
     for col, fam in have.items():
         if col not in cols:
             continue
         expr = _core(family, col)
         if expr is None and col in facets:
-            alias = f"c{len(joins)}"
-            joins.append(_facet_join(spec, alias, facets[col], _AGGREGATE[fam], bound))
-            expr = f"if({alias}.present = 1, {alias}.v, {default_expr(fam)})"
+            rows = _of_field(spec, facets[col])
+            fields.add(facets[col])
+            values += [f"countIf({rows}) > 0 AS p_{col}", f"{_aggregate(fam, rows)} AS v_{col}"]
+            expr = f"if(fv.p_{col}, fv.v_{col}, {default_expr(fam)})"
         if expr is None and table == "github_prs" and col == "is_merged" and "state" in facets:
-            alias = f"c{len(joins)}"
-            joins.append(_facet_join(spec, alias, facets["state"], "min(value)", bound))
-            expr = f"toUInt64({alias}.v = 'merged')"
+            fields.add(facets["state"])
+            values.append(f"minIf(value, {_of_field(spec, facets['state'])}) AS v_{col}")
+            expr = f"toUInt64(fv.v_{col} = 'merged')"
         select.append(f"{expr or default_expr(fam)} AS `{col}`")
     for fld in extra:
         i = _facet_fields(spec).index(fld)
-        alias = f"x{i}j"
-        joins.append(_facet_join(spec, alias, fld, "groupUniqArray(value)", bound))
-        select.append(f"{alias}.v AS `x_{i}`")
+        fields.add(fld)
+        values.append(f"groupUniqArrayIf(value, {_of_field(spec, fld)}) AS x_{i}")
+        select.append(f"fv.x_{i} AS `x_{i}`")
     if not select:
         select.append("d.num AS `number`")
     return (
         f"(SELECT {', '.join(select)} FROM ({_documents(family, scope, sorted(cols), bound)}) AS d"
-        f"{''.join(joins)})"
+        f"{_facet_join(spec, fields, values, bound)})"
     )
 
 
@@ -742,8 +771,9 @@ def _derived_projection(
 def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
     """Every strong link between two items the caller reads, asserted by a document the
     caller reads and by no extractor version the scope serves as a lead, in the contract's
-    form, its ends followed through `moved` aliases. Only unbound list statements read it:
-    a bound reader takes an item's links by its own keys."""
+    form, its ends followed through `moved` aliases. No row stored under a derived rule's
+    name is a link: a rule's links are computed at read. Only unbound list statements read
+    it: a bound reader takes an item's links by its own keys."""
     owners = (
         "SELECT namespace, source_uri FROM loom.documents FINAL"
         f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
@@ -766,6 +796,7 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
         " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
         " AND authority = 'strong' AND removed = 0"
         " AND relation IN {lg_rel_names:Array(String)}"
+        " AND relation NOT IN {lg_rule_names:Array(String)}"
         " AND NOT (startsWith(asserter, 'extractor:')"
         " AND (namespace, asserter) NOT IN {lg_strong_extractors:Array(Tuple(String, String))})"
         " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > now64(3))"
@@ -826,8 +857,7 @@ def _projection(
         return _edges_projection(spec, scope)
     rendered = _render_bound(spec, table, bound)
     if table in ITEM_TABLES:
-        family: Family = "issue" if table == "github_issues" else "change"
-        return _item_projection(spec, scope, family, cols, rendered)
+        return _item_projection(spec, scope, _family_of(spec, table), cols, rendered)
     return _derived_projection(spec, scope, table, cols, rendered)
 
 
@@ -855,13 +885,11 @@ def rewrite(
     if bound is not None and bound.refs:
         if len(bound.refs) > BOUND_REFS_MAX:
             raise ValueError(f"a refs bound names at most {BOUND_REFS_MAX} refs")
-        addresses = {
-            a
-            for fs in (spec.kinds or {}).values()
-            for ref in bound.refs
-            if (a := address_of(fs.address, ref)) is not None
-        }
-        extra["lg_bound"] = sorted(addresses)
+        kinds = spec.kinds or {}
+        for family in sorted({_family_of(spec, t) for t in mapped if t != "edges"} & set(kinds)):
+            template = kinds[family].address
+            addresses = {a for ref in bound.refs if (a := address_of(template, ref)) is not None}
+            extra[f"lg_{family}_bound"] = sorted(addresses)
     elif bound is not None and bound.facet is not None:
         column, values = bound.facet
         fields = {f for t in mapped if (f := _bound_field(spec, t, column)) is not None}

@@ -140,9 +140,9 @@ LOOM_SPEC = {
 @contextmanager
 def _loom_binding(shadows: bool) -> Iterator[None]:
     """The binding registered, the app's gate over it with the caller's view of the read
-    namespace, the namespace's relation registry and the extractor versions serving strong
-    links (none) given, and the label loader admitting the read namespace's shadow when
-    `shadows`; every piece put back after."""
+    namespace, the namespace's relation registry (no derived rule) and the extractor
+    versions serving strong links (none) given, and the label loader admitting the read
+    namespace's shadow when `shadows`; every piece put back after."""
     from server.auth import authz
     from server.core import label_scope, naming
     from server.core.label_scope import LabelScope
@@ -151,7 +151,7 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
     from server.knowledge.app import link_audits
     from server.knowledge.app.item_links_read import StrongOnly
     from server.settings import settings
-    from server.tracker.app import registry_sources
+    from server.tracker.app import loom_gate, registry_sources
     from server.tracker.app.source import _AppGate
     from server.tracker.domain import sources as tracker_sources
     from server.tracker.domain import store_loom
@@ -172,6 +172,9 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
 
     async def downgrade_for(org: str, namespaces: Any) -> StrongOnly:
         return StrongOnly(frozenset())
+
+    async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(())
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         held = {naming.shadow_of(t): (3,) for t in targets or ()} if shadows else {}
@@ -202,6 +205,7 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
         authz.row_reach,
         namespace_classification.is_restricted,
         link_audits.downgrade_for,
+        loom_gate.load_relations,
     )
     kept_loader = label_scope._loader
     settings.tracker_self_service_enabled = True
@@ -213,6 +217,7 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
     authz.row_reach = row_reach  # type: ignore[assignment]
     namespace_classification.is_restricted = is_restricted  # type: ignore[assignment]
     link_audits.downgrade_for = downgrade_for  # type: ignore[assignment]
+    loom_gate.load_relations = load_relations  # type: ignore[assignment]
     label_scope._loader = load
     try:
         yield
@@ -222,6 +227,7 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
             authz.row_reach,
             namespace_classification.is_restricted,
             link_audits.downgrade_for,
+            loom_gate.load_relations,
         ) = kept
         label_scope._loader = kept_loader
         reset(None)
