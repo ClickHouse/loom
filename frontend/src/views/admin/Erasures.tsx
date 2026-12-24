@@ -854,6 +854,9 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
+  // The copies it recorded for a later preview: null from a receipt that records none, and
+  // fewer than it counted outside when it found a decision there by its key alone.
+  const recorded = status.outside_left;
   return (
     <>
       <MetaRow label="Erased">{counts}</MetaRow>
@@ -883,12 +886,19 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
       {outside > 0 && (
         <MetaRow label="Out of reach">
           {outside.toLocaleString()} {outside === 1 ? "decision that quotes" : "decisions that quote"} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach; an org admin's erasure deletes{" "}
-          {outside === 1 ? "it" : "them"}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+          {recorded == null && `; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}`}
         </MetaRow>
       )}
       <SpeakerReceipt status={status} />
       <DerivedCounts status={status} />
+      {(status.reached_namespaces ?? []).length > 0 && (
+        <MetaRow label="Namespaces reached">{(status.reached_namespaces ?? []).join(", ")}</MetaRow>
+      )}
+      {recorded != null && (recorded > 0 || outside > 0 || n(status.derived_outside_scope) > 0) && (
+        <MetaRow label="Recorded for a later preview">{recorded.toLocaleString()}</MetaRow>
+      )}
+      {n(recorded) > 0 && status.outside_line && <MetaRow label="Left outside">{status.outside_line}</MetaRow>}
     </>
   );
 }

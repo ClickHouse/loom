@@ -1391,10 +1391,31 @@
               "default": true,
               "type": "boolean"
             },
+            "display_name": {
+              "default": "",
+              "maxLength": 256,
+              "type": "string"
+            },
+            "emails": {
+              "items": {
+                "maxLength": 320,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
             "id": {
               "maxLength": 320,
               "minLength": 1,
               "type": "string"
+            },
+            "member_groups": {
+              "items": {
+                "maxLength": 320,
+                "type": "string"
+              },
+              "maxItems": 1000,
+              "type": "array"
             },
             "members": {
               "items": {
@@ -1412,6 +1433,10 @@
         },
         "KnowledgeSourceWorkerIdentityUser": {
           "properties": {
+            "active": {
+              "default": true,
+              "type": "boolean"
+            },
             "email": {
               "default": "",
               "maxLength": 320,
@@ -1420,6 +1445,14 @@
             "email_verified": {
               "default": false,
               "type": "boolean"
+            },
+            "emails": {
+              "items": {
+                "maxLength": 320,
+                "type": "string"
+              },
+              "maxItems": 50,
+              "type": "array"
             },
             "id": {
               "maxLength": 256,

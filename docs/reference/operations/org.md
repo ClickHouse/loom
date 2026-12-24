@@ -202,7 +202,7 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 
 Read the org's identity source and its last complete identity turn.
 
-`POST /v1/org.identity_source` · MCP `loom_org_identity_source` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/org.identity_source` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

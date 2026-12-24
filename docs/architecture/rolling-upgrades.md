@@ -19042,7 +19042,77 @@ in ClickHouse as before.
      `tests/unit/test_erasure_late_steps.py` and `tests/unit/test_erasure_step_order.py`
      check N's side; the mixed-version gate does not check this rule.
 
-796. **`run.complete` answers the id of an MCP session's run as a run that does not
+796. **A person erasure records the copies it leaves outside its reach, with no gate**
+     (`403_speaker_outside_rows.sql`). N's `speaker.decisions` and `speaker.derived` record
+     each decision and derived row they leave outside the erasure's reach in
+     `loom.speaker_outside_rows`, judge and mark the rows earlier erasures left that their
+     reach holds, and N's preview lists them; the receipt's `detail` gains `reached`, the
+     namespaces past its scope where it erased or scrubbed a row, which N's status and list
+     read to show the receipt to their admins, and `outside_recorded`, the rows each step
+     recorded, which N's status sums into `outside_left`. N's preview record adds to each
+     decision the keyed hashes of its quotes of the person's turns (`quotes`), and N's saga
+     adds the item kinds `outside_left` and `outside_judged`; N-1 reads none of them. N-1
+     knows no such table and no such key: it records nothing, lists nothing, and shows a
+     receipt by its scope alone, which fails closed. A saga N started and N-1 resumes
+     leaves the rows N recorded unjudged, and a later preview on N lists them again; a step
+     N-1 runs adds nothing to `outside_recorded` and keeps what N noted there, and a saga
+     N-1 started records none, as before. N-1's namespace and user erasures have no
+     `speaker_outside_rows.delete` step and leave the namespace's rows, or those whose key
+     names the user (keys, document addresses, person hashes), which N's later previews
+     keep listing: run the erasure again once N serves, as for rule 212. The new answer and
+     status fields are additions an N-1 client ignores; an N dashboard or CLI reading an
+     N-1 preview, which answers no `decisions_reach` or `outside_line`, promises no later
+     preview. A rollback leaves the table in place for N to read again.
+
+797. **What the memory reads fence of a copied record** (no migration, no stored form). N's
+     answers name a `source_class` on `memory.evidence` (the answer and each item), on each
+     entry of `memory.definitions.list`, on a `memory.change_requests` card's `current`, on
+     each proposal of `memory.proposals` and its `replaces[]` rows, on a `memory.move` dry
+     run and on each `memory.stack` entry; N-1's answers carry none, which a client reads
+     as `""`. N names `imported` there for a row that names no class, and still `""` on a
+     capped definition entry, a turn of `memory.evidence` and the stack's profile entry. On
+     a record whose `source_class` is `imported` or `external`, N fences the start of a
+     memory's text on `memory.brief`'s evidence anchors and `memory.inspect`'s newest rows
+     (`excerpt`), a link's `evidence` and the words for the trace (`source_label`) on
+     `memory.provenance`, a definition's term, aliases and scope on a claim of
+     `memory.definitions.disputes`, its scope and another claim's term and scope in
+     `use_guidance.definition_dispute`, a shared definition's term, aliases and lost names
+     on `memory.definitions.list`, the memory's value and a derived source's text and span
+     on `memory.evidence`, the value, preview, tags and type on the other records above,
+     and the reasons a version stores for its lock, rejection and redaction on the memory
+     reads and `run.reliance`: in an MCP answer's text block, in its `structuredContent`
+     for a client whose model reads it, and in the assistant's tool results. N-1 serves
+     those fields unfenced, so while both builds serve, the same call reads them fenced
+     from N and unfenced from N-1; over HTTP both serve them as stored. N's reply budget
+     counts the markers for a client whose model reads `structuredContent`, so a reply
+     near its budget can be cut sooner on N than on N-1. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_untrusted_fence.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+798. **A `keeper` readiness check and the bound of the `/v1/health` ping** (no migration;
+     nothing stored). N's `GET /v1/health/ready` and the `readiness` block of
+     `GET /v1/health` list a `keeper` check with `required: false`; N-1's list none, so
+     a client must not expect the entry from every replica until the rollout ends.
+     `ops.incidents` lists a `readiness`/`keeper` warn only from a replica on N, so
+     during the rollout the entry comes and goes with the build that answers. With
+     ClickHouse not answering, N's `/v1/health` answers 503 with
+     `ch_error: BACKEND_TIMEOUT` within `LOOM_READINESS_CHECK_TIMEOUT_S`, and N-1's
+     answers it at the read deadline. Both builds read the same `loom._migration_lock`,
+     and the check writes no key. On N a reported check with a TTL (`keeper`,
+     `governance_journal`, `restore_recovery_target`) holds a probe only for a web
+     process's first answer and for one more than 60 s past its TTL: a probe otherwise
+     shows that process's last answer while one read replaces it, where N-1 waits for
+     the last two checks at each lapse. N tags every check's statements
+     `readiness.<name>` in the query log, with no request's `query_id`; N-1 logs a
+     probe's as `untagged:<module>.<function>` and those `ops.incidents` evaluates under
+     that request's tag. A readiness prober whose timeout
+     is at or under `LOOM_READINESS_CHECK_TIMEOUT_S` is raised above it at any point of
+     the rollout: on either build a required check may take that long. A rollback needs
+     no step.
+     `tests/unit/test_readiness.py` and `tests/unit/test_health_error_text.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+799. **`run.complete` answers the id of an MCP session's run as a run that does not
      exist** (no migration; no stored form, wire field or statement changes): N answers
      a `run.complete` on an id of the shape of an MCP session's run (`mcp-` and 40 hex
      digits) with 404 `RESOURCE_NOT_FOUND` and leaves the run's row as it is, whether the

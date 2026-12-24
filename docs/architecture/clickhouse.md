@@ -3374,8 +3374,10 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
@@ -3387,6 +3389,9 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A readiness check is the exception: its answer is cached for every probe and op, so its
+statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
+`ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
@@ -3800,7 +3805,13 @@ showed, read once a namespace and kept for the steps and the census that read it
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
 document and those read back from the person's changes), every read of `speaker.derived`
-(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+(`speaker_derived.step`), the judgement of the copies a person erasure leaves outside its
+reach and of those earlier erasures left there (`speaker_outside.judge_decisions`: the
+preview record's decisions, the copies its reach holds, and the texts and sources' runs of
+those it leaves), the count of the copies it recorded for the receipt, their marks and
+their writes again under replay (`speaker_outside.note_recorded`, `mark` and `restore`),
+and the reads of the recorded copies a confirmation judges and marks
+(`outside_rows.for_person`, `outside_rows.mark_removed`), the read of whether a confirmed preview record holds a derived
 row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
 the org deletion's residue count, the residue count of a released hold's documents and the
 whole speaker release runner, the reads of the legal holds an erasure works beside, which
