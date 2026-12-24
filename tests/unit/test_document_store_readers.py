@@ -355,6 +355,7 @@ APPLIES = frozenset(
         "knowledge.app.worklist.open_reports",
         "memory.app.entity_address_decide.dry_run_mentions",
         "memory.app.entity_suggestions._examples",
+        "tracker.app.loom_gate.read_scope",
     }
 )
 
@@ -549,8 +550,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_sync_mirror.refresh_lists": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_listing": "retirement and sync",
     "knowledge.app.source_sync_mirror.write_lists": "retirement and sync",
+    "knowledge.app.source_sync_recording._vouch": "retirement and sync",
     # an archive import reads the address's head for its owner and import job before it writes
-    "knowledge.app.source_sync_slack._ArchiveSide.write": "writer",
+    "knowledge.app.source_sync_slack._ArchiveSide.write": "retirement and sync",
     "knowledge.app.source_sync_slack._mirrored_turn": "retirement and sync",
     # the sync's own unpublished copies of a stopped Slack channel, handed to removal
     "knowledge.app.source_sync_slack._owed_stopped": "retirement and sync",
@@ -738,6 +740,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/legal_holds.py": "hold",
     # After a Postgres restore, whether any document under a mirror's name is left.
     "server/knowledge/store/mirrors.py": "count",
+    # A source's group evidence preview counts the access-list groups its copies in the
+    # namespace's mirror name, and names no document.
+    "server/knowledge/store/org_identity.py": "mirror, count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
@@ -788,6 +793,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
     "server/storage/retention_state.py": "text",
+    # A tracker binding on Loom's store reads its items' documents and the owners of its
+    # links under the read scope's condition, which carries the withhold's term.
+    "server/tracker/domain/store_loom.py": "through: tracker.app.loom_gate.read_scope",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")

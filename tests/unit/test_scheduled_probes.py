@@ -561,6 +561,30 @@ def test_a_store_that_does_not_know_a_person_the_source_reads_fails_the_probe(
     assert shown is not None and shown.reason == "unknown_user"
 
 
+@pytest.mark.parametrize(
+    ("found", "reason"),
+    [
+        (
+            source_probes.Probe(documents=1, users_scope="user:read:list_users:admin"),
+            "credential_refused",
+        ),
+        (source_probes.Probe(documents=1, over_bound=10), "unreachable"),
+    ],
+)
+def test_an_account_its_credential_cannot_list_or_over_the_bound_fails_the_probe(
+    world: _World, probes: _Probes, found: source_probes.Probe, reason: str
+) -> None:
+    """Fails when a probe of an account source whose credential cannot list its users, or
+    whose account grew past the user bound, reads ok while a check answers it unreachable
+    and every turn ends on it."""
+    _add(world, "failing", _failed())
+    probes.found = found
+    result = _run()
+    recorded = _detail(world, "failing")["probe"]
+    assert (recorded["status"], recorded["reason"], recorded["failures"]) == ("failed", reason, 1)
+    assert result.failed == 1
+
+
 def test_two_passes_that_overlap_record_one_probe_of_the_interval(
     world: _World, probes: _Probes, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -535,9 +535,10 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("authority_copy.forget", ()),
+    ("knowledge_composites.delete", ((D, "loom.knowledge_composites"),)),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
-    ("knowledge_group_members.delete", ((D, "loom.knowledge_group_members"),)),
+    ("knowledge_group_members.delete", ((L, "loom.knowledge_group_members"),)),
     ("knowledge_mirrors.forget", ()),
     (
         "copy_rules.delete",
@@ -726,6 +727,9 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The user's addresses held out of the org identity source's turns, then the org's
+    # memberships that name them rewritten without them and the older versions deleted.
+    ("org_identity_members.rewrite", ((L, "loom.knowledge_group_members"),)),
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
     (

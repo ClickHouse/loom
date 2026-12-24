@@ -1058,8 +1058,9 @@ _SOURCE_STATE = (
     "sync from the upstream"
 )
 _CONFIG = (
-    "the registry and configuration of namespaces, sources, grants, rules and live "
-    "registrations, which an admin, the operator's configuration or the sync writes"
+    "the registry and configuration of namespaces, sources, grants, rules, live "
+    "registrations and composite reads, which an admin, the operator's configuration or "
+    "the sync writes"
 )
 _ADMIN_TEXT = (
     "text a namespace's writers or admins write about it (guides, schema checks, suites, "
@@ -1307,6 +1308,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_repo_audience",
                 "loom.collections",
                 "loom.document_rules",
+                "loom.knowledge_composites",
                 "loom.knowledge_source_cards",
                 "loom.knowledge_source_controls",
                 "loom.knowledge_source_rules",
@@ -1338,6 +1340,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.namespace_guides",
             ),
             _ADMIN_TEXT,
+        ),
+        "loom.skill_reviews": (
+            "a reviewer's approval of one skill revision: its name, revision and file hash, "
+            "the reviewer and the time, no text; read only for a revision the skill's own "
+            "read served, which applies the label condition"
         ),
         **dict.fromkeys(
             (

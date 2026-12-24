@@ -191,12 +191,13 @@ def _backfilled(src: KnowledgeSource) -> bool:
     source's backfill keeps its state and goes on once it is resumed. A Slack conversation
     and a Notion page get their maps only from the sync's write of them, since their
     authors are not in their text: one whose map write failed waits for its next write,
-    and a page stored with none is read again by its sync."""
+    and a page stored with none is read again by its sync. A recording source kept for
+    each meeting's attendees, which no older build wrote, holds no copy without its map."""
     return (
         src.kind not in {"slack", "notion"}
         and not src.paused
         and turn_mapped(src)
-        and (served(src) or mirror_synced(src))
+        and (served(src) or (src.kind == "gdrive" and mirror_synced(src)))
     )
 
 

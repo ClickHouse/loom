@@ -74,6 +74,7 @@ parity! {
     "namespace.worklist" => namespace_worklist(NamespaceWorklistInput),
     "ops.capabilities" => ops_capabilities(OpsCapabilitiesInput),
     "ops.incidents" => ops_incidents(OpsIncidentsInput),
+    "org.identity_source" => org_identity_source(OrgIdentitySourceInput),
     "search.query" => search_query(SearchInput),
     "session.list" => session_list(SessionListInput),
     "session.receipt" => session_receipt(SessionReceiptInput),

@@ -1065,10 +1065,12 @@ class KnowledgeClient:
                 return status
             left = deadline - time.monotonic()
             if left <= 0:
+                # Only a job no run has taken yet reports no stage.
+                stage = f" ({status['stage']})" if status.get("stage") else ""
                 raise TimeoutError(
-                    f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
-                    "the server, and knowledge.ingest_status follows it"
+                    f"ingestion {ingestion_id} is still {status.get('state')}{stage} after "
+                    f"{timeout_s:g}s; it continues on the server, and knowledge.ingest_status "
+                    "follows it"
                 )
             transcribing = status.get("stage") == "transcribe"
             if not transcribing:

@@ -122,6 +122,7 @@ _access_withheld: Any = None
 _access_stale_sources: Any = None
 _access_group_cap: Any = None
 _identity_turns: Any = None
+_org_identity_stale: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
@@ -135,6 +136,7 @@ _change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
+_person_address: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -765,12 +767,12 @@ def _init_archive_import_instruments(meter: Any) -> None:
     _archive_jobs = meter.create_counter(
         name="loom.knowledge.archive_import.jobs",
         description="Archive import jobs that ended, by state (done, cancelled, failed, "
-        "refused); a preview that ends previewed is not counted",
+        "refused, undone); a preview that ends previewed is not counted",
         unit="1",
     )
     _archive_job_seconds = meter.create_histogram(
         name="loom.knowledge.archive_import.job_seconds",
-        description="Seconds from an archive import job's start to its end, by state",
+        description="Seconds from an archive import job's start to its end, or an undo's, by state",
         unit="s",
     )
 
@@ -779,6 +781,7 @@ def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
     global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
+    global _org_identity_stale
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -809,6 +812,14 @@ def _init_access_instruments(meter: Any) -> None:
         "claimed), rate_limited (the turn ran out of its upstream budget, or the budget "
         "granted none at the claim) or no_identity_reader",
         unit="{turn}",
+    )
+    _org_identity_stale = meter.create_counter(
+        name="loom.knowledge.identity.org_stale",
+        description="Org identity sources whose last complete identity turn started longer "
+        "ago than their permission_lag_bound_s, or that ran none in that long since their "
+        "designation, so the org's memberships pass their bound; each pass of the "
+        "retirement worker adds those it found",
+        unit="{source}",
     )
 
 
@@ -1070,7 +1081,7 @@ def _init_hidden_text_instruments(meter: Any) -> None:
 
 def _init_discussion_instruments(meter: Any) -> None:
     """The instruments of meeting and chat documents."""
-    global _turn_map_writes, _person_identified
+    global _turn_map_writes, _person_identified, _person_address
     _turn_map_writes = meter.create_counter(
         name="loom.knowledge.turn_map.writes",
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
@@ -1084,6 +1095,13 @@ def _init_discussion_instruments(meter: Any) -> None:
         "replica runs an older build, or the replica heartbeats cannot be read) or "
         "unavailable (the entity key or the record read failed, beside email when the "
         "participant's own email gave a key)",
+        unit="1",
+    )
+    _person_address = meter.create_counter(
+        name="loom.person.address",
+        description="Person addresses served for identities, by outcome: resolved, unresolved "
+        "(no readable person record holds the identity's keys) or shared (more readable "
+        "records than one person has, so no address)",
         unit="1",
     )
 
@@ -3385,6 +3403,17 @@ def record_access_stale_sources(n: int) -> None:
 
 
 @public_only
+def record_org_identity_stale(n: int) -> None:
+    """Add `n` org identity sources a pass found with no complete identity turn within their
+    bound. No org, namespace or source. Never raises."""
+    try:
+        if _org_identity_stale is not None and n > 0:
+            _org_identity_stale.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_catalog_lint(rule: str, action: str) -> None:
     """Add one finding of the source card lint on a card write. `rule`: the lint rule;
     `action`: refuse or advise. No org, source or text. Never raises."""
@@ -3663,6 +3692,18 @@ def record_person_identified(*, basis: str, n: int = 1) -> None:
         return
     try:
         _person_identified.add(n, attributes={"basis": str(basis)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_person_address(*, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.person.address`; `outcome` is resolved, unresolved or shared.
+    Never raises."""
+    if _person_address is None:
+        return
+    try:
+        _person_address.add(n, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

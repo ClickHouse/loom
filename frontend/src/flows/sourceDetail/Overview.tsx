@@ -25,6 +25,7 @@ import {
   ROLLING_NOT_MINED,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
+  recordingReadsRows,
   sourceConfigText,
   sourceItemText,
   syncBadge,
@@ -201,6 +202,12 @@ export function Overview({
               ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
+        ) : detail.kind === "recording" ? (
+          recordingReadsRows(detail.config).map((row) => (
+            <MetaRow key={row.label} label={row.label}>
+              {row.value}
+            </MetaRow>
+          ))
         ) : detail.items?.length ? (
           <MetaRow label="Reads" mono>
             {detail.items.map((item) => {

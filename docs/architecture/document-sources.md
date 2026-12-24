@@ -2266,7 +2266,12 @@ Registration, update and rotation require a current org administrator who also
 administers the source namespace. Each approval binds the signing-key lifecycle,
 canonical registrant, exact selectors, items, credential hash, verified Workspace
 customer and source generation. Workers recheck that authority after provider and
-model waits and under the source lease. An indexed read uses the same local approval
+model waits and under the source lease. The process that runs the workers reads the
+signing keyring and the revocation list at its start and keeps both current, whether it
+also serves requests or is the workers' own process; a turn that starts while either is
+unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
+pass tries again; `loom knowledge sync` reads neither at its start, so a crawl source's
+turn is refused there. An indexed read uses the same local approval
 without opening a credential or contacting Google. Only a complete union listing stamped
 with the source generation admits copies; updating a registration cannot reuse its old
 listing. A check reports delegation standing without document titles or counts.
@@ -2512,6 +2517,26 @@ gets a new mirror. An erasure of a name that has ever had a mirror covers every 
 it had, a new owner's erasure included, since the registry keeps them. The migration
 that enables the refusal first looks for namespaces of the reserved form, registered or
 holding rows, and refuses to run, naming them, if it finds any.
+
+A `recording` source whose audience is each meeting's attendees writes into the mirror
+too. Its turn runs there under the mirror's worker identity, its own state is kept under
+the mirror by source id with the stamp of its last complete listing, which an `ids`
+scope lists from, and the namespace row holds only its request and its walk's progress.
+Each copy is stored at the meeting's address followed by `#<source id>` (`mirror_uri`),
+so two such sources of one namespace keep their own copy of a meeting, and its list names
+the host, the participants with an email and the source's groups, which admit nobody,
+since no group membership is read for the source. A list's emails stay the meeting's
+attendees once read, and its groups are the one part that can go stale: every turn that
+opens the meeting store on the source's credential first brings each stored copy's groups
+to the source's, a batch at a time as the folder turn rewrites a list, then records the
+listing row with its start, a turn cut short after that included. A list left unwritten
+or a publication owed holds the row back, and the note that says why leads the turn's
+state, ahead of its error. The source's own state keeps a digest of the groups the last
+rewrite of every list left, and a turn whose groups match it records the row without
+reading a list: every copy, those it wrote included, names them already. A turn whose
+groups do not match clears the digest before it writes a copy. A turn whose credential
+the store refuses, or whose account is over the user bound, records none: either stops
+the source until an admin acts, and its copies lapse with it.
 
 A [permission list](#the-permission-list) is stored only in a mirror: in any other
 namespace every reader of the namespace would read the document. The row builder
@@ -3168,6 +3193,112 @@ connected `notion` source, the owner alone, so only the owner sees a page. The l
 lives and dies with its document: a retirement's tombstone carries no list, and no read
 op returns the column.
 
+### Org identity evidence
+
+An org admin may designate one source assigned to a worker, with its
+[identity stream](access-lists.md#identity-stream) on, as the org's identity source
+(`org.set_identity_source`; Settings → Identity). Its memberships are evidence for every
+source that declares `group_evidence: org`: such a source's group entries read the org
+identity source's memberships instead of its own. A source admin declares it, after a dry
+run that lists the 100 most named of the matches between the group entries the source's
+copies name and the directory's groups, the copies naming each entry and the members the
+directory adds beyond the source's own evidence, and counts every match
+(`groups_matched`, an entry that matches two groups counted twice), since the confirm
+admits them all. One statement matches the entries the copies name with the directory's live
+groups before it orders and cuts them, so a match named less often than entries the
+directory does not hold is still listed or counted; only the listed matches have their
+members counted. The dry run of `org` is marked as a request that touches a mirror, and
+its answer carries `mirrored: true` ([the mirror](#the-mirror)), whether or not the
+namespace has a mirror yet, so the flag tells nothing of what the namespace holds. The
+confirm sends the dry run's `preview_sha256`, which holds while the source's version and
+the designated source are unchanged. The declaration and the designation are two people's
+acts: the declaration trusts whichever source the org admin designates, and both are
+journalled as widenings. A group entry matches a directory group by its stable id; by one
+of the group's addresses only where the source declares the directory authoritative; and
+never by a display name, so a group the directory knows only by its name admits nobody.
+Only a source whose copies are mirrored may declare it (`group_evidence_unmirrored`
+otherwise), so no dry run of a source with no group entry confirms what a later switch to
+mirrored access admits. On a source assigned to a worker only the subject that assigned it
+declares it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration
+refuses it (`SOURCE_WORKER_OWNED`).
+
+A designated source's turn writes under the org's key (namespace `''` of
+`loom.knowledge_group_members`) whatever its `access`: each group's own members
+(`org-identity-direct`) and, at the turn's end, each group's members flattened through the
+groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
+(`org-identity`). A path deeper than that is cut and its members are not admitted through
+that group; a group held back into a cycle is cut once. The cuts are counted as edges
+between groups, each once per turn however many groups' walks cut it (`depth_cut`,
+`cycle_cut`, on `org.identity_source` and on the source's `inspect`). A depth cut is an
+edge from a group exactly the bound below some group, by its shortest path, to one that
+group reaches by no path within the bound: members reached only through it are not that
+group's. Only a group whose longest path below passes the bound can cut one; the walks of
+those groups run breadth first together, 1,024 at a time, each group reached carrying the
+walks that reached it as the bits of one integer, so a group many of them hold is crossed
+once per level of a pass, not once per walk. A cycle cut is an edge back into the path of
+one depth-first walk over the turn's groups, one for each cycle it breaks. A group
+flattened through one whose members were not read whole admits nobody. The flattening
+reads each group's own members once and joins the members of a group several groups hold
+once, so a directory where many groups hold one large group reads that group once, not
+once per holder; each holder's flattened row still carries the large group's members, and
+the turn's end hashes each address once however many rows carry it. The planning of the
+walks and their joins run off the event loop a page of walks at a time, and a page ends
+once the walks it joined hold the members one page of the turn sends (50,000), so the
+large group's holders are joined over many pages, not in one; each page plans only the
+walks no earlier page planned. The turn also writes
+a row per address a directory record lists, kept only as
+`person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
+record's other addresses as `verified` aliases, `origin: directory`, of the person whose
+account holds its primary, through the org's alias claim check; an address the person
+already holds as an alias an admin entered, `pending` included, stays the admin's. A page
+proves again each directory alias its records still list for the alias's person, setting
+`proved_at` to the turn's claim time under the org's alias lease, so a page whose records
+list an alias takes that lease even when it claims none. A complete turn retires every
+group and person it did not list, past the bound on one source's groups, and every
+directory alias no page of it proved. The proof is of the (person, address) pair,
+not of the address: an address another record lists now keeps no alias of a person whose
+record no longer lists it, as when that person left the directory or no longer maps to one
+active account, and the other person's claim, refused while the alias stood, passes at the
+next turn. An alias the turn holds out is not proved again, so the turn retires it too. A
+directory group it did not list keeps no address or held group, so it matches no group
+entry. That retirement, and the count of readers past the per-reader cap, run after the
+turn is proved again but outside the sources lease, whose hold is bounded for a few
+statements: they admit no one, and remove only what the turn did not list.
+
+Each write of the turn holds its source's sources lease from its proof that the source is
+still designated and active, and its read of two keep-out lists, to its insert: the
+erasure keep-out entries of the source's namespace, and the people rows in state `erased`.
+An address either holds is left out of every membership and alias; the addresses of the
+directory's people held out are counted (`kept_out`, of the last complete turn). A list
+that cannot be read writes nothing, and the turn is not complete. A user erasure writes
+the user's addresses `erased` first, waits for the designated source's running turn, then
+rewrites every org membership row that names the user without them. It finds those rows
+by their member counts and reads and writes them whole within the members one page of the
+turn sends, since each holder of a large group carries all of its members. An `erased`
+hash is never lifted, since a refusal record outlives the person on purpose: an address
+the org later gives to someone else joins no org membership and no directory alias, so
+that person is admitted through their sources' own evidence and their grants, as a person
+outside the directory is, and `kept_out` shows how many listed addresses are held out.
+
+A clear writes the designation off under the source's sources lease, which every write of
+its turn holds from its proof to its insert, then retires every org membership, directory
+alias and people row before it answers. The retirement runs on every clear, so a clear that
+failed part way leaves no source designated and clearing again finishes it. A replace keeps
+them serving until the new source's first complete turn retires what its directory lacks.
+Each `knowledge_source_retire` pass counts a designated source that has run no complete
+turn within its bound into `loom.knowledge.identity.org_stale` (`LoomOrgIdentityStale`),
+the bound counted from the designation until its first complete turn.
+While designated, a source's identity stream cannot be turned off (`org_identity_source`),
+and `org.identity_source` shows only turns that ran under the org's key since the
+designation. A removal of the designated source, or of its namespace, writes only the
+inactive row, which ends its turns' writes, and the source's name is not taken again until
+that row no longer holds the designation; the `knowledge_source_retire` worker retires
+its evidence, in the first `ORPHAN_SECONDS` (10 s) of each pass. Until then the removed
+source's evidence serves: about one pass for each 10 s of retirement work, passes
+`knowledge_source_sync_interval_seconds` (900 s) apart while work is left and the first
+within `knowledge_source_sync_idle_interval_seconds` (1,800 s) after an idle pass, so a
+directory near the per-source group bound (50,000) can take several passes.
+
 ### Who may read
 
 A reader sees a mirrored document when all of these hold:
@@ -3295,8 +3426,10 @@ a mapped email, or a mapped group whose members row of the source is current and
 deleted, whoever its members are: the mapping says the bot reads as the group, and the
 row says the group still exists upstream. A source assigned to a worker subject has its
 memberships read only while its identity stream is on, each row current within the
-source's own bound, so its mapped groups admit nobody while the stream is off. The bot
-is never admitted as a list's
+source's own bound, so its mapped groups admit nobody while the stream is off. A source
+that declares `group_evidence: org` reads its mapped groups from the org identity source's
+rows, matched as its group entries are ([org identity evidence](#org-identity-evidence)),
+and reads no over-cap row for a bot. The bot is never admitted as a list's
 owner or through a domain; an `anyone` list admits it as it admits every reader. A
 delegation token of the bot, its agents' tokens and a bot acting for a person read no
 mapping and cost no row read. A token alone cannot tell a bot from another service
@@ -4071,10 +4204,11 @@ op writes a job, and a turn reads one, only once every live process runs the mig
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
 parts and the guard that keeps live sync off an imported copy.
 
-**The op.** `server/knowledge/app/archive_import.py` serves three modes, `dry_run` with
-`upload_ids`, `confirm` with `preview_sha256`, and `cancel_job`; a call sends exactly one
-(`MODE_REQUIRED`, `MODES_CONFLICT`), and a confirm or a cancel nothing else. It refuses
-before it writes anything, in this order:
+**The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
+`upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
+or with `confirm` and `preview_sha256` (the undo, below); a call sends exactly one
+(`MODE_REQUIRED`, `MODES_CONFLICT`), and a confirm, a cancel or an undo nothing else. An
+import refuses before it writes anything, in this order:
 
 1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
    migration.
@@ -4098,8 +4232,9 @@ turn and audits `knowledge.source.archive_import.preview`. The job has no expiry
 its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
 on a previewing, previewed, queued or running job of the source, asks for a turn when the
 worker must stop it (a previewing or running job), and audits
-`knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
-A job of another source, an earlier source of the name or another namespace answers as an
+`knowledge.source.archive_import.cancel`; an undo that waits or runs answers 409
+`undo_not_cancellable`, and a job in any other state is answered as it is. A job of
+another source, an earlier source of the name or another namespace answers as an
 unknown id.
 
 A confirm names the source in `confirm`, else 422 `CONFIRM_REQUIRED` with the job, and
@@ -4178,8 +4313,10 @@ Each planned document meets, in order:
   a day's message), retention (`retention`, by the message for a thread), the source's
   rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
   thread such an author started keeps the replies others wrote);
-- the source's refuse policy on its render (`secret_refused`); a detector failure holds
-  the text, as a write's screen does, so the item stays planned;
+- the namespace's keep-out entries (`excluded: person`, by the message);
+- the source's refuse policy on the text the write would store, without the boilerplate
+  the source's profile strips (`secret_refused`); a detector failure holds the text, as a
+  write's screen does, so the item stays planned;
 - the room the source's document bound (`knowledge_source_max_documents`, less the
   copies it holds) and the org's documents limit leave (`source_full`), the org's count
   read once a leg.
@@ -4204,14 +4341,16 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 **The import.** A turn's leg takes the source's oldest job that reads `previewing`,
-`queued` or `running`. A queued job starts first: its row reads `running`, with its counts
-and position reset, so the import's figures are its own beside the preview's. The import
-walks the export as the preview does, in the same order (the channel-days each day file
-plans, then the threads rooted on that day), under the same rules, and writes each
-document they keep by live sync's own write of a thread or channel-day
-(`_ArchiveSide.write`): class
-`imported`, the sync worker's actor, the source's tag, the names the export holds and the
-job's id in `source_import_job`. Each write reads the address's head first, under either
+`queued`, `running`, `undo_queued` or `undoing`. A queued job starts first: its row
+reads `running`, with its counts and position reset, so the import's figures are its
+own beside the preview's. The import walks the export as the preview does, in the
+same order (the channel-days each day file plans, then the threads rooted on that day),
+under the same rules, and writes each document they keep by live sync's own write of a
+thread or channel-day (`_ArchiveSide.write`): class `imported`, the sync worker's
+actor, the source's tag, the names the export holds and the job's id in
+`source_import_job`. A member-access source's private channel is written in the
+namespace's mirror with the access list of the channel's members, as its live copies
+are. Each write reads the address's head first, under either
 storage authority: a copy this job wrote counts as written with no second write, which
 makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A
@@ -4230,9 +4369,83 @@ cancelled, while a leg starts it, so the leg reads the decisions again once its 
 `running`, and the import's first day file reads them too: a cancel found then ends the
 job before it writes.
 
-Every end of a job (`done`, `cancelled`, `failed`, `refused`) is audited as
-`knowledge.source.archive_import.ended` with its state, error and counts, and counted in
-`loom.knowledge.archive_import.jobs` and `loom.knowledge.archive_import.job_seconds`.
+**Keep-out entries.** A document the import writes passes through the namespace's
+keep-out entries as a live write does ([speaker erasure](speaker-erasure.md#suppression)):
+an entry's messages are stored as the placeholder turn, and each is counted once as
+`excluded: person`, a count that names no one, however the document then ends, a refusal
+of the secret screen included. A document an entry erased whole stays out while its text,
+stripped by the source's profile, still writes one of the person's forms, as the write
+refuses it, and the messages the earlier rules left in it count `excluded: person`. The
+preview counts them by the same function that shapes the stored text
+(`discussion_writes.as_stored`: the entries, then the profile's strip rules), with nothing
+written, so a preview and its import agree. Under an entry the leg looks up every person
+a document shows before it counts the entry's messages or writes it, since an entry may
+name a person by email or name alone: a member name the turn cannot read pauses the leg
+(`participants_unreadable`) rather than write their messages. A legal hold on the
+document keeps it whole and counts nothing kept out. An entry removed later brings no
+message back: the stored copy holds the placeholder, and a second import of the export
+counts its documents `already_imported`.
+
+**The undo.** An undo removes the documents a job wrote that nothing has written since.
+`undo_job` with `dry_run` names a job that ended `done`, `cancelled`, `failed` or
+`undone`, and counts its documents whose newest version still carries it: the sync
+worker's copies under the source's tag and the address prefix of the export's workspace,
+with the job's id in `source_import_job`. One aggregate over the prefix's key range of the
+documents table answers the count and the preview hash over the job, the source and the
+sorted addresses, the hash `source_controls.preview_sha256` gives for them
+(`archive_imports.undo_figures`). The dry run stores both on the job's `undo_preview`
+decision with an expiry an hour later, replacing the older one, and audits
+`knowledge.source.archive_import.undo_preview`; a count of zero stores no hash, so no
+confirm matches it. A job still open answers 409 `IMPORT_IN_PROGRESS`, a stalled one
+`job_stalled` (the source's next turn ends it), and one that still reads as its preview's
+outcome (`previewed`, `expired`, `superseded` or `refused`) `not_imported`; a job that
+ended is counted, as 0 when it wrote nothing. Under the Postgres authority, while a
+document under the prefix still waits on its publication to ClickHouse, the call answers
+503 `publication_pending` and counts nothing, so a count reads each address at its newest
+version.
+
+A confirm names the source in `confirm`, else 422 `CONFIRM_REQUIRED` with the stored
+count, and sends the stored hash before it expires, else 409 `preview_stale`; neither
+counts anything. It then counts once more at the preview's `as_of`: 409 `nothing_to_undo`
+when no document is left, `preview_stale` with the new count when the hash moved. Under
+the org's claim and the sources lease it checks the stored hash, the source's other jobs
+and the org's cap again, writes the `undo` decision with the deciding principal and the
+hash, asks the source for a turn and audits `knowledge.source.archive_import.undo`. The
+job reads `undo_queued` and counts toward the org's cap until the undo ends. A confirm of
+the hash an undo already took answers the job again and writes nothing, as a repeated
+import confirm does. A dry run or an undo is decided after the job's last undo, even on a
+replica whose clock lags, so a dry run after an undo offers its hash again even when its
+addresses and `as_of` are the same. Nothing stops an undo: importing the archive again
+brings its documents back.
+
+The leg marks the undo taken up, with the ended state the job came from and when the undo
+started, then pages the job's live copies in address order, 1,000 at a time, and retires
+each at the revision its page read (`knowledge.delete` with `expected_revision`,
+restorable by `knowledge.restore`): a copy live sync wrote again since is kept, and so is
+a copy a legal hold covers, which is counted. The undo writes no removal record: the job
+holds who decided it and its figures. Each removal spends one of the leg's
+`ARCHIVE_DOCUMENTS_PER_TURN`, never the pass's document bound, and the leg saves its
+figures and position after every 100 addresses, so a killed process repeats one batch at
+most. Past the last copy the undo waits until no document under the prefix owes its
+publication (`publication_pending`), asking for a turn every request gap
+(`knowledge_source_sync_request_gap_seconds`) meanwhile, since its own last removals are
+usually still owed. It then ends `undone` with its figures counted again from the store:
+`removed` from the job's tombstones since the undo started, whatever removed them,
+`held` from the copies still carrying the job, and `rewritten` the rest of the confirmed
+count. A failing undo is tried again next turn; five failing turns in a row, or seven
+days with no progress, give the job back the ended state it came from, with the undo's
+`outcome` `failed` or `stalled`, and another undo may follow, as one may after an undo
+that a hold kept documents from.
+
+The job answers `undone_by` and an `undo` block: the newest dry run's count (`documents`),
+with its hash and expiry while a confirm may still use them, and the last undo's own
+count (`confirmed`), its `removed`, `held` and `rewritten`, and its `outcome`. A dry run
+after an undo counts again, so `documents` can differ from `confirmed`.
+
+Every end of a job (`done`, `cancelled`, `failed`, `refused`, `undone`) is audited as
+`knowledge.source.archive_import.ended` with its state, error and counts (an undo's with
+its figures), and counted in `loom.knowledge.archive_import.jobs` and
+`loom.knowledge.archive_import.job_seconds`.
 An import counts the messages each save of its job row adds, by outcome and skip reason
 (`loom.knowledge.archive_import.messages`), and the documents it wrote
 (`loom.knowledge.archive_import.documents_written`), so a day file walked again after a
@@ -4294,11 +4507,13 @@ it from a partial answer. A `store_deleted` removal of it that rests only on the
 longer returning an old message is dropped and counted, and the turn logs the count. A
 message Slack shows deleted (its tombstone, or a thread it returns with nothing left to
 write) removes it as it removes any copy. Evidence about the channel still reaches it: a
-channel turned private or shared, or deleted, has its archived copies removed with the
-rest, a channel dropped from the source has them retired, and the opt-out reaction, the
-exclusion rules, retention, privacy removal and an admin's delete reach them as they
-reach any copy. A live write of the address drops the key, and the address is live
-sync's from then on.
+channel turned private or shared has its archived copies removed with the rest as
+`channel_change`, a deleted one as `store_deleted`, at most
+`CHANNEL_REMOVALS_PER_TURN` (500) a turn, and a channel dropped from the source has them
+retired. The opt-out reaction, a later exclusion or rule, the retention sweep (by the
+messages' own time, which the copy keeps), privacy removal and an admin's delete reach
+them as they reach any copy. A live write of the address drops the key, and the address
+is live sync's from then on.
 
 ### A revoked token
 
@@ -5544,8 +5759,9 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview or cancels one, for a namespace admin over HTTP or an SDK,
-  and `inspect` lists the source's jobs to its admins ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
+  an SDK, and `inspect` lists the source's jobs to its admins
+  ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`

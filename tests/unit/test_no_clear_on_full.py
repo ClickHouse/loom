@@ -190,6 +190,8 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_classification.py::_cache": _PER_ORG,
     "server/identity/app/namespace_classification.py::_closed": _PER_ORG,
     "server/identity/app/namespace_classification.py::_code_join": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_noted": _IN_FLIGHT,
+    "server/identity/app/namespace_classification.py::_read_began": _PER_ORG,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
@@ -323,6 +325,11 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     ),
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
+    ),
+    "server/knowledge/app/archive_leg.py::self._held": (
+        "one archive walk's parsed day files, charged PARSED_FACTOR times their bytes up to"
+        " REPLY_CACHE_BYTES in all, gone when the walk ends: a dropped one is read and"
+        " parsed again"
     ),
     "server/knowledge/app/source_sync_notion_workspace.py::t.objects": (
         "one sync turn's window of at most _OBJECTS_KEPT objects read by id, gone when the"
