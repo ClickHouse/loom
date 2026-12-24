@@ -570,7 +570,7 @@ async def test_a_first_caller_cancelled_during_the_slot_wait_leaves_it_to_the_ca
 
 @pytest.mark.asyncio
 async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_later_callers(
-    monkeypatch, clock: ManualClock
+    monkeypatch, clock: ManualClock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A key computes one status at a time. While its computation hangs (a mirror git
     cannot read), a caller that asks a TTL after that one's date starts another, which
@@ -613,6 +613,7 @@ async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_late
         # A slot is free: the refusal names the key's earlier computation, not the slots.
         assert later.exception().message == index_status._TURN_BUSY
         assert "slot" not in index_status._TURN_BUSY
+        assert any("acme/code-x" in r.getMessage() for r in caplog.records)
         assert asked == ["code-x", "code-y"] and slots.held == 1
         hung.set()
         assert (await first).namespace == "code-x"
@@ -1029,7 +1030,8 @@ async def test_a_listing_whose_warm_up_finds_no_slot_is_refused_whole_after_one_
 
     class _Repo:
         async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
-            return {}
+            clock.advance(5)  # the wait counts from the listing's date, before this read
+            return {p: {} for p in asked}
 
     async def _no_branches(_entries: Any) -> dict[Any, str]:
         return {}
@@ -1068,7 +1070,7 @@ async def test_a_listing_row_whose_warm_up_failed_another_way_asks_once_more(
 
     class _Repo:
         async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
-            return {}
+            return {p: {} for p in pairs}
 
     async def _no_branches(_entries: Any) -> dict[Any, str]:
         return {}
@@ -1239,6 +1241,7 @@ async def test_a_listing_whose_state_read_failed_dates_each_status_when_it_start
         assert [(await status_of(c)).namespace for c in entries] == ["a", "b"]
     assert asked == ["a", "b"]
     assert index_status._kept_status(("acme", "a")) is not None
+    assert index_status._kept_status(("acme", "b")) is not None
     index_status.reset_repo_status_cache()
 
 

@@ -378,9 +378,10 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     listing's answer, raised here before any row is built: `code.repos` answers 503
     OVERLOADED for the whole listing. Every warm-up built on the listing's read shares
     the listing's date, so their waits end together, one TTL after it; asking again for
-    each refused row could wait a TTL per row. Where that read failed, each warm-up reads
-    its own state and is dated when it starts. A warm-up that failed any other way leaves
-    its row to ask once more."""
+    each refused row could wait a TTL per row. A warm-up handed no state (the read
+    failed, or the entry was kept when the listing chose what to read) reads its own and
+    is dated when it starts. A warm-up that failed any other way leaves its row to ask
+    once more."""
     from server.code.app import watches
 
     cold = [

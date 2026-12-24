@@ -127,7 +127,7 @@ _status_turns: weakref.WeakValueDictionary[tuple[str, str], asyncio.Semaphore] =
 _SLOTS_BUSY = "status_busy"
 # What a caller refused in the wait for its key's turn is told: the slots may be free.
 _TURN_BUSY = (
-    "an earlier code index status computation of this namespace is still running; retry shortly"
+    "an earlier computation of a code index status this call needs is still running; retry shortly"
 )
 
 
@@ -152,7 +152,7 @@ async def _status_slot(key: tuple[str, str], began: float) -> AsyncIterator[None
     try:
         await _acquire_by(turn, deadline)
     except OverloadedError as refused:
-        logger.warning("code index status of %s/%s waited a TTL for its earlier computation", *key)
+        logger.warning("code index status of %s/%s refused behind its earlier computation", *key)
         raise OverloadedError(_TURN_BUSY, **refused.extra) from None
     try:
         await _acquire_by(slots, deadline)
