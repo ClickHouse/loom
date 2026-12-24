@@ -2969,7 +2969,7 @@
           "default": 30.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again."
+          "description": "Seconds one (org, namespace)'s index status serves every caller before it is computed again, and the longest a computation waits for one of the process's status slots before its callers get 503 BACKEND_UNAVAILABLE."
         },
         "code_summary_churn_days": {
           "default": 365,

@@ -14,7 +14,7 @@ from server.code.app import index_status
 from server.core import ttl_cache
 from server.insights.api.models_agents import AgentsConnectedInput
 from server.settings import settings
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 @pytest.mark.asyncio
@@ -96,6 +96,14 @@ def _counted_statuses(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
     return n
+
+
+async def _settled() -> None:
+    """Every task that can run before the clock moves again has run."""
+    import asyncio
+
+    for _ in range(10):
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
@@ -198,6 +206,41 @@ async def test_callers_that_ask_while_a_status_is_computed_share_the_computation
     assert all(st is answers[0][0] for st, _ in answers)
     note = "code_index: worker_ledger_unread (ConnectionError)"
     assert [notes for _, notes in answers] == [[note]] * 3
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_first_caller_that_stops_waiting_leaves_the_computation_to_the_next_caller(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """The call that starts a computation waits for it as the later ones do: cancelled
+    while it runs (a request whose deadline passed), it ends alone. The computation runs
+    on, and a call that arrives within a TTL of its start is answered from it."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    n = {"calls": 0}
+    done = asyncio.Event()
+
+    async def _status(cfg: Any):
+        n["calls"] += 1
+        mine = n["calls"]
+        await done.wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    first = asyncio.create_task(index_status._repo_status_cached(cfg))
+    await _settled()
+    assert n["calls"] == 1  # the computation runs
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    clock.advance(settings.code_status_ttl_s - 1)
+    second = asyncio.create_task(index_status._repo_status_cached(cfg))
+    await _settled()
+    done.set()
+    assert (await second).v == 1 and n["calls"] == 1
     index_status.reset_repo_status_cache()
 
 
@@ -327,8 +370,10 @@ async def test_a_status_computed_for_longer_than_the_ttl_is_not_published(
     monkeypatch, clock: ManualClock
 ) -> None:
     """A computation that outlasts `code_status_ttl_s` answers the calls that waited for
-    it and none after: it is neither kept nor published. Every reader would refuse its
-    row by age, and the row would replace the one a later computation published."""
+    it and none after: it is neither kept nor published. The status reader would refuse
+    its row by age, and the row would replace the one a later computation published. The
+    lag reader does not read a row's date: it keeps the lags of the row published
+    before, while the heads match."""
     import asyncio
 
     index_status.reset_repo_status_cache()
@@ -356,6 +401,81 @@ async def test_a_status_computed_for_longer_than_the_ttl_is_not_published(
 
 
 @pytest.mark.asyncio
+async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_sends_no_read(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A computation waits for one of the status slots for `code_status_ttl_s` at most,
+    counted from its start: a status that waited that long could be neither kept nor
+    published, so it fails its callers (503) before any read, in words that name no
+    repository. The slot serves the next computation once it is free."""
+    import asyncio
+
+    from server.core.errors import BackendUnavailableError
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    slots = asyncio.Semaphore(1)
+    await slots.acquire()  # every slot is held
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    with idle_time(asyncio.get_running_loop(), clock):
+        call = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        clock.advance(settings.code_status_ttl_s - 1)
+        await _settled()
+        assert not call.done()
+        clock.advance(1)
+        await _settled()
+        assert call.done() and isinstance(call.exception(), BackendUnavailableError)
+        refusal = str(call.exception())
+        assert "acme" not in refusal and "code-x" not in refusal and n["calls"] == 0
+        slots.release()
+        assert (await index_status._repo_status_cached(cfg)).v == 1 and n["calls"] == 1
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_one_computation_of_a_key_waits_for_a_slot_however_many_ttls_pass(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A caller that arrives a TTL after a computation began starts another, and at that
+    age the older one stops waiting for its slot: with every slot held and a call per
+    TTL, one computation of the key waits, not one more per TTL."""
+    import asyncio
+
+    from server.core.errors import BackendUnavailableError
+
+    class _Held(asyncio.Semaphore):
+        """No free slot, and the count of the computations that wait for one."""
+
+        waiting = 0
+
+        async def acquire(self) -> bool:
+            self.waiting += 1
+            try:
+                return await super().acquire()
+            finally:
+                self.waiting -= 1
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    slots = _Held(0)
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    calls: list[asyncio.Task[Any]] = []
+    with idle_time(asyncio.get_running_loop(), clock):
+        for _ in range(4):
+            calls.append(asyncio.create_task(index_status._repo_status_cached(cfg)))
+            await _settled()
+            assert slots.waiting == 1
+            clock.advance(settings.code_status_ttl_s)
+        await _settled()
+    assert slots.waiting == 0 and n["calls"] == 0
+    assert all(isinstance(call.exception(), BackendUnavailableError) for call in calls)
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
 async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
     monkeypatch, clock: ManualClock
 ) -> None:
@@ -363,7 +483,9 @@ async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
     scan is two of them, one over every file row of a tree with no root `go.mod`. Its
     answer moves when the index does: at the same head it is read once per counts
     ceiling, which bounds a repair that leaves the head in place, at a moved head again,
-    and an index with no head yet is never remembered."""
+    and an index with no head yet is never remembered. The ceiling is a live setting,
+    checked at each read: an answer read under 600 s is not served at 60 s of age once
+    the setting is 30 s."""
     from tests.unit.code_fixtures import repo_config
 
     index_status.reset_repo_status_cache()
@@ -397,6 +519,10 @@ async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
     for _ in range(2):
         assert await _candidates("") == ["typescript"]
     assert scans == one_scan * 5
+    clock.advance(60)
+    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 5
+    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 30.0)
+    assert await _candidates("b" * 40) == ["typescript"] and scans == one_scan * 6
     index_status.reset_repo_status_cache()
 
 

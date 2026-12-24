@@ -58,6 +58,7 @@ from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
 from server.core.ch import sequential_reads, set_quota_key, shared_context
 from server.core.datetimes import naive_utc_now
+from server.core.errors import BackendUnavailableError
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
@@ -75,8 +76,12 @@ logger = logging.getLogger(__name__)
 # its computation, and none after that: a caller that asks once after a pause would act on
 # a head as old as the pause. Past it the call computes the status, and the callers that
 # arrive within that TTL of the computation's start share it; one that arrives later
-# computes its own, so a computation that outlasts the TTL runs beside the next one. A cold
-# listing computes the misses concurrently under a small semaphore instead of in series.
+# computes its own, so a computation that outlasts the TTL runs beside the next one. A
+# status built on the state its caller read is dated when its task starts, after that
+# read: its head can be older than the status's age by the latency of that read, which the
+# statement's class deadline bounds. A cold listing computes the misses concurrently under
+# a small semaphore instead of in series; a computation waits for its slot for a TTL at
+# most and then fails its callers, so a key has one computation waiting, not one per TTL.
 # The entry keeps the notes of the reads its status fell back on, and each answer it serves
 # names them again. The cap bounds memory, since a whole status is up to about 235 KiB: a
 # listing of more entries than it holds reads each status once, from the cache, a published
@@ -151,9 +156,10 @@ STATUS_SNAPSHOT_KEY = "status_snapshot"
 
 
 def published_status_snapshot(state: IndexState | None) -> CodeIndexStatusOutput | None:
-    """The `status_snapshot` state row another
-    process published within `code_status_ttl_s`, as the status it holds; None for
-    no row, a stale one, or one that does not parse (the caller computes)."""
+    """The status the `status_snapshot` state row holds, while the row's date is at most
+    `code_status_ttl_s` old: another process published it, dated at the start of its
+    computation. None for no row, an older one, or one that does not parse (the caller
+    computes)."""
     if not state:
         return None
     row = state.get(STATUS_SNAPSHOT_KEY)
@@ -234,21 +240,37 @@ async def _compute_repo_status(cfg: Any, *, state: IndexState | None = None) -> 
     """One status, computed and kept with the notes of its reads. It runs as the task its
     callers share (`_status_computing`), in a context of its own: its notes are each
     caller's to list, and its reads are charged to the org's quota bucket rather than to
-    the caller that happened to start it."""
+    the caller that happened to start it. With no slot free within `code_status_ttl_s` of
+    its start it sends no read and fails its callers (503)."""
     set_quota_key(org_quota_key(cfg.org))
     began = time.monotonic()  # before the wait for a slot, which the status's age covers
-    async with _status_sem:
+    slots = _status_sem
+    try:
+        await asyncio.wait_for(slots.acquire(), settings.code_status_ttl_s)
+    except TimeoutError:
+        # A status that waited a TTL could be neither kept nor published, so its reads
+        # would be wasted. The key's next computation starts at this age
+        # (`_repo_status_cached`), so a key has one computation waiting, not one per TTL.
+        raise BackendUnavailableError(
+            "The repository's index status was not computed: the server is busy with "
+            "other status reads; retry shortly."
+        ) from None
+    try:
         # its own notes: a listing computes the other repositories' statuses alongside
         with degradations.scoped():
             # a caller without a prefetched state (a listing row whose warm-up raised, a
             # status call whose state read failed, tests' fakes) keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
             noted, whole = degradations.current(), degradations.keepable()
+    finally:
+        slots.release()
     kept = (began, st, noted)
     if time.monotonic() - began >= settings.code_status_ttl_s:
-        # The answer of the calls that waited for it and of none after: every reader
-        # would refuse its row by age, and the row would replace the one a computation
-        # that began after this one published.
+        # The answer of the calls that waited for it and of none after. Its row is not
+        # published: the status reader (`published_status_snapshot`) would refuse it by
+        # age, and it would replace the row of a computation that began after this one.
+        # The lag reader (`_snapshot_lags`) does not read a row's date: it serves the lags
+        # of the row published before, while the heads match.
         return kept
     _status_cache.put((cfg.org, cfg.namespace), kept, started=began)
     if whole:  # another process's listing would serve the row without its notes
@@ -281,8 +303,10 @@ _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
 # of the namespace's file rows, every row of a tree with no root `go.mod`, and two of the
 # four statements a caller past the status TTL waits for. Its answer moves when the index
 # does, so it is read once per head; the counts' ceiling (`_counts_max_age_s`) bounds a
-# repair that leaves the head in place, as it does for the counts.
-_producers_cache: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
+# repair that leaves the head in place, as it does for the counts. The ceiling is a live
+# setting, so the entry keeps when it was read and each read checks its age.
+# (read at, the producers)
+_producers_cache: TtlCache[tuple[str, str, str], tuple[float, tuple[str, ...]]] = TtlCache(
     counts_kept_s, name="code.tree_producers", maxsize=4096
 )
 
@@ -290,17 +314,19 @@ _producers_cache: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
 async def _tree_producers_kept(
     repo: CodeRepo, cfg: RepoConfig, state: IndexState, git_head: str
 ) -> list[str]:
-    """`tree_producers` of the entry, remembered while `git_head` is its indexed head. An
-    index with no head yet is being built, its tree moving under one key: never kept."""
+    """`tree_producers` of the entry, remembered while `git_head` is its indexed head and
+    its read is younger than the counts' ceiling. An index with no head yet is being
+    built, its tree moving under one key: never kept."""
     from server.code.app.index.producer_inference import tree_producers
 
     key = (cfg.org, cfg.namespace, git_head)
     hit = _producers_cache.get(key)
-    if hit is not None:
-        return list(hit)
+    now = time.monotonic()
+    if hit is not None and now - hit[0] < _counts_max_age_s(state):
+        return list(hit[1])
     found = await tree_producers(repo, cfg.org, cfg.namespace)
     if git_head:
-        _producers_cache.put(key, tuple(found), ttl_s=_counts_max_age_s(state))
+        _producers_cache.put(key, (now, tuple(found)))
     return found
 
 

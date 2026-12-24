@@ -3131,7 +3131,8 @@ settings:
   # code_compaction_timeout_s: 900.0
 
   # Seconds one (org, namespace)'s index status serves every caller before it is
-  # computed again. [live]
+  # computed again, and the longest a computation waits for one of the process's status
+  # slots before its callers get 503 BACKEND_UNAVAILABLE. [live]
   # code_status_ttl_s: 30.0
 
   # Seconds an entry's symbol statistics are cached for its status. [live]
