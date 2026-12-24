@@ -196,3 +196,85 @@ async def test_a_document_over_the_servers_request_cap_is_counted_and_the_turn_g
     assert (report.counts["too_large"], report.counts["failed"]) == (1, 0)
     assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
     assert served.sent("commit")[-1]["counts"]["too_large"] == 1
+
+
+_TURN = {"namespace": "team", "name": "wiki", "claim": "w1.1.x"}
+_BATCH = {**_TURN, "entries": []}
+_ANSWERED = {"results": []}
+
+
+async def test_only_a_batch_carries_an_idempotency_key() -> None:
+    """Fails when a batch is sent without its key in the `Idempotency-Key` header, or
+    another op with one."""
+    server = _Server(
+        httpx.Response(200, json=_ANSWERED),
+        httpx.Response(200, json={"status": "stored"}),
+        httpx.Response(200, json=_NONE),
+    )
+    loom = _loom(server, lambda: "token")
+
+    assert await loom.put_batch(_BATCH, key="k:1") == _ANSWERED
+    await loom.put(_TURN)
+    await loom.claim(["pages"], ["d" * 64])
+
+    keys = [request.headers.get("Idempotency-Key") for request in server.requests]
+    assert keys == ["k:1", None, None]
+
+
+async def test_a_batch_whose_key_still_runs_is_waited_out_once() -> None:
+    """Fails when a 503 that says the key's first call still runs is not waited out by
+    its `Retry-After`, is sent again under another key, or is waited out twice."""
+    running = httpx.Response(
+        503,
+        headers={"Retry-After": "1"},
+        json={"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "no", "in_progress": True}},
+    )
+    waits: list[float] = []
+    server = _Server(running, httpx.Response(200, json=_ANSWERED))
+
+    assert await _loom(server, lambda: "token", waits).put_batch(_BATCH, key="k:1") == _ANSWERED
+    assert waits == [1]
+    assert [request.headers["Idempotency-Key"] for request in server.requests] == ["k:1"] * 2
+
+    with pytest.raises(RateLimited):
+        await _loom(_Server(running, running), lambda: "token").put_batch(_BATCH, key="k:2")
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+async def test_a_batch_whose_connection_failed_is_sent_again_with_its_key_once(
+    failures: int,
+) -> None:
+    """Fails when a keyed call whose connection failed, so its answer may be lost and
+    not its write, is not sent again with the same key after a second, is sent a third
+    time, or when a call without a key is sent again."""
+    sent: list[str | None] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("Idempotency-Key"))
+        if len(sent) <= failures:
+            raise httpx.ConnectError("connection reset", request=request)
+        return httpx.Response(200, json=_ANSWERED)
+
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    loom = HttpLoom(
+        origin=ORIGIN,
+        org="acme",
+        token=lambda: "token",
+        transport=httpx.MockTransport(flaky),
+        sleep=sleep,
+    )
+    if failures == 1:
+        assert await loom.put_batch(_BATCH, key="k:1") == _ANSWERED
+    else:
+        with pytest.raises(LoomError, match="^UNAVAILABLE$"):
+            await loom.put_batch(_BATCH, key="k:1")
+    assert sent == ["k:1", "k:1"] and waits == [1.0]
+
+    del sent[:]
+    with pytest.raises(LoomError, match="^UNAVAILABLE$"):
+        await loom.put(_TURN)
+    assert sent == [None]
