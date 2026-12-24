@@ -433,11 +433,11 @@ After the identity prefix, a sort key serves the table's dominant read:
 | `task_events`       | `(org, inbox, seq)`                                                                | An inbox's events in order.                                                                         |
 
 A read of `memory` by a memory id or a key name alone narrows the sort key only to the
-namespace, so `FINAL` merges every head of the namespace. `dedup.canonical_rows_by_ids`,
-whose key-set term is `final_reads.keys_holding`, and `heads_sql` in
-`server/memory/store/sql.py` read the heads behind a set of ids or key names in two steps:
-the sort keys of the stored versions that match, without `FINAL`, then the heads of those
-keys under `FINAL` with the keys in `PREWHERE`, so the merge covers only their granules.
+namespace, so `FINAL` merges every head of the namespace. The heads behind a set of ids or
+key names can be read in two steps instead: the sort keys of the stored versions that match,
+without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
+under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
+`heads_sql` in `server/memory/store/sql.py`, the merge covers only their granules.
 `heads_sql` serves the `graph_relink` worker's reads of a page of rows and the write path's
 judgement the worker calls on a page with candidates. A key's head can carry another id than
 an older version of that key, so a condition on ids is tested again after `FINAL`. A write
