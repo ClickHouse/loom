@@ -543,11 +543,11 @@ or `org_readable` for org-readable code).
 The first refusal that applies answers, 422 `VALIDATION_FAILED` with its `reason` and the
 `namespaces` it names, at most 64 of them, its message counting the rest:
 
-| Reason | When |
-| --- | --- |
-| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers |
-| `label_too_wide` | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1) |
-| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`) |
+| Reason                | When                                                                                                                                                                                                                                                                                     |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `derived_from_mirror` | The label would name an access mirror, whose items each have their own readers                                                                                                                                                                                                           |
+| `label_too_wide`      | More than `LOOM_WRITE_LABEL_MAX_NAMESPACES` (16) namespaces remain after the removals, or in the union with the version a write revises (`cause: width`), a run's record holds more reads than one label reads (`reads`), or the label names more than one person (`persons`, `limit` 1) |
+| `derivation_required` | A bot's write declares nothing and its runs recorded no read, or declares `labels: []` after reading other namespaces, which the body names; a personal agent's undeclared write into a target that labels people's writes (`setting: label_person_writes`)                              |
 
 A bot's write that declares nothing and read nothing is stored without a label instead
 on a stable op (`memory.set`), and on every op until every live replica records runs'

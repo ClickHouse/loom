@@ -365,7 +365,7 @@ def _upsert_apart(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ran: list[str] = []
 
     async def label_for_write(*_: Any, **__: Any) -> Any:
-        return SimpleNamespace(entries=("r1",))
+        return SimpleNamespace(entries=("r1",), person="")
 
     async def record_write(*_: Any, **__: Any) -> None:
         ran.append("record_write")
