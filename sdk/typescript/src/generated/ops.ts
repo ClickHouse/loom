@@ -2170,6 +2170,8 @@ export interface CodeEditContextTarget {
   documented_in?: Array<Record<string, unknown>>;
   trace_run_id?: string;
   picked_by?: string;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
 }
 
 export interface CodeEditReadSource {
@@ -2603,6 +2605,9 @@ export interface CodeImpactOutput {
   resolved_by?: string;
   verdict?: string;
   paths_seen?: Array<Record<string, string>>;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
+  note?: string;
   overlay?: boolean;
   overlay_head_sha?: string;
   overlay_added?: number;
@@ -4326,6 +4331,8 @@ export interface CodeVerifyOutput {
   evidence?: Array<Record<string, unknown>>;
   floors?: Record<string, unknown>;
   index_verdict?: string;
+  registrations?: RegistrationWire[];
+  registrations_more?: number;
   trace_run_id?: string;
 }
 
@@ -12587,6 +12594,12 @@ export interface KnowledgeSourceKindOptions {
   private_repositories_attested?: boolean | null;
   /** notion only: the longest, in seconds, a page unshared from the integration is still served, 900 to 604,800; one below the smallest its sync turns and rate budge */
   unshare_bound_s?: number | null;
+  /** linear team and workspace sources: keep an archived issue with status archived (keep, the default) or retire it (retire); null keeps the stored value. */
+  archived?: "keep" | "retire" | null;
+  /** linear, add only: copy private teams' issues for each team's members (members, the namespace's mirror) or for every reader of the namespace (namespace, which ne */
+  private_teams?: KnowledgeSourcePrivateAccess | null;
+  /** linear, add only: a person attests that every reader of the namespace may read the private teams' issues; required for private_teams access namespace; refused o */
+  private_teams_attested?: boolean | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -12636,6 +12649,7 @@ export interface SourceProfile {
   blocks?: BlockRule[];
   boilerplate?: BoilerplateRule[];
   unresolvable_schemes?: string[];
+  backports?: BackportRule[];
 }
 
 export interface LinkFieldRule {
@@ -12871,6 +12885,14 @@ export interface BoilerplateRule {
   id: string;
   heading?: string | null;
   pattern?: string | null;
+}
+
+export interface BackportRule {
+  name: string;
+  head_branch?: string | null;
+  title?: string | null;
+  labels?: string[];
+  reference: "head_branch" | "title";
 }
 
 export interface KnowledgeSourceAddInput {
@@ -13598,6 +13620,8 @@ export interface KnowledgeSourceTeam {
   private?: boolean;
   withheld?: number | null;
   documents?: number | null;
+  listing_state?: string;
+  acl_state?: string;
 }
 
 export interface KnowledgeSourceFollow {
@@ -26578,6 +26602,7 @@ export interface StewardshipAssignInput {
   agent?: string;
   steward?: string | null;
   review_every_days?: number | null;
+  dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -26612,6 +26637,7 @@ export interface StewardshipAssignOutput {
   audience?: string | null;
   changed: boolean;
   item?: StewardshipItem | null;
+  dry_run?: boolean;
 }
 
 export interface StewardshipGetInput {
@@ -29320,7 +29346,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"measures": "", "reply_offset": ""} },
-  { name: "credentials.list", group: "credentials", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
+  { name: "credentials.list", group: "credentials", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false },
   { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -29335,7 +29361,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false, appliedFields: {"audiences": "audiences"} },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "delegation.revoke", group: "delegation", method: "revoke", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "entity.suggestions", group: "entity", method: "suggestions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
@@ -29738,7 +29764,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "skill.list", group: "skill", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "skill.save", group: "skill", method: "save", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "skill.usage", group: "skill", method: "usage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "stewardship.assign", group: "stewardship", method: "assign", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run", "audience": "audience"} },
   { name: "stewardship.get", group: "stewardship", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "stewardship.list", group: "stewardship", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "stewardship.review", group: "stewardship", method: "review", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },

@@ -4146,6 +4146,13 @@
           "type": "integer",
           "description": "Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting."
         },
+        "knowledge_change_alias_commits_max": {
+          "default": 50,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`."
+        },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,
           "maximum": 60,
@@ -4945,6 +4952,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
+        },
+        "knowledge_source_linear_comment_reconcile_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days between whole comment listings of a tracker team: a comment deleted upstream with no other change to its issue leaves the issue's copy within this many days."
         },
         "knowledge_source_max_documents": {
           "default": 500000,

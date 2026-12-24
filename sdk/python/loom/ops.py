@@ -2785,6 +2785,7 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
+        replays=False,
     ),
     "curator.opinions_request": OpSpec(
         "curator.opinions_request",
@@ -2968,6 +2969,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -8968,6 +8970,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "skill.decide": {"dry_run": "dry_run", "audience": "audience"},
+    "stewardship.assign": {"dry_run": "dry_run", "audience": "audience"},
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
@@ -9227,7 +9230,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "skill.list": {"reply_offset": "", "audience": "audience"},
     "skill.save": {"audience": "audience"},
     "skill.usage": {"reply_offset": ""},
-    "stewardship.assign": {"audience": "audience"},
     "stewardship.get": {"reply_offset": "", "audience": "audience"},
     "stewardship.list": {"reply_offset": "", "audience": "audience"},
     "stewardship.review": {"audience": "audience"},
@@ -12662,6 +12664,8 @@ class CodeEditContextTarget(TypedDict, total=False):
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
     picked_by: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -13233,6 +13237,9 @@ class CodeImpactOutput(TypedDict, total=False):
     resolved_by: NotRequired[str]
     verdict: NotRequired[str]
     paths_seen: NotRequired[list[dict[str, str]]]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
+    note: NotRequired[str]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
     overlay_added: NotRequired[int]
@@ -15706,6 +15713,8 @@ class CodeVerifyOutput(TypedDict, total=False):
     evidence: NotRequired[list[dict[str, Any]]]
     floors: NotRequired[dict[str, Any]]
     index_verdict: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
     trace_run_id: NotRequired[str]
 
 
@@ -26941,6 +26950,9 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
     unshare_bound_s: NotRequired[Optional[int]]
+    archived: NotRequired[Optional[Literal["keep", "retire"]]]
+    private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
+    private_teams_attested: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -27002,6 +27014,7 @@ class SourceProfile(TypedDict, total=False):
     blocks: NotRequired[list["BlockRule"]]
     boilerplate: NotRequired[list["BoilerplateRule"]]
     unresolvable_schemes: NotRequired[list[str]]
+    backports: NotRequired[list["BackportRule"]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -27323,6 +27336,16 @@ class BoilerplateRule(TypedDict, total=False):
     id: Required[str]
     heading: NotRequired[Optional[str]]
     pattern: NotRequired[Optional[str]]
+
+
+class BackportRule(TypedDict, total=False):
+    "A rule naming a `github` source's pull requests that carry another to an older line:"
+
+    name: Required[str]
+    head_branch: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    labels: NotRequired[list[str]]
+    reference: Required[Literal["head_branch", "title"]]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -28042,6 +28065,8 @@ class KnowledgeSourceTeam(TypedDict, total=False):
     private: NotRequired[bool]
     withheld: NotRequired[Optional[int]]
     documents: NotRequired[Optional[int]]
+    listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceFollow(TypedDict, total=False):
@@ -45477,6 +45502,7 @@ class StewardshipAssignInput(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -45491,6 +45517,7 @@ class StewardshipAssignBody(TypedDict, total=False):
     agent: NotRequired[str]
     steward: NotRequired[Optional[str]]
     review_every_days: NotRequired[Optional[int]]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -45498,6 +45525,7 @@ class StewardshipAssignOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     changed: Required[bool]
     item: NotRequired[Optional["StewardshipItem"]]
+    dry_run: NotRequired[bool]
 
 
 class StewardshipItem(TypedDict, total=False):

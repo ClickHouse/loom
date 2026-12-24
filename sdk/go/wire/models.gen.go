@@ -798,6 +798,15 @@ type BacklinkVersion struct {
 	CreatedAt *string `json:"created_at,omitempty"`
 }
 
+// BackportRule is a model used by Loom operations.
+type BackportRule struct {
+	Name       string           `json:"name"`
+	HeadBranch Optional[string] `json:"head_branch,omitempty"`
+	Title      Optional[string] `json:"title,omitempty"`
+	Labels     *[]string        `json:"labels,omitempty"`
+	Reference  string           `json:"reference"`
+}
+
 // BindingIn is a model used by Loom operations.
 type BindingIn struct {
 	Path   string           `json:"path"`
@@ -2988,6 +2997,8 @@ type CodeEditContextTarget struct {
 	DocumentedIn      *[]map[string]json.RawMessage            `json:"documented_in,omitempty"`
 	TraceRunID        *string                                  `json:"trace_run_id,omitempty"`
 	PickedBy          *string                                  `json:"picked_by,omitempty"`
+	Registrations     *[]RegistrationWire                      `json:"registrations,omitempty"`
+	RegistrationsMore *int64                                   `json:"registrations_more,omitempty"`
 }
 
 // CodeEditReadSite is a model used by Loom operations.
@@ -3381,6 +3392,9 @@ type CodeImpactOutput struct {
 	ResolvedBy           *string                       `json:"resolved_by,omitempty"`
 	Verdict              *string                       `json:"verdict,omitempty"`
 	PathsSeen            *[]map[string]string          `json:"paths_seen,omitempty"`
+	Registrations        *[]RegistrationWire           `json:"registrations,omitempty"`
+	RegistrationsMore    *int64                        `json:"registrations_more,omitempty"`
+	Note                 *string                       `json:"note,omitempty"`
 	Overlay              *bool                         `json:"overlay,omitempty"`
 	OverlayHeadSHA       *string                       `json:"overlay_head_sha,omitempty"`
 	OverlayAdded         *int64                        `json:"overlay_added,omitempty"`
@@ -5183,18 +5197,20 @@ type CodeVerifyInput struct {
 
 // CodeVerifyOutput is the response from code.verify.
 type CodeVerifyOutput struct {
-	IgnoredArgs  *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                         `json:"mirrored,omitempty"`
-	Degraded     *[]string                     `json:"degraded,omitempty"`
-	Audience     Optional[string]              `json:"audience,omitempty"`
-	Verdict      string                        `json:"verdict"`
-	Reason       *string                       `json:"reason,omitempty"`
-	Explanation  string                        `json:"explanation"`
-	Evidence     *[]map[string]json.RawMessage `json:"evidence,omitempty"`
-	Floors       *map[string]json.RawMessage   `json:"floors,omitempty"`
-	IndexVerdict *string                       `json:"index_verdict,omitempty"`
-	TraceRunID   *string                       `json:"trace_run_id,omitempty"`
+	IgnoredArgs       *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                         `json:"mirrored,omitempty"`
+	Degraded          *[]string                     `json:"degraded,omitempty"`
+	Audience          Optional[string]              `json:"audience,omitempty"`
+	Verdict           string                        `json:"verdict"`
+	Reason            *string                       `json:"reason,omitempty"`
+	Explanation       string                        `json:"explanation"`
+	Evidence          *[]map[string]json.RawMessage `json:"evidence,omitempty"`
+	Floors            *map[string]json.RawMessage   `json:"floors,omitempty"`
+	IndexVerdict      *string                       `json:"index_verdict,omitempty"`
+	Registrations     *[]RegistrationWire           `json:"registrations,omitempty"`
+	RegistrationsMore *int64                        `json:"registrations_more,omitempty"`
+	TraceRunID        *string                       `json:"trace_run_id,omitempty"`
 }
 
 // CodeWhyInput is the request to code.why.
@@ -13715,6 +13731,9 @@ type KnowledgeSourceKindOptions struct {
 	AudienceAttested            Optional[bool]                         `json:"audience_attested,omitempty"`
 	PrivateRepositoriesAttested Optional[bool]                         `json:"private_repositories_attested,omitempty"`
 	UnshareBoundS               Optional[int64]                        `json:"unshare_bound_s,omitempty"`
+	Archived                    Optional[string]                       `json:"archived,omitempty"`
+	PrivateTeams                Optional[KnowledgeSourcePrivateAccess] `json:"private_teams,omitempty"`
+	PrivateTeamsAttested        Optional[bool]                         `json:"private_teams_attested,omitempty"`
 }
 
 // KnowledgeSourceListInput is the request to knowledge.source.list.
@@ -14167,13 +14186,15 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam struct {
-	ID        string          `json:"id"`
-	Key       *string         `json:"key,omitempty"`
-	Name      *string         `json:"name,omitempty"`
-	Status    *string         `json:"status,omitempty"`
-	Private   *bool           `json:"private,omitempty"`
-	Withheld  Optional[int64] `json:"withheld,omitempty"`
-	Documents Optional[int64] `json:"documents,omitempty"`
+	ID           string          `json:"id"`
+	Key          *string         `json:"key,omitempty"`
+	Name         *string         `json:"name,omitempty"`
+	Status       *string         `json:"status,omitempty"`
+	Private      *bool           `json:"private,omitempty"`
+	Withheld     Optional[int64] `json:"withheld,omitempty"`
+	Documents    Optional[int64] `json:"documents,omitempty"`
+	ListingState *string         `json:"listing_state,omitempty"`
+	ACLState     *string         `json:"acl_state,omitempty"`
 }
 
 // KnowledgeSourceTraversal is a model used by Loom operations.
@@ -27298,6 +27319,7 @@ type SourceProfile struct {
 	Blocks              *[]BlockRule            `json:"blocks,omitempty"`
 	Boilerplate         *[]BoilerplateRule      `json:"boilerplate,omitempty"`
 	UnresolvableSchemes *[]string               `json:"unresolvable_schemes,omitempty"`
+	Backports           *[]BackportRule         `json:"backports,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.
@@ -27531,6 +27553,7 @@ type StewardshipAssignInput struct {
 	Agent           *string          `json:"agent,omitempty"`
 	Steward         Optional[string] `json:"steward,omitempty"`
 	ReviewEveryDays Optional[int64]  `json:"review_every_days,omitempty"`
+	DryRun          *bool            `json:"dry_run,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -27543,6 +27566,7 @@ type StewardshipAssignOutput struct {
 	Audience    Optional[string]          `json:"audience,omitempty"`
 	Changed     bool                      `json:"changed"`
 	Item        Optional[StewardshipItem] `json:"item,omitempty"`
+	DryRun      *bool                     `json:"dry_run,omitempty"`
 }
 
 // StewardshipCounts is a model used by Loom operations.

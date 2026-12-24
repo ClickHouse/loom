@@ -32,7 +32,7 @@ from datetime import datetime
 from itertools import batched, chain
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state
+from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state, rollout_refusal
 from server.core import rmt_carry
 from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -66,6 +66,7 @@ from server.knowledge.domain.item_links import (
     DERIVE_ALIAS_REASONS,
     FAILED_ALONE,
     LINK_WRITE_MIGRATION,
+    SERVED_TEXT_MIGRATION,
     STATEMENT_BYTES_MAX,
     STATEMENT_ROWS_MAX,
     AliasAssertion,
@@ -101,6 +102,8 @@ from server.knowledge.domain.source_profile import (
     EXTRACTORS_CLASS,
     FACETS_CLASS,
     KEYS_CLASS,
+    SERVED_TEXT,
+    TEXT_CLASS,
     SourceProfile,
     StoredProfile,
     class_digests,
@@ -110,6 +113,7 @@ from server.knowledge.domain.source_profile import (
     needs_refetch,
     strip_entries,
     stripped_by,
+    with_text,
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -149,19 +153,29 @@ log = logging.getLogger("loom.knowledge.item_links_write")
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
 # The prefix of every asserter `asserter_kind` accepts: what an owner's deletion retracts.
 EVERY_ASSERTER: Final = (*SOURCE_ASSERTERS, "board:", "person:", "agent:")
+
+
+def _kind_contribution(inp: DeriveInput) -> Contribution:
+    """The links and aliases the item's source kind derives itself (`DeriveInput.kind_derive`,
+    a `field:` asserter's links among them); none for a kind without one, or before its
+    gate."""
+    return inp.kind_derive(inp) if inp.kind_derive is not None else Contribution()
+
+
 # The writers a derive runs over each stored source item, in rule order: the links the
 # source profile's field rules declare, the URLs the text states, the matches of the
-# profile's reference extractors, the profile's facet values, which assert no link, then
-# the links its machine blocks state.
+# profile's reference extractors, the links and aliases the source's kind derives, the
+# profile's facet values, which assert no link, then the links its machine blocks state.
 _CONTRIBUTORS: tuple[Contributor, ...] = (
     Contributor("links", ("field:",), declared_links.declared),
     Contributor("links", ("stated:",), declared_links.stated),
     Contributor("extractors", ("extractor:",), source_profile.extraction_contributor),
+    Contributor("links", ("field:",), _kind_contribution),
     Contributor("facets", (), facet_rules.facets_contributor),
     Contributor("blocks", ("block:",), machine_blocks.block_links),
 )
 # The profile classes only the write path brings current: they change the stored chunks,
-# which a derive from stored text does not rewrite. A derive stamps one from the write
+# which a derive from a stored row does not rewrite. A derive stamps one from the write
 # that keyed the chunks (`WriteContext.keys_digest`) or a check that compared them
 # (`catch_up`'s `keys_checked`), and otherwise keeps the record's part.
 WRITE_PATH_CLASSES: Final = (KEYS_CLASS,)
@@ -217,10 +231,13 @@ def owns_facets() -> bool:
     return FACETS_CLASS in derive_classes()
 
 
-def applied_classes() -> tuple[str, ...]:
-    """Every profile class this build applies: the derive's and the write path's
-    (`WRITE_PATH_CLASSES`). The sync's skip check compares the derive's alone."""
-    return (*derive_classes(), *WRITE_PATH_CLASSES)
+def applied_digests(own: SourceProfile, applied: SourceProfile) -> dict[str, str]:
+    """The digest of every profile class this build applies: the derive's under
+    `applied`, the source's profile with its kind's default rules
+    (`source_profile.applied_profile`), and the write path's (`WRITE_PATH_CLASSES`) under
+    `own`, the source's profile alone, which a write keys its chunks under
+    (`key_outputs.key_profile`). The sync's skip check compares the derive's alone."""
+    return class_digests(applied, derive_classes()) | class_digests(own, WRITE_PATH_CLASSES)
 
 
 async def links_open() -> bool:
@@ -241,6 +258,16 @@ async def may_hold_rows() -> bool:
     if await links_open():
         return True
     return await fleet_state(get_client(), LINK_WRITE_MIGRATION) is not False
+
+
+async def served_open() -> bool:
+    """True once every live replica derives from the text a read serves
+    (SERVED_TEXT_MIGRATION), read at most once per `machines.FLEET_CACHE_S` per process;
+    False on any read error (`fleet_at` fails closed). From then on a record without the
+    `text` part, which every derive of this build stamps, reads behind (`with_text`), so
+    the sync's catch-up and a catch-up lap derive again every item an earlier build
+    derived."""
+    return await fleet_at_cached(SERVED_TEXT_MIGRATION)
 
 
 def not_ready() -> OverloadedError:
@@ -830,7 +857,7 @@ def _source_tag(tags: Sequence[str]) -> str:
 
 
 def written_by_source(row: DocumentRow) -> bool:
-    """Whether a source's sync wrote the row: derived from its stored text. A pushed,
+    """Whether a source's sync wrote the row: derived from it as stored. A pushed,
     uploaded or agent-written row owns only its lookup alias and explicit links."""
     return sync_wrote(row.actor, row.source_uri, row.tags)
 
@@ -970,10 +997,11 @@ async def _contribute_beside[T](
 
 def _with_blocks(inp: DeriveInput) -> DeriveInput:
     """`inp` with its machine blocks read under its profile's block rules, once for every
-    contributor that reads them; as it is for a profile with none. The text is read as
-    stored, each lone surrogate as `?` (one character for one, so every offset holds).
-    A discussion's turn map names who wrote each block: one with no map has no block of
-    a known author, so none is trusted, rather than each taken as its opener's."""
+    contributor that reads them; as it is for a profile with none. They are read over
+    the row's text as the derive holds it (`DeriveInput.block_text`, a write's stored
+    text), each lone surrogate as `?` (one character for one, so every offset holds). A
+    discussion's turn map names who wrote each block: one with no map has no block of a
+    known author, so none is trusted, rather than each taken as its opener's."""
     rules = inp.profile.profile.blocks
     if not rules or inp.blocks is not None:
         return inp
@@ -981,8 +1009,8 @@ def _with_blocks(inp: DeriveInput) -> DeriveInput:
         author = ""
     else:
         author = str(inp.metadata.get(source_fields.AUTHOR_KEY) or "")
-    text = as_valid_unicode(inp.text)
-    ev = machine_blocks.evaluate(text, rules, inp.turn_map, author, inp.hidden)
+    text = as_valid_unicode(inp.block_text)
+    ev = machine_blocks.evaluate(text, rules, inp.turn_map, author, inp.block_hidden)
     return replace(inp, blocks=ev)
 
 
@@ -1072,6 +1100,15 @@ async def item_source(
     return _named(org, namespace, source_uri, 0, tags, registry)
 
 
+def served_text(row: DocumentRow) -> hidden_text.Served:
+    """The text an agent's read serves of `row`, which a derive reads (`hidden_text.served`
+    with the passages a person shows to agents): no link, mention or facet value comes
+    from a passage a read leaves out. A match's span is an offset into that text; a
+    facet value's is stored as one into the stored text (`DeriveInput.cuts`). A write's
+    derive serves no text to a caller, so its read is not counted."""
+    return hidden_text.served(row.content, row.hidden_json, row.hidden_visible)
+
+
 def _derive_input(
     d: _Derived,
     profile: StoredProfile,
@@ -1079,13 +1116,23 @@ def _derive_input(
     *,
     notes: int = 0,
     turn_maps: Mapping[tuple[str, str, int], TurnMap | None] | None = None,
+    served: hidden_text.Served | None = None,
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None,
 ) -> DeriveInput:
+    """What the contributors read of `d`'s row: the text a read serves of it, the passages
+    that text keeps and the ranges of the stored text it leaves out. That is `served`
+    when a dry run served the row already (`source_profile._as_served`, whose row holds
+    `served.text`), else `served_text` of the stored row. Block rules read the row's text
+    as it is, with its turn map (`DeriveInput.block_text`)."""
     row = d.row
+    if served is None:
+        served = served_text(row)
+    blocks = bool(profile.profile.blocks)
     return DeriveInput(
         item=d.item,
         owner_address=owner_address(row.source_uri),
         title=row.title,
-        text=row.content,
+        text=served.text,
         tags=tuple(row.tags),
         metadata=json_object(row.metadata),
         profile=profile,
@@ -1097,13 +1144,12 @@ def _derive_input(
         notes=notes,
         facet_compiled=ext.facet_compiled,
         facet_limit=settings.knowledge_facets_per_item_max,
-        # what no facet value or machine block is read of
-        hidden=(
-            tuple(hidden_text.row_ranges(row))
-            if profile.profile.facets or profile.profile.blocks
-            else ()
-        ),
+        hidden=tuple((p.start, p.end) for p in served.passages),
+        cuts=served.cuts,
+        block_text=row.content if blocks else "",
+        block_hidden=tuple(hidden_text.row_spans(row)) if blocks else (),
         turn_map=(turn_maps or {}).get((row.namespace, row.source_uri, row.revision)),
+        kind_derive=kind_derive,
     )
 
 
@@ -1169,15 +1215,17 @@ async def _derive(
     *,
     keyed: Mapping[tuple[str, str], str] | None = None,
 ) -> frozenset[tuple[str, str]]:
-    """Derive the source items of `pairs` (row, actor) from their stored text under
-    their source's profile, a namespace at a time, with `current` records that hold the
-    profile's version and class digests; a worker's copy, at an assigned source's
-    address, under `_WORKER_COPY_PROFILE`. `keyed`: the `keys` digest each item's stored
-    chunks were keyed or checked under, by (namespace, source_uri); an item it does not
-    name keeps its record's `keys` part. The sources derived, (registration namespace,
-    name), for the caller's `_after_removal` once its other steps ran. A profile row
-    that does not decode raises ProfileUnreadable, and a failed read as the store raised
-    it, before anything is written."""
+    """Derive the source items of `pairs` (row, actor) from the text a read serves of each
+    stored row (`served_text`) under their source's profile, a namespace at a time, with
+    `current` records that hold the profile's version and class digests; a worker's
+    copy, at an assigned source's address, under `_WORKER_COPY_PROFILE`. `keyed`: the
+    `keys` digest each item's stored chunks were keyed or checked under, by (namespace,
+    source_uri); an item it does not name keeps its record's `keys` part. The sources
+    derived, (registration namespace, name), for the caller's `_after_removal` once its
+    other steps ran. A profile row that does not decode raises ProfileUnreadable, a
+    kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
+    and a failed read as the store raised it, before anything is written, so the wave's
+    items read `pending`."""
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
@@ -1186,19 +1234,29 @@ async def _derive(
     ids = {d.source: d.source_id for d in items if d.source_id}
     # a profile is read only for a registered contributor to apply
     stored = await source_profile.for_sources(org, named - workers, ids=ids) if classes else {}
-    # with its kind's default facet rules: one row a source names the kind its sync wrote
+    # with its kind's default rules and own derive: one row a source names the kind its
+    # sync wrote, and each kind's gate read once, its one answer for both
     rows = {d.source: d.row for d in items}
-    profiles = {
-        s: _WORKER_COPY_PROFILE
+    kind_of = {s: source_fields.origin_kind(json_object(rows[s].metadata)) for s in named}
+    gates = await source_profile.kind_gates(kind_of[s] for s in named - workers)
+    if None in gates.values():
+        # a derive under either answer would retract what the other asserts
+        raise rollout_refusal()
+    rules = {
+        s: source_profile.KindRules(_WORKER_COPY_PROFILE)
         if s in workers
-        else source_profile.with_kind_defaults(
-            stored.get(s, _DEFAULT_PROFILE),
-            source_fields.origin_kind(json_object(rows[s].metadata)),
+        else source_profile.kind_rules(
+            stored.get(s, _DEFAULT_PROFILE), kind_of[s], links=gates[kind_of[s]] is True
         )
         for s in named
     }
-    # each source's class digests once, however many of its items the wave derives
-    digests = {s: class_digests(p.profile, classes) for s, p in profiles.items()}
+    profiles = {s: r.applied for s, r in rules.items()}
+    # each source's class digests once, however many of its items the wave derives, with
+    # the `text` part whatever the gate reads, since the derive reads the text a read
+    # serves; to a build that does not, the part is a class outside its digests, which it
+    # neither compares nor keeps when it derives the item again
+    stamp = bool(classes)
+    digests = {s: with_text(class_digests(p.profile, classes), stamp) for s, p in profiles.items()}
     tally = _TALLY.get()
     for ns, derived in _by_namespace(items).items():
         # each source's extractors (compiled in a worker thread) and known numbers once
@@ -1222,7 +1280,12 @@ async def _derive(
         maps = await read_turn_maps(org, [d.row for d, p in with_profiles if p.profile.blocks])
         made = (
             await contribute(
-                [_derive_input(d, p, ext[d.source], turn_maps=maps) for d, p in with_profiles]
+                [
+                    _derive_input(
+                        d, p, ext[d.source], turn_maps=maps, kind_derive=rules[d.source].derive
+                    )
+                    for d, p in with_profiles
+                ]
             )
             if _CONTRIBUTORS
             else [Contribution() for _ in derived]
@@ -1392,7 +1455,7 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
     lookup alias, retract its deleted documents, and last retract what a source removed
     while it derived wrote (`_after_removal`). While the gate reads closed only the
     deletions run, and only when a row may exist (`may_hold_rows`). Never raises: the
-    documents are stored, and links come from stored text a later derive reads again."""
+    documents are stored, and links come from stored rows a later derive reads again."""
     if ctxs and not await links_open():
         gone = [c for c in ctxs if c.row is None]
         ctxs = gone if gone and await may_hold_rows() else []
@@ -1560,10 +1623,15 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
     """Mark `links_behind` "1" on each stored copy whose derivation record is missing or at
     another revision, or, unless it is set aside after a derive that failed alone
     (`_set_aside`), not `current` or not at the source profile's digest of a class this
-    build derives, so the sync derives it again from its stored text: a profile change
-    reaches every stored item at the next passes, with no fetch. No mark before the gate,
-    or when the records or the profile cannot be read (logged)."""
+    build derives, or, once every replica derives from the text a read serves
+    (`served_open`), without the `text` part, so the sync derives it again from its stored
+    row: a profile change reaches every stored item at the next passes, with no fetch. No
+    mark before the gate, while the source kind's gate cannot be read
+    (`source_profile.kind_gate`), as no derive runs then, or when the records or the
+    profile cannot be read (logged)."""
     if not copies or not await links_open():
+        return
+    if (links := await source_profile.kind_gate(src.kind)) is None:
         return
     try:
         namespace = await home_of(src)
@@ -1571,9 +1639,13 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
             src.org, namespace, [c["source_uri"] for c in copies]
         )
         classes = derive_classes()
-        # the profile a derive applies, as `_derive` reads it, with the kind's defaults
-        applied = source_profile.with_kind_defaults(await source_profile.read(src), src.kind)
-        wanted = class_digests(applied.profile, classes) if classes else {}
+        # the profile a derive applies, as `_derive` reads it, with the kind's defaults,
+        # and the `text` part as `_derive` stamps it
+        stored = await source_profile.read(src)
+        applied = source_profile.applied_profile(stored, src.kind, links=links).profile
+        wanted: dict[str, str] = {}
+        if classes:
+            wanted = with_text(class_digests(applied, classes), await served_open())
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
         log.warning(
             "derivation records or profile of a source in %s unread: %s", src.org, type(e).__name__
@@ -1716,7 +1788,7 @@ async def catch_up(
     restrips: Restrips | None = None,
     profile: StoredProfile | None = None,
 ) -> CaughtUp:
-    """Derive the stored copies `uris` again from their stored text, then, with
+    """Derive the stored copies `uris` again from their stored rows, then, with
     `pending`, in the waves they leave, the items whose record the source wrote that still
     read `pending` (`_pending_after`), in at most CATCH_UP_WAVES waves of WAVE_MAX
     (`catch_up_wave`). What the turn's waves or `exhausted()` leave waits for a later
@@ -1798,6 +1870,20 @@ async def pending_of(
     (`store.pending_items`)."""
     return await store.pending_items(
         src.org, namespace, record_key(src), limit=limit, after=after, failed_since=failed_since
+    )
+
+
+async def unstamped_since(
+    src: KnowledgeSource, namespace: str, after: tuple[int, str], *, limit: int
+) -> list[tuple[str, int]]:
+    """`(address, version)` of up to `limit` record versions the source wrote in
+    `namespace`, where its copies live, past `after`, a `(version, address)` position, by
+    position, that read `current` without the `text` part (`store.unstamped_since`): ones
+    a build that derives from the stored text wrote. A version a later one replaced may
+    be among them."""
+    part = f"{TEXT_CLASS}={SERVED_TEXT}"
+    return await store.unstamped_since(
+        src.org, namespace, record_key(src), part, after, limit=limit
     )
 
 
@@ -2010,19 +2096,23 @@ async def preview_plan[T](
     profile: StoredProfile,
     ext: Extracting = _NOT_EXTRACTING,
     *,
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None,
     notes: int = 0,
     beside: Callable[[DeriveInput], T] | None = None,
-    cuts: Mapping[str, Sequence[tuple[int, int]]] | None = None,
+    served: Mapping[str, hidden_text.Served] | None = None,
 ) -> tuple[Plan, list[T]]:
     """What a derive of `rows`, stored copies of one source in one namespace, under
-    `profile` would do to their links: the registered contributors over each row, the
-    extractors of `ext`, read by the caller, keeping the first `notes` matches of each,
-    then `plan` alone, one owner a row in their order, nothing written and no record
-    read. With it, `beside` over each row's input in the contributors' step, its results
-    in the rows' order. `cuts`, by address, holds the ranges of a row's stored text its
-    `content` leaves out (the text a read serves, which a preview plans): a discussion's
-    turn map, whose offsets are into the stored text, is carried across them onto
-    `content` (`machine_blocks.remap_turns`), so each block is its own turn's."""
+    `profile` would do to their links: the registered contributors over the input a
+    derive reads of each row (`_derive_input`), the extractors of `ext`, read by the
+    caller, keeping the first `notes` matches of each, and the source kind's own derive
+    (`kind_derive`), then `plan` alone, one owner a row in their order, nothing written
+    and no record read. With it, `beside` over each row's input in the contributors'
+    step, its results in the rows' order. `served`, by address, holds what a dry run
+    served of a row from a stored text it cut ranges out of (`source_profile._as_served`):
+    the row is read as a derive reads its stored row, and a discussion's turn map, whose
+    offsets are into the stored text, is carried across those cuts onto the row's text
+    (`machine_blocks.remap_turns`), so each block is its own turn's. A row it does not
+    name is served here, as a derive serves it."""
     derived = [
         _Derived(
             r,
@@ -2035,12 +2125,22 @@ async def preview_plan[T](
         for r in rows
     ]
     org, namespace = rows[0].org, rows[0].namespace
+    served = served or {}
+    cut = {uri: [(a, b, "") for a, b in s.cuts] for uri, s in served.items()}
     stored_maps = await read_turn_maps(org, rows) if profile.profile.blocks else {}
-    maps = {
-        k: machine_blocks.remap_turns(tm, [(a, b, "") for a, b in (cuts or {}).get(k[1], ())])
-        for k, tm in stored_maps.items()
-    }
-    inputs = [_derive_input(d, profile, ext, notes=notes, turn_maps=maps) for d in derived]
+    maps = {k: machine_blocks.remap_turns(tm, cut.get(k[1], [])) for k, tm in stored_maps.items()}
+    inputs = [
+        _derive_input(
+            d,
+            profile,
+            ext,
+            notes=notes,
+            turn_maps=maps,
+            served=served.get(d.row.source_uri),
+            kind_derive=kind_derive,
+        )
+        for d in derived
+    ]
     made, extra = await _contribute_beside(inputs, beside)
     made = await _with_dictionary_names(org, [(d, profile) for d in derived], made)
     entries = [

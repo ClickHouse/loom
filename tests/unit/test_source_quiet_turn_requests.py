@@ -33,6 +33,7 @@ _CASE_FILES = {
     "recording": "test_knowledge_source_recordings.py",
     "recording_users": "test_recording_discovery.py",
     "slack": "test_knowledge_source_slack.py",
+    "github": "test_knowledge_source_sync_github.py",
     "crawl": "test_crawl_composed_flow.py",
     "snapshot": "test_worker_source_copies.py",
     "selected_refresh": "test_worker_source_copies.py",

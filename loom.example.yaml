@@ -4461,6 +4461,11 @@ settings:
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
 
+  # Days between whole comment listings of a tracker team: a comment deleted upstream
+  # with no other change to its issue leaves the issue's copy within this many days.
+  # [live]
+  # knowledge_source_linear_comment_reconcile_days: 7
+
   # Enable optional source push setup, callbacks and Drive renewal; false keeps polling
   # only. [restart]
   # knowledge_source_push_enabled: false
@@ -4744,6 +4749,11 @@ settings:
   # The facet values one item holds over all its profile's facet rules, 8 to 1,024; the
   # rest are dropped and counted under their rule (`cap`). [live]
   # knowledge_facets_per_item_max: 64
+
+  # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
+  # 100 past the first costs one more GraphQL query, and the rest count as
+  # `commits_omitted`. [live]
+  # knowledge_change_alias_commits_max: 50
 
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]

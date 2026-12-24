@@ -124,7 +124,9 @@ class _DedupDuplicate(BaseModel):
     created_at: datetime | None = None
 
 
-MAX_DEDUP_CONFIRM_KEY = 256
+# The longest key `confirm_canonical_key` takes; bulk review offers no group whose original's
+# key is longer, as no call could confirm it.
+MAX_DEDUP_CONFIRM_KEY = 256  # not a setting: the wire bound of confirm_canonical_key
 
 
 class _DedupCluster(BaseModel):

@@ -56,6 +56,7 @@ DETECTED: frozenset[str] = EXTRACTED | SCREEN_REASONS
 # A held secret's placeholder: never served to agents, and no person shows it to them (it
 # holds no text of the value, which is sealed apart).
 HELD = "secret_held"
+COMMENT = "markup_comment"  # an HTML comment's passage, which the screen marks
 REASONS: frozenset[str] = DETECTED | LABELLED_ONLY
 CHECKED_FORMATS: tuple[str, ...] = ("docx", "html", "pdf")
 PLACE_CHARS_MAX = 200  # not a setting: the contract's bound on `place`
@@ -381,8 +382,47 @@ def served(
     if include:
         passages = tuple(_passage(s, s.start, excluded=excluded(s, visible)) for s in spans)
         return Served(content, 0, passages, False)
+    return served_spans(content, spans, visible)
+
+
+def served_spans(
+    content: str, spans: Sequence[HiddenSpan], visible: Collection[str] = ()
+) -> Served:
+    """`served` of `content` for `spans` already verified against it (a write's marks, a
+    row's `row_spans`): the text without its excluded passages, the others listed."""
     text, cuts, kept = _without(content, spans, visible)
     return Served(text, len(cuts), kept, False, cuts)
+
+
+def cut_points(cuts: Sequence[tuple[int, int]]) -> tuple[int, ...]:
+    """Where each of `cuts` of the stored text (in order) falls in the served text that
+    leaves them out: the place the text either side of it joins."""
+    out: list[int] = []
+    removed = 0
+    for a, b in cuts:
+        out.append(a - removed)
+        removed += b - a
+    return tuple(out)
+
+
+def stored_span(cuts: Sequence[tuple[int, int]], start: int, end: int) -> tuple[int, int]:
+    """A span of a served text, which leaves `cuts` of the stored text out (in order), as
+    offsets into the stored text: each end moved past the cuts before it, so a span
+    across the place a cut was made covers the cut."""
+    at = _stored_at(cuts, start, past=True)
+    return at, max(at, _stored_at(cuts, end, past=False))
+
+
+def _stored_at(cuts: Sequence[tuple[int, int]], pos: int, *, past: bool) -> int:
+    """Offset `pos` of a served text in the stored text; a cut made exactly there is
+    passed over when `past` (the character at `pos` follows it), else not."""
+    shift = 0
+    for a, b in cuts:
+        at = a - shift  # where the cut was made in the served text
+        if at > pos or (at == pos and not past):
+            break
+        shift += b - a
+    return pos + shift
 
 
 def served_slice(

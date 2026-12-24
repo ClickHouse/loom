@@ -275,14 +275,15 @@ class Operation:
     # fenced per frame, so MCP also refuses it inside a multi-entry batch and drops it
     # unrun as a notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
+    # Whatever `replays` says, a call that kept a publication proof stores no answer
+    # (`request_tail.retains_publication`).
     # False: the replay cache keeps no answer of this op for a retry sent with its
     # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
     # must not outlive what it names in `loom.idempotency`, which is filed under the org the
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`). A read-only op stores no answer whatever it declares, and neither
-    # does a call that kept a publication proof (`request_tail.retains_publication`).
+    # (`overloaded`). A read-only op stores no answer whatever it declares.
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,

@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
     from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.hidden_text import HiddenSpan
     from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
@@ -64,6 +65,11 @@ LINK_STORE_MIGRATION: Final = 317
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
 LINK_WRITE_MIGRATION: Final = 324
+# schemas/migrations/386_served_text_derive_gate.sql: a record without the `text` part
+# every derive of this build stamps (`source_profile.TEXT_CLASS`) reads behind only once
+# every live replica derives from the text a read serves, so an item an earlier build
+# derived from the stored text, hidden passages in, is derived again.
+SERVED_TEXT_MIGRATION: Final = 386
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.
@@ -927,6 +933,8 @@ class DeriveInput:
     item: ItemRef
     owner_address: str  # canonical(owner_uri)
     title: str
+    # the text an agent's read serves of the stored row (`hidden_text.served`): no passage
+    # a read leaves out
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
@@ -948,15 +956,28 @@ class DeriveInput:
     # there too
     facet_compiled: Mapping[str, Any] = field(default_factory=dict)
     facet_limit: int = 0
-    # the passages the stored text hides, which no facet value or machine block is read
-    # of, but a block written as an HTML comment, which the text hides by its form
+    # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
+    # agents), offsets into it: no facet value is read of them
     hidden: tuple[tuple[int, int], ...] = ()
+    # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
+    # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
+    cuts: tuple[tuple[int, int], ...] = ()
+    # for a profile with block rules, the text they read, the row's as the derive holds
+    # it (a write's stored text, a dry run's served one), and the passages it hides: no
+    # block is read of them but one written as an HTML comment that no other passage
+    # overlaps, which the text hides by its form, so a write reads such a block though
+    # no read serves it
+    block_text: str = ""
+    block_hidden: tuple[HiddenSpan, ...] = ()
     # the item's turn map, read on the event loop for a profile with block rules: who
-    # wrote each block
+    # wrote each block, offsets into `block_text`
     turn_map: TurnMap | None = None
     # the item's machine blocks under its profile's block rules, read in the
     # contributors' step before any contributor runs; None for a profile with none
     blocks: Evaluated | None = None
+    # the source kind's own derive, built for the source's profile (`KindSpec.derive_extra`)
+    # once every live replica runs its gate; None otherwise
+    kind_derive: Callable[[DeriveInput], Contribution] | None = None
 
 
 @dataclass(frozen=True, slots=True)

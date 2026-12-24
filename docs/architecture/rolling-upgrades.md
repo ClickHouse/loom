@@ -1662,14 +1662,27 @@ in ClickHouse as before.
     address a memory of that key and write nothing to the document's item; reload the
     page once the roll ends. After a rollback the document items stay stored and
     unlisted, and both erasure steps still cover them, since neither selects by kind.
+    A build that serves `stewardship.assign` without `dry_run` refuses the field with
+    422 `UNKNOWN_ARGUMENT` and stores nothing (rule 12), and one without that refusal
+    stores the assignment a dry run asks it to judge and answers without `dry_run`. So
+    a client sends `stewardship.assign` with `dry_run` only to a server whose
+    `ops.capabilities` lists the field, as `loom stewardship assign` without `--apply`
+    does: it sends nothing to any other server and exits 2, and when a replica of an
+    older build stores the assignment in its place, the SDKs raise their not-applied
+    error on that answer (`stewardship.assign` in `APPLIED_FIELDS`) and the command says
+    that a server of an older build made the assignment. A keyed `stewardship.assign`
+    resent to the other build under the same idempotency key answers 409
+    `IDEMPOTENT_CONFLICT` and writes nothing, because the key's hash is of the validated
+    input, which holds `dry_run` on N alone; `stewardship.get` says whether the first
+    send was stored.
     No row exists before the fleet is on N,
     so a roll forward leaves nothing for N-1's erasure to miss. After a rollback, an
     erasure N-1 runs leaves the namespace's rows, or the user as steward and actor on
     them; request it again once N serves alone
     ([stewardship](stewardship.md#rolling-upgrades), the
     [rollback note](../operations/upgrades.md#rollback)).
-    `tests/unit/test_stewardship_assign.py` checks the gate; the mixed-version gate does
-    not.
+    `tests/unit/test_stewardship_assign.py` checks the gate and
+    `tests/unit/test_cli_stewardship.py` the command; the mixed-version gate does not.
 
 88. **An unknown key inside `memory.apply`'s `target` or an action block** (no
     migration): N refuses it at validation with 422 `VALIDATION_FAILED` naming the
@@ -17818,7 +17831,7 @@ in ClickHouse as before.
      `tests/unit/test_notion_unshare.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-759. **A proved alias leaves no hash of its address in its audit row or its ledger row** (no
+759. **An alias's proof and the call that starts it leave no hash of its address** (no
      migration, no statement; the stored forms are the `subject` of an
      `auth.alias_verified` row of `loom.audit_log` and the `args` map of a
      `person.alias_confirm` row of `loom.agent_events`, its `_sha256`): N's
@@ -17893,7 +17906,134 @@ in ClickHouse as before.
      clears the rule; so the rules are tombstoned before the rollback.
      `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
      gate checks the wire fields (`derived_relations_across`).
-762. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
+
+762. **A derive reads the text a read serves, and every item is derived again once the
+     fleet does** (`386_served_text_derive_gate.sql`, no statement;
+     `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
+     values from the text a read serves of it, without the hidden passages a read leaves
+     out (`item_links_write.served_text`), and its key outputs read that text with no
+     passage shown (`key_outputs.key_text`); N-1 reads the stored text, passages in.
+     Both read machine blocks over the stored text; N reads a block written as an HTML
+     comment unless a passage hidden for another reason holds it, N-1 whatever holds it.
+     Both builds own the same asserters, and both store a facet value's span and key a
+     chunk at offsets into the stored text. While N-1 serves, a derive it runs can link,
+     mention or give a facet value from what a passage states, or from a match that
+     reads into one, and N's next derive of the item retracts it. N stamps the `text`
+     part on every derivation record it writes (`text=served`), whatever its gate reads,
+     and reads a record without one as behind only once every live replica runs this
+     version (`item_links_write.served_open`, kept 30 seconds a process). N-1 reads the
+     part as a class outside its digests: it does not compare it, and a record it writes
+     holds none, so until the gate opens neither build marks the other's records behind.
+     Once it opens, `knowledge_item_derive` starts a catch-up lap of each idle source,
+     which derives every item derived before again, and whose `derivation` answers
+     `catch_up` with `done` and `total` until it ends; a source whose lap a namespace
+     admin cancelled is derived again once the lap resumes or its profile changes. A
+     sync turn of a source whose turns compare their copies derives up to 2,000 of the
+     copies it lists first. A process whose answer still reads closed takes no page of a
+     lap that targets the part. Chunk keys are not keyed again: N-1's key step dropped
+     every match whose span overlaps a passage, so no key holds a passage's text; a key
+     whose match read into one beside it, or that N would read across a cut passage, is
+     replaced at the item's next write. Before the gate opens, `knowledge.get` with
+     `links` or `facets` can name what a passage states, though no read serves its text;
+     no read filters such rows, since a link row holds no offset that would tell which
+     text it came from. A rollback below the gate leaves the stamped parts, which N-1
+     does not compare; a record N-1 writes holds none. A lap waits through it, as no
+     build takes a page of it, and once the gate reopens it goes on with its target,
+     which holds the part, so the profile check starts no lap. An idle source's check
+     (`_Page.unstamped`) reads with no FINAL up to 100 record versions the source wrote
+     without the part, by (version, address), past the later of where its last page
+     left it and the last lap's start less an hour (`item_links.unstamped_since`), then
+     the live keys and newest records of the items they name: an item behind there that
+     the lap did not give up on starts a catch-up lap, which derives each such item
+     again. Reading from the lap's start finds a record N-1 wrote while the lap waited
+     in its end check, before the address that check had read to. A full page with no
+     item behind, of versions a later one replaced, leaves the next pass to read past
+     its last; otherwise the next check runs an hour on, as after one that fails. The
+     check's time and position are state fields N-1 drops when it writes the state, and
+     the check then reads from the lap's start. No wire field changes, and a dry run on N
+     lists the links, keys and facet values N's write gives, but for the values of a
+     block written as an HTML comment, which the write reads from the stored text and
+     the dry run's served copy leaves out. `tests/unit/test_source_profile_extractors.py`,
+     `tests/unit/test_source_profile_facets.py`,
+     `tests/unit/test_knowledge_writes_keys.py`, `tests/unit/test_item_derive_pass.py`,
+     `tests/unit/test_item_derive_domain.py` and
+     `tests/unit/test_item_links_store_sql.py` check N's derive, keys and re-derive; the
+     mixed-version gate does not check this rule.
+
+763. **A credential listing and a consent's revocation keep no stored answer** (no
+     migration; wire change: `replays` of `credentials.list` and `delegation.revoke` in
+     `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`: it
+     neither stores the answer of a keyed call nor reads one, so a repeat of the key runs
+     the handler, which lists what the caller answers for now, or decides the revocation
+     again and answers `revoked: false` for a consent already revoked. N-1 stores the
+     answer for 24 hours and serves it to the same caller with
+     `X-Idempotent-Replay: true`. A call is answered by the build of the replica it
+     reaches: while both serve, a repeat that reaches an N-1 replica is served the answer
+     N-1 stored for the key, and one that reaches N runs. An answer N-1 stored expires
+     unread once every replica runs N, and a rollback needs no step.
+     `tests/unit/test_replay_by_id_row_namespace.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
+     gate does not check this rule.
+764. **A tracker source's private teams, archived issues and deleted comments**
+     (`387_linear_lifecycle_gate.sql`, no statement;
+     `sources.LINEAR_LIFECYCLE_MIGRATION`). N reads the `archived`, `private_teams` and
+     `private_teams_attested` kind options and syncs a shared tracker source whose
+     private teams' copies live in the namespace's mirror for each team's members; N-1
+     knows none of the three options and serves no such source. So
+     `knowledge.source.add` and `knowledge.source.update` store any of the three only
+     once `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), and no N-1 process meets a stored one
+     or a mirrored tracker row while N-1 serves. A card write that gives a tracker
+     team's item tags (`team:<id>`) waits for the same gate
+     (`catalog_admin.require_cards_fleet`): N-1 keys no tracker copy by its team, so its
+     writes and its retag would stamp the team's copies without those tags under the
+     card digest N then takes as applied, and N would never retag them. Until every
+     process runs N, N-1's catalogue refresh counts tracker issues toward their source
+     alone and shows no team item as private, while N's counts them per team
+     (`team:<id>`) and marks the item of a private team the source withholds or no
+     longer sees private; list and inspect show what the last refresh wrote, and the
+     first refresh after the rollout settles them. Either build's turn keeps the team
+     entry keys it does not know, so N's `acl_state`, `reconciled_at`, `reconcile_cut`
+     and `reconcile_after` outlive an N-1 turn. N-1's `knowledge.source.list` and
+     `inspect` answer no team `acl_state` or `listing_state`, which an older SDK and the
+     dashboard read as ''. Rolled back to N-1: a mirrored tracker source is not served,
+     so its turns stop and its copies stay in the mirror until N serves again or the
+     source is removed; a source that reads its private teams for every reader of the
+     namespace has them withheld again, and N-1's privacy removal retires their copies;
+     a source set to retire archived issues keeps those it reads from then on, and the
+     stored keys stay as they are.
+     `tests/unit/test_linear_lifecycle_options.py` checks the gate and
+     `tests/unit/test_catalog_admin.py` the card's; the mixed-version gate does not
+     check this rule.
+
+765. **A `github` item's structured facts become links and aliases, and a profile keeps
+     backport rules** (`388_github_links_gate.sql`, no statement;
+     `kinds.github.GITHUB_LINKS_MIGRATION`). N's GitHub turn stores more metadata on
+     each document: a pull request's closed issues, commits and omitted commit count,
+     and an issue's duplicate targets and closing pull requests, each a `source_` key
+     N-1 keeps as stored and reads as plain metadata. A derive of a `github` item
+     applies the kind's default field rules, trust entries, `commit_references`
+     extractor and container rule, and runs the kind's own derive (commit `external_key`
+     aliases and backport links), only once `machines.fleet_at` says every live process
+     runs the gate migration; before that N derives as N-1 does, under the same class
+     digests (a stored `backports` key left out of them, as N-1 reads none), so neither
+     build retracts the other's `field:` or `extractor:` links or aliases. While the
+     fleet cannot be read N derives no `github` item under either answer, and its record
+     reads `pending`. Once the gate opens, the class digests of each `github` source
+     move, so its stored items derive again, as after a profile change.
+     `knowledge.source.update` and `knowledge.source.add` store a profile with
+     `backports` only then too (503 `OVERLOADED`, `retry_after_s` 30; a dry run is
+     answered while the fleet can be read): N-1 keeps the profile row's `backports` key
+     as a key it does not know but derives no backport link. The field `backports` of
+     the wire profile is additive: N-1 refuses it as an unknown field (422), and the
+     dashboard names it a key the server does not serve. A profile without backport
+     rules digests alike on both builds, since the key is left out while empty. Rolled
+     back to N-1: its derive retracts the default rules' links and the backport links at
+     each item's next derive, keeps the stored metadata, and N writes them again once
+     the fleet runs N. `tests/unit/test_backport_rules.py` and
+     `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
+     check this rule.
+766. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
      `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
      `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
      nor reads one, so a repeat of the key runs the handler, which answers from the

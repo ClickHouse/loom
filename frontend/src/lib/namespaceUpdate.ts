@@ -231,7 +231,6 @@ export type RowOp = Extract<
   | "knowledge.source.rotate"
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
-  | "knowledge.source.set_retention"
   | "knowledge.source.set_rules"
   | "code.repo.set_documents"
 >;
