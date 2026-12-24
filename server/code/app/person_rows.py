@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.code.domain.event_coverage import display_repo
+from server.code.app import pr_history_source
 from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index import CodeRepo
 from server.code.store.index.pr_history import CodeRow
@@ -32,11 +32,14 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
-def citation_repositories(org: str) -> dict[str, str]:
-    """code namespace -> its repository as a read-back decision's citation names it
-    (`display_repo`), for each entry of `org` whose history names its authors by login
-    (`_by_login`)."""
-    return {cfg.namespace: display_repo(cfg) for cfg in _by_login(org)}
+async def citation_repositories(org: str, ns: str) -> frozenset[str]:
+    """The repositories, lower-cased, that the citation of a decision read back from `ns`'s
+    stored history may name (`pr_history_source.cited_repositories`); none unless `ns` is an
+    entry of `org` whose history names its authors by login (`_by_login`)."""
+    for cfg in _by_login(org):
+        if cfg.namespace == ns:
+            return await pr_history_source.cited_repositories(cfg, CodeRepo())
+    return frozenset()
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:

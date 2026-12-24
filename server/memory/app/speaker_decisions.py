@@ -14,20 +14,20 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from server.core import pg
 from server.erasure.domain.person_hash import Needles
-from server.erasure.domain.speaker_match import names_person, quotes_person
-from server.knowledge.domain.discussion import normalize_name
+from server.erasure.domain.speaker_match import CODE_HOST_KIND, names_person, quotes_person
+from server.knowledge.domain.discussion import normalize_name, speaker_key
 from server.memory.app import decision_purge
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_statement import alternatives
-from server.memory.domain.lineage import LineageEdge, MemoryKey
+from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_pr_citation
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
 from server.memory.store import decision_purge as purge_store
@@ -36,6 +36,7 @@ from server.memory.store import decision_sources as store
 _SERVED_EDGES = ("live", "kept")
 _EPOCH = datetime(1970, 1, 1)
 OUTCOME_CHARS = 200  # not a setting: wire contract of a listed outcome
+PR_EDGES_PAGE = 1_000  # not a setting: edges held in memory at once by one read
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,14 +321,88 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     return {t: n for t, n in out.items() if n}
 
 
-async def read_back(org: str, doc_namespace: str, uris: Sequence[str]) -> list[MemoryKey]:
-    """The decisions read back from the change descriptions `uris` cite (`pr_citation`) in
-    `doc_namespace`, in any namespace, while an edge serves them: a person erasure purges
-    those of the changes the person authored."""
-    if not uris:
-        return []
-    edges = await store.edges_of_documents(org, doc_namespace, uris)
-    return sorted({e.key for e in edges if e.state in _SERVED_EDGES})
+async def _pr_edges(org: str, doc_namespace: str) -> AsyncIterator[list[LineageEdge]]:
+    """The edges citing a PR's description in `doc_namespace`, a page at a time."""
+    after = store.FIRST_PR_EDGE
+    while page := await store.pr_edges(org, doc_namespace, after=after, limit=PR_EDGES_PAGE):
+        yield page
+        if len(page) < PR_EDGES_PAGE:
+            return
+        after = (*page[-1].key, page[-1].source_uri)
+
+
+async def read_back(
+    org: str,
+    doc_namespace: str,
+    cited: Collection[str],
+    has_uid: Callable[[str, str], bool],
+) -> list[MemoryKey]:
+    """The decisions read back from the changes one person authored in `doc_namespace`, in
+    any namespace: a person erasure purges them. An edge that names its change's author
+    (`name_authors`) is the person's when the author is (`has_uid`, of a source kind and
+    an id), whatever its state, so the erasure leaves no edge naming them; another is
+    while it serves its decision and its address, compared without case as the code host
+    compares names, is one of `cited`: the lower-cased citations (`pr_citation`) of the
+    changes the stored history says the person authored."""
+    found: set[MemoryKey] = set()
+    async for page in _pr_edges(org, doc_namespace):
+        for e in page:
+            if e.speaker_keys:
+                uids = (k.split(":", 2) for k in e.speaker_keys if k.startswith("uid:"))
+                mine = any(has_uid(kind, ident) for _uid, kind, ident in uids)
+            else:
+                mine = e.state in _SERVED_EDGES and e.source_uri.lower() in cited
+            if mine:
+                found.add(e.key)
+    return sorted(found)
+
+
+async def name_authors(
+    org: str,
+    doc_namespace: str,
+    repositories: Collection[str],
+    authors: Callable[[list[int]], Awaitable[dict[int, str]]],
+) -> bool:
+    """Write, on each edge of `doc_namespace` citing a change of one of `repositories`
+    (lower-cased) and naming no author yet, the author `authors` answers for the change's
+    number, as the person key of their code-host login: for a history about to be deleted,
+    whose rows alone tied the decision to its author. The key goes with the edge, which the
+    author's erasure (`read_back`) and the namespace's both delete. A change whose author
+    `authors` does not know is left as it is. False when an edge moved since it was read,
+    and was not written."""
+    whole = True
+    async for page in _pr_edges(org, doc_namespace):
+        of: list[tuple[LineageEdge, int]] = []
+        for e in page:
+            cited = None if e.speaker_keys else parse_pr_citation(e.source_uri)
+            if cited is not None and cited.repo.lower() in repositories:
+                of.append((e, cited.number))
+        logins = await authors(sorted({n for _edge, n in of}))
+        pairs = [
+            (e, speaker_key("uid", f"{CODE_HOST_KIND}:{logins[n]}")) for e, n in of if n in logins
+        ]
+        whole = await store.set_person_key(pairs) == len(pairs) and whole
+    return whole
+
+
+async def authors_named(
+    org: str,
+    doc_namespaces: Sequence[str],
+    logins: Sequence[str],
+    *,
+    limit: int,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+) -> dict[str, list[str]]:
+    """namespace -> each of `logins` as an edge names it (`name_authors`), for those of
+    `doc_namespaces` holding one, at most `limit`, within the view `where` and `params`
+    name: what `person_rows.authors_by_namespace` answers of the stored histories."""
+    prefix = f"uid:{CODE_HOST_KIND}:"
+    keys = [f"{prefix}{login.strip()}" for login in logins if login.strip()]
+    found = await store.keyed_namespaces(
+        org, doc_namespaces, keys, limit=limit, where=where, params=params
+    )
+    return {ns: [k.removeprefix(prefix) for k in held] for ns, held in found.items()}
 
 
 async def edge_clock() -> datetime:

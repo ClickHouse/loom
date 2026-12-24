@@ -7,8 +7,12 @@ cursors `org/app`'s reads moved. No row names its repository, so the two histori
 be told apart once mixed: before such an entry's first read, `settle` deletes what it holds
 and records the repository read from now on, and the reads start at the window's start.
 
+A decision read back from a PR of the other repository stays. The deleted row was what tied
+it to the PR's author, so the step first writes the author on the decision's lineage edge,
+where a person erasure finds it (`speaker_decisions.read_back`).
+
 It is for installations that ran such a build. Once none is left, this module and its calls
-can go.
+can go, and a citation names `display_repo` alone.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from typing import Any, Final
 
 from server.auth import machines
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.code.domain.event_coverage import display_repo
 from server.core import governance_journal
 from server.core.ch import get_client, own_write_reads
 from server.workers import pass_context
@@ -51,6 +56,8 @@ async def settle(cfg: Any, repo: Any) -> str:
             with own_write_reads(), governance_journal.not_journalled("code.pr_history_source"):
                 if await _is_the_remotes(cfg, repo):
                     return ""
+                if not await _authors_kept(cfg, repo):
+                    return f"{cfg.label}: PR history not read: its decisions are being rewritten"
                 deleted = await repo.delete_pr_history(org, ns)
                 await repo.delete_state_keys(org, ns, list(_CURSORS))
             pass_context.check_stop()
@@ -67,8 +74,33 @@ async def settle(cfg: Any, repo: Any) -> str:
     return ""
 
 
+async def cited_repositories(cfg: Any, repo: Any) -> frozenset[str]:
+    """The repositories a decision read back from the entry's stored history may cite
+    (`display_repo`), lower-cased: the one the history was read from, and the remote's,
+    which this build cites from its first pass, before the step has run too."""
+    return frozenset({f"github.com/{await _source(cfg, repo)}".lower(), display_repo(cfg).lower()})
+
+
+async def _authors_kept(cfg: Any, repo: Any) -> bool:
+    """Write the author of each PR a stored decision was read back from on the decision's
+    edge; False when another writer moved an edge meanwhile, so the step is done again."""
+    from server.memory.app import speaker_decisions  # memory/app imports code/app
+
+    async def authors(numbers: list[int]) -> dict[int, str]:
+        found: dict[int, str] = await repo.pr_authors(cfg.org, cfg.namespace, numbers)
+        return found
+
+    return await speaker_decisions.name_authors(
+        cfg.org, cfg.namespace, await cited_repositories(cfg, repo), authors
+    )
+
+
+async def _source(cfg: Any, repo: Any) -> str:
+    """The repository the stored history was read from."""
+    return str(await repo.get_state(cfg.org, cfg.namespace, STATE_KEY) or cfg.repo)
+
+
 async def _is_the_remotes(cfg: Any, repo: Any) -> bool:
     """Whether the stored history was read from the repository the remote names, compared as
     GitHub compares names, without case."""
-    source = await repo.get_state(cfg.org, cfg.namespace, STATE_KEY) or cfg.repo
-    return bool(source.lower() == cfg.remote_repo.lower())
+    return (await _source(cfg, repo)).lower() == cfg.remote_repo.lower()

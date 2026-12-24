@@ -108,6 +108,20 @@ class PrHistoryMixin(CodeRepoBase):
                 deleted += n
         return deleted
 
+    async def pr_authors(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
+        """The login that authored each PR, as the ledger's newest row naming one writes it,
+        a tombstoned row included, one statement."""
+        if not pr_numbers:
+            return {}
+        rows = await self._ch.query_all(
+            "SELECT pr_number, argMax(author, version) AS login FROM loom.code_pr_history"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND pr_number IN {prs:Array(UInt32)} AND author != ''"
+            " GROUP BY pr_number",
+            {"org": org, "ns": ns, "prs": sorted(set(pr_numbers))},
+        )
+        return {int(r["pr_number"]): str(r["login"]) for r in rows}
+
     async def merge_commits_of(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
         """The ledger's merge commit for each PR, one statement."""
         nums = sorted({int(n) for n in pr_numbers if int(n) > 0})

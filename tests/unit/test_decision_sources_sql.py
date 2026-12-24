@@ -16,6 +16,7 @@ import pytest
 
 from server.core import governance_journal
 from server.erasure.store import steps_lineage
+from server.memory.app import speaker_decisions
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources as store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -299,3 +300,66 @@ async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: Kep
         pages.append([(e.key[4], e.source_uri) for e in page])
         after = (page[-1].key[4], page[-1].source_uri)
     assert pages == [[("decision:1", "a.md"), ("decision:1", "b.md")], [("decision:2", "a.md")]]
+
+
+OLD, OWN = "pr:github.com/Org/App#4", "pr:github.com/fork/app#4"
+
+
+async def _keys(ch: Any) -> dict[str, list[str]]:
+    rows = await ch.query_all(
+        "SELECT memory_key, speaker_keys FROM loom.decision_sources FINAL ORDER BY memory_key"
+    )
+    return {str(r["memory_key"]): list(r["speaker_keys"]) for r in rows}
+
+
+async def test_an_edge_takes_its_authors_key_over_the_version_read_alone(ch: KeptCH) -> None:
+    """Fails when the key lands over a head another writer moved, or changes another
+    column of the edge: a moved `changed_at` reads as a late extraction."""
+    read, moved = _edge("a", OLD), _edge("b", OLD)
+    for e in (read, moved):
+        await _put(ch, e)
+    await _put(ch, replace(moved, state="refused"), V1 + 1)
+    [before] = (await store.edges_of_decisions("o", [read.key], ch=ch))[read.key]
+    named = "uid:github:Org"
+    assert await store.set_person_key([(read, named), (moved, named)], ch=ch) == 1
+    assert await _keys(ch) == {"a": [named], "b": []}
+    [after] = (await store.edges_of_decisions("o", [read.key], ch=ch))[read.key]
+    assert after == replace(before, speaker_keys=(named,), version=V1 + 1)
+
+
+async def test_a_decision_is_the_named_authors_or_else_the_citations(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two authors of one number are taken for each other, when an address is
+    compared by case, or when a page past the first is not read."""
+    monkeypatch.setattr(store, "_default_client", lambda: ch)
+    monkeypatch.setattr(speaker_decisions, "PR_EDGES_PAGE", 2)
+    for e in (
+        _edge("own", OWN),
+        _edge("old", OLD),
+        _edge("old_refused", OLD, state="refused"),
+        _edge("other", "pr:github.com/team/lib#4"),
+        _edge("own_refused", OWN, state="refused"),
+        _edge("page", "doc.md"),
+    ):
+        await _put(ch, e)
+
+    async def authors(numbers: list[int]) -> dict[int, str]:
+        return {n: "Org" for n in numbers if n == 4}
+
+    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
+    held = await _keys(ch)
+    assert {k for k, v in held.items() if v == ["uid:github:Org"]} == {"old", "old_refused"}
+
+    async def found(login: str, *cited: str) -> list[str]:
+        keys = await speaker_decisions.read_back(
+            "o", "docs", set(cited), lambda kind, ident: (kind, ident) == ("github", login)
+        )
+        return [k[4] for k in keys]
+
+    assert await found("Org") == ["old", "old_refused"]
+    # Another person's 4, even where the address is the same one.
+    assert await found("fork", OWN.lower(), OLD.lower()) == ["own"]
+    assert await speaker_decisions.authors_named("o", ["docs", "x"], ["ORG"], limit=9) == {
+        "docs": ["Org"]
+    }

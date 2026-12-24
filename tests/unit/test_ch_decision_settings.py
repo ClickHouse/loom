@@ -28,6 +28,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -506,7 +507,7 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     answers = {"FROM loom.code_pr_history": [{"pr_number": 7}]}
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
-        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: "acme/app"})
+        patch.setattr(person_rows, "citation_repositories", AsyncMock(return_value={"acme/app"}))
         await speaker_saga._record_decisions(run, sw.NS)  # type: ignore[arg-type]
     # The late edges, the changes the person authored, then the edges reading them back.
     assert sum("FROM loom.decision_sources" in r for r in read) == 2, read

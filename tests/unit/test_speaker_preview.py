@@ -386,6 +386,11 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
         return {ns: found[ns] for ns in sorted(found)[:limit]}
 
+    async def authors_named(
+        org: str, namespaces: Any, logins: Any, **_: Any
+    ) -> dict[str, list[str]]:
+        return {}
+
     async def admitted(scope: auth_context.OrgScopeFilter, names: Any) -> list[str]:
         hidden = set(scope.params.get("ns_hidden") or ())
         return sorted(ns for ns in names if ns not in hidden)
@@ -436,6 +441,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+    monkeypatch.setattr(speaker_decisions, "authors_named", authors_named)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
     return w
 

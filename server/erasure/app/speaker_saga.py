@@ -1322,23 +1322,26 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
 
 async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
     """The decisions read back from the descriptions of the changes the person's logins
-    authored in `ns`'s history, DECISION_BATCH changes a read: `speaker.code_rows` strips
-    those descriptions, and a decision mined from one quotes the person."""
+    authored in `ns`: `speaker.code_rows` strips those descriptions, and a decision mined
+    from one quotes the person. The changes are those of the stored history, read
+    DECISION_BATCH at a time, and those of a history deleted since, whose author the
+    decision's edge names (`speaker_decisions.read_back`)."""
     logins = await run.logins()
-    repo = person_rows.citation_repositories(run.org).get(ns) if logins else None
-    if repo is None:
+    if not logins and not run.person.uids:
         return []
-    keys: set[MemoryKey] = set()
+    repositories = await person_rows.citation_repositories(run.org, ns) if logins else ()
+    cited: set[str] = set()
     after = 0
-    while prs := await speaker_code_rows.authored_changes(
-        run.org, ns, logins, after=after, limit=DECISION_BATCH
+    while repositories and (
+        prs := await speaker_code_rows.authored_changes(
+            run.org, ns, logins, after=after, limit=DECISION_BATCH
+        )
     ):
-        cited = [pr_citation(repo, n) for n in prs]
-        keys.update(await speaker_decisions.read_back(run.org, ns, cited))
+        cited.update(pr_citation(repo, n) for repo in repositories for n in prs)
         if len(prs) < DECISION_BATCH:
             break
         after = prs[-1]
-    return sorted(keys)
+    return await speaker_decisions.read_back(run.org, ns, cited, run.person.has_uid)
 
 
 async def step_decisions(run: SpeakerRun) -> int:

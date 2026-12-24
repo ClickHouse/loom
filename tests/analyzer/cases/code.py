@@ -471,6 +471,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.pr_merge_facts(ORG, NS, pr_number=1, within_head=False)
     # The linked fixes' merge commits, one statement; the fix a bisect blames from
     await repo.merge_commits_of(ORG, NS, [1, 2])
+    await repo.pr_authors(ORG, NS, [1, 2])
     await repo.merge_commit_of(ORG, NS, 1)
     # The oldest merge a why answer's blame starts from, on any branch and on one
     await repo.ledger_horizon_row(ORG, NS, branch="" if tests_flag else "main")

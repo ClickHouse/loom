@@ -648,6 +648,8 @@ async def test_github_is_asked_for_the_repository_of_the_entrys_remote(
         ("team/loom", "https://git.example.com/team/loom.git", "git.example.com/team/loom"),
         ("Org/Repo", "", "Org/Repo"),
         ("Org/Repo", "/srv/git/repo.git", "Org/Repo"),
+        # One repository in two spellings: the entry's own, which stored citations hold.
+        ("Org/Repo", "https://github.com/org/repo.git", "Org/Repo"),
     ],
 )
 def test_a_forge_is_asked_about_the_repository_the_remote_names(

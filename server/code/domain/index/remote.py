@@ -375,11 +375,14 @@ def remote_repo(repo: str, git_remote: str) -> str:
     `host/owner/name` on any other host), as `forgejo_api_repo` reads a Forgejo entry's;
     `repo` where the remote names none (no remote, a path on the machine). An entry's name
     may differ from its remote's: the entries of one repository share one name
-    (`repo_members`), and a branch of it may be fetched from another copy."""
+    (`repo_members`), and a branch of it may be fetched from another copy. A name that
+    differs from the remote's only in case keeps its spelling, which stored citations
+    hold (`lineage.pr_citation`)."""
     try:
-        return parse_remote(git_remote).repo if git_remote else repo
+        remote = parse_remote(git_remote).repo if git_remote else repo
     except ValueError:
         return repo
+    return repo if remote.lower() == repo.lower() else remote
 
 
 def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:

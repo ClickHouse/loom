@@ -15,6 +15,7 @@ from server.code.app import pr_history_source as step
 from server.code.app.index.entry_lock import EntryLockLost
 from server.code.store.index import CodeRepo
 from server.core import leases
+from server.memory.app import speaker_decisions
 from tests.unit.claims_fake import HeldLease, held_leases
 from tests.unit.code_fixtures import repo_config
 
@@ -50,6 +51,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     ready = AsyncMock(return_value=True)
     monkeypatch.setattr(step.machines, "fleet_at", ready)
     monkeypatch.setattr(step, "get_client", lambda: None)
+    monkeypatch.setattr(speaker_decisions, "name_authors", AsyncMock(return_value=True))
     return ready
 
 
@@ -147,6 +149,39 @@ async def test_a_step_another_process_runs_is_left_to_it(
     ch = _CH()
     assert "another process" in await step.settle(_entry(), CodeRepo(ch))
     assert ch.writes == []
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_deleted_while_a_decision_waits_for_its_author(
+    monkeypatch: pytest.MonkeyPatch, fleet: AsyncMock
+) -> None:
+    held_leases(monkeypatch)
+    named = AsyncMock(return_value=False)
+    monkeypatch.setattr(speaker_decisions, "name_authors", named)
+    ch, cfg = _CH(), _entry()
+    assert "not read" in await step.settle(cfg, CodeRepo(ch))
+    assert ch.writes == []
+    # What an older build cited, and what this one cites before the step has run.
+    assert named.await_args.args[:3] == (
+        cfg.org,
+        cfg.namespace,
+        {"github.com/org/app", "github.com/fork/app"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_citations_follow_the_repository_the_history_was_read_from() -> None:
+    async def cited(cfg: Any, **state: str) -> set[str]:
+        return set(await step.cited_repositories(cfg, CodeRepo(_CH(**state))))
+
+    assert await cited(_entry("Org/App", "https://github.com/org/app.git")) == {
+        "github.com/org/app"
+    }
+    assert await cited(_entry(), pr_history_source="fork/app") == {"github.com/fork/app"}
+    assert await cited(_entry(), pr_history_source="team/app") == {
+        "github.com/team/app",
+        "github.com/fork/app",
+    }
 
 
 def test_the_gate_constant_names_its_file() -> None:

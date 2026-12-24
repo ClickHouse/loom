@@ -88,9 +88,10 @@ cursor on each run until the window is done
 A GitHub entry's history is that of the repository its remote names, whatever the entry is
 named. An entry that holds another repository's history, because an older version read the
 repository it is named after or because the operator moved its remote, has that history
-deleted once, before the next read, and collected again from the window's start. During a
-rolling upgrade this waits until every server runs the new version, and the entry's history
-is not read meanwhile
+deleted once, before the next read, and collected again from the window's start. The
+decisions read back from that history stay, each with the login of the pull request's
+author, so that a person's erasure still finds them. During a rolling upgrade this waits
+until every server runs the new version, and the entry's history is not read meanwhile
 ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 750).
 
 A description can end with a Loom decisions block: the decisions behind the change,

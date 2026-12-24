@@ -35,7 +35,11 @@ most 600 characters), the support check's flags, and the edge's `state`, `cause`
 serve "the decisions of a document" and "the edge of a row". The columns of a decision's
 versions are read and copied by every rewrite and written by no writer yet:
 `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
-([versions and their sources](#versions-and-their-sources)).
+([versions and their sources](#versions-and-their-sources)). One case writes
+`speaker_keys`: before a repository entry's pull request history is deleted because it was
+read from another repository, each edge citing one of its pull requests gets the author's
+login as `uid:github:<login>` (`speaker_decisions.name_authors`), since the deleted row
+was what named the author.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -554,7 +558,7 @@ pass apart before trusting a count above 0.
 ## Erasure
 
 Quotes are document text, and `speaker` and `speaker_keys` are the label and person keys
-of whoever said the outcome quote, so the erasure census counts the table, an edge holding
+of whoever said the outcome quote, or of the author of the pull request it is from, so the erasure census counts the table, an edge holding
 any of them:
 
 - **Namespace** (`decision_sources.delete`): every edge of the namespace's decisions is

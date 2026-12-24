@@ -219,6 +219,19 @@ def _in_view(found: Iterable[str], view: OrgWideView | None) -> list[str]:
     return [ns for ns in found if view is None or admits_org_wide(ns, view)]
 
 
+async def _authors(
+    org: str, namespaces: Sequence[str], logins: Sequence[str], **view: Any
+) -> dict[str, list[str]]:
+    """namespace -> each of `logins` as its change history, or the lineage of a decision
+    read back from a history deleted since, writes it (`person_rows.authors_by_namespace`,
+    `speaker_decisions.authors_named`, which take `view`)."""
+    rows = await person_rows.authors_by_namespace(org, namespaces, logins, **view)
+    edges = await speaker_decisions.authors_named(org, namespaces, logins, **view)
+    return {
+        ns: sorted({*rows.get(ns, ()), *edges.get(ns, ())}) for ns in sorted(rows.keys() | edges)
+    }
+
+
 async def _code_reach(
     org: str,
     reach: _Reach,
@@ -227,16 +240,16 @@ async def _code_reach(
     elsewhere: Mapping[str, tuple[str, str]],
 ) -> tuple[_Reach, dict[str, list[str]]]:
     """(the reach, under `["*"]` with each of `repositories`' namespaces in the caller's
-    view whose change history holds a row by one of `logins`, and each of `elsewhere`'s,
+    view that holds a row by one of `logins` (`_authors`), and each of `elsewhere`'s,
     whose block says its history was not searched, all counted under S0's bound; each
     repository namespace the preview may search -> `logins` as its rows write them)."""
     if not logins or not (repositories or elsewhere):
         return reach, {}
     if reach.star is None:
         named = sorted(repositories.keys() & set(reach.namespaces))
-        return reach, await person_rows.authors_by_namespace(org, named, logins, limit=len(named))
+        return reach, await _authors(org, named, logins, limit=len(named))
     cap = settings.erasure_preview_org_max_namespaces
-    authors = await person_rows.authors_by_namespace(
+    authors = await _authors(
         org,
         sorted(repositories),
         logins,

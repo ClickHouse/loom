@@ -11,6 +11,7 @@ as it wrote them.
 from __future__ import annotations
 
 import argparse
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta
@@ -25,10 +26,16 @@ from server.code.store import backport_gaps
 from server.code.store.index import CodeRepo, build_row, pr_decision_reads
 from server.code.store.pr_reviews_rows import review_rows
 from server.code.workers import pr_history as w
-from server.core import instances
+from server.core import governance_journal, instances, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.paths import MIGRATIONS_DIR
+from server.erasure.app import saga_steps, speaker_preview, speaker_saga
+from server.erasure.domain import scopes
+from server.erasure.domain.speaker_match import HashedPerson
+from server.erasure.store import pg_ledger
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
+from server.memory.store import decision_sources
 from server.settings import settings
 from tests.integration._resources import unique_org
 
@@ -524,3 +531,167 @@ async def test_a_backfill_command_takes_the_same_step(
         "code_gh_items": FORKS_OWN["code_gh_items"] if command == "items" else [],
     }
     assert (await _state(cfg))["pr_history_source"] == "fork/app"
+
+
+async def _mined(cfg: RepoConfig, key: str, citation: str, namespace: str = "") -> None:
+    """A live decision read back from the PR `citation` names, as its lineage edge holds it."""
+    await decision_sources.write_edges(
+        [
+            LineageEdge(
+                org=cfg.org,
+                key=(namespace or cfg.namespace, EXTRACTOR_AGENT, "-", "-", key),
+                doc_namespace=cfg.namespace,
+                source_uri=citation,
+                memory_id=str(uuid.uuid4()),
+                section="",
+                doc_revision=0,
+                origin="document",
+                item_type="pr_description",
+                item_time=None,
+                quotes=(),
+                outcome_quote_sha256="",
+                check_flags=(),
+                state="live",
+                cause="",
+                kept_by="",
+                pass_id="",
+            )
+        ]
+    )
+
+
+async def _decisions(cfg: RepoConfig) -> dict[str, list[str]]:
+    """Each decision still read back from a PR of the entry -> the person keys of its edge."""
+    rows = await get_client().query_all(
+        "SELECT memory_key, speaker_keys FROM loom.decision_sources FINAL"
+        " WHERE org = {org:String} AND doc_namespace = {ns:String} AND state != 'deleted'",
+        {"org": cfg.org, "ns": cfg.namespace},
+    )
+    return {r["memory_key"]: list(r["speaker_keys"]) for r in rows}
+
+
+async def _erase(cfg: RepoConfig, login: str) -> None:
+    """The step of a person's erasure that purges the decisions quoting them, for a request
+    naming the person by a code-host login alone."""
+    request = {
+        "namespaces": [cfg.namespace],
+        "identifiers": {"upstream_ids": [f"github:{login}"]},
+        "selection": {},
+        "titles": {},
+        "retitle_later": False,
+        "include_naming_decisions": False,
+    }
+    asked = scopes.parse_speaker_scope(json.dumps(request))
+    stored = scopes.hash_speaker_scope(
+        cfg.org, asked, preview_sha256="", narrowed={}, decisions_reach="org"
+    )
+    scope = scopes.parse_speaker_scope(stored)
+    row = {
+        "org": cfg.org,
+        "id": str(uuid.uuid4()),
+        "scope_type": "speaker",
+        "scope_value": stored,
+        "requested_at": NOW,
+    }
+    if pg.enabled():
+        await pg_ledger.record(row)
+    run = speaker_saga.SpeakerRun(
+        org=cfg.org,
+        erasure_id=row["id"],
+        scope=scope,
+        person=HashedPerson.of_scope(cfg.org, scope),
+        detail=speaker_saga._fresh_detail(),
+        requested_at=NOW,
+        actor="human:ada",
+        reference="T-7",
+        namespaces=scope.namespaces,
+    )
+    await speaker_saga.step_decisions(run)
+
+
+@pytest.mark.parametrize("cited", ["Org/App", "org/app"])
+async def test_an_erasure_finds_a_decision_citing_either_spelling_of_the_repository(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    cited: str,
+) -> None:
+    cfg = entry("Org/App", "https://github.com/org/app.git")
+    await _older_build_read(cfg)  # 4 is org's
+    await _mined(cfg, "theirs", f"pr:github.com/{cited}#4")
+    await _mined(cfg, "unread", f"pr:github.com/{cited}#6")
+    assert (await w.run_pass()).errors == []
+    await _erase(cfg, "org")
+    assert list(await _decisions(cfg)) == ["unread"]
+
+
+@pytest.mark.parametrize(("who", "left"), [("org", ["fork4"]), ("fork", ["org4", "org4too"])])
+async def test_each_author_of_a_number_two_repositories_share_is_erased_alone(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    who: str,
+    left: list[str],
+) -> None:
+    """The step deletes the row that says who wrote org/app's 4; its decisions, one of them
+    in another namespace, still go with their author, and no other's do."""
+    cfg = entry()
+    await _older_build_read(cfg)
+    await _mined(cfg, "org4", "pr:github.com/org/app#4")
+    await _mined(cfg, "org4too", "pr:github.com/org/app#4", namespace="notes")
+    assert (await w.run_pass()).errors == []
+    await _mined(cfg, "fork4", "pr:github.com/fork/app#4")
+    assert await _titles(cfg) == FORKS_OWN
+    await _erase(cfg, who)
+    assert sorted(await _decisions(cfg)) == left
+
+
+async def test_an_erasure_before_the_step_finds_the_decision_too(
+    entry: Callable[..., RepoConfig], asked: list[tuple[str, str]], fleet: dict[str, int]
+) -> None:
+    """While an older server holds the step back, the stored history is still org/app's."""
+    cfg = entry()
+    await _older_build_read(cfg)
+    await _mined(cfg, "org4", "pr:github.com/org/app#4")
+    fleet["older"] = BEFORE
+    await w.run_pass()
+    await _erase(cfg, "fork")
+    assert list(await _decisions(cfg)) == ["org4"]
+    await _erase(cfg, "org")
+    assert await _decisions(cfg) == {}
+
+
+async def test_the_step_keeps_the_author_of_a_cited_pr_and_no_other(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Of everything deleted, the login alone stays, on the edge of the decision: in a step
+    cut short and done again too, where a preview finds it, and until the namespace goes."""
+    cfg = entry()
+    await _older_build_read(cfg)
+    await _mined(cfg, "org4", "pr:github.com/org/app#4", namespace="notes")
+    await _mined(cfg, "elsewhere", "pr:github.com/team/lib#4")
+    await _mined(cfg, "unread", "pr:github.com/org/app#6")
+    real, cut = CodeRepo.delete_pr_history, []
+
+    async def cut_after_the_delete(self: Any, org: str, ns: str) -> int:
+        deleted = await real(self, org, ns)
+        if not cut:
+            cut.append(deleted)
+            raise ConnectionError("cut after the delete")
+        return deleted
+
+    monkeypatch.setattr(CodeRepo, "delete_pr_history", cut_after_the_delete)
+    assert (await w.run_pass()).errors == [f"{cfg.label}: ConnectionError: cut after the delete"]
+    assert (await w.run_pass()).errors == []
+    named = {"org4": ["uid:github:org"], "elsewhere": [], "unread": []}
+    assert await _decisions(cfg) == named
+    found = await speaker_preview._authors(cfg.org, [cfg.namespace], ["ORG", "ann"], limit=1)
+    assert found == {cfg.namespace: ["org"]}
+
+    # The namespace's own edges go, and another namespace's no longer names the person.
+    with governance_journal.journalled_by("erasure.request"):
+        await saga_steps._step_delete_decision_sources_by_ns(cfg.org, cfg.namespace)
+    assert await _decisions(cfg) == {"org4": []}
