@@ -102,13 +102,14 @@ addresses ([live queries](../features/live-queries.md#call-an-operation)).
 ## 5. Move memory stores
 
 Export each memory store as JSON lines, one memory a line, with `value` and, as each row
-has them, `tags`, `valid_at`, `source_trace`, `category` and `sensitivity`. Then:
+has them, `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and `sensitivity`.
+Then:
 
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
-2. Then `loom memory import` sends the rows in batches of 200, each with an idempotency
-   key, and records each answered batch in a checkpoint. A stopped import goes on with
+2. Then `loom memory import` sends the rows in batches of at most 200, each with an
+   idempotency key, and records each answered batch in a checkpoint. A stopped import goes on with
    `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
 3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of
@@ -229,8 +230,9 @@ only to readers of all of them
   payload never read through Loom. A write that sends `derived_from_complete` is refused
   422 `declares_derivation_required`, so a write's label always holds its run's reads.
 - Check `label_checked` and `input_namespaces` on each reply. A client that must never
-  store a derived write unlabelled holds its writes until `ops.capabilities` reports
-  `write_labels` as `enforced`.
+  store a derived write unlabelled is built with `require_write_labels`: until
+  `ops.capabilities` reports `write_labels` as `enforced`, it refuses each write that
+  computes a label and sends nothing.
 - A write under a person's audience is served to that person alone: never store what a
   direct message said in a shared namespace.
 - Never route output derived from Loom reads back in through an ingest source.
@@ -249,7 +251,7 @@ A refused write stores nothing:
 
 - 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide` or
   `label_shadow` is a bug in what the write declares: alert, and never send it again as
-  it is. `memory.set` stores a write that misses its derivation instead (below).
+  it is. `memory.set` stores one such write instead (below).
 - 422 with reason `derived_from_mirror` means the content may not be stored: its label
   would name a mirrored source's items.
 - 503 with reason `derivation_pending`, and `rollout_incomplete` while an upgrade reaches
@@ -259,16 +261,16 @@ A read by a bot that can write is refused 503 with reason `run_label_unavailable
 record of what it served could not be stored: nothing the read found reached the bot. Read
 again after `Retry-After`.
 
-Two writes that miss their derivation are refused 422 `derivation_required` by
-`knowledge.upsert` and stored by `memory.set`, which is stable: a bot's write that
-declares nothing after reading nothing, and `labels: []` after the run read another
-namespace. `memory.set` stores each without a label, so every reader of the target is
-served it, and answers `label_checked: false` with `label_unchecked_reason`
-`derivation_required`. A client treats that answer as the 422.
+A bot's write that declares nothing after reading nothing is refused 422
+`derivation_required` by `knowledge.upsert` and stored by `memory.set`, which is stable.
+`memory.set` stores it without a label, so every reader of the target is served it, and
+answers `label_checked: false` with `label_unchecked_reason` `derivation_required`. A
+client treats that answer as the 422. `labels: []` after the run read another namespace
+is refused 422 `derivation_required` by both.
 
 **Surface:** `run.begin` (`parent_run`), `memory.set` and `knowledge.upsert` (`labels`,
 `derived_from`, `derived_from_run`, `derived_from_complete`, `label_checked`,
-`label_unchecked_reason`, `input_namespaces`).
+`label_unchecked_reason`, `input_namespaces`), and `require_write_labels`.
 
 ## What stays with the framework
 
@@ -360,6 +362,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `agent.audience.check_members`   | SDK     | Python and TypeScript | 11      |
 | `agent.coverage.asker_note`      | SDK     | Python and TypeScript | 11      |
 | `membership_cache_s`             | SDK     | Python and TypeScript | 11      |
+| `require_write_labels`           | SDK     | Python and TypeScript | 12      |
 | `loom memory import`             | command | SDK CLI               | 5       |
 | `loom memory consolidate`        | command | SDK CLI               | 5       |
 | `loom bot create`                | command | server CLI            | 8, 11   |

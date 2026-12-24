@@ -38,6 +38,8 @@ GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
 HEADLESS = ROOT / "docs/guides/headless-bots.md"
 EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 TS_SDK = ROOT / "sdk/typescript/src"
+# Where the TypeScript Agent takes a constructor option: its own options, or its client's.
+TS_OPTIONS = ("AgentOptions", "TransportOptions")
 TABLE = "## Ops and settings this guide names"
 CLOSING = ("## What stays with the framework", "## Worked example", TABLE, "## Related")
 STEPS = range(1, 13)
@@ -356,14 +358,14 @@ def test_every_sdk_row_resolves() -> None:
     for row in _of("SDK"):
         assert row.where in SDKS, row
         if row.name.startswith("agent."):
-            path, scope = row.name.split(".")[1:], "Agent"
+            path, scopes = row.name.split(".")[1:], ("Agent",)
             assert callable(functools.reduce(getattr, path, agent)), row
         else:
-            # An option of the constructor, which TypeScript takes in the Agent's options.
-            path, scope = [row.name], "AgentOptions"
+            path, scopes = [row.name], TS_OPTIONS
             assert row.name in options, row
         if "TypeScript" in row.where:
-            assert ts_reaches(typescript, path, scope), f"{row.name}: not on the TypeScript {scope}"
+            reached = any(ts_reaches(typescript, path, scope) for scope in scopes)
+            assert reached, f"{row.name}: not on the TypeScript {' or '.join(scopes)}"
 
 
 def test_the_typescript_walk_follows_the_agents_members() -> None:

@@ -605,21 +605,18 @@ from loom import Agent
 
 async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-triage") as a:
     # From a CI webhook payload, never read through Loom: its label is empty.
-    await a.client.memory.set(
-        {
-            "memory_key": "flaky/ingest_retry_test",
-            "value": "Times out against the storage mock.",
-            "tags": ["failure", "ingest"],
-            "labels": [],
-        }
+    await a.memory.set(
+        "flaky/ingest_retry_test",
+        "Times out against the storage mock.",
+        tags=["failure", "ingest"],
+        labels=[],
     )
     hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
     ans = await a.memory.ask("which suites flaked this week?")
 ```
 
 The store comes before the search, so the run has read nothing when it declares the empty
-label. `a.memory.set` takes no `labels`, so the example sends the op's own body through
-`a.client.memory.set`.
+label.
 
 `Agent` reads the server from `base_url=` or `LOOM_BASE_URL`, and the token from
 `api_key=`, `LOOM_API_KEY`, then `~/.loom/token`. `audience=` or `LOOM_AUDIENCE` names who
