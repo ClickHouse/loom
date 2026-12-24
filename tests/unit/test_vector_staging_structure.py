@@ -5,8 +5,9 @@ build's statements for them run on clickhouse-local against schemas/schema.sql.
 A defect these fail on: a column, type, order, sort key, partition key or index of a
 graph table that its staging table lacks; a fleet gate that names another migration
 than the one that creates the staging tables; a staging merge that builds a graph; a
-read of the graphs' mutation that counts another partition's or an older build's; and a
-swap that leaves rows out of the graph table.
+read of the graphs' mutation that counts another partition's or an older build's, or
+that still counts one that was killed; and a swap that leaves rows out of the graph
+table.
 """
 
 from __future__ import annotations
@@ -143,3 +144,33 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
         "FROM system.parts WHERE database = 'loom' AND table = 'chunk_vectors' AND active"
     )
     assert [(int(r["graphs"]), int(r["parts"])) for r in moved] == [(1, 1)]
+
+
+@needs_clickhouse
+def test_a_killed_graph_mutation_leaves_the_mutations_read(tmp_path: Path) -> None:
+    """A MergeTree table drops a killed mutation from `system.mutations` and flags none:
+    the read of a partition's graph mutations counts one fewer than the build sent,
+    which is how the build reads the kill. One clickhouse-local run, with the merges
+    stopped, keeps the mutation under way until it is killed."""
+    ch = _Local(tmp_path, "chunks", "chunk_supersessions", "chunk_vectors_staging")
+    ch.run(_CHUNKS, ns="docs")
+    skip = docs_repo.FILL_SETTINGS["materialize_skip_indexes_on_insert"]
+    span = {"org": "o", "ns": "docs", "model": "m", "dim": 3072, "after": "", "upto": "doc://9"}
+    fill = f"SET materialize_skip_indexes_on_insert = {skip}"
+    ch.run(docs_repo.FILL_STAGING, fill, **span, rows=100)
+    (row,) = ch.run(docs_repo.PARTITION_IDS_STAGING, org="o", ns="docs", model="m")
+    read = {"table": DOCUMENT_INDEX.staging_name, "since": "2000-01-01 00:00:00.000"}
+    read |= {"persist": MATERIALIZE_FAIL_SECONDS, "pid": row["partition_id"]}
+
+    running, killed = ch.run(
+        staging.MATERIALIZE_STATE,
+        f"SYSTEM STOP MERGES {DOCUMENT_INDEX.staging_table}",
+        "SET mutations_sync = 0",
+        staging.materialize_sql(DOCUMENT_INDEX),
+        f"{staging.MATERIALIZE_STATE} FORMAT JSONEachRow",
+        f"KILL MUTATION WHERE table = '{DOCUMENT_INDEX.staging_name}' SYNC FORMAT Null",
+        **read,
+    )
+
+    assert (int(running["n"]), int(running["done"]), int(running["killed"])) == (1, 0, 0)
+    assert (int(killed["n"]), int(killed["killed"]), killed["failure"]) == (0, 0, "")

@@ -954,11 +954,11 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
-    for staging in (False, True):
-        await V.missing(ORG, NS, **span, staging=staging, ch=ch)
-        await V.fill(ORG, NS, **span, rows=10, staging=staging, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", staging=staging, ch=ch)
-        await V.stored_key(ORG, NS, model="m", staging=staging, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
@@ -1030,11 +1030,11 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
-    for staging in (False, True):
-        await V.missing(ORG, NS, **span, staging=staging, ch=ch)
-        await V.fill(ORG, NS, **span, rows=10, staging=staging, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", staging=staging, ch=ch)
-        await V.stored_key(ORG, NS, model="m", staging=staging, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
     await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)

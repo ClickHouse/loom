@@ -214,7 +214,7 @@ class _Namespace:
             after="",
             upto="doc://~",
             rows=100_000,
-            staging=True,
+            staged=True,
         )
 
     async def index_is_the_live_chunks(self) -> int:

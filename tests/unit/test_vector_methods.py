@@ -252,6 +252,26 @@ def test_a_build_that_keeps_its_graph_serving_serves_hnsw(store: str, value: str
     assert (other.serving, other.phase, other.table) == ("codes_first", value, None)
 
 
+def test_only_a_build_row_is_read_for_the_graph_it_keeps_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cached state is built on a request's path: a row of any other slot, a purge
+    row that lists ids or a method row, is not parsed for the graph a build keeps
+    serving, even with a detail that would say so."""
+    detail = json.dumps({vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 10}})
+    rows = [
+        {"namespace": NS, "slot": slot, "value": "x", "detail": detail}
+        for slot in (vi.METHOD, vi.PURGE, vi.RESET, "build/code/repo")
+    ]
+    parsed: list[str] = []
+    loads = json.loads
+    monkeypatch.setattr(vi.json, "loads", lambda text: parsed.append(text) or loads(text))
+
+    read = state._State(rows, frozenset({NS}), 0)
+
+    assert read.values.serving_graphs == frozenset() and parsed == []
+
+
 async def test_an_unreadable_state_serves_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unreadable(spec: vi.IndexSpec, org: str) -> None:
         return None

@@ -157,7 +157,8 @@ WRITE_PURGE_DUE = (
 # A `build` row, not `ready`, of a build that keeps the graph it replaces serving
 # (`domain.serves_graph`), of the table aliased `b`.
 _SERVES_GRAPH = (
-    f"COALESCE(b.value <> '{READY}' AND b.detail ->> '{SERVING}' = '{HNSW}' "
+    f"COALESCE(b.slot = '{BUILD}' AND b.value <> '{READY}' "
+    f"AND b.detail ->> '{SERVING}' = '{HNSW}' "
     f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
 )
 # The value of every slot of the org's namespaces, the reason its detail holds, and

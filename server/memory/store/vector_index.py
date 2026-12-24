@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
@@ -38,6 +37,7 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.budget import switched_off
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
+    FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
@@ -126,11 +126,7 @@ MISSING = f"SELECT count() AS n {_missing_rows(_INDEX)}"
 FILL = _fill(_INDEX)
 MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING)}"
 FILL_STAGING = _fill(_STAGING)
-# How much sooner than FILL_TIME_LIMIT_SECONDS a fill statement is stopped, as for the
-# document index.
-# not a setting: the wait before a drop is derived from the same limit.
-FILL_COMMIT_MARGIN_SECONDS = 20
-FILL_SECONDS = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
+# The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
     **SOURCE_SETTINGS,
@@ -267,7 +263,6 @@ ORPHANS = (
     "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.memory_vector_state FINAL "
     f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
 )
-_HEX = re.compile(r"[0-9a-f]+")
 
 
 # --- The writes ---
@@ -357,13 +352,13 @@ async def missing(
     dim: int,
     after: str,
     upto: str,
-    staging: bool = False,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """The servable heads of a range that hold no index row, or no row of the staging
-    table with `staging`."""
+    table with `staged`."""
     rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staging].missing,
+        _BUILD_READS[staged].missing,
         _range_params(org, namespace, model, dim, after, upto),
         settings=SOURCE_SETTINGS,
     )
@@ -379,16 +374,16 @@ async def fill(
     after: str,
     upto: str,
     rows: int,
-    staging: bool = False,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Copy the index rows of at most `rows` of those heads into the index table, or
-    the staging table with `staging`, inside ClickHouse: no vector passes through the
+    the staging table with `staged`, inside ClickHouse: no vector passes through the
     process, and the part is written without its graph. The statement runs at the
     `background` traffic class's priority, below every read a request makes."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _BUILD_READS[staging].fill,
+            _BUILD_READS[staged].fill,
             params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -417,27 +412,25 @@ async def counts(
 
 
 async def _scopes(
-    org: str, namespace: str, model: str, staging: bool, ch: _CHClient
+    org: str, namespace: str, model: str, staged: bool, ch: _CHClient
 ) -> dict[str, str]:
     """The scope of each of the namespace's partitions of `model` in the index table, or
-    the staging table with `staging`, by partition id, read under the namespace's own
+    the staging table with `staged`, by partition id, read under the namespace's own
     predicate and checked to be hexadecimal before it names a partition."""
     rows = await ch.query_all(
-        _BUILD_READS[staging].partition_ids, params={"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
     scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
-    if not all(_HEX.fullmatch(i) for i in scopes):
-        table = _STAGING if staging else _INDEX
-        raise ValueError(f"{table} returned a partition id that is not hexadecimal")
+    staging.checked_ids(_STAGING if staged else _INDEX, scopes)
     return scopes
 
 
 async def partition_ids(
-    org: str, namespace: str, *, model: str, staging: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> list[str]:
     """The ids of the namespace's partitions of `model` in the index table, or the
-    staging table with `staging`: one per scope."""
-    return sorted(await _scopes(org, namespace, model, staging, ch or _default_client()))
+    staging table with `staged`: one per scope."""
+    return sorted(await _scopes(org, namespace, model, staged, ch or _default_client()))
 
 
 async def parts(
@@ -485,12 +478,12 @@ def _key(row: dict[str, Any]) -> Key:
 
 
 async def stored_key(
-    org: str, namespace: str, *, model: str, staging: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> Key | None:
     """The key of one stored vector of the index, or of the staging table with
-    `staging`; None when it holds none."""
+    `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staging].sample_one, {"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 

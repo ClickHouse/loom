@@ -12989,14 +12989,15 @@ in ClickHouse as before.
 PARTITION`; N-1 builds in the index table itself and neither reads nor erases a
      staging table. So N begins and moves no build while `loom.instances` holds a live
      process below migration 382: no staging row exists that N-1's erasure would miss,
-     and N writes no phase N-1 does not know. Meanwhile N verifies a ready index as N-1
-     does. A `building` or `held` row, or one failed for the index cache, that N-1 left
-     in the middle of a build in the index table begins again in the staging table once
-     N-1 is gone (the count's reason `staging`); a row N-1 failed for the recall check or
-     the graphs' mutation stays failed until a newer reset, and a `ready` index N-1 built
-     keeps serving. N's retention pass gives
-     `loom.memory_vectors_staging` the TTL of `loom.memory_vectors`, which N-1's does not
-     know. Before a rollback, set `vector_index_memory_budget_bytes` to `0` and wait for
+     and N writes no phase N-1 does not know. Meanwhile N verifies and audits a ready
+     index as N-1 does, but begins no rebuild of it: a purge request waits for the gate,
+     and a worn index is built again at its first audit after it. A `building` or `held`
+     row, or one failed for the index cache, that N-1 left in the middle of a build in
+     the index table begins again in the staging table once N-1 is gone (the count's
+     reason `staging`); a row N-1 failed for the recall check or the graphs' mutation
+     stays failed until a newer reset, and a `ready` index N-1 built keeps serving. N's
+     retention pass gives `loom.memory_vectors_staging` the TTL of `loom.memory_vectors`,
+     which N-1's does not know. Before a rollback, set `vector_index_memory_budget_bytes` to `0` and wait for
      both staging tables to hold no row as well
      ([rollback](../operations/upgrades.md#rollback)): the builds drop each namespace's
      staging rows with its index. `tests/unit/test_vector_index_worker.py` checks the gate

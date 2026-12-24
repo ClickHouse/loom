@@ -346,7 +346,8 @@ async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest row of every slot of the org's namespaces; from Postgres, each one's
-    namespace, slot and value alone."""
+    namespace, slot and value, the reason its detail holds and whether it serves a graph
+    beside a build (`serves_graph`)."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -558,7 +559,8 @@ def _refuse_shadow(namespace: str) -> None:
 class SlotValues(dict[tuple[str, str], str]):
     """The value of each `(namespace, slot)` of an org's state as this release reads it
     (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
-    graph it replaces serving (`serving_graphs`, `domain.serves_graph`)."""
+    graph it replaces serving (`serving_graphs`, `domain.serves_graph`, which parses the
+    detail of no other slot's row)."""
 
     def __init__(
         self,

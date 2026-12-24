@@ -4,30 +4,23 @@ a partition's graphs and its state, the swap of a partition into the index table
 the namespaces that hold staging rows. The plane's store sends the ones that read its
 source table (`build.IndexStore`), and picks each one's table by `BuildReads`.
 
-A partition id is checked to be hexadecimal before a mutation or a swap names it, and
-every table name is the spec's, never a request's.
+A partition id is checked to be hexadecimal before a mutation or a swap names it
+(`checked_ids`, the check the stores and the erasure step make too), and every table
+name is the spec's, never a request's.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any, Final, NamedTuple
 
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
-from server.core.vectors.index.domain import (
-    FILL_TIME_LIMIT_SECONDS,
-    MATERIALIZE_FAIL_SECONDS,
-    IndexSpec,
-)
+from server.core.vectors.index.domain import FILL_SECONDS, MATERIALIZE_FAIL_SECONDS, IndexSpec
 
-_HEX: Final = re.compile(r"[0-9a-f]+")
-# How much sooner than FILL_TIME_LIMIT_SECONDS the swap is stopped, as each store stops
-# a fill statement: the build stamps the swap as a fill, and an erasure's drop waits
-# that limit out from the stamp.
-# not a setting: the wait before a drop is derived from the same limit.
-REPLACE_MARGIN_SECONDS: Final = 20
-REPLACE_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - REPLACE_MARGIN_SECONDS
+# A partition id as ClickHouse derives one from a partition key.
+_PARTITION_ID: Final = re.compile(r"[0-9a-f]+")
 # What the reason of a mutation ClickHouse killed reads as when it names none.
 KILLED: Final = "the mutation was killed"
 
@@ -44,7 +37,8 @@ STAGING_PARTS = (
 # began: how many, whether every one is done, whether one was killed, and the reason of
 # a failed attempt made `persist` seconds or more after its mutation was created. The
 # partition is named in the command, so two builds in flight never read each other's
-# mutation.
+# mutation. A MergeTree table drops a killed mutation from `system.mutations` rather
+# than flag it (`is_killed`): the build reads that kill from the count.
 MATERIALIZE_STATE = (
     "SELECT count() AS n, min(is_done) AS done, max(is_killed) AS killed, "
     "anyIf(latest_fail_reason, latest_fail_reason != '' "
@@ -94,10 +88,13 @@ class BuildReads(NamedTuple):
     sample_one: str
 
 
-def _hex(pid: str) -> str:
-    if not _HEX.fullmatch(pid):
-        raise ValueError("a staging partition id that is not hexadecimal")
-    return pid
+def checked_ids(table: str, ids: Iterable[str]) -> list[str]:
+    """`ids`, partition ids `table` returned, each checked to be hexadecimal before a
+    statement names it; raises on one that is not."""
+    out = list(ids)
+    if not all(_PARTITION_ID.fullmatch(pid) for pid in out):
+        raise ValueError(f"{table} returned a partition id that is not hexadecimal")
+    return out
 
 
 async def parts(spec: IndexSpec, ids: list[str], *, ch: _CHClient | None = None) -> dict[str, Any]:
@@ -124,8 +121,9 @@ async def parts(spec: IndexSpec, ids: list[str], *, ch: _CHClient | None = None)
 async def materialize(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:
     """Ask ClickHouse to build the graphs of the staging table's partition `pid`: the
     mutation runs in the background."""
+    (pid,) = checked_ids(spec.staging_table, [pid])
     await (ch or _default_client()).execute(
-        materialize_sql(spec), params={"pid": _hex(pid)}, settings={"mutations_sync": 0}
+        materialize_sql(spec), params={"pid": pid}, settings={"mutations_sync": 0}
     )
 
 
@@ -135,8 +133,9 @@ async def materialize_state(
     """The mutations that build the graphs of the staging table's partition `pid`
     created at or after `since` (a build row's stamp): how many (`n`), whether every one
     is done (`done`), and why one failed for good (`failure`, '' with none): it was
-    killed, or an attempt still failed `MATERIALIZE_FAIL_SECONDS` after its mutation was
-    created. An earlier failed attempt is ClickHouse's to try again."""
+    killed and flagged so, or an attempt still failed `MATERIALIZE_FAIL_SECONDS` after
+    its mutation was created. An earlier failed attempt is ClickHouse's to try again. A
+    killed mutation that ClickHouse dropped leaves `n` short of the mutations sent."""
     row = await (ch or _default_client()).query_one(
         MATERIALIZE_STATE,
         {
@@ -154,12 +153,12 @@ async def materialize_state(
 
 async def replace(spec: IndexSpec, pid: str, *, ch: _CHClient | None = None) -> None:
     """Move the staging table's partition `pid` into the index table, in place of the
-    index table's partition of that id, within `REPLACE_SECONDS`."""
-    with statement_timeout(REPLACE_SECONDS):
+    index table's partition of that id, within `FILL_SECONDS`: the build stamps the swap
+    as a fill."""
+    (pid,) = checked_ids(spec.staging_table, [pid])
+    with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            replace_sql(spec),
-            params={"pid": _hex(pid)},
-            settings={"max_execution_time": REPLACE_SECONDS},
+            replace_sql(spec), params={"pid": pid}, settings={"max_execution_time": FILL_SECONDS}
         )
 
 

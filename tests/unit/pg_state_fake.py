@@ -186,7 +186,8 @@ class FakePg:
                     "slot": slot,
                     "value": row["value"],
                     "reason": row["detail"].get("reason"),
-                    "serves_graph": vi.serving_graph(row["value"], row["detail"]) is not None,
+                    "serves_graph": slot == vi.BUILD
+                    and vi.serving_graph(row["value"], row["detail"]) is not None,
                 }
                 for o, ns, slot in keys
                 if o == args[0]

@@ -26,11 +26,11 @@ still commit.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Collection, Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors.index.staging import checked_ids
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID
 
@@ -87,7 +87,6 @@ _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
     "WHERE {where} GROUP BY _partition_id ORDER BY _partition_id"
 )
-_HEX = re.compile(r"[0-9a-f]+")
 
 
 async def _drop_partitions(
@@ -108,10 +107,8 @@ async def _drop_partitions(
         for row in rows
         if str(row["partition_id"]) not in keep
     ]
-    for partition_id, _ in partitions:
-        if not _HEX.fullmatch(partition_id):
-            # Refused before any drop: an id of another shape is not one this step read.
-            raise ValueError(f"{table} returned a partition id that is not hexadecimal")
+    # Refused before any drop: an id of another shape is not one this step read.
+    checked_ids(table, (partition_id for partition_id, _ in partitions))
     for partition_id, _ in partitions:
         await ch.execute(statements[1], params={"partition_id": partition_id})
     return sum(n for _, n in partitions)

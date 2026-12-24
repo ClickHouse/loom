@@ -29,14 +29,18 @@ after the method is turned off or its namespace has no method row, a row deleted
 merge asked for on the index table, a pass that costs more than the state read
 when no namespace has an index, and, with the index turned off for the deployment, an
 index that is still built or vouched for, a partition dropped while a search may still
-read it, and index rows a late writer left that stay in the table. The statements run
-on a real ClickHouse in tests/integration/test_vector_index_build.py.
+read it, and index rows a late writer left that stay in the table. Of the staged build:
+a killed graph mutation sent again, an old graph served past an audit period from the
+build's start or by figures its parts left behind, and a ready index left without its
+stamp behind the fleet gate. The statements run on a real ClickHouse in
+tests/integration/test_vector_index_build.py.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -456,7 +460,9 @@ class _CH:
             failure, runs = self.mutation_failure, self.mutation_runs
             self.mutation_failure, self.mutation_runs = "", False
             done = not failure and not runs
-            self.mutations[p["pid"]] = {"n": 1, "done": int(done), "failure": failure}
+            # The partition's mutations since the build began: the earlier ones are done.
+            sent = self.mutations.get(p["pid"], {}).get("n", 0) + 1
+            self.mutations[p["pid"]] = {"n": sent, "done": int(done), "failure": failure}
             if failure:
                 self.mutations[p["pid"]]["failing_s"] = self.failing_s
             if done:
@@ -685,12 +691,15 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
     assert (begun[vi.STAGING], begun[vi.SERVING]) == (True, vi.BRUTE_FORCE)
     ch.elapse(60)
     await build.run_once()  # drops, fills, finds one part, asks for the graphs
-    assert [d.get("phase") for _, d, _ in ch.builds[1:]] == [vi.PHASE_FILL, vi.PHASE_MATERIALIZE]
+    phases = [d.get("phase") for _, d, _ in ch.builds[1:]]
+    assert phases == [vi.PHASE_FILL, vi.PHASE_MATERIALIZE, vi.PHASE_MATERIALIZE]
     assert ch.builds[1][2] == [vi.DROPPED_AT, vi.FILL_STARTED_AT]
+    # Admitted before the graphs are asked for, and the mutation counted once sent.
+    assert "asked" not in ch.builds[2][1] and ch.builds[3][1]["asked"] == {ch.pid(SCOPE): 1}
     assert ch.index.get(SCOPE, []) == [] and len(ch.staging[SCOPE]) == 6
     ch.elapse(60)
     await build.run_once()  # the graphs are built: the checks, then the swap
-    assert [d.get("phase") for _, d, _ in ch.builds[3:]] == [vi.PHASE_REPLACE, vi.PHASE_CATCH_UP]
+    assert [d.get("phase") for _, d, _ in ch.builds[4:]] == [vi.PHASE_REPLACE, vi.PHASE_CATCH_UP]
     assert ch.builds[-2][2] == [vi.FILL_STARTED_AT]  # the swap is stamped as a fill
     assert ch.builds[-1][2] == [vi.DROPPED_AT]
     assert ch.statements(repo.FILL) == [] and len(ch.statements(repo.FILL_STAGING)) == 1
@@ -711,7 +720,7 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
     d = state.detail
     assert (d["rows"], d["missing"], d["dead"], d["checked_recall"]) == (6, 0, 0, 1.0)
     assert d[vi.SERVING] == vi.HNSW
-    assert {"phase", "cursor", "inserted", vi.STAGING, vi.GRAPH} & set(d) == set()
+    assert {"phase", "cursor", "inserted", "asked", vi.STAGING, vi.GRAPH} & set(d) == set()
     # It never waited, its merges were done at once, and no graph served beside it.
     assert set(state.ages_ms) == set(vi.BUILD_TIMES) - {
         vi.QUEUED_AT,
@@ -958,6 +967,30 @@ async def test_the_build_waits_for_the_staging_merges_until_they_settle(ch: _CH)
     await _until(ch, vi.READY, step_s=120)
 
 
+async def test_each_phase_a_build_writes_is_logged_once(
+    ch: _CH, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One info line for each phase a build's row says, with the one before it: an
+    operator reads from the times of the lines how long each phase took."""
+    caplog.set_level(logging.INFO, logger=engine.__name__)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    lines = [r.getMessage() for r in caplog.records if r.name == engine.__name__]
+    changes = [m.groups() for line in lines if (m := re.search(r": (\w+) after ([\w-]+),", line))]
+    assert changes == [
+        (vi.PHASE_DROP, "-"),
+        (vi.PHASE_FILL, vi.PHASE_DROP),
+        (vi.PHASE_MATERIALIZE, vi.PHASE_FILL),
+        (vi.PHASE_REPLACE, vi.PHASE_MATERIALIZE),
+        (vi.PHASE_CATCH_UP, vi.PHASE_REPLACE),
+    ]
+    assert "chunk_vectors" in lines[0]
+    assert "4 rows" in next(line for line in lines if ": replace after" in line)
+
+
 async def test_a_graph_mutation_under_way_is_waited_for_and_one_that_ended_short_is_sent_again(
     ch: _CH,
 ) -> None:
@@ -1045,12 +1078,13 @@ async def test_a_failed_attempt_of_the_graphs_mutation_fails_no_build(ch: _CH) -
     assert failed == before
 
 
-@pytest.mark.parametrize("how", ["failing", "killed"])
+@pytest.mark.parametrize("how", ["failing", "killed", "dropped"])
 async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH, how: str) -> None:
     """A mutation of the build's that failed for good fails it, one that still fails its
-    attempts `MATERIALIZE_FAIL_SECONDS` after it was created as one that was killed: the
-    reason is `materialize_failed`, counted, and in the audit log, and its staging rows
-    are dropped. No graph served before it, and none serves after."""
+    attempts `MATERIALIZE_FAIL_SECONDS` after it was created as one that was killed,
+    whether ClickHouse flags the kill or drops the mutation from its list, as a MergeTree
+    table does: the reason is `materialize_failed`, counted, and in the audit log, and
+    its staging rows are dropped. No graph served before it, and none serves after."""
     before = engine.failed_builds().get((DOCUMENT_INDEX.index_name, vi.MATERIALIZE_FAILED), 0)
     ch.add(1, 2)
     ch.method(vi.HNSW)
@@ -1063,6 +1097,8 @@ async def test_a_graph_mutation_that_failed_fails_the_build(ch: _CH, how: str) -
     assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
     if how == "killed":
         ch.mutations[ch.pid(SCOPE)]["killed"] = 1
+    elif how == "dropped":
+        del ch.mutations[ch.pid(SCOPE)]
     ch.elapse(60)
     await build.run_once()
 
@@ -1238,16 +1274,89 @@ async def test_a_held_or_failed_rebuild_turns_from_its_old_graph_an_audit_period
         await build.run_once()  # nothing serves to vouch for
         assert len(ch.builds) == written
         return
-    # Its graphs fit once the old one leaves the room: it asks for them.
+    # That pass wrote the row and nothing more. Its graphs fit once the old one leaves
+    # the room: the next pass asks for them.
+    assert len(ch.builds) == unserved + 1 and ch.state().detail["phase"] == vi.PHASE_MERGE
+    ch.elapse(10)
+    await build.run_once()
     assert ch.state().detail["phase"] == vi.PHASE_MATERIALIZE
     ch.elapse(10)
     await build.run_once()  # the checks pass, and the swap waits
     state = ch.state()
     assert (state.detail["phase"], state.detail["checked_recall"]) == (vi.PHASE_REPLACE, 1.0)
     assert ch.statements(REPLACE) == []
+    ch.elapse(vi.SEARCH_HOLD_SECONDS - 20)
+    await build.run_once()
+    assert _swapped(ch) and len(ch.statements(REPLACE)) == 1
+
+
+async def test_a_rebuild_under_way_turns_from_its_old_graph_an_audit_period_on(ch: _CH) -> None:
+    """A rebuild whose graphs' mutation runs on for an audit period stops serving the
+    old graph then, as a held or failed one does: no pass audits that graph meanwhile.
+    The pass that says so writes the row and nothing more, and the swap waits until no
+    search can still read the old graph under the row before."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    ch.mutation_runs = True
+    await build.run_once()  # begins, the old graph serving
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+    await build.run_once()  # drops the staging rows, fills, asks for the graphs
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_MATERIALIZE)
+    assert _readable(state)
+    ch.elapse(vi.AUDIT_SECONDS - vi.SEARCH_HOLD_SECONDS - 1)
+    await build.run_once()  # still under an audit period: the graph is vouched for
+    assert _readable(ch.state())
+    ch.elapse(1)
+    written = len(ch.builds)
+    await build.run_once()
+
+    assert len(ch.builds) == written + 1
+    value, detail, stamps = ch.builds[-1]
+    assert (value, detail["phase"], detail[vi.SERVING], stamps) == (
+        vi.BUILDING,
+        vi.PHASE_MATERIALIZE,
+        vi.BRUTE_FORCE,
+        [vi.GRAPH_UNSERVED_AT],
+    )
+    assert vi.GRAPH not in detail and not _readable(ch.state())
+    pid = ch.pid(SCOPE)
+    ch.mutations[pid]["done"] = 1
+    ch.staged_graphs.add(pid)
+    ch.elapse(10)
+    await build.run_once()  # the checks pass, and the swap waits
+    assert ch.state().detail["phase"] == vi.PHASE_REPLACE and ch.statements(REPLACE) == []
     ch.elapse(vi.SEARCH_HOLD_SECONDS - 10)
     await build.run_once()
     assert _swapped(ch) and len(ch.statements(REPLACE)) == 1
+
+
+async def test_the_graph_a_rebuild_keeps_serving_is_recorded_as_its_parts_grow(ch: _CH) -> None:
+    """Writers keep copying rows into the index table while a rebuild keeps its old
+    graph serving. Each pass that vouches for that graph reads its parts again, so the
+    rows, the rescoring estimate and the loaded bytes a search and the budget read are
+    the graph's as it is, not as it was when the build began."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    ch.mutation_runs = True
+    await build.run_once()  # begins, the old graph serving
+    assert ch.state().counted_rows() == 10
+    ch.add(6)
+    ch.index[SCOPE] += _doc(6)  # a writer's rows
+    ch.elapse(vi.SEARCH_HOLD_SECONDS)
+
+    await build.run_once()
+
+    state = ch.state()
+    graph = state.serving_graph()
+    assert graph is not None and (graph["rows"], graph["graph_bytes"]) == (12, 12)
+    assert (state.counted_rows(), state.rescored_rows(), state.loaded_bytes()) == (12, 12, 12)
+    # Its own graphs, admitted, count beside it.
+    assert state.room_bytes() == 12 + len(ch.staging[SCOPE])
 
 
 async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
@@ -1276,6 +1385,40 @@ async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
     ch.below_staging = False
     await _until(ch, vi.READY, step_s=120)
     assert ch.state(checking).build == vi.READY
+
+
+@pytest.mark.parametrize("due", ["purge", "worn"])
+async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_the_gate(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, due: str
+) -> None:
+    """While a process below the staging tables is live no build begins, and a ready
+    index stays vouched for whatever its audit finds. A purge request waits, found again
+    by each pass, and begins the build at the first pass after the gate; a worn index
+    serves until its next audit, which begins the build."""
+    reasons = _counted(monkeypatch)
+    ch.below_staging = True
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601)
+    if due == "purge":
+        ch._row(SCOPE)["purge_age_ms"] = 100_000  # after the build began
+    else:
+        ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+
+    for _ in range(12):  # past a stamp's freshness
+        await build.run_once()
+        assert ch.state().build == vi.READY and _readable(ch.state())
+        ch.elapse(60)
+
+    assert reasons == [] and set(ch.written()) == {vi.READY}
+    audited_s = ch.state().ages_ms[vi.AUDITED_AT] / 1000
+    assert audited_s > vi.AUDIT_SECONDS if due == "purge" else audited_s < vi.AUDIT_SECONDS
+    ch.below_staging = False
+    if due == "worn":
+        ch.audit_due()
+    await build.run_once()
+    assert ch.state().build == vi.BUILDING
+    assert reasons == [vi.BEGAN_PURGE if due == "purge" else vi.BEGAN_WORN]
 
 
 async def test_the_sweep_drops_staging_rows_no_build_fills(ch: _CH) -> None:
@@ -2177,7 +2320,8 @@ async def test_each_long_statement_runs_under_its_own_time_limit(ch: _CH) -> Non
     await build.run_once()  # the pass that vouches: one candidate read
 
     assert ch.scoped[repo.FILL_STAGING] == repo.FILL_SETTINGS["max_execution_time"] == 100
-    assert ch.scoped[REPLACE] == staging.REPLACE_SECONDS == repo.FILL_SECONDS
+    # The swap is stamped as a fill, and stops as a fill statement does.
+    assert ch.scoped[REPLACE] == vi.FILL_SECONDS == repo.FILL_SECONDS
     assert ch.scoped[repo.COUNTS_TAIL] == repo.COUNTS_SETTINGS["max_execution_time"] == 120
     assert ch.scoped[repo.CANDIDATES_OF_STORED] == vi.VERIFY_READ_SECONDS
     assert ch.scoped[repo.NEAREST_KEYS_STAGING] == vi.VERIFY_READ_SECONDS

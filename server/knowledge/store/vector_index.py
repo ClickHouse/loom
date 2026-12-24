@@ -17,7 +17,6 @@ searches read.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any, Final, Protocol
 
@@ -28,6 +27,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state, staging
 from server.core.vectors.index.domain import (
     COUNT_NAMES,
+    FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
@@ -172,14 +172,7 @@ MISSING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_INDEX)})"
 FILL = _fill(_INDEX)
 MISSING_STAGING = f"SELECT count() AS n FROM (SELECT {_KEY} {_missing_rows(_STAGING)})"
 FILL_STAGING = _fill(_STAGING)
-# How much sooner than FILL_TIME_LIMIT_SECONDS a fill statement is stopped. A drop waits
-# that limit from the fill start, which is stamped before the statement begins, and a
-# statement stopped at its own limit has ended, with no part left to commit, by then.
-# not a setting: the wait before a drop is derived from the same limit.
-FILL_COMMIT_MARGIN_SECONDS = 20
-# The fill statement's limit, in ClickHouse and in this process: the client drops a
-# statement at its class deadline unless a scope names another.
-FILL_SECONDS = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
+# The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {**INDEX_INSERT_SETTINGS, "max_execution_time": FILL_SECONDS}
 
 
@@ -351,7 +344,6 @@ ORPHANS = (
     "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.chunk_vector_state FINAL "
     f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
 )
-_HEX = re.compile(r"[0-9a-f]+")
 
 
 async def insert_index_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
@@ -480,13 +472,13 @@ async def missing(
     dim: int,
     after: str,
     upto: str,
-    staging: bool = False,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """The live chunks of a range of addresses that hold no index row, or no row of the
-    staging table with `staging`."""
+    staging table with `staged`."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staging].missing, _range_params(org, namespace, model, dim, after, upto)
+        _BUILD_READS[staged].missing, _range_params(org, namespace, model, dim, after, upto)
     )
     return int((row or {}).get("n") or 0)
 
@@ -500,16 +492,16 @@ async def fill(
     after: str,
     upto: str,
     rows: int,
-    staging: bool = False,
+    staged: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Copy the index rows of at most `rows` of those chunks into the index table, or
-    the staging table with `staging`, inside ClickHouse: no vector passes through the
+    the staging table with `staged`, inside ClickHouse: no vector passes through the
     process, and the part is written without its graph. The statement runs at the
     `background` traffic class's priority, below every read a request makes."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _BUILD_READS[staging].fill,
+            _BUILD_READS[staged].fill,
             params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
@@ -537,24 +529,16 @@ async def counts(
     return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
 
-def _hex_ids(rows: list[dict[str, Any]], table: str) -> list[str]:
-    """The partition ids a read returned, each checked to be hexadecimal before it names
-    a partition."""
-    ids = [str(row["partition_id"]) for row in rows]
-    if not all(_HEX.fullmatch(i) for i in ids):
-        raise ValueError(f"{table} returned a partition id that is not hexadecimal")
-    return ids
-
-
 async def partition_ids(
-    org: str, namespace: str, *, model: str, staging: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> list[str]:
     """The ids of the namespace's partitions of `model` in the index table, or the
-    staging table with `staging`, read under the namespace's own predicate."""
+    staging table with `staged`, read under the namespace's own predicate."""
     rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staging].partition_ids, params={"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
     )
-    return _hex_ids(rows, _STAGING if staging else _INDEX)
+    table = _STAGING if staged else _INDEX
+    return staging.checked_ids(table, (str(row["partition_id"]) for row in rows))
 
 
 async def parts(
@@ -591,12 +575,12 @@ async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | N
 
 
 async def stored_key(
-    org: str, namespace: str, *, model: str, staging: bool = False, ch: _CHClient | None = None
+    org: str, namespace: str, *, model: str, staged: bool = False, ch: _CHClient | None = None
 ) -> tuple[str, int, int] | None:
     """The key of one stored vector of the index, or of the staging table with
     `staging`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staging].sample_one, {"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 

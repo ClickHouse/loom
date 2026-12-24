@@ -60,14 +60,14 @@ class IndexSpec:
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
-    # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
-    # of `state_table`: the document index's is.
-    state_in_postgres: bool = False
     # The table a build fills and verifies before `REPLACE PARTITION` moves its parts into
     # the index table, `loom.`-qualified, and the migration that creates it: no build
     # begins or moves on while a process below that migration is live.
-    staging_table: str = ""
-    staging_migration: int = 0
+    staging_table: str
+    staging_migration: int
+    # Whether the state is Postgres's under the Postgres authority (`pg_state`), in place
+    # of `state_table`: the document index's is.
+    state_in_postgres: bool = False
 
     @property
     def index_name(self) -> str:
@@ -183,9 +183,18 @@ DROP_DONE: Final = "done"
 STATE_CACHE_SECONDS: Final = 30.0
 # How long after its start a fill statement of the index build can still commit. A drop
 # that must not be followed by what such a statement read waits this long from the fill
-# start. The statement itself is stopped sooner than this, by a margin the store names.
+# start. The statement itself is stopped sooner than this, by `FILL_COMMIT_MARGIN_SECONDS`.
 # not a setting: the fill statement and every wait before a drop share it.
 FILL_TIME_LIMIT_SECONDS: Final = 120
+# How much sooner than FILL_TIME_LIMIT_SECONDS a statement the build stamps as a fill (a
+# fill, or the swap of a staging partition) is stopped. A drop waits that limit from the
+# stamp, which is written before the statement begins, and a statement stopped at its
+# own limit has ended, with no part left to commit, by then.
+# not a setting: the wait before a drop is derived from the same limit.
+FILL_COMMIT_MARGIN_SECONDS: Final = 20
+# Such a statement's limit, in ClickHouse and in this process: the client drops a
+# statement at its class deadline unless a scope names another.
+FILL_SECONDS: Final = FILL_TIME_LIMIT_SECONDS - FILL_COMMIT_MARGIN_SECONDS
 # The key of a `build` row's `detail` that holds the start of its last fill statement.
 FILL_STARTED_AT: Final = "fill_started_at"
 # The other times a `build` row's `detail` holds, each ClickHouse's clock when the row
@@ -652,9 +661,10 @@ def slot_value(row: Mapping[str, Any]) -> str:
 def serves_graph(row: Mapping[str, Any]) -> bool:
     """Whether a state row is a `build` row, not `ready`, of a build that keeps the graph
     it replaces serving (`IndexState.serving_graph`): by the `serves_graph` the read
-    selects (Postgres's) or else its `detail`'s (ClickHouse's)."""
+    selects (Postgres's) or else its `detail`'s (ClickHouse's). The detail of a row of
+    any other slot is never parsed."""
     value = str(row.get("value") or "")
-    if value in ("", READY):
+    if row.get("slot") != BUILD or value in ("", READY):
         return False
     if "serves_graph" in row:
         return bool(row["serves_graph"])

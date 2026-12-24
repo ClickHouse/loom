@@ -1289,8 +1289,11 @@ vouched for, when a key is in the partition twice, and when dead rows pass their
 A reset whose drop is still to come belongs to an erasure: the build waits for the
 erasure's second `reset`. No build moves while a process below the staging tables'
 migration (`IndexSpec.staging_migration`) is live: such a process builds in the index
-table itself. The steps, each resumed from the `build` row by whichever process runs
-the next pass:
+table itself. A ready index is still vouched for and audited meanwhile, but its audit
+begins no build: a purge request waits for the gate, found again by every pass, and a
+worn index is built again at its first audit after it. The steps, each resumed from the
+`build` row by whichever process runs the next pass, each logged at info when the row
+first names it:
 
 1. Take a build slot ([the memory budget](#the-vector-index-memory-budget)), then write
    `building`, and nothing more in that turn. Without a free slot the build writes
@@ -1299,9 +1302,9 @@ the next pass:
    here: a build begun again from a `building`, `held`, `ready` or `failed` row begins
    at once. A rebuild of a worn index whose stamp is fresh keeps that index serving: the
    row keeps its graph's figures and its stamp, and each pass vouches for it as for a
-   ready index until the build reaches its swap, or, for a build that is `held` or
-   `failed`, for an audit period from the build's start. Every other build serves the
-   scan.
+   ready index, reading its parts into those figures, which writers' parts move on,
+   until the build reaches its swap or is an audit period old, whichever comes first.
+   Every other build serves the scan.
 2. Once 31 s have passed since that write and 120 s since the last fill start the row
    holds, drop the namespace's partitions of the staging table, and of the index table
    all but those of a graph that keeps serving. The 31 s are the state cache period and a
@@ -1328,12 +1331,15 @@ the next pass:
    staging rows and asks ClickHouse for no graph.
 5. Materialize: send `ALTER TABLE loom.chunk_vectors_staging MATERIALIZE INDEX
 embedding_hnsw IN PARTITION ID` for each partition, a mutation ClickHouse runs in the
-   background, and read on each pass whether every part holds its graph. A mutation
-   since the build began that ClickHouse killed, or whose attempt still fails an hour
-   after the mutation was created, fails the build with `materialize_failed`; ClickHouse
-   tries an earlier failed attempt again. A partition whose parts lack their graph with
-   none of its mutations under way, never sent or left without a graph by a later merge,
-   is sent again; a partition whose parts all hold theirs is not.
+   background, and read on each pass whether every part holds its graph. The row counts
+   the mutations sent for each partition. A mutation since the build began that
+   ClickHouse killed, which it flags or, on a MergeTree table, drops from
+   `system.mutations` so that fewer are listed than were sent, or whose attempt still
+   fails an hour after the mutation was created, fails the build with
+   `materialize_failed`; ClickHouse tries an earlier failed attempt again. A partition
+   whose parts lack their graph with none of its mutations under way, never sent or
+   left without a graph by a later merge, is sent again; a partition whose parts all
+   hold theirs is not.
 6. Verify: the loaded bytes of every ready graph and these, beside the graph a rebuild
    keeps serving, fit the memory budget, and the org's fit its share; otherwise the build is `held` with the setting it would pass,
    because a graph the cache cannot keep is loaded again by every read. Before the first
@@ -1387,9 +1393,9 @@ loom.chunk_vectors_staging`, which swaps a partition's parts at once, graphs and
    serving, and the audit log records `vector_index.method_serving` with the recall.
 
 A build that failed is left as it is until a newer `reset`: the index itself fell
-short. The graph a failed or held rebuild kept serving serves for an audit period from
-the build's start: no pass audits it meanwhile, so its searches then turn to the scan,
-and its build swaps only 31 s after that. A held build takes its checks again on every pass that has budget left at its
+short. The graph a rebuild kept serving, under way, held or failed, serves for an audit
+period from the build's start: no pass audits it meanwhile, so its searches then turn
+to the scan, and its build swaps only 31 s after that. A held build takes its checks again on every pass that has budget left at its
 turn, because the room the other namespaces' graphs take and the budget change with no
 reset of this namespace. A pass whose budget an earlier turn used, or that could not
 read the budget, leaves the row as it is. While the graphs do not fit, the row says
