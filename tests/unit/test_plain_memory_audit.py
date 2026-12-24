@@ -120,12 +120,18 @@ async def test_plain_ch_write_emits_one_hash_only_receipt(
 async def test_plain_dry_run_has_no_receipt(plain: Any, monkeypatch: Any, postgres: bool) -> None:
     writes, receipts = plain
     commit = AsyncMock()
+    # The one read a dry run makes of the store: its row, asked of the commit's check of
+    # deleted values.
+    refused = AsyncMock()
     monkeypatch.setattr(set_commit.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(set_commit, "commit_set_rows", commit)
-    out = await set_commit._set_plain_insert(_write(dry_run=True), object())
+    monkeypatch.setattr(set_commit.refusals, "check_rows", refused)
+    w, ch = _write(dry_run=True), object()
+    out = await set_commit._set_plain_insert(w, ch)
     assert out.dry_run and out.noop and out.version == 0
     assert writes == receipts == []
     commit.assert_not_awaited()
+    refused.assert_awaited_once_with(ch, [w.memory_row])
 
 
 async def test_refused_plain_insert_has_no_receipt(plain: Any, monkeypatch: Any) -> None:

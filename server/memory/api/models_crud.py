@@ -710,11 +710,14 @@ class MemorySetInput(_Identity, PerItemInput, AudienceInput):
     # read by key only, audited. '' = detect from the value: credentials, card
     # numbers, SSNs, PINs high; email, phone, IBAN medium.
     sensitivity: Sensitivity = ""
-    # Run the conflict check and return its verdict, peers and
-    # `next` WITHOUT writing — no loom.memory row, no embedding row, no audit
-    # hash, no usage event, no supersession. `version` is 0, `noop` is true.
-    # For "would this be a new fact, a restatement or a contradiction?" before
-    # committing to a key.
+    # True runs the write's checks and stores nothing: it answers the conflict verdict,
+    # peers and `next`, or the refusal the write gives the value (422 for a blacklist
+    # pattern or an earlier deletion). No loom.memory row, no embedding row, no audit
+    # hash, no usage event, no supersession; `version` is 0, `noop` is true. A close
+    # pinned row answers the verdict `rejected`, not 409. The organization's memory
+    # limit and the commit's own admission (a required regression suite, memory
+    # protection, a head another write changed) are not answered. For "would this be a
+    # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):

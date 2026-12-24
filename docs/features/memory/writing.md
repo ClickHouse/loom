@@ -104,7 +104,12 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 | `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal; `scope_kept: ...` when a restatement that names no `only_for` [kept the row's scope](#undecided-or-only-for-this-session-or-branch); `everywhere_kept: ...` when a restatement's `repo:` tag was not stored, as the row [applies in every repository](#undecided-or-only-for-this-session-or-branch); `repository_kept: ...` when it was not stored as [a person stands behind the row](#undecided-or-only-for-this-session-or-branch); `still_undecided: ...` when a decided write [merged into a memory nobody decided](#undecided-or-only-for-this-session-or-branch); and `ownerless_namespace: ...` when this first write registered the namespace with no owner ([who owns it](../namespaces-and-sharing.md#registering-a-namespace)). |
 | `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
-- `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
+- `dry_run=true` runs the write's checks and writes nothing: no row, embedding or audit hash.
+  It answers the verdict, or the refusal the write gives the value: 422 for a text the
+  blacklist or an earlier deletion refuses, as the write answers it. A pinned row answers
+  the verdict `rejected` in place of the 409. The organization's memory limit and the
+  refusals of the commit's admission (a required regression suite, memory protection) are
+  not answered.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
@@ -153,6 +158,10 @@ The first refusal ends the call.
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
    cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+8. **A deleted value**, at the commit. A text that is, or contains, a value its writer
+   deleted answers 422 `VALIDATION_FAILED` with `reason: "forgotten"`
+   ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)). A dry run answers it
+   after its verdict, for a write that would store a row.
 
 `CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
 message. There are two ways through:
@@ -693,7 +702,9 @@ for an import.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. A
+  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
+  whose text an earlier deletion refuses answers the whole call 422 with
+  `reason: "forgotten"`, as the import answers it. A
   `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
   may land without the flag or the retirement if its peers change first.
 

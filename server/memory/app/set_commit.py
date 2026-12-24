@@ -59,7 +59,7 @@ from server.memory.domain.request_repo import (
     current_request_repo,
 )
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_publish
+from server.memory.store import pg_publish, refusals
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import (
@@ -738,6 +738,15 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
             await fence_high([(identity_key(memory_row), int(memory_row["version"]))], ch=ch)
 
 
+async def _refuse_as_commit(w: _SetWrite, ch: Any) -> None:
+    """A dry run of a write that would insert its row: the refusal the commit's
+    refused-value check gives the row (`refusals.check_rows`), which nothing before the
+    commit reads. The commit runs that check after its admission, so a dry run runs it
+    after every other refusal it answers. A merge and a pinned rejection insert no row,
+    and are answered before it as the write answers them."""
+    await refusals.check_rows(ch, [w.memory_row])
+
+
 async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     """Phase 7 of memory.set: the non-embedded write — one loom.memory row, no peers.
 
@@ -751,8 +760,9 @@ async def _set_plain_insert(w: _SetWrite, ch: Any) -> MemorySetOutput:
     had_existing_row = w.had_existing_row
 
     if input.dry_run:
-        # Nothing to check (no embedding, no peers) and nothing written: the answer is "this
-        # would be a plain insert".
+        # No embedding and no peers to check, and nothing written: the answer is "this
+        # would be a plain insert", unless its commit would refuse the value.
+        await _refuse_as_commit(w, ch)
         return MemorySetOutput(
             retyped_from=retyped_from,
             version=0,
