@@ -1849,6 +1849,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   deleted. The file's `first_at` is the erasure's earliest receipt, or its ledger row's
   completion when that is earlier: the ledger keeps a
   saga's latest row, and a later run of it, as below, may have run only some steps again.
+  A user's erasure runs and counts its scope by the person hashes its saga pinned, the
+  file's `person_hashes`: those of the emails the store's directory tied to the user as
+  verified when the saga first ran. The copy's directory may be older and tie none of an
+  email verified after the backup, whose person records the saga deleted. A line that
+  names none, from a saga of an older build that pinned none, runs by the copy's directory.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it

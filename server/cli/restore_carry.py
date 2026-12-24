@@ -627,10 +627,11 @@ _BLACKLIST = (
     "created_at FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL ORDER BY created_at"
 )
 # The ledger's erasures, completed or not, whose request the live ledger holds: the
-# export appends `LIVE_LEDGER` to this `WHERE`.
+# export appends `LIVE_LEDGER` to this `WHERE`. With the `detail` of each, where a user's
+# saga pins its person hashes (`saga_steps.pin_person_hashes`).
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
-    "reference, requested_at, status, completed_at, verified_at AS census_at "
+    "reference, requested_at, status, completed_at, verified_at AS census_at, detail "
     "FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
@@ -1062,6 +1063,7 @@ async def _entries(
     late: list[dict[str, Any]],
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
+    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 
@@ -1088,9 +1090,21 @@ async def _entries(
         if kept(r["org"]):
             yield {"kind": "blacklist", "at": _when(r.pop("created_at")), **r}
     for r in erasures:  # each completed: the export refused an unfinished one
-        left = ("status", "completed_at", "verified_at", "census_at", "run_from", "first_at")
+        left = (
+            "status",
+            "completed_at",
+            "verified_at",
+            "census_at",
+            "run_from",
+            "first_at",
+            "detail",
+        )
         scope = {c: v for c, v in r.items() if c not in left}
         scope["requested_at"] = _when(r["requested_at"])
+        if r["scope_type"] == "user_id":
+            # The person hashes its saga pinned, which key its steps and its census, an
+            # empty list too; None for an older build's saga, which pinned none.
+            scope["person_hashes"] = pinned_person_hashes(r)
         if r["scope_type"] == "session":
             # The census of its last run found the session empty then: its deletes' bound.
             scope["verified_at"] = _when(r["verified_at"]) if r["verified_at"] else ""
@@ -5001,10 +5015,16 @@ def _last_census(e: dict[str, Any]) -> datetime:
 
 async def _scope_rows(run: _Apply, e: dict[str, Any]) -> int:
     """The rows of erasure `e`'s scope the copy holds, as its census counts them: a
-    namespace's with its mirrors, a user's under each of its spellings and its receipts to
-    the second of its request (`recorded_scope`), as its run would count them."""
+    namespace's with its mirrors, a user's under each of its spellings, the person keys
+    of the hashes its saga pinned (`_ledger_row`) and its receipts to the second of its
+    request (`recorded_scope`), as its run would count them."""
     from server.erasure.app import speaker_saga
-    from server.erasure.app.saga_steps import census_spellings, erased_scope
+    from server.erasure.app.saga_steps import (
+        census_contact_keys,
+        census_spellings,
+        erased_scope,
+        pinning_in,
+    )
     from server.erasure.domain.scopes import parse_namespace_list
     from server.erasure.store.census import table_residue
     from server.erasure.store.mutations import recorded_scope
@@ -5019,8 +5039,12 @@ async def _scope_rows(run: _Apply, e: dict[str, Any]) -> int:
         if kind == "namespace_list":
             kind, names = "namespace", parse_namespace_list(scope)
         spellings = await census_spellings(org, kind, names)
+        with pinning_in(row):
+            contact_keys = await census_contact_keys(org, kind, names)
         async with erased_scope(org, kind, names, ch=run.ch) as counted:
-            counts = await table_residue(org, kind, counted, ch=run.ch, spellings=spellings)
+            counts = await table_residue(
+                org, kind, counted, ch=run.ch, spellings=spellings, contact_keys=contact_keys
+            )
     return sum(counts.values())
 
 
@@ -5052,8 +5076,14 @@ def _not_restored() -> set[str]:
 
 def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any]:
     """The request of erasure `e` and the ledger row its run in the copy writes as
-    `actor`, with the `detail` of the copy's trusted row it resumes from, '' for none."""
+    `actor`, with the `detail` of the copy's trusted row it resumes from, '' for none,
+    pinning the person hashes of a user's saga the record's line names (`person_hashes`,
+    an empty list too): those of the emails the store's directory tied to the user as
+    verified when the saga first ran, which the copy's older directory may not tie. A
+    line that names none, an older build's saga, pins none, and the run reads the copy's
+    directory."""
     from server.erasure.app.saga import input_from_ledger_row, request_row_template
+    from server.erasure.app.saga_steps import pin_detail
 
     input_obj = input_from_ledger_row(e)
     requested = _naive(e["requested_at"])
@@ -5070,7 +5100,7 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
         reference=str(e.get("reference") or ""),
-        detail=detail,
+        detail=pin_detail(e.get("person_hashes"), detail),
     )
     return input_obj, row
 

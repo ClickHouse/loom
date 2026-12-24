@@ -420,6 +420,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert datetime.fromisoformat(carried_session["at"]) > point
     (kept,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == kept_session]
     assert datetime.fromisoformat(kept["verified_at"]) < point < datetime.fromisoformat(kept["at"])
+    # The user's carries the person hashes its saga pinned, which its rerun keys by: an
+    # empty list, as u1 has no verified email, which is no older build's missing pin.
+    (user,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == erasure["erasure_id"]]
+    assert user["person_hashes"] == [], user
     assert _DELETED not in record.read_text()
     # The move's tombstone of k13 keeps the hash k15's refusal holds, and is no delete.
     deleted_keys = {e["memory_key"] for e in entries if e["kind"] == "memory_delete"}

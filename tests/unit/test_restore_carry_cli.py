@@ -32,6 +32,8 @@ from tests.unit.ch_fake import Answer, RecordingCH
 
 DEPLOYMENT = "d-1"
 SECRET = "the vault code is 4417"
+# A person hash a user's saga pinned (`saga_steps.pin_person_hashes`).
+PINNED = "c" * 64
 NOW = datetime.now(UTC).replace(microsecond=0)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
@@ -188,6 +190,8 @@ def _store(
             "status": "completed",
             "completed_at": "2000-01-01T00:00:00Z",
             "verified_at": "1999-12-31 23:59:30",
+            # The person hashes its saga pinned, beside a run's record of what it reached.
+            "detail": json.dumps({"person_hashes": [PINNED], "reach": {"mirrors": 1}}),
         },
         *(ledger or []),
     ]
@@ -380,7 +384,11 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         "mirror_marked",
         "requested_at",
         "first_at",
+        "person_hashes",
     }
+    # The pin its saga's steps and census keyed, and nothing else of the ledger's detail.
+    assert erasure["person_hashes"] == [PINNED]
+    assert "mirrors" not in out.read_text()
     assert erasure["first_at"] == erasure["at"]  # no receipt names an earlier completion
     assert revoke["subject"] == "carol"
     captured = capsys.readouterr()
@@ -640,12 +648,13 @@ class _Copy:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> None:
         import server.memory.store as memory_repo
+        from server.auth import aliases
         from server.code.app.index import repo_registry
         from server.erasure.app import saga, saga_steps
         from server.erasure.store import census
         from server.identity.app import grants
         from server.knowledge.store import connected_accounts
-        from server.memory.app import blacklist, curation, handlers
+        from server.memory.app import blacklist, curation, entity_key, handlers
         from server.memory.app.provenance import writer_actor
         from server.memory.store import refusals
         from server.observability import audit
@@ -661,6 +670,11 @@ class _Copy:
         # each other scope.
         self.sessions: dict[str, int] = {}
         self.scopes: dict[str, int] = {}
+        # The emails the copy's directory ties to each user as verified, each user it was
+        # read for, and the contact keys each census of a user scope was given.
+        self.verified: dict[str, list[str]] = {}
+        self.directory_reads: list[str] = []
+        self.census_keys: list[list[str]] = []
         # The history rows `keep_history_row` was asked for, each with the ops issued before.
         self.history: list[tuple[Any, ...]] = []
         # What the copy holds of a version it lacks, by key: whether any row its key and
@@ -732,7 +746,27 @@ class _Copy:
         async def spellings(org: str, kind: str, scope: Any) -> list[str]:
             return [str(scope)] if kind == "user_id" else []
 
-        async def census_of(org: str, kind: str, scope: Any, **_: Any) -> dict[str, int]:
+        async def verified_spellings(org: str, subject: str, **_: Any) -> list[str]:
+            self.directory_reads.append(subject)
+            return [subject, *self.verified.get(subject, [])]
+
+        async def ensure() -> None:
+            return None
+
+        async def census_of(
+            org: str,
+            kind: str,
+            scope: Any,
+            *,
+            spellings: Any = None,
+            contact_keys: Any = None,
+            **_: Any,
+        ) -> dict[str, int]:
+            if kind == "user_id":
+                # As `table_residue` refuses a user scope's census without either.
+                if spellings is None or contact_keys is None:
+                    raise TypeError("a user-scope census needs spellings and contact keys")
+                self.census_keys.append(list(contact_keys))
             if kind != "session":
                 # A namespace's scope lists its derived shadow beside it (`erased_scope`).
                 names = scope if isinstance(scope, list) else [scope]
@@ -796,6 +830,8 @@ class _Copy:
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(census, "table_residue", census_of)
         monkeypatch.setattr(saga_steps, "census_spellings", spellings)
+        monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
+        monkeypatch.setattr(entity_key, "ensure", ensure)
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
         scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         redact = issuer("redaction", (scrubbed, ()))
@@ -1845,6 +1881,54 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     ((_, kwargs),) = copy.issued
     assert set(uncounted) <= kwargs["previously_completed"]
     assert "memory.tombstone" not in kwargs["previously_completed"]
+
+
+def test_a_user_erasure_runs_and_counts_by_the_person_hashes_its_saga_pinned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A user saga pins the person hashes of the emails the directory tied to the user as
+    verified when it first ran, and keys its steps and its census by them. The copy's
+    directory may be older: an email verified for the user after the backup ties none
+    there. The record's pin, an empty one too, keys the copy's census of the scope and
+    the rerun's steps; the copy's directory is read only for a record that pins none."""
+    from server.core import keyed_hash
+    from server.erasure.app.saga_steps import pinned_person_hashes
+
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    end = POINT + timedelta(minutes=4)
+    pinned = ["b" * 64]
+
+    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 0) -> None:
+        copy.issued.clear()
+        copy.directory_reads.clear()
+        copy.census_keys.clear()
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
+
+    # Completed 70 seconds into the backup: the copy's census of its scope decides.
+    during = _erasure(POINT + timedelta(seconds=70))
+    for pin, keys in ((pinned, keyed_hash.contact_keys(pinned)), ([], [])):
+        for apply in (False, True):
+            applied(during | {"person_hashes": pin}, apply=apply, rc=3)
+            assert copy.census_keys == [keys]
+            assert copy.directory_reads == []
+            assert "not carried" in capsys.readouterr().out
+    applied(during, rc=3)
+    assert copy.directory_reads == ["u1"]
+    assert copy.census_keys == [[]]
+    capsys.readouterr()
+    # Completed after the backup: the rerun's ledger row pins them for its steps.
+    after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
+    for pin in (pinned, []):
+        applied(after | {"person_hashes": pin})
+        ((name, kwargs),) = copy.issued
+        assert name == "erasure"
+        assert pinned_person_hashes(kwargs["row"]) == pin
+    applied(after)
+    ((_, kwargs),) = copy.issued
+    assert pinned_person_hashes(kwargs["row"]) is None
 
 
 @pytest.mark.parametrize("resumed", [True, False])
