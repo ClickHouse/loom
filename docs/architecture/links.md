@@ -1180,8 +1180,8 @@ source's links are drawn from its namespace's live mirror, and none while it has
 They are read only where the caller's read plan binds the source's copies in the mirror
 ([the reader's scope](#the-readers-scope)); a plan that binds another source of the same
 mirror admits none of them. A call whose plan does not bind them, as under an
-`include_per_item` of `false` or `"own"`, reads no sample and draws none, so it moves no
-arm. A label of one of the source's samples then answers as a missing sample, as
+`include_per_item` of `false` or `"own"` or an audience, reads no sample and draws none,
+so it moves no arm. A label of one of the source's samples then answers as a missing sample, as
 `knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
@@ -1257,8 +1257,11 @@ names, each authorized already. To these it adds the mirrors of the sources the 
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
 link row is read only when its owner namespace is one of them. `prepare` binds no mirror
 when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
-[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)),
-so such a read reads no mirrored copy's links.
+[which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
+or the request names an audience that narrows it
+([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
+mirrored copy's links. Under that audience the gate admits a namespace only when the
+audience reads it too, so a link and its ends are served only to what both may read.
 
 ### One authority rule
 

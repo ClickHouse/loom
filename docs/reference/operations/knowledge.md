@@ -1046,6 +1046,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `action` | `Literal['status', 'sample', 'label']` | `'status'` | status reads the counts; sample also answers samples to label; label labels one sample. |
@@ -1060,6 +1061,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `source` | `str` |  |
 | `extractor` | `str` |  |
 | `version` | `int` |  |

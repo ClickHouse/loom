@@ -24804,6 +24804,7 @@ class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
 class KnowledgeLinksAuditInput(TypedDict, total=False):
     "Audit one extractor version of a source: read its label counts and Wilson interval"
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     action: NotRequired[Literal["status", "sample", "label"]]
@@ -24820,6 +24821,7 @@ class KnowledgeLinksAuditInput(TypedDict, total=False):
 class KnowledgeLinksAuditBody(TypedDict, total=False):
     "Audit one extractor version of a source: read its label counts and Wilson interval"
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     action: NotRequired[Literal["status", "sample", "label"]]
@@ -24836,6 +24838,7 @@ class KnowledgeLinksAuditBody(TypedDict, total=False):
 class KnowledgeLinksAuditOutput(TypedDict, total=False):
     "The extractor version's labels, their Wilson 95% interval, the verdict against the"
 
+    audience: NotRequired[Optional[str]]
     source: Required[str]
     extractor: Required[str]
     version: Required[int]
