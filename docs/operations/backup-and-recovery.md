@@ -1981,10 +1981,11 @@ the head's entities and concepts and stays, as it does under a version the copy 
 the chunks it holds live, which may be a later write's; the shared copies of the text
 promoted from the key, with their search rows, and those the store's redaction scrubbed,
 which the file names by key and version, where the copy holds no row of them (a backup
-that copied the shared tables before the promotion), but not a copy of the text the file
-does not name that is above every copy of its key the file names, or was promoted past the
-redaction's second and the clocks' bound: a promotion since the redaction, which the store
-kept; and the link and kind suggestions
+that copied the shared tables before the promotion), but not a copy of the text the store
+holds unscrubbed, which the file names too, nor one it names neither way that is above every
+copy of its key the file names or was promoted past the redaction's second and the clocks'
+bound: a promotion since the redaction, which the store kept; and the link and kind
+suggestions
 bound to it; the typed records of the version, told by the key's versions in the store that
 the file holds, as the store's redaction tells them, less those it kept; and the cached
 answers and precedents of the key and of those copies' keys. When the copy's head holds the
@@ -1997,10 +1998,10 @@ redacted key, which the apply leaves, within that bound too, on the profile keys
 the memory as well. An apply's own `memory.redact` row names that end, so a file
 exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
 the apply writes the version's history row as the redaction leaves it, with the version's
-hash and the redaction's time and reason (the reason and the actor are the mark's, split by
-the actor the store's `memory.redact` row names; a mark whose call the audit log no longer
-holds is split at its one separator, or kept whole as the reason when it holds more, with no
-actor), naming in its trace the record schemas of the
+hash and the redaction's time and the store's mark as it is (its `memory.redact` row names
+the reason and the actor, split by the actor the store's row names; a mark whose call the
+audit log no longer holds is split at its one separator, or kept whole as the reason when it
+holds more, with no actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
 next shared version of each, and once it scrubbed them its `memory.redact` row: a later export of the copy carries the
 redaction and those copies from it, so a restore of the same backup again scrubs them

@@ -201,9 +201,10 @@ class _Carried(NamedTuple):
 
 def _carried_parts(trace: str | None) -> _Carried | None:
     """A `loom restore-carry` tombstone's trace as the version, the checked version (None
-    for none), the copied head's version and the types of the rows the deletes removed,
-    each with its last delete, it names; None for any other trace. An export time holds no
-    `@` and no `/`."""
+    for none), the copied head's version, the types of the rows the deletes removed, each
+    with its last delete, and how they retired the key's chunks (the optional fourth part,
+    None for none), it names; None for any other trace. An export time holds no `@` and no
+    `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
@@ -236,9 +237,12 @@ def _carried_parts(trace: str | None) -> _Carried | None:
 
 
 def _chunk_rule(rule: str) -> ChunkRule | None:
-    """A trace's `<checked>:<whole_by>` (`restore_carry_trace`), or None when it is not one."""
+    """A trace's `<checked>:<whole_by>` (`restore_carry_trace`), or None when it is not one:
+    a rule names one of the two at least."""
     checked, colon, whole_by = rule.partition(":")
     if not colon or not all(p == "" or p.isdigit() for p in (checked, whole_by)):
+        return None
+    if not (checked or whole_by):
         return None
     at = datetime.fromtimestamp(int(whole_by), UTC).replace(tzinfo=None) if whole_by else None
     return ChunkRule(int(checked) if checked else None, at)

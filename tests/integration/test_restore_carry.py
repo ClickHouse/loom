@@ -661,35 +661,31 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     # A process of a build from the session scope's migration to the receipts' that beat
     # since the point: a session erasure it ran may have neither audit row, so the point is
     # refused.
-    from server.erasure.app.saga import RECEIPTS_MIGRATION
-
-    older = f"restore-carry-drill-{uuid.uuid4()}"
-    ch_client.insert(  # beating now, the server's clock
-        "loom.instances",
-        [[older, RECEIPTS_MIGRATION - 1, 1]],
-        column_names=["instance_id", "schema_version", "stopped"],
+    # Its beat, now on the server's clock, is read beside the store's in this process alone:
+    # a row of loom.instances is every org's, and another test's export would refuse too.
+    beats = "FROM loom.instances WHERE"
+    assert restore_carry._BEST_EFFORT_BEAT.count(beats) == 1
+    older = (
+        "FROM (SELECT heartbeat_at, schema_version FROM loom.instances UNION ALL "
+        "SELECT now64(3), toUInt32({receipts:UInt32} - 1)) WHERE"
     )
-    try:
-        mixed = tmp_path / "mixed.jsonl"
-        assert await restore_carry.export(store, mixed, orgs={o.org}) == 2
-        assert "--older-commands-stopped" in capsys.readouterr().err
-        stopped = point - timedelta(days=1)  # its commands stopped before its servers
-        carried = await restore_carry.export(store, mixed, orgs={o.org}, commands_stopped=stopped)
-        assert carried == 0
-        since = json.loads(mixed.read_text().splitlines()[0])["receipts_from"]
-        assert datetime.fromisoformat(since) > point
-        with pipeline_actor(cli_actor("restore-carry")):
-            rc = await restore_carry.apply_record(
-                mixed, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
-            )
-        assert rc == 2
-        err = capsys.readouterr().err
-        assert "older than the last run of a build that wrote a" in err, err
-    finally:
-        ch_client.command(
-            "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",
-            parameters={"i": older},
+    planted = restore_carry._BEST_EFFORT_BEAT.replace(beats, older)
+    monkeypatch.setattr(restore_carry, "_BEST_EFFORT_BEAT", planted)
+    mixed = tmp_path / "mixed.jsonl"
+    assert await restore_carry.export(store, mixed, orgs={o.org}) == 2
+    assert "--older-commands-stopped" in capsys.readouterr().err
+    stopped = point - timedelta(days=1)  # its commands stopped before its servers
+    carried = await restore_carry.export(store, mixed, orgs={o.org}, commands_stopped=stopped)
+    assert carried == 0
+    since = json.loads(mixed.read_text().splitlines()[0])["receipts_from"]
+    assert datetime.fromisoformat(since) > point
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            mixed, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
         )
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "older than the last run of a build that wrote a" in err, err
 
 
 @pytest.mark.parametrize("fails", ["nothing", "completed_row", "receipt"])
@@ -2743,6 +2739,7 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         record = tmp_path / f"again-{n}.jsonl"
 
 
+@pytest.mark.parametrize("since", ["past the clocks' bound", "within the clocks' bound"])
 async def test_a_redaction_s_text_promoted_after_it_stays_shared(
     control_plane_url: str,
     mint_test_token: Any,
@@ -2751,11 +2748,13 @@ async def test_a_redaction_s_text_promoted_after_it_stays_shared(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    since: str,
 ) -> None:
     """The store redacted a version of a key it had never promoted, so the record names no
-    shared copy, then wrote the same text again past the clocks' bound and promoted it.
-    The backup copied the memory tables before the key was written and the shared tables
-    after the promotion: the apply leaves the promotion, as the store did."""
+    copy it scrubbed, then wrote the same text again and promoted it, past the clocks'
+    bound or within it. The backup copied the memory tables before the key was written and
+    the shared tables after the promotion: the apply leaves the promotion, which the record
+    names as one the store holds unscrubbed, as the store did."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2780,7 +2779,8 @@ async def test_a_redaction_s_text_promoted_after_it_stays_shared(
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
-    await asyncio.sleep(_SKEW_S + 1.1)  # past the redaction's second and the clocks' bound
+    # Past the redaction's second and the clocks' bound, or within them.
+    await asyncio.sleep(_SKEW_S + 1.1 if since.startswith("past") else 1.1)
     await o.set("u", key, text)
     await o.call("memory.promote", k)
     live = (

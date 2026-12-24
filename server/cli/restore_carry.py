@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from server.memory.domain.redaction_lineage import Version
     from server.memory.store.change_requests import HeldRow
     from server.memory.store.history import HistoryTarget
-    from server.memory.store.rows import IdentityKey
+    from server.memory.store.rows import IdentityKey, KeyInNamespace
     from server.storage import audit_retention
 
 FORMAT = "loom-restore-carry"
@@ -476,6 +476,21 @@ _SCRUBBED_SHARED = (
     "SELECT namespace, memory_key FROM loom.shared_versions WHERE org = {org:String} "
     "AND value = {redacted:String}) GROUP BY namespace, memory_key, version)) "
     "WHERE scrubbed ORDER BY namespace, memory_key, version"
+)
+# The shared versions of `org` no row of which holds the scrubbed value, promoted from a key
+# a redaction marked a version of, with the sources each was promoted from: a copy of the
+# redacted text among them is one the store kept, promoted since (`_scrub_shared_copies`).
+_KEPT_SHARED = (
+    "SELECT namespace, memory_key, version, groupUniqArrayArray(promoted_from) AS promoted_from "
+    "FROM (SELECT namespace, memory_key, version, value, promoted_from FROM loom.shared "
+    "WHERE org = {org:String} UNION ALL "
+    "SELECT namespace, memory_key, version, value, promoted_from FROM loom.shared_versions "
+    "WHERE org = {org:String}) GROUP BY namespace, memory_key, version "
+    "HAVING NOT max(value = {redacted:String}) AND hasAny(promoted_from, ("
+    "SELECT groupUniqArray(concat(org, '/', namespace, '/', agent, '/', user_id, '/', "
+    "session_id, '/', memory_key)) FROM loom.memory_versions "
+    "WHERE org = {org:String} AND redacted_at IS NOT NULL)) "
+    "ORDER BY namespace, memory_key, version"
 )
 # The shared copies an apply's `memory.redact` row of a version its copy held names, with
 # the key they were promoted from (`_redacted`).
@@ -1132,10 +1147,11 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         if record_key not in named:
             named.add(record_key)
             if shared is None:
-                shared = _KeyReads(await _scrubbed_shared(ch, org), await _held_requests(ch, org))
+                shared = await _key_reads(ch, org)
             source = promotion_source(org, namespace, *key)
             entry |= {
                 "shared": shared.copies.get((namespace, source), []),
+                "shared_kept": shared.kept.get((namespace, source), []),
                 "requests_kept": shared.requests.get(record_key, []),
             }
         schemas = entry.get("record_schemas") or []
@@ -1177,11 +1193,25 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
 
 class _KeyReads(NamedTuple):
     """What the export reads once of `org` for the first redaction entry of each key: the
-    shared copies a redaction scrubbed, by namespace and source (`_scrubbed_shared`), and
-    the change request rows the store holds, by namespace and key (`_held_requests`)."""
+    shared copies a redaction scrubbed and those the store holds unscrubbed, by namespace
+    and source (`_scrubbed_shared`, `_KEPT_SHARED`), and the change request rows the store
+    holds, by namespace and key (`_held_requests`)."""
 
     copies: dict[tuple[str, str], list[list[Any]]]
+    kept: dict[tuple[str, str], list[list[Any]]]
     requests: dict[tuple[str, ...], list[list[Any]]]
+
+
+async def _key_reads(ch: Any, org: str) -> _KeyReads:
+    """`_KeyReads` of `org`."""
+    from server.memory.store.redaction import REDACTED_VALUE
+
+    kept: dict[tuple[str, str], list[list[Any]]] = {}
+    for r in await ch.query_all(_KEPT_SHARED, params={"org": org, "redacted": REDACTED_VALUE}):
+        for source in r["promoted_from"]:
+            copy = [str(r["memory_key"]), int(r["version"])]
+            kept.setdefault((str(r["namespace"]), str(source)), []).append(copy)
+    return _KeyReads(await _scrubbed_shared(ch, org), kept, await _held_requests(ch, org))
 
 
 async def _held_requests(ch: Any, org: str) -> dict[tuple[str, ...], list[list[Any]]]:
@@ -2882,6 +2912,9 @@ class _Apply:
     # shared copies of each key a redaction scrubbed there (`_key_carries`).
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = field(default_factory=dict)
+    # And the shared copies of each key the store holds unscrubbed, a later promotion's of
+    # the text among them, which the apply leaves (None of an older build's record).
+    shared_kept: dict[tuple[str, ...], set[tuple[str, int]]] = field(default_factory=dict)
     # When the record's last redaction of each key ended, as naive UTC (`_asked_through`),
     # and the change request rows the store holds on each key, which a copy keeps.
     asked_through: dict[tuple[str, ...], datetime] = field(default_factory=dict)
@@ -3061,8 +3094,14 @@ def _bound(run: _Apply, e: dict[str, Any], head: Any) -> _Bound | None:
 
     key = identity_key(e)
     types = _removed_types(e)
+    rule = _entry_chunks(e)  # an apply's tombstone's, as its trace names its deletes'
     own = _Bound(
-        int(e["version"]), e["checked"] is not None, to_naive_utc(_at(e["at"])), types, not types
+        int(e["version"]),
+        rule is not None and rule.checked is not None,
+        to_naive_utc(_at(e["at"])),
+        types,
+        not types,
+        None if rule is None else rule.whole_by,
     )
     later = head is not None and head.tombstoned_at is None and int(head.version) > _removed(e)
     if later:
@@ -3095,7 +3134,10 @@ def _covers(run: _Apply, key: tuple[str, ...], own: _Bound) -> bool:
     before, proven = run.deleted[key]
     if _cleared_only(run, key) or before < own.before:
         return False
-    if _rule(run, key).checked is not None and not own.checked:
+    rule = _rule(run, key)
+    reach = _reach(rule.checked is not None, rule.whole_by, before)
+    own_reach = _reach(own.checked, own.whole_by, own.before)
+    if own_reach is not None and (reach is None or reach < own_reach):
         return False  # a memory.delete_version kept the chunks of the key's other heads
     return all(
         t in proven and proven[t].version >= d.version and proven[t].at >= d.at
@@ -3144,15 +3186,25 @@ def _floor(run: _Apply, e: dict[str, Any], derived: _Bound) -> _Bound | None:
         for t, d in derived.types.items()
         if t in proven
     }
-    whole = [b for b in (derived.whole_by, rule.whole_by) if b is not None]
+    reaches = [
+        _reach(derived.checked, derived.whole_by, derived.before),
+        _reach(rule.checked is not None, rule.whole_by, before),
+    ]
     return _Bound(
         min(derived.version, version),
         derived.checked or rule.checked is not None,
         min(derived.before, before),
         types,
         derived.cleared or _cleared_only(run, key),
-        min(whole) if len(whole) == 2 else None,
+        None if None in reaches else min(r for r in reaches if r is not None),
     )
+
+
+def _reach(checked: bool, whole_by: datetime | None, before: datetime) -> datetime | None:
+    """The time by which a bound takes every chunk of its key no served head writes: a
+    memory.delete's own (`before`), else that of the newest memory.delete under the
+    memory.delete_version (`whole_by`, None for none)."""
+    return whole_by if checked else before
 
 
 def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
@@ -3461,17 +3513,26 @@ def _key_carries(path: Path) -> dict[str, Any]:
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = {}
     asked: dict[tuple[str, ...], datetime] = {}
     kept: dict[tuple[str, ...], set[HeldRow]] = {}
+    shared_kept: dict[tuple[str, ...], set[tuple[str, int]]] = {}
     for e in _read(path, "redaction"):
         key = _entry_key(e)
         if "key_history" in e:
             histories[key] = [Version(int(v), str(sha)) for v, sha in e["key_history"]]
         if "shared" in e:
             shared[key] = [(str(k), int(v), int(after)) for k, v, after in e["shared"]]
+        if "shared_kept" in e:
+            shared_kept[key] = {(str(k), int(v)) for k, v in e["shared_kept"]}
         rows = e.get("requests_kept") or []
         kept.setdefault(key, set()).update((str(m), str(f), str(r), int(t)) for m, f, r, t in rows)
         ended = _naive(e.get("asked_through") or e["ended_at"] or e["at"])
         asked[key] = max(asked.get(key, ended), ended)
-    return {"histories": histories, "shared": shared, "asked_through": asked, "requests_kept": kept}
+    return {
+        "histories": histories,
+        "shared": shared,
+        "shared_kept": shared_kept,
+        "asked_through": asked,
+        "requests_kept": kept,
+    }
 
 
 def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
@@ -3483,14 +3544,18 @@ def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
     return run.asked_through[_entry_key(e)] + _asked_margin()
 
 
-def _asked_kept(run: _Apply, e: dict[str, Any]) -> set[HeldRow]:
-    """The change request rows the store holds on the redacted keys of the entry's
-    namespace, which its redactions left (`_held_requests`): a redaction
+def _asked_kept(run: _Apply, e: dict[str, Any]) -> dict[KeyInNamespace, set[HeldRow]]:
+    """The change request rows the store holds on each redacted key of the entry's
+    namespace, by the key in it, which its redactions left (`_held_requests`): a redaction
     deletes the requests on the profile keys built from the memory too, which the record
-    names on their own entries. Each names its memory id, so another key's match no row
-    of the entry's. None of an older build's record."""
+    names on their own entries, and a purge leaves those of the keys it covers. None of an
+    older build's record."""
     where = (str(e["org"]), str(e["namespace"]))
-    return {r for key, rows in run.requests_kept.items() if key[:2] == where for r in rows}
+    return {
+        (key[2], key[3], key[4], key[5]): rows
+        for key, rows in run.requests_kept.items()
+        if key[:2] == where
+    }
 
 
 def _promoted_by(e: dict[str, Any]) -> int:
@@ -4046,6 +4111,8 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         requests_through=_asked_through(run, e),
         requests_kept=_asked_kept(run, e),
         shared_promoted_by=_promoted_by(e),
+        shared_kept=run.shared_kept.get(_entry_key(e)),
+        reason_mark=str(e["redaction_reason"]),
     )
     _take_requests(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
@@ -4208,6 +4275,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
                 shared_bounds=run.shared.get(_entry_key(e), []),
                 shared_used=used,
                 shared_promoted_by=_promoted_by(e),
+                shared_kept=run.shared_kept.get(_entry_key(e)),
             )
             run.taken.update(_taken_by(e))
             _take_shared(run, used, e)
@@ -4488,7 +4556,8 @@ def _attribution(e: dict[str, Any]) -> tuple[str, str]:
     row that ended the mark names (`_REDACTION_ENDS`) ends it. A mark without one, a
     record of an older build's or a call whose row the audit log no longer holds, is split
     at its one separator; of more, the actor is not known: the mark is the reason, whole,
-    and the actor is left empty."""
+    and the actor is left empty. They name the apply's own row: the version's mark is the
+    store's as it is (`reason_mark`)."""
     from server.memory.app.curation import REDACTED_BY_MAX
 
     mark = str(e["redaction_reason"])

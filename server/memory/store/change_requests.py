@@ -12,6 +12,7 @@ from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from server.core.ch_params import none_of
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -320,10 +321,14 @@ def _keys_where(
         where += " AND asked_at <= {through:DateTime64(3)}"
         params["through"] = through
     if kept:
-        where += (
-            " AND (toString(memory_id), toString(fingerprint), requester,"
-            " toUnixTimestamp64Milli(asked_at))"
-            " NOT IN {kept:Array(Tuple(String, String, String, Int64))}"
+        # Cut to fit the form fields: a key can hold many requests.
+        held, bound = none_of(
+            "(toString(memory_id), toString(fingerprint), requester,"
+            " toUnixTimestamp64Milli(asked_at))",
+            sorted(kept),
+            "kept",
+            of="Tuple(String, String, String, Int64)",
         )
-        params["kept"] = sorted(kept)
+        where += f" AND {held}"
+        params |= bound
     return where, params
