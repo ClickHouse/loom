@@ -2515,6 +2515,36 @@ def test_a_file_a_config_stopped_listing_outside_its_directory_is_retired(tmp_pa
     assert delta["deleted_files"] == ["app/x.ts"]
 
 
+def test_a_config_no_build_reads_runs_no_indexer_beside_a_member_whose_config_does_not_load(
+    tmp_path: Path,
+) -> None:
+    """The root names `app` and `bad`, whose config names an option tsc 5.9.3 rejects
+    (TS5025), and the window edits `tools/tsconfig.json` alone, which no reference or
+    `extends` reaches: it gives no project a file, so the pass selects no member, runs no
+    indexer and ends with no TypeScript change, where rebuilding `bad`, whose run fails,
+    would end it with every member failed and keep the watermark where it is."""
+    references = [{"path": "app"}, {"path": "bad"}]
+    bad = {"compilerOptions": {"strictt": True}, "files": ["b.ts"]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "bad/tsconfig.json": json.dumps(bad),
+            "bad/b.ts": "export const b = 1;\n",
+            "tools/tsconfig.json": json.dumps({"include": ["."]}),
+            "tools/x.ts": "export const x = 1;\n",
+        },
+    )
+    (repo / "tools/tsconfig.json").write_text(json.dumps({"include": ["."], "compilerOptions": {}}))
+    head = _commit(repo, "a tool's config changes")
+    proc = _compiled_status(tmp_path, repo, base, head)
+    assert proc.returncode == 0, proc.stderr
+    assert "no TypeScript changes" in proc.stdout
+    assert not (tmp_path / "calls").exists()  # no indexer and no converter ran
+
+
 def test_a_file_a_config_drops_takes_its_document_from_the_project_that_owns_it_now(
     tmp_path: Path,
 ) -> None:

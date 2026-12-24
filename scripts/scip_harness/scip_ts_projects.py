@@ -53,6 +53,7 @@ import importlib
 import itertools
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -1303,13 +1304,11 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
     if cached is not None:
         return cached
     holders: dict[str, list[str]] = {}
-    errored: set[str] = set()
+    errored = _errored(tree, names)
     for name, config in names.items():
         entry = tree.entry(config)
         if entry is None or not entry["parsed"]:
             continue
-        if entry["errors"]:
-            errored.add(name)
         seen: set[str] = set()
         for rel in entry["fileNames"]:
             if rel in seen:
@@ -1335,6 +1334,16 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
         owners.setdefault(key, chosen)
     tree._ownership_cache[cache_key] = owners
     return owners
+
+
+def _errored(tree: _Tree, names: dict[str, str]) -> set[str]:
+    """The projects of `names`, each with its config, whose parsed config holds a
+    diagnostic, which scip-typescript refuses (`_owner_rank`)."""
+    return {
+        name
+        for name, config in names.items()
+        if (entry := tree.entry(config)) is not None and entry["parsed"] and entry["errors"]
+    }
 
 
 def _owner_rank(name: str, path: str, errored: bool) -> tuple[bool, bool, int, str]:
@@ -3975,81 +3984,163 @@ def taken_over(
     that stops listing a file, or one that goes, leaves the file to the next of its holders
     wherever it lies, and the merge reads its document from that project's run alone
     (`rebuilt_by`). Such a config is a tsconfig or a jsconfig, or a member's own config
-    whatever it is named, and its project is the one its path names (`_config_project_name`).
-    So is each project of the closure of a reference such a config named at `base` and
-    names no longer (`_dropped_references`), which leaves the pool with the files it owned.
-    The base's file lists are not read, so such a project could have listed any file: a
-    file counts where the project, as a clean holder, comes before the file's owner at the
-    head (`_owner_rank`). That is each file of an errored owner, each file the project's
-    directory holds and its owner's does not, and each file both directories hold, or
-    neither does, whose owner `_holder_order` puts after the project. The owned files are
-    sorted once, so each such project reads the files below its own directory and the
-    owners of a file their own directory does not hold."""
+    whatever it is named, of a project the pool holds; one of no project there, such as
+    `tools/tsconfig.json` that nothing references, owned no file at the base either, as a
+    project leaves the pool only with a config that goes, a reference dropped, or a hub,
+    `extends` or link change that rebuilds every member. With `base`, the configs are read
+    there (`_listed_at`): one the base does not hold owned nothing, and each project the
+    references they name there reach that the pool no longer holds counts too, as it took
+    the files it owned out of the pool. A file counts where such a project, as a clean
+    holder, comes before the file's owner at the head (`_owner_rank`), among the files
+    below the paths its base config can list them under; where those are unknown, as
+    without `base`, any file: each file of an errored owner, and each file outside its
+    directory that its owner's does not hold either and whose owner `_holder_order` puts
+    after it. A config the base holds that is not read there names every project of the
+    pool, as the references it named are unknown. The owned files are sorted once, so each
+    such project reads the files below its own paths and the owners of a file their own
+    directory does not hold."""
     stops = {_member_stop_config(project) for project in projects}
     configs = [
         path for path in map(posix_path, changed_paths) if _config_named(path) or path in stops
     ]
     if not configs:
         return set()
-    givers = {_config_project_name(path) for path in configs}
-    if base and checkout is not None:
-        givers |= _dropped_references(tree, checkout, base, configs)
     names = _ownership_pool(tree, checkout, projects)
+    givers = {project: path for path in configs if (project := _config_project_name(path)) in names}
+    if not givers:
+        return set()
+    listed: dict[str, list[str] | None] = dict.fromkeys(givers)
+    if base and checkout is not None:
+        found = _listed_at(checkout, base, givers, names)
+        if found is None:
+            return set(names)
+        listed = found
     owner_of = _owners_for_pool(tree, checkout, names)
-    errored = {
-        name
-        for name, config in names.items()
-        if (entry := tree.entry(config)) is not None and entry["parsed"] and entry["errors"]
-    }
-    order = {name: _holder_order(name) for name in {*owner_of.values(), *givers}}
-    taken = {owner for owner in owner_of.values() if owner in errored}
+    errored = _errored(tree, names)
+    order = {name: _holder_order(name) for name in {*owner_of.values(), *listed}}
     paths = sorted(owner_of)
-    stray = {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
-    for giver in givers:
-        scope = project_scope(giver)
-        inside = paths
-        if scope != ".":  # the paths below `scope/`, as "0" is the character after "/"
-            low, high = (bisect.bisect_left(paths, f"{scope}{end}") for end in "/0")
-            inside = paths[low:high]
-        for path in inside:
-            owner = owner_of[path]
-            if owner != giver and (order[giver] < order[owner] or not project_owns(owner, path)):
-                taken.add(owner)
-        taken.update(owner for owner in stray if owner != giver and order[giver] < order[owner])
+    anywhere = {owner for owner in owner_of.values() if owner in errored}
+    anywhere |= {owner for path, owner in owner_of.items() if not project_owns(owner, path)}
+    taken: set[str] = set()
+    for giver, below in listed.items():
+        for directory in [project_scope(giver)] if below is None else below:
+            for path in _paths_below(paths, directory):
+                owner = owner_of[path]
+                held = _owner_rank(owner, path, owner in errored)
+                if owner != giver and _owner_rank(giver, path, False) < held:
+                    taken.add(owner)
+        if below is None:
+            taken.update(
+                owner
+                for owner in anywhere
+                if owner != giver and (owner in errored or order[giver] < order[owner])
+            )
     return taken
 
 
-def _dropped_references(tree: _Tree, checkout: Path, base: str, configs: list[str]) -> set[str]:
-    """The projects of the reference closures at the head (`_closure_configs`) of the
-    projects inside the checkout that the `references` of `configs` named at `base` and
-    their parsed configs at the head do not (`projectReferences`): one config each of
-    `configs` that the base holds is read there, through the links on its way
-    (`_followed_at`), as TypeScript reads it, and one that does not hold JSON names none."""
-    found, _unread = _followed_at(checkout, base, configs)
-    blobs = dict(_read_blobs(checkout, list(found.values())))
-    dropped: set[str] = set()
-    for config, oid in found.items():
-        try:
-            data = load_tsconfig(Path(config), blobs[oid])
-        except (ValueError, RecursionError):  # no JSON object, or one nested too deep
-            continue
-        entry = tree.entry(config)
-        named = (
-            {_member_config(ref, checkout) for ref in entry["projectReferences"]}
-            if entry is not None and entry["parsed"]
-            else set()
-        )
-        references = data.get("references")
-        for item in references if isinstance(references, list) else []:
-            if (rel := _reference_path(item)) is None:
+def _paths_below(paths: list[str], directory: str) -> list[str]:
+    """The checkout-relative paths of the sorted `paths` that are `directory` or lie below
+    it, each one for the checkout root `.`."""
+    if directory == ".":
+        return paths
+    low, high = (bisect.bisect_left(paths, f"{directory}{end}") for end in ("", "0"))
+    return [path for path in paths[low:high] if path == directory or path[len(directory)] == "/"]
+
+
+def _listed_at(
+    checkout: Path, base: str, configs: dict[str, str], names: dict[str, str]
+) -> dict[str, list[str] | None] | None:
+    """For each project of `configs`, each with its config, whose config `base` holds,
+    and each project the `references` of those configs there reach that `names`, the
+    head's ownership pool, does not hold, the paths below which its config at the base
+    lists files (`_base_paths`), None where they can lie anywhere: a project the pool
+    still holds keeps what it owned, unless its own config changed. Each config is read
+    through the links on its way (`_followed_at`), as TypeScript reads it, and one that
+    holds no JSON reads as `{}`, as the compiler reads it. A directory a project's paths
+    lie in, or that lies in one of them, that the base holds as a link, can lead anywhere,
+    so its paths are None. None for all where one such config is past the read limit
+    (`_BASE_CONFIG_LIMIT`), or its links lead out of the tree: the references it named are
+    unknown."""
+    listed: dict[str, list[str] | None] = {}
+    level, seen = dict(configs), set(configs.values())
+    while level:
+        found, unread = _followed_at(checkout, base, sorted(set(level.values())))
+        sizes = _sizes_at(checkout, list(dict.fromkeys(found.values())))
+        if unread or any(size > _BASE_CONFIG_LIMIT for size in sizes.values()):
+            return None
+        blobs = dict(_read_blobs(checkout, list(sizes)))
+        following: dict[str, str] = {}
+        for project, config in level.items():
+            if config not in found:  # no config there, so the project owned nothing
                 continue
-            project = posix_path(os.path.normpath(os.path.join(_config_dir(config), rel)))
-            if os.path.isabs(project) or project == ".." or project.startswith("../"):
-                continue
-            if _member_config(project, checkout) not in named:
-                closure = _closure_configs(tree, project, checkout)
-                dropped.update(_config_project_name(path) for path in closure)
-    return dropped
+            try:
+                data = load_tsconfig(Path(config), blobs[found[config]])
+            except ValueError:
+                data = {}
+            listed[project] = _base_paths(config, data)
+            references = data.get("references")
+            for item in references if isinstance(references, list) else []:
+                if (rel := _reference_path(item)) is None:
+                    continue
+                path = posix_path(os.path.normpath(os.path.join(_config_dir(config), rel)))
+                if os.path.isabs(path) or path == ".." or path.startswith("../"):
+                    continue
+                referenced = _member_config(path, checkout)
+                if (named := _config_project_name(referenced)) not in names:
+                    if referenced not in seen:
+                        seen.add(referenced)
+                        following[named] = referenced
+        level = following
+    if any(below for below in listed.values()):
+        links = sorted(_tree_at(checkout, base, set()).links)
+        held = set(links)
+        for project, below in listed.items():
+            if below and any(
+                _paths_below(links, path)
+                or held.intersection(map(str, PurePosixPath(path).parents))
+                for path in below
+            ):
+                listed[project] = None
+    return listed
+
+
+# what `include` reads as a wildcard
+_WILDCARD = re.compile(r"[*?]")
+
+
+def _base_paths(config: str, data: dict[str, Any]) -> list[str] | None:
+    """The checkout-relative paths below which the config at `config`, read as `data`,
+    lists its files, by its `files` and `include` (`**/*` where it names neither), each
+    entry up to its first wildcard, or None where they can lie anywhere: a config that
+    `extends` another and does not name both takes the other's from the extended config's
+    directory, and an entry that is not a string, is rooted, names `..` after a wildcard,
+    or leads out of the checkout can name any file."""
+    files, include = data.get("files"), data.get("include")
+    if "extends" in data and not (isinstance(files, list) and isinstance(include, list)):
+        return None
+    if files is None and include is None:
+        include = ["**/*"]
+    entries: list[object] = []
+    for value in (files, include):
+        if value is not None and not isinstance(value, list):
+            return None
+        entries += value or []
+    out = []
+    for entry in entries:
+        if not isinstance(entry, str):
+            return None
+        spec = entry.replace("\\", "/")
+        if spec.startswith("${configDir}"):
+            spec = "." + spec[len("${configDir}") :]
+        if spec.startswith("/") or re.match(r"[A-Za-z]:", spec):
+            return None
+        parts = spec.split("/")
+        wild = next((i for i, part in enumerate(parts) if _WILDCARD.search(part)), len(parts))
+        literal = posixpath.normpath(posixpath.join(_config_dir(config), *parts[:wild]))
+        if ".." in parts[wild:] or literal == ".." or literal.startswith("../"):
+            return None
+        out.append(literal)
+    return out
 
 
 def members_listing(

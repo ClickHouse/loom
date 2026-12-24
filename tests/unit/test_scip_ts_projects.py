@@ -617,6 +617,156 @@ def test_a_config_that_drops_a_reference_selects_the_project_that_owns_its_files
     assert selected == ["web", "lib"]
 
 
+def test_a_dropped_reference_selects_the_owners_of_the_files_its_base_closure_owned(
+    tmp_path: Path,
+) -> None:
+    """`web` references `core/build.json`, which references `util`, and `library` lists
+    `../util/u.ts`: `util` owns it, as its directory holds it. The window drops the
+    reference from `web`: no reference reaches `core/build.json` at the head, so the tree
+    does not hold it, and its references are read at the base, where `util` is one, so
+    the filter rebuilds `library`, which owns u.ts at the head."""
+    references = [{"path": "web"}, {"path": "library"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    web = {"files": ["w.ts"], "references": [{"path": "../core/build.json"}]}
+    _write(tmp_path, "web/tsconfig.json", json.dumps(web))
+    core = {"files": ["c.ts"], "references": [{"path": "../util"}]}
+    _write(tmp_path, "core/build.json", json.dumps(core))
+    _write(tmp_path, "util/tsconfig.json", json.dumps({"files": ["u.ts"]}))
+    _write(tmp_path, "library/tsconfig.json", json.dumps({"files": ["l.ts", "../util/u.ts"]}))
+    for path in ("web/w.ts", "core/c.ts", "util/u.ts", "library/l.ts"):
+        _write(tmp_path, path, "export const v = 1;\n")
+    _commit(tmp_path, "base")
+    _write(tmp_path, "web/tsconfig.json", json.dumps({"files": ["w.ts"]}))
+    head = _commit(tmp_path, "web drops core")
+    selected = _selected(tmp_path, ["web", "library"], "web/tsconfig.json", base=f"{head}~1")
+    assert selected == ["web", "library"]
+
+
+@pytest.mark.parametrize("config", ["tools/tsconfig.json", "tools/scripts/lint/tsconfig.json"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["edited", "deleted"])
+def test_a_config_no_build_reads_selects_no_project(
+    tmp_path: Path, config: str, deleted: bool
+) -> None:
+    """The root names `app`, `bad`, whose config names an option tsc 5.9.3 rejects
+    (TS5025), and `lib`, which lists `../e2e/lib/t.ts`, outside every directory. The window
+    edits or deletes a tsconfig no reference or `extends` reaches: its project is in the
+    ownership pool at neither end, so it owned no file at the base and gives none away,
+    and the filter selects no member, where `bad`, an errored owner, and `lib`, the owner of
+    a file outside its own directory, would rebuild for it."""
+    references = [{"path": "app"}, {"path": "bad"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}))
+    bad = {"compilerOptions": {"strictt": True}, "files": ["b.ts"]}
+    _write(tmp_path, "bad/tsconfig.json", json.dumps(bad))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"files": ["l.ts", "../e2e/lib/t.ts"]}))
+    _write(tmp_path, config, json.dumps({"include": ["."]}))
+    for path in ("app/a.ts", "bad/b.ts", "lib/l.ts", "e2e/lib/t.ts", "tools/scripts/lint/x.ts"):
+        _write(tmp_path, path, "export const v = 1;\n")
+    _commit(tmp_path, "base")
+    if deleted:
+        (tmp_path / config).unlink()
+    else:
+        _write(tmp_path, config, json.dumps({"include": ["."], "compilerOptions": {}}))
+    head = _commit(tmp_path, "a tool's config changes")
+    members = ["app", "bad", "lib"]
+    assert _selected(tmp_path, members, config, base=f"{head}~1", deleted=deleted) == []
+
+
+def _e2e_packages(root: Path, p1_config: dict[str, Any]) -> list[str]:
+    """`packages/p1`, `p2` and `p3`, each listing its own `src` and `e2e/<name>`, outside
+    every package's directory, but `p1`, whose config is `p1_config`; `base.json` beside
+    it includes `src` and `../../e2e/p2`."""
+    members = [f"packages/p{i}" for i in (1, 2, 3)]
+    _write(
+        root,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": m} for m in members]}),
+    )
+    for member in members:
+        name = member.split("/")[1]
+        _write(
+            root, f"{member}/tsconfig.json", json.dumps({"include": ["src", f"../../e2e/{name}"]})
+        )
+        _write(root, f"{member}/src/i.ts", "export const i = 1;\n")
+        _write(root, f"e2e/{name}/t.ts", "export const t = 1;\n")
+    _write(root, "packages/p1/base.json", json.dumps({"include": ["src", "../../e2e/p2"]}))
+    _write(root, "packages/p1/tsconfig.json", json.dumps(p1_config))
+    return members
+
+
+@pytest.mark.parametrize(
+    ("base_config", "selected"),
+    [
+        # p1 named its own directories alone: no other file was its to give away
+        ({"include": ["src", "../../e2e/p1"]}, ["packages/p1"]),
+        # it listed e2e/p2 too, which it owned, its name first: `p2` owns it now
+        ({"include": ["src", "../../e2e/p1", "../../e2e/p2"]}, ["packages/p1", "packages/p2"]),
+        # its include came from `base.json`, which names e2e/p2: an `extends` entry that
+        # gives a config its `files` or `include` is not followed, so any file counts
+        ({"extends": "./base.json"}, ["packages/p1", "packages/p2", "packages/p3"]),
+        # `linked`, a link to e2e/p2, lies in a directory it lists: the link can lead
+        # anywhere, so any file it could list counts
+        ({"include": ["src", "linked"]}, ["packages/p1", "packages/p2", "packages/p3"]),
+    ],
+    ids=["own directories", "another's file", "extended include", "linked directory"],
+)
+def test_a_changed_config_gives_away_only_files_its_base_config_could_list(
+    tmp_path: Path, base_config: dict[str, Any], selected: list[str]
+) -> None:
+    """`p1`, `p2` and `p3` each list their own `e2e/<name>`, outside every package, and the
+    window edits p1's config to name `src` and `../../e2e/p1` under `strict`. The base's
+    config of `p1` is read: where it names files only below its own directories, the files
+    `p2` and `p3` own outside theirs were never p1's, and the filter rebuilds `p1` alone;
+    where it named e2e/p2, by its own include, through the `extends` that gave its include,
+    or through a directory link, `p1` owned e2e/p2/t.ts, its name first, and `p2`
+    rebuilds, beside `p3` where the paths it could list are unknown."""
+    members = _e2e_packages(tmp_path, base_config)
+    (tmp_path / "packages/p1/linked").symlink_to("../../e2e/p2")
+    _commit(tmp_path, "base")
+    head_config = {"compilerOptions": {"strict": True}, "include": ["src", "../../e2e/p1"]}
+    _write(tmp_path, "packages/p1/tsconfig.json", json.dumps(head_config))
+    head = _commit(tmp_path, "p1 names its own e2e directory")
+    changed = "packages/p1/tsconfig.json"
+    assert _selected(tmp_path, members, changed, base=f"{head}~1") == selected
+
+
+@pytest.mark.parametrize("shape", ["large", "link out of the tree"])
+def test_a_base_config_that_is_not_read_gives_away_any_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """The base's `app/tsconfig.json` is past the read limit (3 MiB of whitespace), or a
+    link that leads out of the tree: its references there are unknown, and any project
+    they named could have owned any file, so `taken_over` names every project of the pool,
+    and reads no blob past the limit."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"files": ["l.ts"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    if shape == "large":
+        _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"]}) + " " * (3 << 20))
+    else:
+        (tmp_path / "app").mkdir(exist_ok=True)
+        (tmp_path / "app/tsconfig.json").symlink_to("../../outside/tsconfig.json")
+    base = _commit(tmp_path, "base")
+    (tmp_path / "app/tsconfig.json").unlink()
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["a.ts"], "compilerOptions": {}}))
+    _commit(tmp_path, "head")
+    read: list[int] = []
+    blobs = _MOD._read_blobs
+
+    def spy(checkout: Path, oids: list[bytes]) -> Any:
+        for oid, data in blobs(checkout, oids):
+            read.append(len(data))
+            yield oid, data
+
+    monkeypatch.setattr(_MOD, "_read_blobs", spy)
+    tree = _MOD.load_tree(tmp_path)
+    taken = _MOD.taken_over(tree, tmp_path, ["app", "lib"], ["app/tsconfig.json"], base)
+    assert taken == {"app", "lib"}
+    assert all(size <= _MOD._BASE_CONFIG_LIMIT for size in read)
+
+
 def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(
     tmp_path: Path,
 ) -> None:
