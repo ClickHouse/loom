@@ -500,7 +500,9 @@ def _nothing_deleted(
     )
 
 
-async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
+async def _point_lookup(
+    identity: Any, input: MemoryGetInput, *, wide: bool = True
+) -> MemoryRow | None:
     """The row at `input.memory_key` for this identity, else, when `wide`, the same
     user's row under any agent and session, with the row's own usage counters
     (`_with_usage_totals` raises them).
@@ -512,14 +514,16 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
     agent's retired one (`reads.WILDCARD_KEY_ORDER`). On ClickHouse the fallback is read
     beside the own row, and the get does not wait for it once that is found or fails: most
     gets name a key another agent wrote, so reading it only after a miss would add a round
-    trip to most of them. Under the Postgres authority a lookup is a key read, and the
-    fallback waits for the miss."""
+    trip to most of them. It stays a second statement, as the fallback leaves `agent` open
+    and costs more than the own row in a namespace of many agents. Under the Postgres
+    authority a lookup is a primary-key read: reading the fallback beside it would save
+    little and hold a second pooled connection, so it waits for the miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
     strong = bool(getattr(input, "_strong_read", False))  # procedure RMW: latest version
 
-    async def read(lookup: Any, scope: ReadFilters, op: str) -> MemoryRow | None:
+    async def read(lookup: Any, filters: ReadFilters, op: str) -> MemoryRow | None:
         with traced("ch.query.memory", op=op, memory_key=input.memory_key):
             return await memory_repo.get_by_key(
                 lookup,
@@ -528,7 +532,7 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
                 fresh=True,
                 strong=strong,
                 include_expired=False,  # an expired fact reads as gone, like search
-                scope=scope,
+                scope=filters,
             )
 
     scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
@@ -547,14 +551,17 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
             return own
         any_agent = await read(namespace_wide, scope, "point_lookup_wide")
     else:
-        # Held to its end when the get no longer waits for it, not cancelled: a cancelled
-        # statement closes its connection and is logged as failed.
-        started = asyncio.create_task(read(namespace_wide, scope, "point_lookup_wide"))
-        register_deferred_task(started).add_done_callback(retrieve_task)
+        # A plain task, so it keeps the caller's read settings (its own writes, a cut): on a
+        # miss it is the get's own read. Otherwise it is held to its end, not cancelled, as
+        # a cancelled statement closes its connection and is logged as failed.
+        any_agent_read = asyncio.create_task(
+            read(namespace_wide, scope, "point_lookup_wide"), name="memory.get any-agent lookup"
+        )
+        register_deferred_task(any_agent_read).add_done_callback(retrieve_task)
         own = await read(identity, request_scope(), "point_lookup")
         if own is not None:
             return own
-        any_agent = await started
+        any_agent = await any_agent_read
     return any_agent if any_agent is not None and same_user(any_agent, identity) else None
 
 
@@ -952,8 +959,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
     # The usage totals raise the counters the answer serves; a canonical `follow` read came
-    # with its own. The reads beside them below read no counter; the recall breakdown does,
-    # so it reads them first.
+    # with its own. Nothing else in the gather below reads a counter; the recall breakdown
+    # does, so it raises them first.
     totals_due = resolved_from is None and reads_usage_totals()
     if input.include_recall_breakdown:
         row = await _with_usage_totals(row, totals_due)
@@ -1021,7 +1028,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         states,
         served_events,
         refs,
-        (upstream_read, replaced, row),
+        (upstream_read, replaced, counted),
         trust,
     ) = await asyncio.gather(
         shown_successors(input.org, input.namespace, [row]),
@@ -1041,7 +1048,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         ),
     )
     out = row_output(
-        row,
+        counted,
         sha=sha,
         canonical_key=(
             str(row.memory_key) if resolved_from is not None else canonical.get(input.memory_key)

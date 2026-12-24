@@ -1,7 +1,6 @@
-"""memory.get reads the caller's own row and the same user's row under any agent at once,
-and waits for the second only when the first is missing: most gets name a key another agent
-wrote, so reading the fallback only after the own row missed would add a round trip to most
-of them. Under the Postgres authority the fallback waits for the miss."""
+"""memory.get on ClickHouse reads the caller's own row and the same user's row under any agent
+at once, and waits for the second only when the first is missing; under the Postgres
+authority it reads the second only after the miss."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.handlers as hm
-from server.core import pg
+from server.core import ch, pg
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryGetInput
 
@@ -24,6 +23,12 @@ _MINE = memory_repo.Identity(
 
 def _row(agent: str) -> Any:
     return SimpleNamespace(agent=agent, user_id="-", memory_key="k")
+
+
+async def _served_agent() -> str | None:
+    """The agent of the row `_point_lookup` serves the caller; None for none."""
+    row = await hm._point_lookup(_MINE, _INPUT)
+    return None if row is None else row.agent
 
 
 def _reads(monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> list[str]:
@@ -59,22 +64,36 @@ async def test_a_get_reads_its_own_row_and_any_agents_at_once(
         return _row("mcp") if identity.agent == "*" else None
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "mcp" and sorted(started) == ["*", "claude-code"]
+    assert (await _served_agent(), sorted(started)) == ("mcp", ["*", "claude-code"])
+
+
+@pytest.mark.asyncio
+async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The any-agent lookup runs in a task of its own and still reads with sequential
+    consistency, as a get right after a set under another agent must see it."""
+    sequential: dict[str, bool] = {}
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        sequential[identity.agent] = ch.sequential_reads_active()
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    with ch.own_write_reads():
+        assert await _served_agent() is None
+    assert sequential == {"claude-code": True, "*": True}
 
 
 @pytest.mark.asyncio
 async def test_the_own_row_wins_over_another_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "claude-code"
+    assert await _served_agent() == "claude-code"
 
 
 @pytest.mark.asyncio
 async def test_another_users_row_is_not_served(monkeypatch: pytest.MonkeyPatch) -> None:
     theirs = SimpleNamespace(agent="mcp", user_id="bob", memory_key="k")
     _reads(monkeypatch, {"claude-code": None, "*": theirs})
-    assert await hm._point_lookup(_MINE, _INPUT) is None
+    assert await _served_agent() is None
 
 
 @pytest.mark.asyncio
@@ -83,12 +102,11 @@ async def test_a_failed_any_agent_read_fails_only_a_get_whose_own_row_is_missing
 ) -> None:
     down = ConnectionError("clickhouse down")
     _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": down})
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "claude-code"
+    assert await _served_agent() == "claude-code"
 
     _reads(monkeypatch, {"claude-code": None, "*": down})
     with pytest.raises(ConnectionError):
-        await hm._point_lookup(_MINE, _INPUT)
+        await _served_agent()
 
 
 @pytest.mark.asyncio
@@ -97,55 +115,55 @@ async def test_a_failed_own_read_fails_the_get(monkeypatch: pytest.MonkeyPatch) 
     own."""
     _reads(monkeypatch, {"claude-code": ConnectionError("clickhouse down"), "*": _row("mcp")})
     with pytest.raises(ConnectionError):
-        await hm._point_lookup(_MINE, _INPUT)
+        await _served_agent()
 
 
-def _any_agent_read_held(
-    monkeypatch: pytest.MonkeyPatch, own: Any, release: asyncio.Event
-) -> list[str]:
+class _HeldAnyAgentRead:
     """`memory_repo.get_by_key` answering the own lookup with `own` (a row or an exception
-    it raises) and the any-agent one only once `release` is set. Returns how the any-agent
-    read ended."""
-    ended: list[str] = []
+    it raises) and the any-agent one only once `release` is set, then setting `finished`."""
 
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        if identity.agent != "*":
-            await asyncio.sleep(0)  # the any-agent read has started
-            if isinstance(own, Exception):
-                raise own
-            return own
-        try:
-            await release.wait()
-        except asyncio.CancelledError:
-            ended.append("cancelled")
-            raise
-        ended.append("finished")
-        return _row("mcp")
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, own: Any) -> None:
+        self.own = own
+        self.release, self.finished = asyncio.Event(), asyncio.Event()
+        monkeypatch.setattr(memory_repo, "get_by_key", self.get_by_key)
 
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    return ended
+    async def get_by_key(self, identity: Any, key: str, **kw: Any) -> Any:
+        if identity.agent == "*":
+            await self.release.wait()
+            self.finished.set()
+            return _row("mcp")
+        await asyncio.sleep(0)  # the any-agent read has started
+        if isinstance(self.own, Exception):
+            raise self.own
+        return self.own
+
+    async def finishes_once_released(self) -> bool:
+        """Whether the any-agent read was still running, and then ran to its end."""
+        running = not self.finished.is_set()
+        self.release.set()
+        await asyncio.wait_for(self.finished.wait(), 1)
+        return running
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("own", [_row("claude-code"), ConnectionError("clickhouse down")])
-async def test_a_found_or_failed_own_read_leaves_the_any_agent_read_to_finish(
-    monkeypatch: pytest.MonkeyPatch, own: Any
+async def test_a_found_own_row_answers_without_waiting_for_the_any_agent_read(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The get answers, or fails, without waiting for the fallback, which is not cancelled:
-    a cancelled statement closes its connection and is logged as failed."""
-    release = asyncio.Event()
-    ended = _any_agent_read_held(monkeypatch, own, release)
-    if isinstance(own, Exception):
-        with pytest.raises(ConnectionError):
-            await asyncio.wait_for(hm._point_lookup(_MINE, _INPUT), 1)
-    else:
-        row = await asyncio.wait_for(hm._point_lookup(_MINE, _INPUT), 1)
-        assert row.agent == "claude-code"
-    assert ended == []
-    release.set()
-    for _ in range(3):
-        await asyncio.sleep(0)
-    assert ended == ["finished"]
+    """The fallback is not cancelled either: a cancelled statement closes its connection and
+    is logged as failed."""
+    held = _HeldAnyAgentRead(monkeypatch, _row("claude-code"))
+    assert await asyncio.wait_for(_served_agent(), 1) == "claude-code"
+    assert await held.finishes_once_released()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_own_read_fails_without_waiting_for_the_any_agent_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = _HeldAnyAgentRead(monkeypatch, ConnectionError("clickhouse down"))
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(_served_agent(), 1)
+    assert await held.finishes_once_released()
 
 
 @pytest.mark.asyncio
@@ -154,12 +172,10 @@ async def test_under_postgres_the_fallback_is_read_only_after_a_miss(
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     read = _reads(monkeypatch, {"claude-code": _row("claude-code"), "*": _row("mcp")})
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "claude-code" and read == ["claude-code"]
+    assert (await _served_agent(), read) == ("claude-code", ["claude-code"])
 
     read = _reads(monkeypatch, {"claude-code": None, "*": _row("mcp")})
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "mcp" and read == ["claude-code", "*"]
+    assert (await _served_agent(), read) == ("mcp", ["claude-code", "*"])
 
 
 @pytest.mark.asyncio
@@ -178,19 +194,3 @@ async def test_a_read_without_a_fallback_sends_one_lookup(
     read = _reads(monkeypatch, {"claude-code": None, "*": None})
     await hm._point_lookup(identity, _INPUT, wide=identity.agent == "*")
     assert read == [identity.agent]
-
-
-@pytest.mark.asyncio
-async def test_the_lookups_read_no_usage_totals(monkeypatch: pytest.MonkeyPatch) -> None:
-    """memory.get reads the totals of the row it serves, beside its other reads
-    (`_with_usage_totals`), not one for each lookup that found a row."""
-    asked: list[dict[str, Any]] = []
-
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        asked.append(kw)
-        return _row("mcp") if identity.agent == "*" else None
-
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
-    row = await hm._point_lookup(_MINE, _INPUT)
-    assert row.agent == "mcp"
-    assert len(asked) == 2 and not any(kw.get("include_usage_totals") for kw in asked)

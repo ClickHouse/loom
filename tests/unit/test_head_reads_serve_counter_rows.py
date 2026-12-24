@@ -158,8 +158,8 @@ async def test_a_clickhouse_get_raises_the_row_to_the_usage_totals(
 async def test_a_clickhouse_get_reads_the_usage_totals_beside_its_other_reads(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The totals read and the successors read each wait until the other has started, so
-    a get that read one after the other would time out."""
+    """The totals read and the successors read each wait until the other has started, so a
+    get that read one after the other would time out."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     successors_started, totals_started = asyncio.Event(), asyncio.Event()
 
@@ -204,7 +204,7 @@ async def test_a_clickhouse_recall_breakdown_counts_from_the_usage_totals(
 
 
 @pytest.mark.asyncio
-async def test_a_clickhouse_followed_duplicate_reads_the_canonical_s_totals_alone(
+async def test_a_clickhouse_followed_duplicate_reads_only_the_canonicals_totals(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The canonical's read by id raises it to its totals; the duplicate's are not read."""
@@ -227,7 +227,9 @@ async def test_a_clickhouse_followed_duplicate_reads_the_canonical_s_totals_alon
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         rows = await read(sql, params, **kw)
-        return [{**r, "memory_id": CANONICAL_ID} for r in rows]
+        if "memory_usage_totals" in sql:  # the fake's totals, keyed by the canonical's id
+            return [{**r, "memory_id": CANONICAL_ID} for r in rows]
+        return rows
 
     monkeypatch.setattr(memory_repo, "get_by_id", by_id)
     monkeypatch.setattr(ch, "query_one", query_one)

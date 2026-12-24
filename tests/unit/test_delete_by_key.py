@@ -123,7 +123,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "find_delete_check", _no_check)
 
     async def _own_counters(rows: list[Any], **_: Any) -> list[Any]:
-        return rows  # no case here reads a usage total
+        return rows  # memory.get's totals read: the rows keep their own counters
 
     monkeypatch.setattr(memory_repo, "overlay_usage_totals_many", _own_counters)
     monkeypatch.setattr(hm, "get_client", lambda: state["ch"])
