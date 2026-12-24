@@ -35,11 +35,11 @@ from server.code.app.index.entry_lock import (
 )
 from server.code.app.index.entry_paths import (
     HOLDS_ENTRY_PATH,
-    every_entry,
+    UNREAD,
     holds_entry_path,
+    is_a_path,
     no_directory,
     physical,
-    unread,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
@@ -681,11 +681,13 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
     sibling, since each works under a lock of its own. Paths are compared resolved, so a
     link whose target is still missing counts. The entry's own checkout may be a link, and
     so may a parent, which both share. Workers run this in a thread."""
-    from server.code.domain.index.repos import local_repos
+    from server.code.domain.index.repos import configured_repos, local_repos, unlisted_dirs
 
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
-    if why := no_directory(base) or no_directory(tree) or unread():
+    if why := no_directory(base) or no_directory(tree):
         return why
+    if (unlisted := unlisted_dirs()) is None:
+        return UNREAD
     if tree == base:
         return f"it {HOLDS_ENTRY_PATH}" if _moves_entry_path(cfg, tree) else ""
     if os.path.basename(base.rstrip(os.sep)) in (os.curdir, os.pardir):
@@ -694,7 +696,8 @@ def shared_tree(cfg: RepoConfig, producer: str) -> str:
         return "it is a link; give the tier a directory of its own"
     if _same_tree(tree, base):
         return "it is the entry's own checkout; give the tier a directory of its own"
-    if any(_same_tree(tree, entry_checkout(c)) for c in every_entry()):
+    named = {*unlisted.checkouts, *(entry_checkout(c) for c in configured_repos())}
+    if any(_same_tree(tree, c) for c in named):
         return "it is another entry's checkout; give each entry a directory of its own"
     for c in local_repos():
         if (c.org, c.namespace) == (cfg.org, cfg.namespace):
@@ -714,17 +717,15 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
     there, or it holds an entry's path (`_moves_entry_path`). A folder inside such a
     tree counts, and so does one whose `.git` leads to it. Run in a thread, as
     `shared_tree`."""
-    from server.code.domain.index.repos import local_repos, skipped_entries
+    from server.code.domain.index.repos import local_repos, unlisted_dirs
 
-    if why := unread():
-        return why
+    if (unlisted := unlisted_dirs()) is None:
+        return UNREAD
     git_dir = _checkout_git_path(tree, "--absolute-git-dir")
     top = _checkout_git_path(tree, "--show-toplevel")  # what a forced checkout in it moves
     named = {str(tree), str(git_dir.parent if git_dir else tree), str(top or tree)}
-    skipped = skipped_entries() or []  # one can repeat the caller's namespace
-    for c in (cfg, *local_repos(), *skipped):
-        same = (c.org, c.namespace) == (cfg.org, cfg.namespace) and c not in skipped
-        own = ("clang", producer) if same else ()
+    for c in (cfg, *local_repos()):
+        own = ("clang", producer) if (c.org, c.namespace) == (cfg.org, cfg.namespace) else ()
         for p in runnable_producers(c):
             its = checkout_for(c, p)
             if p not in TIER_PRODUCERS or not any(_same_tree(t, its) for t in named):
@@ -734,6 +735,10 @@ def others_tree(cfg: RepoConfig, producer: str, tree: Path) -> str:
                 return f"it is the {p} tier's checkout of {c.label}"
         if not own and any(_same_tree(t, entry_checkout(c)) for t in named):
             return f"it is the checkout of {c.label}"
+    # one left out can repeat the caller's own checkout, which stays the caller's
+    theirs = {c for c in unlisted.checkouts if not _same_tree(c, entry_checkout(cfg))}
+    if any(_same_tree(t, c) for t in named for c in theirs):
+        return "it is the checkout of an operator entry that is skipped"
     if any(_moves_entry_path(cfg, t) for t in named):
         return f"it {HOLDS_ENTRY_PATH}"
     return ""
@@ -750,6 +755,8 @@ def _moves_entry_path(cfg: RepoConfig, tree: str) -> bool:
 
 def _same_tree(tree: str, other: str) -> bool:
     """Whether two paths name one directory, or will once it is made."""
+    if not (is_a_path(tree) and is_a_path(other)):
+        return False
     if os.path.realpath(tree) == os.path.realpath(other):
         return True
     return os.path.exists(tree) and os.path.exists(other) and os.path.samefile(tree, other)

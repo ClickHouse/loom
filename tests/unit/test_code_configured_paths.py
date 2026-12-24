@@ -697,6 +697,102 @@ def test_no_job_takes_a_tree_of_an_entry_the_loader_skipped(
         assert (tmp_path / name / "kept.txt").exists(), name
 
 
+def _with_broken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, broken: dict[str, Any], **healthy: Any
+) -> RepoConfig:
+    """The healthy entry `app` beside one the loader skips, both beside the scalar checkout."""
+    monkeypatch.setattr(settings, "code_scip_checkout_dir", f"{tmp_path}/checkout")
+    app = {"org": "o", "repo": "o/app", "namespace": "app", "git_dir": f"{tmp_path}/app.git"}
+    _operator(monkeypatch, app | healthy, {"org": "o", "repo": "o/b"} | broken)
+    (cfg,) = repos.configured_repos()
+    assert repos.config_error_count() == 1
+    return cfg
+
+
+@pytest.mark.parametrize("namespace", ["app/web", "app.go", "app.jvm", "../app", ""])
+def test_a_namespace_the_loader_refuses_claims_no_directory_by_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str
+) -> None:
+    """`checkout-app/web` would lie in the checkout of `app` and `checkout-app.go` is its Go
+    tier's. A directory such an entry names stays its own."""
+    cfg = _with_broken(monkeypatch, tmp_path, {"namespace": namespace, "repo": ""})
+    assert cfg.scip_checkout_dir == f"{tmp_path}/checkout-app"
+    for producer in TIER_PRODUCERS:
+        assert compiler_tier.shared_tree(cfg, producer) == "", producer
+    scalar = replace(cfg, namespace="", scip_checkout_dir="")
+    assert compiler_tier.others_tree(scalar, "clang", tmp_path / "checkout") == ""
+    named = {"namespace": namespace, "scip_checkout_dir": f"{cfg.scip_checkout_dir}/web"}
+    cfg = _with_broken(monkeypatch, tmp_path, named)
+    assert "holds the checkout" in compiler_tier.shared_tree(cfg, "clang")
+
+
+@pytest.mark.parametrize("field", ["git_dir", "scip_checkout_dir"])
+@pytest.mark.parametrize("loaded", [False, True], ids=["skipped", "loaded"])
+@pytest.mark.parametrize("name", ["x\0y", "x\ud800y"], ids=["nul", "surrogate"])
+def test_a_path_no_directory_can_have_stops_no_healthy_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, name: str, loaded: bool
+) -> None:
+    """Of an entry the loader skipped, and of one it read."""
+    cfg = _with_broken(monkeypatch, tmp_path, {"namespace": "b.c", field: f"{tmp_path}/{name}"})
+    if loaded:
+        dirs = {"scip_checkout_dir": f"{tmp_path}/b", field: f"{tmp_path}/{name}"}
+        theirs = replace(cfg, namespace="b", **dirs)
+        _entries(monkeypatch, theirs, cfg)
+        assert field == "git_dir" or "no directory" in compiler_tier.shared_tree(theirs, "go")
+    for producer in TIER_PRODUCERS:
+        assert compiler_tier.shared_tree(cfg, producer) == ""
+    assert compiler_tier.others_tree(cfg, "clang", tmp_path / "own") == ""
+    assert entry_paths.remove_dir(str(_old(tmp_path / "left")))
+
+
+def test_a_second_entry_of_one_namespace_takes_nothing_from_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader skips the second. The first may still name its own checkout by hand, and
+    not the one only the second names."""
+    app = tmp_path / "checkout-app"
+    subprocess.run(["git", "init", "-q", str(app)], check=True)
+    second = {"namespace": "app", "git_dir": f"{tmp_path}/other.git"}
+    cfg = _with_broken(monkeypatch, tmp_path, second)
+    assert compiler_tier.others_tree(cfg, "clang", app) == ""
+    for producer in TIER_PRODUCERS:
+        assert compiler_tier.shared_tree(cfg, producer) == ""
+    theirs = tmp_path / "theirs"
+    cfg = _with_broken(monkeypatch, tmp_path, second | {"scip_checkout_dir": str(theirs)})
+    assert "skipped" in compiler_tier.others_tree(cfg, "clang", theirs)
+
+
+def test_a_removal_asks_for_the_skipped_entries_once_and_off_the_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[bool] = []
+    read = repos._operator_derivation
+
+    def counted() -> Any:
+        try:
+            asyncio.get_running_loop()
+            asked.append(True)
+        except RuntimeError:
+            asked.append(False)
+        return read()
+
+    _operator(monkeypatch)
+    for n in range(4):
+        _old(tmp_path / "work" / f"scip_{n}")
+    mirror = _old(tmp_path / "repos" / "x.git")
+    monkeypatch.setattr(settings, "code_scip_work_dir", str(tmp_path / "work"))
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path / "repos"))
+    kept = entry_paths.configured_paths()
+    monkeypatch.setattr(repos, "_operator_derivation", counted)
+    entry_paths.configured_paths()
+    once = len(asked)
+    scip_full.work_dir()
+    assert len(asked) == 2 * once and not list((tmp_path / "work").iterdir())
+    assert entry_paths.keeps(str(mirror), kept) == "" and len(asked) == 2 * once
+    asyncio.run(retire.remove_mirror_if_orphaned(repo_config(git_dir=str(mirror)), []))
+    assert not mirror.exists() and True not in asked
+
+
 def test_nothing_is_taken_or_removed_while_the_entries_do_not_parse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -709,6 +805,11 @@ def test_nothing_is_taken_or_removed_while_the_entries_do_not_parse(
     assert "not a JSON array" in compiler_tier.others_tree(cfg, "clang", tmp_path / "x")
     bootstrap._drop_stale_clones(cfg.git_dir)
     assert left.exists()
+    mirror = _old(tmp_path / "repos" / "x.git")
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path / "repos"))
+    gone = repo_config(namespace="gone", git_dir=str(mirror))
+    assert not asyncio.run(retire.remove_mirror_if_orphaned(gone, [cfg]))
+    assert mirror.exists()
 
 
 def test_two_entries_on_one_checkout_never_share_a_tier_beside_it(

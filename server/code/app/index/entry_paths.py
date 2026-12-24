@@ -8,11 +8,13 @@ import logging
 import os
 import shutil
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+
 if TYPE_CHECKING:
-    from server.code.domain.index.repos import RepoConfig
+    from server.code.domain.index.repos import EntryDirs, RepoConfig
 
 logger = logging.getLogger("loom.code_index.entry_paths")
 
@@ -31,6 +33,7 @@ class Held:
 
     names: set[str]
     inodes: set[tuple[int, int]]
+    unread: bool = False  # the operator's entries are not known: anything may be held
 
     def __contains__(self, path: object) -> bool:
         real = os.path.realpath(str(path))
@@ -46,7 +49,7 @@ class Held:
 def held(paths: Iterable[str], *, inside: bool = False) -> Held:
     """The directories that go with `paths`: where each leads, the links on the way and
     every directory above one of those. With `inside`, only the directories above."""
-    return _held({w for p in paths if p for w in links_of(p)}, inside=inside)
+    return _held({w for p in paths if is_a_path(p) for w in links_of(p)}, inside=inside)
 
 
 def _held(ways: Iterable[str], *, inside: bool) -> Held:
@@ -77,23 +80,22 @@ def entry_paths(cfgs: Iterable[RepoConfig]) -> set[str]:
     }
 
 
-def every_entry() -> list[RepoConfig]:
-    """The configured entries and the ones the loader skipped, whose directories stay theirs."""
-    from server.code.domain.index.repos import configured_repos, skipped_entries
+def kept_dirs(cfgs: Iterable[RepoConfig], unlisted: EntryDirs | None) -> Held:
+    """`held` for `cfgs` and for the entries `configured_repos` leaves out (`unlisted_dirs`),
+    each checkout with the ones of the tiers beside it."""
+    from server.code.domain.index.repos import sibling_checkout
 
-    return [*configured_repos(), *(skipped_entries() or ())]
-
-
-def unread() -> str:
-    """`UNREAD` while the operator's entries are not known, else ''."""
-    from server.code.domain.index.repos import skipped_entries
-
-    return UNREAD if skipped_entries() is None else ""
+    mirrors, checkouts = unlisted or (set[str](), set[str]())
+    beside = {sibling_checkout(c, p) for c in checkouts for p in TIER_PRODUCERS}
+    found = held(entry_paths(cfgs) | mirrors | checkouts | beside)
+    return replace(found, unread=unlisted is None)
 
 
 def configured_paths() -> Held:
-    """`held` for `every_entry`: what no job may remove for its name alone."""
-    return held(entry_paths(every_entry()))
+    """`kept_dirs` of every entry: what no job may remove for its name alone."""
+    from server.code.domain.index.repos import configured_repos, unlisted_dirs
+
+    return kept_dirs(configured_repos(), unlisted_dirs())
 
 
 def holds_entry_path(
@@ -105,14 +107,15 @@ def holds_entry_path(
     tree's own `.git`, which neither git command touches, may be a mirror. `untracked` is for a
     tree that is not cleaned: a directory in it that no commit tracks, or ''. A forced checkout
     writes nothing there, and a path that leads back to `tree` loses nothing to one."""
-    from server.code.domain.index.repos import entry_checkout
+    from server.code.domain.index.repos import configured_repos, entry_checkout, unlisted_dirs
 
-    paths = {p for c in (cfg, *every_entry()) for p in (c.git_dir, entry_checkout(c))}
+    paths = {p for c in (cfg, *configured_repos()) for p in (c.git_dir, entry_checkout(c))}
+    paths = {p for p in paths.union(*(unlisted_dirs() or ())) if is_a_path(p)}
     if untracked is not None:
         paths = {p for p in paths if os.path.realpath(p) != os.path.realpath(tree)}
     git = os.path.join(os.path.realpath(tree), ".git")
     at = _inode(git)  # by its own place: a link to it elsewhere in the tree counts
-    ways = {w for p in paths if p for w in links_of(p)}
+    ways = {w for p in paths for w in links_of(p)}
     ways = {w for w in ways if w != git and (at is None or _inode(w) != at)}
     if untracked:
         ways = {w for w in ways if not f"{w}{os.sep}".startswith(f"{untracked}{os.sep}")}
@@ -125,6 +128,14 @@ def _inode(path: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return st.st_dev, st.st_ino
+
+
+def is_a_path(path: str) -> bool:
+    """Whether a directory can have this name: not '', no NUL and no lone surrogate."""
+    try:
+        return bool(path) and b"\0" not in os.fsencode(path)
+    except ValueError:
+        return False
 
 
 def physical(path: str | os.PathLike[str]) -> str:
@@ -156,6 +167,8 @@ def no_directory(path: str | os.PathLike[str]) -> str:
     `path` or in the target of a link (`_walk`)."""
     if not path:
         return "it is not set"
+    if not is_a_path(os.fspath(path)):
+        return "no directory can have this name"
     real, _, astray = _walk(os.fspath(path))
     if astray:
         return "its `..` leads nowhere"
@@ -167,8 +180,8 @@ def keeps(path: str | os.PathLike[str], kept: Held | None = None) -> str:
     unless the caller judges by other entries. A link is judged by its own place: removed,
     it takes nothing from what it leads to."""
     kept = kept or configured_paths()
-    if why := unread():
-        return why
+    if kept.unread:
+        return UNREAD
     if os.path.islink(path):
         found = kept.has_place(path)
     elif why := no_directory(path):

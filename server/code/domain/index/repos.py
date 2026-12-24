@@ -57,7 +57,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.code.domain.audience import AudienceGrantsError, parse_audience_grants
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS, normalize_producer
@@ -939,8 +939,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
             errors[f"entry:{i}"] = _unnamed_entry(i, e)
             continue
         ns = str(e["namespace"])
-        if "." in ns or "/" in ns:
-            # a tier's working tree is `<checkout>.<producer>`
+        if _refused_namespace(ns):
             errors[f"namespace:{ns}"] = (
                 f"code repo {ns} skipped: a namespace may not contain '.' or '/'"
             )
@@ -1031,6 +1030,11 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     if not repos and not any(isinstance(error, _CredentialRefusal) for error in errors.values()):
         repos = _scalar_entries(config, errors)
     return repos
+
+
+def _refused_namespace(ns: str) -> bool:
+    """A `/` makes no directory's name, and a tier's working tree is `<checkout>.<producer>`."""
+    return "." in ns or "/" in ns
 
 
 # What an array entry that is no object is, as its config error names it.
@@ -1337,10 +1341,17 @@ def token_refusal(cfg: Any) -> str:
     return TOKEN_UNOPENED if getattr(cfg, "github_token_unopened", False) else ""
 
 
-def skipped_entries() -> list[RepoConfig] | None:
-    """The operator's entries the loader skipped for an error, each with the clone and the
-    checkout it names or would get and no more to rely on: no job may take those for its
-    own. None when LOOM_CODE_REPOS_JSON is no JSON array, so no entry is known."""
+class EntryDirs(NamedTuple):
+    """The bare clones and the checkouts of some entries."""
+
+    mirrors: set[str]
+    checkouts: set[str]
+
+
+def unlisted_dirs() -> EntryDirs | None:
+    """The directories of the operator's entries the loader skipped for an error, those each
+    names or would get: no job may take them for its own. None when LOOM_CODE_REPOS_JSON is
+    no JSON array, so no entry is known."""
     base, raw = _scalar_repo(settings), settings.code_repos_json.strip()
     try:
         entries = json.loads(raw or "[]")
@@ -1348,24 +1359,24 @@ def skipped_entries() -> list[RepoConfig] | None:
         entries = None
     if not isinstance(entries, list):
         return None
-    named = [_skipped_entry(e, base) for e in entries if isinstance(e, dict)]
+    operator = _operator_entries()
+    read = {(c.org, c.namespace, c.git_dir, c.scip_checkout_dir) for c in operator}
+    named = [_named_by(e, base) for e in entries if isinstance(e, dict)]
     if not raw and base.repo:
-        named = [base]
-    read = {(c.org, c.namespace, c.git_dir, c.scip_checkout_dir) for c in _operator_entries()}
-    return [c for c in named if (c.org, c.namespace, c.git_dir, c.scip_checkout_dir) not in read]
+        named = [(base.org, base.namespace, base.git_dir, base.scip_checkout_dir)]
+    dirs = [n[2:] for n in named if n not in read]
+    return EntryDirs({m for m, _ in dirs if m}, {c for _, c in dirs if c})
 
 
-def _skipped_entry(e: dict[str, Any], base: RepoConfig) -> RepoConfig:
+def _named_by(e: dict[str, Any], base: RepoConfig) -> tuple[str, str, str, str]:
+    """(org, namespace, git_dir, checkout) of an entry of the array as the loader reads them.
+    A namespace it refuses names no directory: only what the entry itself gives is left."""
     ns, repo = str(e.get("namespace") or ""), str(e.get("repo") or base.repo)
-    return replace(
-        base,
-        org=str(e.get("org") or base.org),
-        namespace=ns,
-        repo=repo,
-        git_dir=_entry_clone_fields(e, ns, repo, base)[0],
-        scip_checkout_dir=str(e.get("scip_checkout_dir") or _default_checkout_dir(base, ns)),
-        scip_producer=str(e.get("scip_producer") or base.scip_producer),
-    )
+    git_dir, checkout = str(e.get("git_dir") or ""), str(e.get("scip_checkout_dir") or "")
+    if ns and not _refused_namespace(ns):
+        git_dir = _entry_clone_fields(e, ns, repo, base)[0]
+        checkout = checkout or _default_checkout_dir(base, ns)
+    return str(e.get("org") or base.org), ns, git_dir, checkout
 
 
 def local_repos() -> list[RepoConfig]:

@@ -21,8 +21,8 @@ import logging
 import os
 from typing import Any
 
-from server.code.app.index.entry_paths import entry_paths, held, physical, remove_dir
-from server.code.domain.index.repos import externally_indexed, skipped_entries
+from server.code.app.index.entry_paths import Held, kept_dirs, physical, remove_dir
+from server.code.domain.index.repos import externally_indexed, unlisted_dirs
 
 logger = logging.getLogger("loom.code_index.retire")
 
@@ -120,19 +120,25 @@ async def deactivate_registry_row(ch: Any, org: str, namespace: str) -> bool:
 
 def mirror_still_used(git_dir: str, org: str, namespace: str, repos: list[Any]) -> bool:
     """True when another active entry (config or registry) shares the mirror, reaches it by
-    another path or has a path inside. An entry another Loom instance indexes has no mirror
-    here, so it keeps none."""
-    others = _others(org, namespace, repos)
-    return any(c.git_dir == git_dir for c in others) or git_dir in held(entry_paths(others))
+    another path or has a path inside, or one the loader skipped does. An entry another Loom
+    instance indexes has no mirror here, so it keeps none."""
+    if any(c.git_dir == git_dir for c in _others(org, namespace, repos)):
+        return True
+    kept = _kept(org, namespace, repos)
+    return kept.unread or git_dir in kept
 
 
 def _others(org: str, namespace: str, repos: list[Any]) -> list[Any]:
-    """The other entries that may keep a directory here, the ones the loader skipped too."""
     return [
         c
         for c in repos
         if not (c.org == org and c.namespace == namespace) and not externally_indexed(c)
-    ] + (skipped_entries() or [])
+    ]
+
+
+def _kept(org: str, namespace: str, repos: list[Any]) -> Held:
+    """What the other entries keep here."""
+    return kept_dirs(_others(org, namespace, repos), unlisted_dirs())
 
 
 def _under_self_service_root(git_dir: str) -> bool:
@@ -160,8 +166,9 @@ async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
         return False
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         return False
-    kept = await asyncio.to_thread(held, entry_paths(_others(cfg.org, cfg.namespace, repos)))
-    if not await asyncio.to_thread(remove_dir, git_dir, kept):
+    if not await asyncio.to_thread(
+        lambda: remove_dir(git_dir, _kept(cfg.org, cfg.namespace, repos))
+    ):
         return False
     logger.info("retire %s: removed mirror %s", cfg.label, git_dir)
     return True
