@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   approveWorkerProfile,
+  enrollWorkerAccount,
   excludeFromSource,
+  linkWorkerSource,
   listWorkerProfiles,
   setSourceRules,
   syncKnowledgeSourceNow,
+  unlinkWorkerSource,
 } from "./knowledgeSources";
 
 const SCOPE = { org: "acme", namespace: "docs" };
@@ -149,6 +152,35 @@ describe("the worker profile approval client", () => {
       ["knowledge.source.worker_profiles", { org: "org-a", namespace: "a", limit: 20 }],
       ["knowledge.source.worker_profiles", { org: "org-a", namespace: "b", limit: 5, after }],
     ]);
+  });
+});
+
+describe("the worker enrollment and link client", () => {
+  // Fails when a call is posted to another op or under another key, when the generation
+  // leaves as a number, or when the caller's own unlink carries a reader.
+  it("an enrollment, a link and an unlink each post their op, and a reader only when one is given", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ status: "ok" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const generation = "9223372036854775807";
+    const ids = { workerId: WORKER, profileDigest: DIGEST, connectionId: WORKER, connectionGeneration: generation };
+    await enrollWorkerAccount("org-a", "docs", ids);
+    await linkWorkerSource("org-a", "docs", "wiki", WORKER);
+    await unlinkWorkerSource("org-a", "docs", "wiki");
+    await unlinkWorkerSource("org-a", "docs", "wiki", "ci@git.example");
+    const place = { org: "org-a", namespace: "docs" };
+    const account = { worker_id: WORKER, profile_digest: DIGEST, connection_id: WORKER };
+    expect(
+      fetchMock.mock.calls.map(([url, init]) => {
+        const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+        return [url.split("/v1/")[1], body];
+      }),
+    ).toEqual([
+      ["knowledge.source.worker_enroll", { ...place, ...account, connection_generation: generation }],
+      ["knowledge.source.worker_link", { ...place, name: "wiki", connection_id: WORKER }],
+      ["knowledge.source.worker_unlink", { ...place, name: "wiki" }],
+      ["knowledge.source.worker_unlink", { ...place, name: "wiki", reader: "ci@git.example" }],
+    ]);
+    expect(String(fetchMock.mock.calls[0][1]?.body)).toContain(`"connection_generation":"${generation}"`);
   });
 });
 
