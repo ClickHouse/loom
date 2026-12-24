@@ -32,16 +32,16 @@ def _plain(text: str) -> str:
     return _SPACE.sub(" ", _EMPHASIS.sub("", text)).casefold()
 
 
-def holds_sentence(text: str, sentence: str) -> bool:
-    """Whether `text` holds `sentence`, an abstention sentence, in any case, with or
-    without its period or Markdown emphasis."""
-    return sentence in _plain(text)
+def holds_sentence(text: str, *sentences: str) -> bool:
+    """Whether `text` holds one of `sentences`, abstention sentences, in any case, with
+    or without a period or Markdown emphasis."""
+    plain = _plain(text)
+    return any(sentence in plain for sentence in sentences)
 
 
 def is_abstention(text: str) -> bool:
-    """Whether `text` holds either abstention sentence (`holds_sentence`)."""
-    plain = _plain(text)
-    return any(sentence in plain for sentence in _ABSTENTIONS)
+    """Whether `text` holds either abstention sentence."""
+    return holds_sentence(text, *_ABSTENTIONS)
 
 
 @dataclass(frozen=True)

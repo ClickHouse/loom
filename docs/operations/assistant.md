@@ -209,15 +209,17 @@ An answer is asked to wrap up before a turn would take a bound past
 
 The token check counts the next request by its bytes, a bound on its tokens, and the last
 turn's reservation is its request's bytes at the price's cache-write rate plus a whole
-output. For example, a thread of 20 messages of 2,500 characters (50 KB, under the
+output. For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
 history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
-31 KB), and five rounds of two 9 KB reads after the planned search: the last of six
-requests is about 181 KB, an eighth under 0.8 × 260,000. By that turn the answer has used
-about 157,000 tokens, and its check adds the request's 181,000 bytes and 8,192 output
-tokens: about 347,000, under 0.8 × 600,000. At the defaults the same answer reads one
-round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte context
-bound, and its second turn passes the token share and then the token bound, ending on
-`token_budget`.
+31 KB), and five rounds of two 10 KB reads after the planned search: the last of six
+requests is about 192 KB, 16 KB under 0.8 × 260,000. By that turn the answer has used
+about 164,000 tokens, and its check adds the request's 192,000 bytes and 8,192 output
+tokens: about 364,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
+(75 KB) puts the last request at about 218 KB, past 0.8 × 260,000, so that answer is
+asked to wrap up; a context bound of 275,000 holds it. At the defaults the same answer
+reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
+context bound, and its second turn passes the token share and then the token bound,
+ending on `token_budget`.
 With a catalogue and guide at their bounds, P grows by about 20 KB, so raise the context
 bound by 25,000 or plan on fewer results.
 

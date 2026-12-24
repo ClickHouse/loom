@@ -51,13 +51,15 @@ bound on or after the day asked; `date: "created"` asks for a window on creation
 `bench/fixtures/assistant_corpus/aggregates.jsonl` asks for a count over the namespace's
 documents: the answer must count with a query tool, `insights.query` or
 `knowledge.query`, whose call answered (read from the ledger: a row of the answer's run
-with no error code), and when a statement it cites read a document set that reports
-`truncated` (the citation's `doc_sets`), say the count is a lower bound ("at least",
-"lower bound" or "or more"). `cut_set` marks a question about a word so common that its
-set is cut on a namespace where more documents hold it than a document set holds
-(`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`); on a smaller one the set is whole, an exact
-count is right, and the line measures the count alone. Each line records whether a set
-its answer cites was cut (`cut`). The model writes the statement itself, so the run first
+with no error code), cite the statement it ran (a verified `sql` citation), and when a
+statement it cites read a document set that reports `truncated` (the citation's
+`doc_sets`), say the count is a lower bound ("at least", "lower bound" or "or more"). An
+answer that cites no statement fails, as what its sets held is not known. `cut_set` marks
+a question about a word so common that its set is cut on a namespace where more
+documents hold it than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`); on a
+smaller one the set is whole, an exact count is right, and the line measures the count
+alone. Each line records whether its answer cites a statement (`cited`) and whether a set
+one read was cut (`cut`). The model writes the statement itself, so the run first
 checks that neither the instructions nor the namespace's guide (`namespace.guide_get`)
 hold a SQL statement it could copy, and stops with `withheld` when one does.
 
@@ -460,10 +462,11 @@ class AskJudged:
     passed: bool
     support: str
     # For a count: whether a counting call of the answer answered, whether its text
-    # gives the count as a lower bound, and whether a statement it cites read a document
-    # set that was cut (`cites_cut_set`).
+    # gives the count as a lower bound, whether it cites a statement (`cited_statements`)
+    # and whether one it cites read a document set that was cut.
     counted: bool = False
     lower_bound: bool = False
+    cited: bool = False
     cut: bool = False
     run_id: str = ""
     # As `Judged.withheld` and `Judged.abstained`.
@@ -504,27 +507,40 @@ def prompt_sql(post: Post, org: str, namespace: str) -> str:
     return ""
 
 
-def cites_cut_set(answer: Mapping[str, Any]) -> bool:
-    """Whether a statement `answer` cites read a document set that reports `truncated`,
-    more documents matching than it held: a `sql` citation's `doc_sets`."""
-    return any(
-        doc_set.get("truncated") is True
+def cited_statements(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The statements `answer` cites: its verified `sql` citations, each with the
+    document sets it read (`doc_sets`)."""
+    return [
+        citation
         for citation in answer.get("citations") or []
-        if citation.get("kind") == "sql"
-        for doc_set in citation.get("doc_sets") or []
-    )
+        if citation.get("kind") == "sql" and citation.get("verified") is True
+    ]
 
 
 def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJudged:
-    """`line`'s result from `answer`: a counting call answered and, when a statement the
-    answer cites read a cut document set (`cites_cut_set`), the text says the count is a
-    lower bound. A set read whole is counted exactly, whatever `line.cut_set` expected."""
+    """`line`'s result from `answer`: a counting call answered, the answer cites a
+    statement (`cited_statements`) and, when one it cites read a document set that
+    reports `truncated`, more documents matching than it held, the text says the count is
+    a lower bound. A set read whole is counted exactly, whatever `line.cut_set` expected;
+    an answer citing no statement fails, as what its sets held is not known."""
+    statements = cited_statements(answer)
+    cut = any(
+        doc_set.get("truncated") is True
+        for statement in statements
+        for doc_set in statement.get("doc_sets") or []
+    )
     lower = LOWER_BOUND.search(str(answer.get("answer") or "")) is not None
-    cut = cites_cut_set(answer)
-    passed = counted and (lower or not cut)
-    support, run_id = str(answer.get("support", "")), str(answer.get("run_id", ""))
+    cited = bool(statements)
     return AskJudged(
-        line.id, passed, support, counted, lower, cut, run_id, abstained=abstains(answer)
+        line.id,
+        counted and cited and (lower or not cut),
+        str(answer.get("support", "")),
+        counted=counted,
+        lower_bound=lower,
+        cited=cited,
+        cut=cut,
+        run_id=str(answer.get("run_id", "")),
+        abstained=abstains(answer),
     )
 
 

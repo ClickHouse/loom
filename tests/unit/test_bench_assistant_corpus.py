@@ -243,22 +243,23 @@ def _asked(text: str, support: str, run_id: str = "assistant-1") -> dict[str, An
     return {"answer": text, "support": support, "run_id": run_id}
 
 
-def _cited(text: str, *, truncated: bool) -> dict[str, Any]:
-    """An answer citing a statement whose one document set held 10,000 documents."""
+def _cited(text: str, *, truncated: bool = False, run_id: str = "assistant-1") -> dict[str, Any]:
+    """An answer citing a statement whose one document set held 10,000 documents, all
+    that matched unless `truncated`."""
     doc_set = {"name": "words", "documents": 10_000, "truncated": truncated}
     sql = {"kind": "sql", "verified": True, "doc_sets": [doc_set]}
-    return {**_asked(text, "supported"), "citations": [sql]}
+    return {**_asked(text, "supported", run_id), "citations": [sql]}
 
 
 def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bound() -> None:
     whole = next(line for line in COUNTS if not line.cut_set)
     cut = next(line for line in COUNTS if line.cut_set)
-    answer = _asked("12 documents mention it.", "supported")
+    answer = _cited("12 documents mention it.")
     assert bench.judge_count(whole, answer, counted=True).passed
     assert not bench.judge_count(whole, answer, counted=False).passed
     # On a namespace too small to cut it, the set is whole and its count exact.
     exact = bench.judge_count(cut, _cited("10,000 documents hold it.", truncated=False), True)
-    assert exact.passed and not exact.cut
+    assert exact.passed and exact.cited and not exact.cut
     # A cut set's count is a lower bound, whichever line asked for it.
     for line in (whole, cut):
         judged = bench.judge_count(line, _cited("10,000 documents hold it.", truncated=True), True)
@@ -268,10 +269,24 @@ def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bo
         assert judged.passed and judged.lower_bound
 
 
+def test_a_count_that_cites_no_verified_statement_fails() -> None:
+    """What the sets of a statement the answer does not cite held is not known, so an
+    exact count of a cut set fails whether the answer cites nothing, the statement
+    unverified or a document alone."""
+    cut = next(line for line in COUNTS if line.cut_set)
+    said = "10,000 documents hold it."
+    (statement,) = _cited(said, truncated=True)["citations"]
+    document = {"kind": "doc", "ref": "kb://acme/words.md", "verified": True}
+    for citations in ([], [{**statement, "verified": False}], [document]):
+        answer = {**_asked(said, "unsupported"), "citations": citations}
+        judged = bench.judge_count(cut, answer, counted=True)
+        assert (judged.passed, judged.cited, judged.cut) == (False, False, False)
+
+
 def test_a_count_is_judged_by_whether_its_run_counted() -> None:
     asked = [
-        (COUNTS[0], _asked("12 documents.", "supported", "assistant-1"), ""),
-        (COUNTS[1], _asked("7 documents.", "unsupported", "assistant-2"), ""),
+        (COUNTS[0], _cited("12 documents.", run_id="assistant-1"), ""),
+        (COUNTS[1], _cited("7 documents.", run_id="assistant-2"), ""),
         (COUNTS[2], None, "503"),
     ]
     judged = bench.judge_asked(asked, bench.count_judge({"assistant-1"}))
@@ -379,8 +394,8 @@ def _abstaining() -> dict[str, list[bench.Judged | bench.TimeJudged | bench.AskJ
             bench.judge_time(last_week, {**searched, "answer": "Two pages changed."}, ASKED),
         ],
         "aggregates": [
-            bench.judge_count(whole, _asked(f"12 documents. {ABSTAINS}", "supported"), True),
-            bench.judge_count(whole, _asked("12 documents.", "supported"), True),
+            bench.judge_count(whole, _cited(f"12 documents. {ABSTAINS}"), True),
+            bench.judge_count(whole, _cited("12 documents."), True),
         ],
     }
 

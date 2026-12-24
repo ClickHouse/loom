@@ -34,14 +34,15 @@ DEFAULTS = {
     "assistant_max_context_bytes": 100_000,
     "assistant_max_output_tokens": 2_048,
 }
-# Each read's text: about 9 KB, so a round of two adds about 18 KB to every later turn.
-TEXT = ("Restart the queue worker after a deploy, then check its lag before paging. " * 120)[:9_000]
+# Each read's text: about 10 KB, so a round of two adds about 20 KB to every later turn.
+TEXT = "Restart the queue worker after a deploy, then check its lag before paging. " * 133
 ROUNDS = 5
-# A thread of 50 KB: the last request, about 181 KB, leaves an eighth of the wrap-up share
-# of the context bound free, so a longer tool description does not end the answer early.
+# A thread of 30 messages, about 50 KB: the last request, about 192 KB, leaves about 16 KB
+# of the wrap-up share of the context bound free, so a longer tool description does not
+# end the answer early.
 THREAD = [
-    {"role": "user" if n % 2 == 0 else "assistant", "content": f"{n:02} " + "w" * 2_497}
-    for n in range(20)
+    {"role": "user" if n % 2 == 0 else "assistant", "content": f"{n:02} " + "w" * 1_647}
+    for n in range(30)
 ]
 
 
@@ -138,7 +139,7 @@ def test_a_sized_deployment_answers_a_long_thread_through_five_rounds_of_reads(
     )
     event = _citations(events)
     assert (event["support"], event["wrapped_up"]) == (rule.SUPPORTED, False)
-    assert event["history_used"]["read"] == len(THREAD)
+    assert event["history_used"]["read"] == len(THREAD) == 30
     assert _fetched(answer) == ROUNDS and len(played.sizes) == ROUNDS + 1
     assert answer.state.input_tokens + answer.state.output_tokens < SIZED["assistant_max_tokens"]
     # The last request, the largest, fit under the wrap-up share of the context bound.
