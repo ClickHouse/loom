@@ -35,9 +35,11 @@ from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
     include_in,
+    include_media_prefixes,
     include_mime_types,
     item_ids,
     probed_items,
+    reads_mime,
 )
 from server.settings import settings
 
@@ -257,7 +259,7 @@ async def _probe_gdrive(
     from server.clients import gdrive
 
     include = include_in(config)
-    mime_types = include_mime_types(include)
+    mime_types, prefixes = include_mime_types(include), include_media_prefixes(include)
     try:
         token: Credential
         if isinstance(credential, CheckedAccess):
@@ -270,7 +272,9 @@ async def _probe_gdrive(
         # Every item must be one the account sees (an unshared folder lists empty,
         # not refused); the checks run together, then one listing page per query.
         checked, files = await _check_items(gdrive, token, items)
-        found, more = await _gdrive_first_pages(gdrive, token, checked, files, mime_types, include)
+        found, more = await _gdrive_first_pages(
+            gdrive, token, checked, files, mime_types, prefixes, include
+        )
     except gdrive.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except gdrive.NotFound as e:
@@ -285,7 +289,8 @@ async def _probe_gdrive(
     foreign = {
         i: str(meta.get("mimeType") or "")
         for i, meta in sorted(files.items())
-        if meta.get("mimeType") not in mime_types and not meta.get("trashed")
+        if not reads_mime(str(meta.get("mimeType") or ""), mime_types, prefixes)
+        and not meta.get("trashed")
     }
     # The first page reads a recursive folder's own files, not its subfolders'.
     more = more or any(i["type"] == "folder" and i.get("recursive") for i in checked)
@@ -305,27 +310,32 @@ async def _gdrive_first_pages(
     items: list[dict[str, Any]],
     files: dict[str, dict[str, Any]],
     mime_types: list[str],
+    prefixes: list[str],
     include: list[str],
 ) -> tuple[list[dict[str, Any]], bool]:
     """The first listing page of the items' folders, of each shared drive and of
     each filter, and each file item (its metadata in `files`, read by the check): the
-    files found, each once, and whether more follow."""
+    files found, each once, and whether more follow. `mime_types` and `prefixes` are what
+    `include` reads, which a filter's `kinds` narrows."""
     # (query, drive id) for each first page, read together as the checks are.
     queries: list[tuple[str, str]] = []
     folders = [i["id"] for i in items if i["type"] == "folder"]
     if folders:
-        queries.append((gdrive.folder_query(folders, mime_types), ""))
+        queries.append((gdrive.folder_query(folders, mime_types, prefixes), ""))
     pages: list[tuple[list[dict[str, Any]], bool]] = []
     for item in items:
         if item["type"] == "shared_drive":
-            queries.append((gdrive.drive_query(mime_types), item["id"]))
+            queries.append((gdrive.drive_query(mime_types, prefixes), item["id"]))
         elif item["type"] == "filter":
             # Add and update refuse a filter whose kinds share none with include.
-            filter_types = include_mime_types(include, item.get("kinds"))
-            queries.append((gdrive.filter_query(item, filter_types), ""))
+            kinds = item.get("kinds")
+            filter_types = include_mime_types(include, kinds)
+            filter_prefixes = include_media_prefixes(include, kinds)
+            queries.append((gdrive.filter_query(item, filter_types, filter_prefixes), ""))
         elif item["type"] == "file":
             meta = files[item["id"]]
-            readable = meta.get("mimeType") in mime_types and not meta.get("trashed")
+            mime = str(meta.get("mimeType") or "")
+            readable = reads_mime(mime, mime_types, prefixes) and not meta.get("trashed")
             pages.append(([meta] if readable else [], False))
     try:
         async with asyncio.TaskGroup() as group:

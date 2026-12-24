@@ -105,9 +105,8 @@ _PG_REPORT = (
 )
 _ADMITTED = (
     "reads what belongs to rows a read under the condition admitted or names: a served key's "
-    "vector models, a served record's field rows or a served memory's evidence, or the keys "
-    "and sessions a later read fetches again under the condition; it brings in no row that "
-    "read left out"
+    "vector models or a served record's field rows, or the keys and sessions a later read "
+    "fetches again under the condition; it brings in no row that read left out"
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
@@ -365,6 +364,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
             "server.knowledge.store.source_candidates:statement",
+            "server.memory.app.deep_evidence:_links_of",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_own_sql",
@@ -387,6 +387,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.chunks:_unserved_parent_pred",
             "server.memory.app.retrieval.fact_sql:_fact_leg_sql",
             "server.memory.app.retrieval.fact_sql:_nearest_within_sql",
+            "server.memory.app.retrieval.fact_sql:head_test_sql",
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
@@ -788,7 +789,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.session_lexical:session_source",
-            "server.memory.app.deep_evidence:fetch_raw_evidence",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
             "server.memory.store.record_query:record_field_states",

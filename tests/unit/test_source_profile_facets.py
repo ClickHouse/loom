@@ -815,7 +815,9 @@ def test_the_sync_state_keeps_the_turns_facet_counts_and_a_mirror_shows_none() -
         FacetResult([value], Counter({"team:enum_unknown": 2}), Counter({"version": 1}))
     )
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z")
+    source_sync._record_turn(
+        detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z", transcribing=False
+    )
     shown = sync_of(json.dumps(detail))
     assert shown["facet_rules"] == {
         "team": {"written": 1, "dropped": 2, "unmatched": 0},

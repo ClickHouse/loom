@@ -125,6 +125,7 @@
  "curator_cap_share",
  "decision_cascade_enabled",
  "default_daily_user_cost_cap_usd",
+ "deployment_residency_statement",
  "embedding_retry_total_s",
  "embedding_worker_batch_size",
  "embedding_worker_concurrency",

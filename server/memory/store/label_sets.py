@@ -97,7 +97,9 @@ async def removal_entries(
     with ch.query_tag("labels.removal_entries"), ch.sequential_reads():
         rows = await ch.get_client().query_all(
             _ENTRIES_SQL,
-            {"org": org, "target": target, "keys": [list(k) for k in keys]},
+            # A `Tuple` parameter parses only from `(...)`; a list binds as `[...]`, which
+            # ClickHouse refuses.
+            {"org": org, "target": target, "keys": [tuple(k) for k in keys]},
             settings=ch.decision_settings(),
         )
     return {
