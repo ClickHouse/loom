@@ -265,7 +265,8 @@ VERIFY_READ_SECONDS: Final = 60
 # `vector_hnsw_rescore_multiplier` per row of the page sets the rest.
 CANDIDATE_FLOOR: Final = 60
 # The longest time limit a search's candidate read can have: the upper bound of
-# `vector_index_read_timeout_ms` (tests/unit/test_vector_index_warm.py ties the two).
+# `vector_index_read_timeout_ms` (tests/unit/test_vector_index_warm.py checks that the
+# search hold covers the setting's bound).
 # not a setting: every wait for searches to leave an index is derived from it.
 SEARCH_READ_MAX_SECONDS: Final = 5
 # How much longer than ClickHouse's own limit this process waits for a search's

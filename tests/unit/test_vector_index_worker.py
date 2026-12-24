@@ -140,6 +140,7 @@ class _CH:
         self.after_fill: Any = None  # called after each fill statement
         self.after_search: Any = None  # called after each read of a vector's nearest keys
         self.after_parts: Any = None  # called after each read of the staging parts
+        self.after_warm: Any = None  # called after each warm-up read
         # The client's deadline scope when each statement last arrived; 0.0 with none.
         self.scoped: dict[str, float] = {}
         # The replicas and their starts, by ClickHouse's clock (`now_s`), or the error
@@ -375,6 +376,8 @@ class _CH:
             reached = self.warm_reaches
             if reached is None:
                 reached = [str(r["replica"]) for r in starts]
+            if self.after_warm:
+                self.after_warm()
             return [{"replica": r, "at": self.now_s} for r in reached]
         if sql == repo.NEAREST_KEYS_STAGING:
             assert p["idx"] == [p["ns"]]
@@ -797,9 +800,9 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
 
 async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     """A search keeps the state it read for a cache period, and its candidate read
-    runs a second: one that read the `ready` row just before the pass wrote `building`
-    still reads the index. The partitions stay until that time has passed since the
-    build began, and a turn that waits writes nothing."""
+    runs up to the longest limit the setting allows: one that read the `ready` row just
+    before the pass wrote `building` still reads the index. The partitions stay until
+    that time has passed since the build began, and a turn that waits writes nothing."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.ready(reset=5)
@@ -815,10 +818,6 @@ async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds[1][2][0] == vi.DROPPED_AT
-    # The hold covers the state cache and the longest graph read a search may set.
-    assert vi.SEARCH_HOLD_SECONDS == (
-        vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_MAX_SECONDS + vi.SEARCH_READ_MARGIN_SECONDS
-    )
 
 
 async def test_no_drop_inside_the_fill_time_limit(ch: _CH) -> None:
@@ -3786,6 +3785,50 @@ async def test_a_miss_on_a_replica_the_warm_up_does_not_reach_leaves_it_cold(ch:
     await build.run_once()
 
     assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": True}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
+
+
+async def test_a_worn_index_rebuilt_while_it_serves_keeps_this_passs_cold_marks(
+    ch: _CH,
+) -> None:
+    """The row a worn index's rebuild begins with carries the replicas as this pass's
+    warm-up left them, not as the row before it held them: a replica the pass found
+    missing the cache stays cold while the old graph serves."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    ch.evicted, ch.warm_reaches = ["ch-1"], []
+
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.serving_graph() is not None
+    assert _warm(ch) == {"ch-1": {"at": 500.0, "cold": True}}
+
+
+async def test_a_pass_past_its_budget_stamps_the_indexes_left_with_no_warm_up(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm-up waits for its slowest replica: once the pass's budget is spent the turns
+    after it send none and still write their stamps, and a replica the pass found missing
+    the cache stays cold on their graphs until a later pass warms them."""
+    clock = ManualClock()
+    monkeypatch.setattr(engine.time, "monotonic", clock.monotonic)
+    for name in ("a", "b"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.evicted, ch.searches = ["ch-1"], {(ORG, "a"): 5}
+    ch.after_warm = lambda: clock.advance(engine.PASS_BUDGET_SECONDS + 1)
+
+    await build.run_once()
+
+    assert len([c for c in ch.calls if c[1] == WARM]) == 1
+    assert ch.written() == [vi.READY, vi.READY]
+    assert _warm(ch, (ORG, "a")) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == {"ch-1": {"at": 500.0, "cold": True}}
     assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
 
 

@@ -171,13 +171,15 @@ server is the only replica. A replica that does not answer, or a replica list th
 cannot be read, leaves every index cold.
 
 The index build loads the graphs. Each pass sends one read of every ready index to every
-replica, records which replicas answered and when, by each replica's own clock, and
-reads the most searched namespaces first, by their searches in the last hour. A replica
-reads as cold within 5 seconds of a restart, from its uptime, and is warm again once a
-pass reads it. When a search on a replica missed the cache on an index's graphs, a graph
-the cache dropped, the next pass marks that replica cold for every index of the table
-and warms them again in the same write, so only a replica that warm-up does not reach
-stays cold.
+replica, records which replicas answered and when the read returned, by each replica's
+own clock, and reads the cold indexes first, the most searched in the last hour first.
+Once the pass's 100-second budget is spent it sends no more of these reads: the indexes
+left keep the replicas as their rows recorded them, with the pass's cache misses marked
+cold, until a later pass reads them. A replica reads as cold within 5 seconds of a
+restart, from its uptime, and is warm again once a pass reads it. When a search on a
+replica missed the cache on an index's graphs, a graph the cache dropped, the next pass
+marks that replica cold for every index of the table and warms them again in the same
+write, so only a replica that warm-up does not reach stays cold.
 
 A ClickHouse of more than one replica needs `LOOM_CH_CLUSTER` set to its cluster. A
 server that does not know the cluster answers each of these reads for itself, so behind

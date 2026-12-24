@@ -7,10 +7,12 @@ A defect these fail on: a graph called warm on a replica that restarted since, m
 it in its cache since, or never answered; a missing replica or an unread replica list
 read as warm; a replica list read on every search, by each of the searches that miss it
 at once, or kept past five seconds from the start of its read, and a failed read sent
-again by every search meanwhile; a cluster the server does not know failing the read
-instead of reading the one server, or not logged once; a warm-up that drops another
-replica's entry or loses a restart's load time; and a read time limit the search hold
-does not cover.
+again by every search meanwhile, or one org's refusal of the read kept as every org's
+answer; a cluster the server does not know failing the read instead of reading the one
+server, or not logged once; a warm-up that drops another replica's entry, loses a
+restart's load time or stamps its time before the read loaded the graphs; a read of the
+logs with no time limit of its own; and a read time limit the search hold does not
+cover.
 """
 
 from __future__ import annotations
@@ -22,9 +24,12 @@ from typing import Any
 
 import pytest
 
+from server.core import scan_slots
+from server.core.errors import RateLimitedError
 from server.core.vectors.index import budget, warm
 from server.core.vectors.index import domain as vi
 from server.settings import Settings, settings
+from tests.unit import clickhouse_local
 from tests.unit.clock_fake import ManualClock
 
 ONE = (warm.ReplicaStart("ch-1", 100.0),)
@@ -148,6 +153,33 @@ async def test_a_failed_replica_read_is_held_five_seconds_and_logged_once(
     assert len(ch.calls) == 3
 
 
+class _SlotsTaken(_CH):
+    """Refuses a read counted on a search's scan slots, as an org that holds every one of
+    them does (429)."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        if (account := scan_slots.current_account()) is not None:
+            raise RateLimitedError(f"org {account.org} holds all its search slots")
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_the_replica_list_is_read_on_no_searchs_scan_slots() -> None:
+    """The list is every org's answer: its read counts on no search's scan slots
+    (`shared_context`), so an org whose slots are all taken keeps no unread list for
+    another org's searches."""
+    ch = _SlotsTaken([{"replica": "ch-1", "started": 100.0}])
+
+    async def search(org: str) -> tuple[warm.ReplicaStart, ...] | None:
+        scan_slots.ACCOUNT.set(scan_slots._Account(org, admitted=False, permits=1))
+        return await warm.replicas(ch=ch)  # type: ignore[arg-type]
+
+    assert await asyncio.create_task(search("acme")) == ONE
+    assert await asyncio.create_task(search("globex")) == ONE
+    assert len(ch.calls) == 1
+
+
 async def test_the_searches_that_miss_the_replica_list_at_once_share_one_read() -> None:
     ch = _CH([{"replica": "ch-1", "started": 100.0}])
     ch.opened = asyncio.Event()
@@ -234,6 +266,20 @@ def test_a_warm_up_records_each_replica_that_answered() -> None:
     assert warm.cold_replicas(_detail(**left), reps) == ["ch-1", "ch-4"]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_replica_answers_with_its_time_once_the_read_returned() -> None:
+    """The warm-up's time is taken after its candidate read loaded the graphs, so a
+    restart's load time counts the load: a slow read answers later than its statement
+    began."""
+    slow = "SELECT number FROM numbers(2) WHERE sleepEachRow(0.5) = 0"
+    each = warm.WARM_SQL.replace("{replicas}", f"({warm.each_warmed(slow)})")
+    began = "toUnixTimestamp64Milli(now64(3)) / 1000"
+
+    (row,) = clickhouse_local.run([], f"SELECT at - {began} AS lag FROM ({each})")
+
+    assert row["lag"] >= 0.9
+
+
 async def test_the_misses_are_read_for_the_physical_table_and_a_failure_marks_none() -> None:
     ch = _CH([{"replica": "ch-2"}])
 
@@ -254,6 +300,7 @@ async def test_the_searches_of_each_namespace_are_read_once_for_the_cold_orgs() 
     assert ch.calls == []
     assert await warm.read_shares({"acme"}, ch=ch) == {("acme", "docs"): 7}  # type: ignore[arg-type]
     assert ch.calls[0][1] == {"orgs": ["acme"], "ops": list(warm.SEARCH_OPS)}
+    assert ch.calls[0][2] == {"max_execution_time": 5}
     ch.errors = [RuntimeError("Code: 241. MEMORY_LIMIT_EXCEEDED")]
     assert await warm.read_shares({"acme"}, ch=ch) == {}  # type: ignore[arg-type]
 
@@ -269,12 +316,10 @@ def test_the_cold_counts_are_reported_while_the_pass_is_fresh(clock: ManualClock
 
 
 def test_the_search_hold_covers_the_longest_read_the_setting_allows() -> None:
-    """A drop waits `SEARCH_HOLD_SECONDS` after the row a search read: the state cache
-    and the longest graph read `vector_index_read_timeout_ms` may set, with the margin
-    this process adds to it."""
+    """A drop waits `SEARCH_HOLD_SECONDS` after the row a search read: at least the state
+    cache and the longest graph read `vector_index_read_timeout_ms` may set, with the
+    margin this process adds to it."""
     field = Settings.model_fields["vector_index_read_timeout_ms"]
     most = max(m.le for m in field.metadata if getattr(m, "le", None) is not None)
-    assert most == vi.SEARCH_READ_MAX_SECONDS * 1000
-    assert vi.SEARCH_HOLD_SECONDS == (
-        vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_MAX_SECONDS + vi.SEARCH_READ_MARGIN_SECONDS
-    )
+    longest = vi.STATE_CACHE_SECONDS + most / 1000 + vi.SEARCH_READ_MARGIN_SECONDS
+    assert vi.SEARCH_HOLD_SECONDS >= longest

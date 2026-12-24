@@ -1009,9 +1009,13 @@ class ClickHouseSettings(BaseModel):
     # (`sli_minute`), outside the schema so a reader can be granted it alone. A schema
     # outside `loom` names its own: two schemas never share one.
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
-    # The cluster `clusterAllReplicas` reads to find a stopped Loom process's
-    # queries on every node (`default` on ClickHouse Cloud). A server without
-    # it answers for itself; '' reads only the connected server.
+    # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+    # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+    # document vector index's graphs before a search reads them. A server without it
+    # answers for itself; '' reads only the connected server. A ClickHouse of more than
+    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
+    # the server does not know the gate checks only the server each read reaches, and a
+    # cluster with a replica that does not answer leaves every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None

@@ -43,7 +43,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
-from server.core.ch import query_tag, statement_timeout
+from server.core.ch import query_tag, shared_context, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.error_summary import error_summary
@@ -61,10 +61,11 @@ log = logging.getLogger(__name__)
 # How long a process keeps the replicas' starts: it bounds how late a restart is seen.
 # not a setting: the restart bound the read gate promises.
 REPLICA_CACHE_SECONDS: Final = 5.0
-# The time limit of that read, and of the read of the cache misses.
-# not a setting: a short read of system tables.
+# The time limit of that read, and of the reads of the cache misses and of the searches
+# each namespace served.
+# not a setting: short reads of system tables and of the ledger.
 _REPLICAS_SECONDS: Final = 1
-_EVICTED_SECONDS: Final = 5
+_LOG_SECONDS: Final = 5
 # The query tag of the replicas read, which a search sends.
 REPLICAS_TAG: Final = "vector.replicas"
 # The ops whose searches read a graph, by which the build orders its warm-ups.
@@ -189,9 +190,11 @@ async def on_every_replica(
 def each_warmed(read: str) -> str:
     """The statement each replica runs to warm an index (`WARM_SQL`): `read`, a candidate
     read that loads the namespace's graphs, with the replica's name and its clock's time
-    on each row it returns."""
+    once the read returned on each row. `nowInBlock64`, not `now64`: `now64` is the time
+    the statement started, before the read loaded any graph."""
     return (
-        f"SELECT hostName() AS replica, toUnixTimestamp64Milli(now64(3)) / 1000 AS at FROM ({read})"
+        "SELECT hostName() AS replica, "
+        f"toUnixTimestamp64Milli(nowInBlock64(3)) / 1000 AS at FROM ({read})"
     )
 
 
@@ -215,7 +218,10 @@ async def replicas(*, ch: _Reader | None = None) -> tuple[ReplicaStart, ...] | N
     held = _starts.get("", MISS)
     if held is not MISS:
         return held
-    return await _reads.run("", functools.partial(_read_replicas, ch or _default_client()))
+    # Every org's answer: read outside the first caller's scan slots and best-effort claim
+    # (`shared_context`), so one org's refusal or cut is never kept for the others.
+    read = functools.partial(_read_replicas, ch or _default_client())
+    return await _reads.run("", read, context=shared_context())
 
 
 async def _read_replicas(ch: _Reader) -> tuple[ReplicaStart, ...] | None:
@@ -321,7 +327,7 @@ async def evicted_replicas(
             EVICTED_SQL,
             _MISSES,
             {"s": seconds, "table": f"{db}.{name}"},
-            settings={"max_execution_time": _EVICTED_SECONDS},
+            settings={"max_execution_time": _LOG_SECONDS},
         )
     except Exception as e:  # noqa: BLE001 — an unread log marks nothing cold; a slow read still is
         log.warning("vector index cache misses of %s unread: %s", table, error_summary(e))
@@ -338,7 +344,9 @@ async def read_shares(
         return {}
     try:
         rows = await (ch or _default_client()).query_all(
-            READ_SHARE_SQL, {"orgs": sorted(orgs), "ops": list(SEARCH_OPS)}
+            READ_SHARE_SQL,
+            {"orgs": sorted(orgs), "ops": list(SEARCH_OPS)},
+            settings={"max_execution_time": _LOG_SECONDS},
         )
     except Exception as e:  # noqa: BLE001 — an unread count only leaves the warm-ups in name order
         log.warning("vector index read shares unread: %s", error_summary(e))

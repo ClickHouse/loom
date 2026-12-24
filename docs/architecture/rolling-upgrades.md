@@ -13014,19 +13014,24 @@ in ClickHouse as before.
      and N's search reads a graph only while every replica has an entry newer than its
      start ([warm-up](../features/document-vector-search.md#warm-up-after-a-restart)).
      N-1 ignores `warm`, keeps it when it writes the row again from the detail it read,
-     and reads a graph whenever the row is `ready`, as before. A `ready` row N-1 wrote
-     with no `warm` key is read by N's searches as cold: they scan until N's next pass
-     warms the graphs, a minute at most, and the gate never fails toward a graph a
-     replica has not loaded. N waits 35.25 s after a row a search may trust before a
-     drop, to cover the longest graph read the setting allows, where N-1's build, its
-     erasure step and its swap wait 31 s. So while an N-1 process holds the build lease
-     or runs an erasure, keep `vector_index_read_timeout_ms` at or below its default
-     1,000 ms: a longer N read could still run when N-1 drops the partition it reads,
-     which costs that search its graph and answers it by the scan, never with a wrong
-     row. N names `cold` in `vector_index_skipped` and in `coverage.legs[].tier`, and
-     `warming` and `replicas` in the vector search status; N-1 answers none of them. A
-     rollback leaves `warm` in the rows, which N-1 does not read.
-     `tests/unit/test_vector_index_warm.py` checks the hold against the setting's
+     and reads a graph whenever the row is `ready`, as before. A `ready` row with no
+     `warm` entries, as every row is before the first pass on N, is read by N's searches
+     as cold: they scan every `hnsw` namespace until that pass warms its graphs, which
+     waits as long as an N-1 process holds the build lease, up to the whole worker
+     rollout. N-1 does not drop `warm` when it turns searches to the scan for a swap, so
+     a swap N began and N-1 completes keeps the entries of the graph it replaced, and
+     N's searches can read the new graphs before every replica has loaded them, until
+     N's next pass warms them. Such a read is bounded by `vector_index_read_timeout_ms`
+     and answered by the scan, never with a wrong row. N waits 35.25 s after a row a
+     search may trust before a drop, to cover the longest graph read the setting allows,
+     where N-1's build, its erasure step and its swap wait 31 s. So while an N-1 process
+     holds the build lease or runs an erasure, keep `vector_index_read_timeout_ms` at or
+     below its default 1,000 ms: a longer N read could still run when N-1 drops the
+     partition it reads, which costs that search its graph and answers it by the scan,
+     never with a wrong row. N names `cold` in `vector_index_skipped` and in
+     `coverage.legs[].tier`, and `warming` and `replicas` in the vector search status;
+     N-1 answers none of them. A rollback leaves `warm` in the rows, which N-1 does not
+     read. `tests/unit/test_vector_index_warm.py` checks the hold against the setting's
      bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
      entries, and the mixed-version gate does not check this rule.
 

@@ -74,13 +74,13 @@ A namespace's turn, by its `build` row:
 - `ready`: verify. A process below the migration that beat since the stamp starts
   the build again once it is gone. A stamp older than ten minutes goes back to the
   catch-up walk before the row says `ready` again. Otherwise the pass reads the
-  parts, runs one candidate read on every replica, which loads the graphs there and
-  records which replicas hold them (`warm`), and writes the row again with the
-  graphs' loaded bytes; an index whose graphs grew past the budget
-  keeps serving, and only new builds are held. Hourly it also audits: a purge request
-  newer than the build's start, or a windowed one whose `due_at` has passed, begins
-  the build again, rows the index lacks are copied and counted, and dead rows past the
-  plane's bound start the build again.
+  parts, runs one candidate read on every replica unless the pass is out of time,
+  which loads the graphs there and records which replicas hold them (`warm`), and
+  writes the row again with the graphs' loaded bytes; an index whose graphs grew
+  past the budget keeps serving, and only new builds are held. Hourly it also audits:
+  a purge request newer than the build's start, or a windowed one whose `due_at` has
+  passed, begins the build again, rows the index lacks are copied and counted, and
+  dead rows past the plane's bound start the build again.
 - `failed`: for the recall check or the graphs' mutation, nothing, until a newer reset,
   but vouch for a graph that still serves, for an audit period from the build's start:
   no pass audits that graph meanwhile, so searches then turn to the scan. A purge
@@ -406,8 +406,8 @@ class Pass:
     flights: budget.Flights = field(default_factory=budget.Flights)
     # Every replica of the cluster and when it started, None when unread; the replicas
     # whose ops reads of the index table missed the vector index cache since the last
-    # pass; and, as the turns warm the graphs, how many they warmed and how many of those
-    # stay cold on each replica.
+    # pass; and, as the turns record their warm-ups, how many graphs they recorded and
+    # how many of those stay cold on each replica.
     replicas: tuple[warm.ReplicaStart, ...] | None = None
     evicted: frozenset[str] = frozenset()
     warmed: int = 0
@@ -671,6 +671,9 @@ class _Turn:
             and state.names(model=env.model, width=env.width)
         )
         graph = {key: self.detail[key] for key in _GRAPH_FACTS if key in self.detail}
+        # The replicas as this turn's warm-up left them, or as the row held them when
+        # the turn ran none: a replica it found cold stays cold.
+        warmth = self.detail.get(vi.WARM)
         self.detail = {
             "reset": state.reset,
             "model": env.model,
@@ -682,8 +685,8 @@ class _Turn:
         stamps = [vi.STARTED_AT]
         if serves:
             self.detail[vi.GRAPH] = graph
-            if vi.WARM in state.detail:
-                self.detail[vi.WARM] = state.detail[vi.WARM]
+            if warmth is not None:
+                self.detail[vi.WARM] = warmth
             stamps.append(vi.GRAPH_VERIFIED_AT)
         self.keep, self.fresh = (vi.FILL_STARTED_AT,), True
         written = await self.write(vi.BUILDING, *stamps)
@@ -1328,13 +1331,17 @@ async def _warm(turn: _Turn) -> None:
     (`warm.warmed`): a search reads the graphs only while every replica does. A replica
     the pass found missing the cache is cold unless it answered. A read that fails, or
     a replica that does not answer, changes no other entry: a restarted replica is cold
-    by its start, and a slow graph read by the search's own time limit. A replica that
-    answered and that the pass's replica list lacks leaves the list unread for the rest
-    of the pass. The replicas still cold are counted for the pass's gauge."""
+    by its start, and a slow graph read by the search's own time limit. Once the pass's
+    budget is spent the turn sends no read and records the replicas as if none
+    answered: a read waits for its slowest replica, and the turns after it still need
+    their stamps. The cold indexes took their turns first (`_turn_order`). A replica
+    that answered and that the pass's replica list lacks leaves the list unread for the
+    rest of the pass. The replicas still cold are counted for the pass's gauge."""
     env, store = turn.env, turn.plane.store
     org, namespace = turn.scope
     answered: dict[str, float] = {}
-    if (own := await store.stored_key(org, namespace, model=env.model)) is not None:
+    own = None if env.spent() else await store.stored_key(org, namespace, model=env.model)
+    if own is not None:
         try:
             answered = await store.warm(
                 org,

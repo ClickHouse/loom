@@ -516,10 +516,11 @@ indexes a search may read (`loom.vector_index.cold_scopes`, by replica). A searc
 an index's graphs only while every replica of `LOOM_CH_CLUSTER` has loaded them since it
 started and none of its searches missed them in its vector index cache since, so the
 searches of those namespaces scan meanwhile: correct, and slower. The index worker loads
-each ready index's graphs on every replica in each pass, so a restart or an eviction is
-cold for a pass or two; one that stays cold is a replica that does not finish loading the
-graphs within the warm-up read's 60 seconds, or a cache too small to keep them. The
-replica `unread` counts every index of a pass that could not read the replica list, or
+each ready index's graphs on every replica in each pass, the cold indexes first, until the
+pass's budget is spent, so a restart or an eviction is cold for a pass or two; one that
+stays cold is a replica that does not finish loading the graphs within the warm-up read's
+60 seconds, a cache too small to keep them, or more cold indexes than a pass's budget
+warms. The replica `unread` counts every index of a pass that could not read the replica list, or
 whose warm-up a server outside that list answered: every graph is cold then.
 
 First step: `loom knowledge vector-search status --namespace NS` lists each replica and

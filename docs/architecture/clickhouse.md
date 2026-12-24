@@ -1482,15 +1482,18 @@ minutes goes back to the catch-up walk before it says `ready` again. The
 pass then reads the parts and the rescoring estimate and runs one candidate read with a
 stored vector on every replica of `LOOM_CH_CLUSTER` (`clusterAllReplicas`) under a 60 s
 limit, which loads the graphs on each, and writes the row with each replica that
-answered under `warm` in its `detail`: when, by that replica's clock, and whether a
-search's cache miss marked it cold since. A search reads the graph only while every
-replica has such an entry newer than its own start (`replicas`, read every 5 s from each
-replica's uptime), so a replica that restarts reads cold until a pass warms it again, and
-one that does not answer leaves every graph cold. Each pass first reads which replicas a
-search's read of the index table missed the vector index cache on in the last 160 s, the
-pass interval and its budget (`system.query_log`, leaving out the worker's own reads),
-and marks them cold, and it warms the cold indexes first, the most searched in the last
-hour first. A pass that cannot read the fleet, the state or the parts
+answered under `warm` in its `detail`: when the read returned, by that replica's clock
+(`nowInBlock64`, since `now64` is the statement's start), and whether a search's cache
+miss marked it cold since. Once the pass's budget is spent the read is not sent, since
+it waits for the slowest replica and the indexes after it still need their stamps: the
+row keeps its entries, with the cache misses marked. A search reads the graph only while
+every replica has such an entry newer than its own start (`replicas`, read every 5 s
+from each replica's uptime), so a replica that restarts reads cold until a pass warms it
+again, and one that does not answer leaves every graph cold. Each pass first reads which
+replicas a search's read of the index table missed the vector index cache on in the last
+160 s, the pass interval and its budget (`system.query_log`, leaving out the worker's
+own reads), and marks them cold, and it warms the cold indexes first, the most searched
+in the last hour first. A pass that cannot read the fleet, the state or the parts
 writes no stamp, and neither does one that was stopped or whose process no longer
 holds a fresh worker lease: it writes no `build` row and drops no partition.
 
