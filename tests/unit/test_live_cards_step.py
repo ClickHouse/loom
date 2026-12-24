@@ -853,3 +853,61 @@ async def test_readd_during_step_cap_still_gets_a_run(
     assert schema_cards.card_address("events", "db.t00") in world.stored
     assert schema_cards.card_address("events", "db.t01") in world.stored
     assert world.value_reads == 2
+
+
+async def test_mid_run_head_change_gets_fresh_step_budget_at_default_limits(
+    world: World, slept: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With 256 tables at default limits (CARDS_PER_STEP=8, CARDS_RUN_STEPS=33), a re-add
+    during step 2 that updates every table and exhausts its own claim attempts must still
+    get a full step budget for the new head instead of leaving the last 8 cards missing."""
+    objects = [f"db.t{i:03d}" for i in range(256)]
+
+    def make_row(generation: int, comment_prefix: str) -> SourceRow:
+        described = [
+            {
+                "object": o,
+                "comment": f"{comment_prefix} {o}.",
+                "columns": [{"name": "id", "type": "UInt64"}],
+            }
+            for o in objects
+        ]
+        return source_row(
+            clickhouse_registration(),
+            objects=objects,
+            objects_json=json.dumps(described),
+            check_state="ready",
+            generation=generation,
+        )
+
+    world.row = make_row(generation=1, comment_prefix="Old")
+    updated = False
+    head_reads = 0
+    orig_row = registrations.row
+
+    async def row_with_mid_run_readd(
+        org: str, ns: str, name: str, *, fresh: bool = False
+    ) -> SourceRow | None:
+        nonlocal updated, head_reads
+        res = await orig_row(org, ns, name, fresh=fresh)
+        head_reads += 1
+        if head_reads == 2 and not updated:
+            updated = True
+            # Commit a re-add changing every table comment and generation during step 2,
+            # and let the re-add's refresh exhaust all claim attempts.
+            world.row = make_row(generation=2, comment_prefix="New")
+            world.held = False
+            await live_cards._refresh_soon(*KEY, catalogue=True)
+            world.held = True
+        return res
+
+    monkeypatch.setattr(registrations, "row", row_with_mid_run_readd)
+
+    assert await live_cards.run_cards(*KEY) is True
+    assert slept == [live_cards.CARDS_LEASE_WAIT_S] * (live_cards.CARDS_LEASE_TRIES - 1)
+    assert len(world.stored) == 256
+    for o in objects:
+        uri = schema_cards.card_address("events", o)
+        assert uri in world.stored
+        assert f"New {o}." in world.stored[uri].description
+    assert world.value_reads == 2

@@ -639,9 +639,17 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
             if last_head is not None and head != last_head:
                 # A change committed while this run was stepping: invalidate the cached
                 # value sample and refusal set so new value_columns and updated card texts
-                # are picked up instead of being dropped.
+                # are picked up instead of being dropped, and give the new head its own
+                # bounded step budget instead of inheriting the old head's spent steps.
                 values = None
                 refused.clear()
+                if steps > 0:
+                    if restarts < CARDS_LEASE_TRIES:
+                        restarts += 1
+                        steps = 0
+                    else:
+                        schedule_refresh(org, ns, name)
+                        return True
             last_head = head
             # A page of the stored cards misses a card owed to ClickHouse, which the step
             # would write again.
