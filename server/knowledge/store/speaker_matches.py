@@ -25,13 +25,18 @@ from server.knowledge.domain.discussion import (
     DISCUSSION_DOC_SQL,
     SLACK_ITEM_TYPES,
     TURN_MAPPED_DOC_SQL,
+    UID_KINDS,
     speaker_key,
 )
+from server.knowledge.domain.sources import CHAT_KIND
 
 _DISCUSSION = DISCUSSION_DOC_SQL
 _NOT_RESERVED = not_reserved_sql("namespace")
 # not a setting: 500 namespaces x 200 sources, the most S3m answers
 _COUNT_ROWS = 100_000
+# The kinds whose participants' store ids S10 answers as upstream ids, beside the chat
+# member ids of a Slack map's participants.
+_UPSTREAM_KINDS = sorted(k for k in UID_KINDS if k != CHAT_KIND)
 
 
 # S0: namespaces with a turn map, or with a discussion document live, deleted or not yet
@@ -253,16 +258,22 @@ STORED_IDS = """SELECT DISTINCT namespace, id, email FROM (
 WHERE id != ''
 ORDER BY namespace, id, email LIMIT {limit_by:UInt32} BY namespace"""
 
-# S10: the member ids of the chat maps' participants whose stored person identity holds one
-# of the person's keys, each with the keys it holds: what a preview takes as found by
-# email when no email is stored beside the id. As S8, per chat map it reads the latest
-# revision whose `person_keys` meet the keys (`idx_person_keys` picks them, the
+# S10: the upstream ids of the participants whose stored person identity holds one of the
+# person's keys, each with its kind and the keys it holds: what a preview takes as found
+# by email when no email is stored beside the id. A participant's id is a chat member id
+# in a Slack map (`chat_kind`), else an upstream id of its `store_kind` where that is one
+# of `upstream_kinds`; any other participant answers nothing. As S8, per map it reads the
+# latest revision whose `person_keys` meet the keys (`idx_person_keys` picks them, the
 # participants column unread), then that revision's participants by the primary key, and
 # expands only the participants whose own keys meet them, never another participant of
 # the map. GROUP BY folds unmerged versions, so no FINAL. Each namespace answers at most
 # `limit_by` ids.
-IDENTIFIED_IDS = """SELECT namespace, id, groupUniqArrayArray(keys) AS keys FROM (
+IDENTIFIED_IDS = """SELECT namespace, kind, id, groupUniqArrayArray(keys) AS keys FROM (
     SELECT namespace,
+           JSONExtractString(p, 'store_kind') AS store_kind,
+           multiIf(item_type IN {chat_items:Array(String)}, {chat_kind:String},
+                   has({upstream_kinds:Array(String)}, store_kind), store_kind,
+                   '') AS kind,
            JSONExtractString(p, 'store_id') AS id,
            arrayIntersect(JSONExtract(p, 'person_keys', 'Array(String)'),
                           {keys:Array(String)}) AS keys
@@ -271,17 +282,15 @@ IDENTIFIED_IDS = """SELECT namespace, id, groupUniqArrayArray(keys) AS keys FROM
         x -> hasAny(JSONExtract(x, 'person_keys', 'Array(String)'), {keys:Array(String)}),
         JSONExtractArrayRaw(participants)) AS p
     WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND item_type IN {chat_items:Array(String)}
       AND (namespace, source_uri, revision) IN (
           SELECT namespace, source_uri, max(revision) FROM loom.discussion_turns
           WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-            AND item_type IN {chat_items:Array(String)}
             AND hasAny(person_keys, {keys:Array(String)})
           GROUP BY namespace, source_uri)
 )
-WHERE id != ''
-GROUP BY namespace, id
-ORDER BY namespace, id LIMIT {limit_by:UInt32} BY namespace"""
+WHERE kind != '' AND id != ''
+GROUP BY namespace, kind, id
+ORDER BY namespace, kind, id LIMIT {limit_by:UInt32} BY namespace"""
 
 # Not a word character, as `person_hash.text_names_person` splits words (`\w`: letters,
 # digits and `_`), in re2's syntax.
@@ -316,10 +325,11 @@ class StoredId:
 
 @dataclass(frozen=True, slots=True)
 class IdentifiedId:
-    """A chat member id whose participant's stored person identity holds the person's
-    keys."""
+    """An upstream id whose participant's stored person identity holds the person's keys:
+    a chat member id (kind CHAT_KIND) or a user id of another kind."""
 
     namespace: str
+    kind: str
     id: str
     keys: tuple[str, ...]  # the person's keys it holds, sorted
 
@@ -542,21 +552,25 @@ async def identified_ids(
     limit_by: int,
     ch: _CHClient | None = None,
 ) -> list[IdentifiedId]:
-    """S10: the member ids of the chat maps of `namespaces` whose participant's stored
-    person identity holds one of `keys`, each map at its latest revision holding one, at
-    most `limit_by` a namespace."""
+    """S10: the upstream ids of the maps of `namespaces` whose participant's stored person
+    identity holds one of `keys`, chat member ids and user ids alike, each map at its
+    latest revision holding one, at most `limit_by` a namespace."""
     if not namespaces or not keys:
         return []
     params = {
         "org": org,
         "nss": list(namespaces),
         "chat_items": sorted(SLACK_ITEM_TYPES),
+        "chat_kind": CHAT_KIND,
+        "upstream_kinds": _UPSTREAM_KINDS,
         "keys": list(keys),
         "limit_by": limit_by,
     }
     rows = await _client(ch).query_all(IDENTIFIED_IDS, params)
     return [
-        IdentifiedId(str(r["namespace"]), str(r["id"]), tuple(sorted(map(str, r["keys"]))))
+        IdentifiedId(
+            str(r["namespace"]), str(r["kind"]), str(r["id"]), tuple(sorted(map(str, r["keys"])))
+        )
         for r in rows
     ]
 

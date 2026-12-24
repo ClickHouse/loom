@@ -47,6 +47,8 @@ from server.transport import gates, http
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import DEMO, NS, ORG, PREVIEW_ID, SHIP, World
 
+TRACKER_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # a tracker user id
+
 PLANNING = "zoom://acme/meetings/planning"
 STANDUP = "zoom://acme/meetings/standup"
 SKIPPED = "zoom://acme/meetings/skipped"
@@ -363,8 +365,19 @@ def _slack_thread(uri: str) -> LoadedDoc:
     return replace(d, turn_map=turn_map, item_type="slack_thread")
 
 
-def _sent(world: World, slack_ids: tuple[str, ...]) -> ErasureRequestInput:
-    req = sw.request(slack_ids=slack_ids, preview_id=PREVIEW_ID)
+def _tracker_issue(uri: str) -> LoadedDoc:
+    """A tracker issue the user TRACKER_UID opened as Ana Ruiz with no email stored."""
+    ana = Participant("Ana Ruiz", "", TRACKER_UID, store_kind="linear")
+    ben = Participant("Ben Ode", "", "b0000002-bbbb-4bbb-8bbb-000000000002", store_kind="linear")
+    d = sw.meeting(uri, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], (ana, ben))
+    turn_map = replace(d.turn_map, kind="chat", item_type="issue_thread")
+    return replace(d, turn_map=turn_map, item_type="issue_thread")
+
+
+def _sent(
+    world: World, slack_ids: tuple[str, ...] = (), upstream_ids: tuple[str, ...] = ()
+) -> ErasureRequestInput:
+    req = sw.request(slack_ids=slack_ids, upstream_ids=upstream_ids, preview_id=PREVIEW_ID)
     return ErasureRequestInput(
         org=ORG,
         scope_type="speaker",
@@ -496,6 +509,43 @@ async def test_member_ids_sent_and_found_past_what_one_erasure_takes_are_refused
     assert len(parse_speaker_scope(out.scope_value).slack_user_ids) == MAX_IDENTIFIERS
     with pytest.raises(ValidationError, match=f"more than {MAX_IDENTIFIERS}"):
         await speaker_saga.prepare(_sent(world, ("U99",)), decisions_reach="scope")
+
+
+async def test_a_user_id_found_by_identity_joins_the_scope_and_the_audit_row(
+    world: World,
+) -> None:
+    """Fails when a confirmation adds only the member ids its preview found: the issue
+    would read as changed for want of its author's id, or the stored scope and its keep-out
+    entry would not hold that id, so the erasure would leave the author's turns and a
+    later sync would store them again; or when the audit row leaves the id out."""
+    d = _tracker_issue(PLANNING)
+    world.add(d)
+    world.preview(d, identified_uids=[f"linear:{TRACKER_UID}"])
+    body = _body(world)
+    out = await speaker_saga.prepare(body, decisions_reach="scope")
+    found = person_hash(ORG, "uid", f"linear:{TRACKER_UID}")
+    scope = parse_speaker_scope(out.scope_value)
+    assert (scope.upstream_ids, scope.slack_user_ids) == ((found,), ())
+    assert TRACKER_UID not in out.scope_value
+    subject = speaker_saga.request_audit_subject(body, None)
+    assert subject["person_sha256"] == sorted([person_hash(ORG, "email", sw.EMAIL), found])
+    assert json.loads(subject["scope"])["identifiers"]["upstream_ids"] == 1
+
+
+async def test_upstream_ids_sent_and_found_past_what_one_erasure_takes_are_refused(
+    world: World,
+) -> None:
+    found = [f"linear:a0000001-aaaa-4aaa-8aaa-{i:012d}" for i in range(MAX_IDENTIFIERS)]
+    world.preview(identified_uids=found)
+    # An id both sent and found counts once.
+    out = await speaker_saga.prepare(
+        _sent(world, upstream_ids=(found[0],)), decisions_reach="scope"
+    )
+    assert len(parse_speaker_scope(out.scope_value).upstream_ids) == MAX_IDENTIFIERS
+    with pytest.raises(ValidationError, match=f"upstream ids sent .* more than {MAX_IDENTIFIERS}"):
+        await speaker_saga.prepare(
+            _sent(world, upstream_ids=("github:octo",)), decisions_reach="scope"
+        )
 
 
 async def test_a_record_too_old_to_confirm_adds_no_found_id_and_reads_as_stale(

@@ -128,13 +128,15 @@ Before any block, the preview resolves the person's ids (`speaker_match.resolve`
 with its `step`:
 
 1. `email`: a chat member id a chat map stores beside one of the person's emails on one
-   participant (S8, over the namespaces searched), or holds on a participant whose stored
-   person identity holds one of the emails' person keys (S10, below).
+   participant (S8, over the namespaces searched), or a chat member id or user id a
+   participant holds whose stored person identity holds one of the emails' person keys
+   (S10, below).
 2. `slack_id`: every member id the chat workspaces' lookup by email found, in each
    workspace; an id also stored keeps `email`. An email's stored id never hides another
    the lookup found, such as an account made again or one of another workspace.
 3. `supplied`: each id given, which keeps `supplied` where an email also resolved it. A
-   code-host login and a user id are always given: no map stores one beside an email.
+   code-host login is always given: no map stores one beside an email, and S10 reads
+   none.
 
 `identifiers.left_out_slack_user_ids` names member ids the first two steps found that are
 not the person's, such as another member's account under a reused email: they are none
@@ -153,33 +155,40 @@ A participant's stored person identity (`Participant.person_keys`, and the map r
 the person where its own fields hold no email the request gives. So the preview keys the
 person's emails (`person_identity.email_keys`, under the entity hash key, which it loads
 first: a key that cannot be loaded answers 503 before any stored-id read) and S10 reads
-the member id of every chat map participant whose own keys meet them, each map at its
-latest revision holding one. Each id is the person's, found by the email whose key it
-holds: step `email`, in `resolved` with no workspace, counted with S8's toward the 20 an
-erasure request takes, and left out as any other found id. Every block that answers the
-chat member ids records each id S10 found as its `slack_id` person hash
-(`preview_identified`), and the confirmation adds the recorded hashes to the stored
-scope's member ids, so the saga, the keep-out entries, a hold's release and the residue
-match that participant by its own member id whatever the request names.
+the upstream id of every participant whose own keys meet them, each map at its latest
+revision holding one: the member id of a Slack thread's or channel-day's participant, and
+the store id of a participant whose `store_kind` is a code-host, tracker or wiki kind
+(`discussion.UID_KINDS`). Any other participant, such as a meeting store's attendee,
+answers nothing: it holds keys only from its own email, which matches it by itself. Each
+id is the person's, found by the email whose key it holds: step `email`, unless the
+request gives it. A chat member id is listed in `resolved` with no workspace, counted
+with S8's member ids, and left out as any other found id; a user id keys every block as
+one given does. Every block that answers an id S10 found records it as its person hash
+(`preview_identified`: `slack_id` for a member id, `uid` for a user id), and the
+confirmation adds the recorded hashes to the stored scope's member ids and upstream ids,
+so the saga, the keep-out entries, a hold's release and the residue match that
+participant by its own id whatever the request names.
 
-S10 reads at most 100 ids a namespace, one past that bound, by the same rule. More than
-100 accounts of one namespace holding the person's keys means one of the emails is a
-shared address, such as a team mailbox, and matching every account would erase other
-people's words: the namespace is left unsearched, in `unchecked_namespaces`. Preview it
-again by the person's own member ids or names without that email.
+S10 reads one id past its bound of 100 a namespace, as S8 does. More than 100 accounts
+of one namespace holding the person's keys means one of the emails is a shared address,
+such as a team mailbox, and matching every account would erase other people's words: the
+namespace is left unsearched, in `unchecked_namespaces`. Preview it again by the person's
+own member ids, user ids or names without that email.
 
-An erasure request takes at most 20 Slack member ids (`scopes.MAX_IDENTIFIERS`), and the
-request built from the answer carries every chat member id the answer matched. So the
-preview takes the namespaces in name order, each while the ids given, those its maps store
-beside an email or hold on an identified participant and those its workspaces' lookups
-found, with the earlier namespaces' ids, number at most 20; a namespace that would take
-them past is left unsearched, in `unchecked_namespaces`, and none of its ids keys another.
-An id left out does not count. The answer names no id of a namespace it left unsearched,
-so leaving ids out helps only with ids it shows from the namespaces it searched;
-previewing the namespaces left unsearched again checks each one whose own ids fit. A
-namespace that stays unchecked on its own, such as one where an address several members
-share sits beside more than 20 ids, is previewed with the person's member ids or names
-instead of the email, which leaves out the documents that match only by the email.
+An erasure request takes at most 20 Slack member ids and 20 upstream ids
+(`scopes.MAX_IDENTIFIERS`), and the request built from the answer carries every chat
+member id and every other upstream id the answer matched. So the preview takes the
+namespaces in name order, each while the member ids given, those its maps store beside an
+email or hold on an identified participant and those its workspaces' lookups found, with
+the earlier namespaces' ids, number at most 20, and so do the upstream ids given with the
+user ids S10 found there and in the earlier namespaces; a namespace that would take either
+past is left unsearched, in `unchecked_namespaces`, and none of its ids keys another. An
+id left out does not count. The answer names no id of a namespace it left unsearched, so
+leaving ids out helps only with ids it shows from the namespaces it searched; previewing
+the namespaces left unsearched again checks each one whose own ids fit. A namespace that
+stays unchecked on its own, such as one where an address several members share sits beside
+more than 20 ids, is previewed with the person's member ids or names instead of the email,
+which leaves out the documents that match only by the email.
 
 The chat member ids key every block, wherever S8, S10 or a lookup found them: an erasure
 built from the answer (`speaker_request_from_preview`, `speakerRequestFromPreview`) sends
@@ -196,10 +205,10 @@ by. A code-host login given is the person's in every repository namespace search
 answered as the change histories searched write it: a login is compared
 case-insensitively, so `octo` given is answered as `Octo` where the rows write `Octo` (in
 each spelling they hold), and as given where none holds it, since a keep-out entry and a
-text name the login as stored. A user id given keys every block, S1m included, as an
-upstream id (`uid:<kind>:<id>`), and a block answers it in `matched_ids` where its
-namespace holds a source of its kind or is read in full: every block whose documents it
-may key. Each entry of `matched_ids` holds the id in clear beside
+text name the login as stored. A user id, given or found by S10, keys every block, S1m
+included, as an upstream id (`uid:<kind>:<id>`), and a block answers it in
+`matched_ids` where its namespace holds a source of its kind or is read in full: every
+block whose documents it may key. Each entry of `matched_ids` holds the id in clear beside
 `id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
 `display_names` (the labels of its turns this preview lists), its `current_name` and
 `no_display_name` when it has neither. The current names come from one names pass a chat
@@ -341,7 +350,7 @@ person:
 | S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                                                                                                                       |
 | S8        | The member ids the chat maps store beside one of the person's emails on one participant, each map at its latest revision naming one, 100 rows a namespace and one more.                                                                    |
 | S9        | The saga's: the rows and chunks below each head of a page of addresses, sized from `content.size` first, the text read only for the rows within the page's bound.                                                                          |
-| S10       | The member ids of the chat maps' participants whose stored person identity holds one of the person's keys, each map at its latest revision holding one, 100 ids a namespace and one more.                                                  |
+| S10       | The member ids and user ids of the participants whose stored person identity holds one of the person's keys, each map at its latest revision holding one, 100 ids a namespace and one more.                                                |
 
 The change-history reads are in `server/code/store/index/pr_history.py`: `rows_by_author`
 and `authors_by_namespace` bind the logins and the namespaces and read each table's live
@@ -456,9 +465,9 @@ gone from its document. One `preview_derived` row per decision found holds its k
 whether it `quotes` or only `names` the person, its state (`listed`, `past_cap` or
 `outside` the caller's reach) and the documents it was found from. One `preview_ids` row
 per namespace that matched an upstream id holds each id's kind, `id_sha256` and step,
-which the erasure's receipt lists. One `preview_identified` row per chat member id S10
-found, in each block that answers the chat member ids, holds the id's `slack_id` person
-hash, never the id.
+which the erasure's receipt lists. One `preview_identified` row per upstream id S10
+found, in each block that answers it, holds the id's person hash and its kind (`slack_id`
+for a chat member id, `uid` for a user id), never the id.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier
 kind (`upstream_ids` among them), the documents listed, the preview's hash and
@@ -499,12 +508,13 @@ selection edits: one an earlier release took, or one more than 89 days old, whos
 stamp leaves the saga less than a day to copy it before the TTL. A record that holds only
 some, an edit of a document the record does not list, or a `preview_sha256` that is not
 the hash of the record with this selection answers `VALIDATION_FAILED` `preview_mismatch`,
-as does a `mirrors` code that is not the live mirror of one of the namespaces. The member
-ids the record holds from S10 (`preview_identified`, in any of the namespaces, none once
-the record is too old to confirm) join the request's, and the two together are at most 20
-(`VALIDATION_FAILED` past it, checked before any namespace's record is read, which only a
-request that adds ids of its own reaches). Each previewed passage of the person in a
-selected document, matched with those member ids too, is then judged against the
+as does a `mirrors` code that is not the live mirror of one of the namespaces. The ids
+the record holds from S10 (`preview_identified`, in any of the namespaces, none once the
+record is too old to confirm, at most 21 of each kind read in one decision read) join the
+request's of their kind, and each kind is at most 20 (`VALIDATION_FAILED` past it,
+checked before any namespace's record is read, which only a request that adds ids of its
+own reaches). Each previewed passage of the person in a selected document, matched with
+those ids too, is then judged against the
 document's head (live, else deleted) alone (`speaker_match.on_head`, by the passage's
 identity and its recorded runs, never by a revision number or by who made the change). A
 passage the head no longer holds refuses nothing, so the confirmation reads no copy; the
@@ -528,18 +538,18 @@ addresses, and the saga hashes the text it read away from the event loop, a wind
 time, until every run of the address's passages is found. A
 change to other people's turns, a reply or another author's edit, never refuses: the
 document is erased as it reads at the confirmation. The ledger stores the scope hashed
-(`speaker:v1`: each identifier as `person_hash`, the recorded member id hashes added to
-the request's, the narrowed labels as name hashes), and a requester who is the person, by
-an id the request names or a member id the record adds, as `person:<hash>`. Every request
-then waits until every live replica runs migration 380
+(`speaker:v1`: each identifier as `person_hash`, the recorded id hashes added to the
+request's of their kind, the narrowed labels as name hashes), and a requester who is the
+person, by an id the request names or a member id the record adds, as `person:<hash>`.
+Every request then waits until every live replica runs migration 380
 (`scopes.SCOPE_VERSIONS_MIGRATION`), which implies 371
 (`scopes.MIRROR_VERSIONS_MIGRATION`) and 327 (`scopes.PERSON_SOURCES_MIGRATION`), and
 answers 503 `OVERLOADED`, reason `rollout_incomplete`, until then, having written nothing
 ([rolling upgrade](#rolling-upgrade)). One that selects `(unnamed)` in a document waits
 the same way for migration 392 (`scopes.UNNAMED_LABEL_MIGRATION`), which implies 380. The
 request's audit row names the person as the ledger stores them: its counts and
-`person_sha256` hold the recorded member ids beside the request's, and its requester is
-the stored one. The request answers `in_progress` at once: the saga runs detached, and
+`person_sha256` hold the recorded ids beside the request's, and its requester is the
+stored one. The request answers `in_progress` at once: the saga runs detached, and
 `erasure.status` follows it.
 
 Who may erase is who may preview: admin on the one namespace named, or an org admin for
@@ -1238,5 +1248,5 @@ Migration 395 adds the turn maps' `person_keys` column, which S10 reads, with an
 default. No participant's keys are written until every live replica runs it, so while
 build N-1 serves, S10 finds nothing and the record holds no `preview_identified` row: a
 confirmation N-1 answers, which reads no such row, loses no id. N-1 ignores a
-participant's `person_keys` key and reads a scope N stored with recorded member ids added
-as any other ([rolling upgrades](rolling-upgrades.md), rule 779).
+participant's `person_keys` key and reads a scope N stored with recorded ids added as any
+other ([rolling upgrades](rolling-upgrades.md), rule 779).

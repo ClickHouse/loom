@@ -390,7 +390,8 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     # holding more than 100 accounts whose identity names the person's email (a shared address),
     # holding more documents waiting for delivery to ClickHouse than one read lists,
     # holding a mirror past the 200 whose copies one preview counts, or
-    # whose chat member ids would take the person's past the 20 an erasure request takes.
+    # whose chat member ids, or other upstream ids, would take the person's past the 20 of
+    # a kind an erasure request takes.
     unchecked_namespaces: list[str] = Field(default_factory=list)
     # Every form a text may name the person by, each once: what an identifier search
     # reads. The emails, then each upstream id's forms, then each chat member id's display

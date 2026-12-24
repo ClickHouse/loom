@@ -411,17 +411,24 @@ class World:
         selected: Mapping[str, Sequence[str]] | None = None,
         age: timedelta = timedelta(),
         identified: Sequence[str] = (),
+        identified_uids: Sequence[str] = (),
     ) -> None:
         """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
         ago: each of `docs` with every name matched selected, or the labels `selected`
         names for it (a preview again with the admin's choices), and the hash of each chat
-        member id `identified`, found by the person's stored identity, which keyed it."""
+        member id `identified` and each other upstream id `identified_uids` (`<kind>:<id>`)
+        found by the person's stored identity, which keyed it."""
         marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
         rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
         rows += [
-            speaker_items.identified_item(ns, person_hash(ORG, "slack_id", m)) for m in identified
+            speaker_items.identified_item(ns, "slack_id", person_hash(ORG, "slack_id", m))
+            for m in identified
         ]
-        person = sm.ClearPerson.of([EMAIL], identified, names)
+        rows += [
+            speaker_items.identified_item(ns, "uid", person_hash(ORG, "uid", u))
+            for u in identified_uids
+        ]
+        person = sm.ClearPerson.of([EMAIL], identified, names).with_uids(identified_uids)
         for d in docs:
             m_all = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
             m = m_all
@@ -527,7 +534,7 @@ class World:
 
         async def read_identified(
             org: str, preview_id: str, namespaces: Sequence[str], *, limit: int, **kw: Any
-        ) -> frozenset[str]:
+        ) -> scopes.IdentifiedHashes:
             # Every row of a record carries its markers' stamp: one too old to confirm
             # holds none.
             age = speaker_items.PREVIEW_CONFIRMABLE
@@ -536,16 +543,12 @@ class World:
                 for n in namespaces
                 if await speaker_items.preview_marker(org, preview_id, n, younger_than=age)
             }
-            found = sorted(
-                {
-                    k
-                    for (e, kd, n, k) in w.item_store
-                    if e == preview_id
-                    and kd == speaker_items.PREVIEW_IDENTIFIED
-                    and n in confirmable
-                }
-            )
-            return frozenset(found[:limit])
+            by_kind: dict[str, set[str]] = {"slack_id": set(), "uid": set()}
+            for (e, kd, n, k), kind in w.item_store.items():
+                if e == preview_id and kd == speaker_items.PREVIEW_IDENTIFIED and n in confirmable:
+                    by_kind[kind].add(k)
+            slack_ids, uids = (frozenset(sorted(by_kind[k])[:limit]) for k in ("slack_id", "uid"))
+            return scopes.IdentifiedHashes(slack_ids, uids)
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))

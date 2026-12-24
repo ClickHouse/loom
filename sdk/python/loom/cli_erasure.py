@@ -436,15 +436,15 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
     "namespaces, past the first 200 mirrors whose copies it counts, when its chats store "
-    "more than 100 Slack member ids beside the emails, when more than 100 of its Slack "
-    "accounts hold one of the emails (a shared address), when more than 1,000 of its "
-    "documents wait for delivery to ClickHouse, or when the Slack member ids found for the "
-    "emails there, with those of the namespaces checked before it, would pass the 20 one "
-    "erasure takes. Documents waiting for delivery land in a moment: preview again then. One "
-    "still unchecked when previewed alone holds more member ids for the emails than one "
-    "erasure takes, or shares an email among more than 100 accounts: preview it by "
-    "--slack-user-id or --speaker-name without --email, which leaves out what matches only "
-    "by the email."
+    "more than 100 Slack member ids beside the emails, when more than 100 of its accounts "
+    "hold one of the emails (a shared address), when more than 1,000 of its documents wait "
+    "for delivery to ClickHouse, or when the Slack member ids or other accounts found for the "
+    "emails there, with those of the namespaces checked before it, would pass the 20 of each "
+    "one erasure takes. Documents waiting for delivery land in a moment: preview again then. "
+    "One still unchecked when previewed alone holds more ids for the emails than one erasure "
+    "takes, or shares an email among more than 100 accounts: preview it by --slack-user-id, "
+    "--upstream-id or --speaker-name without --email, which leaves out what matches only by "
+    "the email."
 )
 
 

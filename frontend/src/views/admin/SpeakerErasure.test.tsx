@@ -277,7 +277,7 @@ describe("SpeakerErasure", () => {
     // Every cause is named, and the way past each that previewing again at once does not change.
     expect(
       screen.getByText(
-        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its Slack accounts hold one of the emails \(a shared address\), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its accounts hold one of the emails \(a shared address\), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs or other accounts found/,
       ),
     ).toBeInTheDocument();
     expect(
@@ -285,7 +285,7 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        /holds more member IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs/,
+        /holds more IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs, accounts or names/,
       ),
     ).toBeInTheDocument();
     expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();

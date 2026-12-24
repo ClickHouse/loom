@@ -488,29 +488,31 @@ async def test_s8_past_its_bound_in_one_namespace_leaves_only_that_one_unread(
     assert (cut, asked) == ({"b"}, [docs.MAX_STORED_IDS + 1])
 
 
-async def test_s9_answers_each_id_by_the_emails_whose_keys_it_holds(
+async def test_s10_answers_each_id_by_the_emails_whose_keys_it_holds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when S10 is bound by anything but the person keys, an id is answered by the
-    wrong email or only one of two, or a namespace past the bound (a shared address) is
-    answered in part."""
+    """Fails when S10 is bound by anything but the person keys, a member id is answered by
+    the wrong email or only one of two, a user id is answered as a member id or twice, or
+    a namespace past the bound (a shared address) is answered in part."""
     asked: list[tuple[list[str], int]] = []
     held_b = docs.MAX_IDENTIFIED_IDS + 1  # namespace b: a shared address
+    tracker = speaker_matches.IdentifiedId("a", "linear", "u-ana", ("k-ana", "k-ana2"))
 
     async def identified_ids(org: str, namespaces: Any, keys: Any, **kw: Any) -> list[Any]:
         asked.append((list(keys), kw["limit_by"]))
-        rows = [speaker_matches.IdentifiedId("a", "U07", ("k-ana", "k-ana2"))]
+        rows = [speaker_matches.IdentifiedId("a", "slack", "U07", ("k-ana", "k-ana2")), tracker]
         rows += [
-            speaker_matches.IdentifiedId("b", f"U{i:04d}", ("k-ana",))
+            speaker_matches.IdentifiedId("b", "slack", f"U{i:04d}", ("k-ana",))
             for i in range(min(held_b, kw["limit_by"]))
         ]
         return [r for r in rows if r.namespace in namespaces]
 
     monkeypatch.setattr(speaker_matches, "identified_ids", identified_ids)
     keyed = {"k-ana2": "ana@example.com", "k-ana": "ana@acme.com"}
-    found, cut = await docs.identified_ids("acme", ["a", "b"], keyed)
-    assert len(found) == 2 and set(found) == {
+    found = await docs.identified_ids("acme", ["a", "b"], keyed)
+    assert sorted(found.member_ids, key=lambda r: r.email) == [
         docs.StoredId("a", "U07", "ana@acme.com"),
         docs.StoredId("a", "U07", "ana@example.com"),
-    }
-    assert (cut, asked) == ({"b"}, [(["k-ana", "k-ana2"], docs.MAX_IDENTIFIED_IDS + 1)])
+    ]
+    assert found.upstream_ids == (tracker,)
+    assert (found.capped, asked) == ({"b"}, [(["k-ana", "k-ana2"], docs.MAX_IDENTIFIED_IDS + 1)])

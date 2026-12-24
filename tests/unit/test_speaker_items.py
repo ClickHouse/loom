@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.core.datetimes import naive_utc_now
+from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import After, Item
 from tests.unit.ch_fake import RecordingCH
@@ -244,14 +245,19 @@ async def test_a_record_too_close_to_its_ttl_or_with_no_stamp_holds_none_of_it(
     assert await speaker_items.read_preview(ORG, PREVIEW_ID, NS, ch=stores) is None  # type: ignore[arg-type]
 
 
-async def test_the_ids_found_by_identity_are_read_in_one_bounded_statement() -> None:
-    """Fails when a confirmation reads another preview's ids, another kind's keys, a
-    namespace its request does not name or a record too old to confirm, or reads them
-    without a bound."""
-    ch = RecordingCH().on("SELECT DISTINCT key", [{"key": "h1"}, {"key": "h2"}])
+async def test_the_ids_found_by_identity_are_read_in_one_statement_bounded_per_kind() -> None:
+    """Fails when a confirmation reads another preview's ids, another kind's rows, a
+    namespace its request does not name or a record too old to confirm, takes a member id
+    hash for an upstream id's or the reverse, or reads them without a bound on each kind."""
+    rows = [
+        {"value": "slack_id", "key": "h1"},
+        {"value": "slack_id", "key": "h2"},
+        {"value": "uid", "key": "h3"},
+    ]
+    ch = RecordingCH().on("SELECT value, key", rows)
     before = naive_utc_now()
     found = await speaker_items.read_identified(ORG, PREVIEW_ID, ["ops", NS, NS], limit=21, ch=ch)  # type: ignore[arg-type]
-    assert found == {"h1", "h2"}
+    assert found == IdentifiedHashes(frozenset({"h1", "h2"}), frozenset({"h3"}))
     [read] = ch.statements()
     since = read.params.pop("since")
     assert read.params == {
@@ -264,15 +270,16 @@ async def test_the_ids_found_by_identity_are_read_in_one_bounded_statement() -> 
     confirmable = speaker_items.PREVIEW_CONFIRMABLE
     assert before - confirmable <= since <= naive_utc_now() - confirmable
     assert "requested_at > {since:DateTime}" in read.sql
-    assert "LIMIT {limit:UInt32}" in read.sql
-    assert speaker_items.identified_item(NS, "h1") == (
+    assert "LIMIT {limit:UInt32} BY value" in read.sql
+    assert speaker_items.identified_item(NS, "uid", "h3") == (
         speaker_items.PREVIEW_IDENTIFIED,
         NS,
-        "h1",
-        "",
+        "h3",
+        "uid",
     )
     assert speaker_items.PREVIEW_IDENTIFIED not in speaker_items.PREVIEW_ROWS  # never copied
-    assert await speaker_items.read_identified(ORG, PREVIEW_ID, [], limit=21, ch=ch) == frozenset()  # type: ignore[arg-type]
+    none = await speaker_items.read_identified(ORG, PREVIEW_ID, [], limit=21, ch=ch)  # type: ignore[arg-type]
+    assert none == IdentifiedHashes()
     assert len(ch.calls) == 1
 
 

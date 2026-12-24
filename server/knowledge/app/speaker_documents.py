@@ -50,6 +50,7 @@ from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
 from server.knowledge.domain.removals import Removal, privacy_removal
 from server.knowledge.domain.sources import (
+    CHAT_KIND,
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
@@ -67,7 +68,13 @@ from server.knowledge.store import speaker_matches as store
 from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
-from server.knowledge.store.speaker_matches import LabelCount, Pending, StoredId, TitleHit
+from server.knowledge.store.speaker_matches import (
+    IdentifiedId,
+    LabelCount,
+    Pending,
+    StoredId,
+    TitleHit,
+)
 from server.llm import customer
 from server.memory.app.provenance import acting_as
 from server.memory.domain.lineage import item_time_of, item_type_of
@@ -87,8 +94,9 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
-# not a setting: member ids S10 answers a namespace; past it the person's email is a shared
-# address (a team mailbox), whose accounts are other people's
+# not a setting: upstream ids S10 answers a namespace, chat member ids and user ids
+# together; past it the person's email is a shared address (a team mailbox), whose
+# accounts are other people's
 MAX_IDENTIFIED_IDS = 100
 # not a setting: the mirrors one preview counts worker sources' copies in, each in one
 # ClickHouse statement for every 500 of its sources and, under Postgres, one more before
@@ -100,6 +108,18 @@ _EMAIL_SCOPE = "users:read.email"
 class OwedHeadsTooMany(Exception):
     """More heads of a namespace wait for delivery to ClickHouse than one read lists: a
     partial list would leave documents out, so the namespace is not searched."""
+
+
+@dataclass(frozen=True, slots=True)
+class IdentifiedIds:
+    """What S10 found in the namespaces it read in full: each chat member id once per email
+    whose person key its participant holds, as S8 answers an id stored beside an email;
+    each user id of another kind once; and the namespaces past MAX_IDENTIFIED_IDS, which
+    answer none of their ids."""
+
+    member_ids: tuple[StoredId, ...] = ()
+    upstream_ids: tuple[IdentifiedId, ...] = ()
+    capped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,24 +237,28 @@ async def stored_ids(
 
 async def identified_ids(
     org: str, namespaces: Sequence[str], keyed: Mapping[str, str]
-) -> tuple[list[StoredId], frozenset[str]]:
-    """S10: the member ids the chat maps of `namespaces` hold on a participant whose stored
+) -> IdentifiedIds:
+    """S10: the upstream ids the maps of `namespaces` hold on a participant whose stored
     person identity holds one of the person keys of `keyed` (person key -> the email it
-    is drawn from), one row per id and email, at most MAX_IDENTIFIED_IDS ids a namespace;
-    and the namespaces past it. S10 reads one id past the bound a namespace: a namespace
-    that holds it answers none of its ids, and no other namespace's share shrinks."""
+    is drawn from), at most MAX_IDENTIFIED_IDS a namespace. S10 reads one id past the
+    bound a namespace: a namespace that holds it answers none of its ids, and no other
+    namespace's share shrinks."""
     rows = await store.identified_ids(
         org, namespaces, sorted(keyed), limit_by=MAX_IDENTIFIED_IDS + 1
     )
     held = Counter(r.namespace for r in rows)
-    cut = frozenset(ns for ns, n in held.items() if n > MAX_IDENTIFIED_IDS)
-    found = [
-        StoredId(r.namespace, r.id, keyed[k])
-        for r in rows
-        if r.namespace not in cut
-        for k in r.keys
-    ]
-    return found, cut
+    capped = frozenset(ns for ns, n in held.items() if n > MAX_IDENTIFIED_IDS)
+    kept = [r for r in rows if r.namespace not in capped]
+    return IdentifiedIds(
+        member_ids=tuple(
+            StoredId(r.namespace, r.id, keyed[k])
+            for r in kept
+            if r.kind == CHAT_KIND
+            for k in r.keys
+        ),
+        upstream_ids=tuple(r for r in kept if r.kind != CHAT_KIND),
+        capped=capped,
+    )
 
 
 async def owed_heads(org: str, ns: str) -> list[OwedHead]:
@@ -642,6 +666,8 @@ def _miss(team: _Workspace | None) -> SlackMissReason | None:
 __all__ = [
     "MAX_OWED_HEADS",
     "HeadLabel",
+    "IdentifiedId",
+    "IdentifiedIds",
     "LabelCount",
     "LoadedDoc",
     "OwedHead",

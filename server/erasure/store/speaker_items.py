@@ -16,12 +16,13 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.erasure.domain.scopes import IdentifiedHashes
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
@@ -45,10 +46,10 @@ KINDS = (
 # document it listed, one with the keyed hashes of the person's words in each listed
 # document that holds any, one per derived row it found (listed, past its cap or outside
 # the requester's reach), and one with the hashes of the upstream ids it matched there. A
-# saga copies them under its own erasure id, the marker last. Beside them, one row per chat
-# member id the preview found by the person's stored identity, in each namespace whose
-# block answers the chat member ids: its `slack_id` person hash, which a confirmation adds
-# to the stored scope and no saga copies.
+# saga copies them under its own erasure id, the marker last. Beside them, one row per
+# upstream id the preview found by the person's stored identity, in each namespace whose
+# block matched it: its person hash, `slack_id` for a chat member id and `uid` for another,
+# which a confirmation adds to the stored scope and no saga copies.
 PREVIEW_NAMESPACE = "preview_namespace"
 PREVIEW_DOC = "preview_doc"
 PREVIEW_RUNS = "preview_runs"
@@ -439,10 +440,14 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
-def identified_item(namespace: str, slack_id_hash: str) -> Item:
-    """The record's row of a chat member id the preview found by the person's stored
-    identity in `namespace`'s block: its `slack_id` person hash, never the id."""
-    return (PREVIEW_IDENTIFIED, namespace, slack_id_hash, "")
+# The person hash kinds of a `preview_identified` row (its value).
+IdentifiedKind = Literal["slack_id", "uid"]
+
+
+def identified_item(namespace: str, kind: IdentifiedKind, id_hash: str) -> Item:
+    """The record's row of an upstream id the preview found by the person's stored
+    identity in `namespace`'s block: its `kind` person hash, never the id."""
+    return (PREVIEW_IDENTIFIED, namespace, id_hash, kind)
 
 
 async def read_identified(
@@ -452,19 +457,20 @@ async def read_identified(
     *,
     limit: int,
     ch: _CHClient | None = None,
-) -> frozenset[str]:
-    """The `slack_id` person hashes the preview record holds in any of `namespaces`
-    (`identified_item`), at most `limit`; none of a record too old to confirm
+) -> IdentifiedHashes:
+    """The person hashes the preview record holds in any of `namespaces`
+    (`identified_item`), at most `limit` of each kind; none of a record too old to confirm
     (PREVIEW_CONFIRMABLE), which `read_preview` answers as gone: every row of a record
-    carries the stamp its markers hold. One statement."""
+    carries the stamp its markers hold. One statement, a decision read: a hash it misses
+    is a participant the erasure leaves and its keep-out entry lets back in."""
     if not namespaces:
-        return frozenset()
-    with sequential_reads():
+        return IdentifiedHashes()
+    with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT DISTINCT key FROM {TABLE} WHERE org = {{org:String}}"
+            f"SELECT value, key FROM {TABLE} WHERE org = {{org:String}}"
             " AND erasure_id = {id:UUID} AND kind = {kind:String}"
             " AND namespace IN {nss:Array(String)} AND requested_at > {since:DateTime}"
-            " ORDER BY key LIMIT {limit:UInt32}",
+            " GROUP BY value, key ORDER BY value, key LIMIT {limit:UInt32} BY value",
             {
                 "org": org,
                 "id": preview_id,
@@ -474,7 +480,10 @@ async def read_identified(
                 "limit": limit,
             },
         )
-    return frozenset(str(r["key"]) for r in rows)
+    by_kind: dict[str, set[str]] = {"slack_id": set(), "uid": set()}
+    for r in rows:
+        by_kind.get(str(r["value"]), set()).add(str(r["key"]))
+    return IdentifiedHashes(frozenset(by_kind["slack_id"]), frozenset(by_kind["uid"]))
 
 
 async def read_preview(
@@ -483,22 +492,24 @@ async def read_preview(
     """address -> value of each document the preview listed in `namespace`; None when the
     record does not hold the namespace or is too old to confirm (PREVIEW_CONFIRMABLE). A
     preview lists at most 1,000 live and 1,000 deleted documents a namespace, read in
-    pages; their run hashes are rows of their own, never read here."""
+    pages; their run hashes are rows of their own, never read here. Decision reads: a
+    document they miss is one the confirmation neither judges nor erases."""
     client = ch or _default_client()
-    marker = await preview_marker(
-        org, preview_id, namespace, younger_than=PREVIEW_CONFIRMABLE, ch=client
-    )
-    if marker is None:
-        return None
     out: dict[str, dict[str, Any]] = {}
-    after: str | None = None
-    while rows := await preview_page(
-        org, preview_id, PREVIEW_DOC, namespace, after, WRITE_PAGE, ch=client
-    ):
-        out.update((key, json.loads(value or "{}")) for _k, _n, key, value in rows)
-        if len(rows) < WRITE_PAGE:
-            break
-        after = rows[-1][2]
+    with decision_reads():
+        marker = await preview_marker(
+            org, preview_id, namespace, younger_than=PREVIEW_CONFIRMABLE, ch=client
+        )
+        if marker is None:
+            return None
+        after: str | None = None
+        while rows := await preview_page(
+            org, preview_id, PREVIEW_DOC, namespace, after, WRITE_PAGE, ch=client
+        ):
+            out.update((key, json.loads(value or "{}")) for _k, _n, key, value in rows)
+            if len(rows) < WRITE_PAGE:
+                break
+            after = rows[-1][2]
     return out
 
 
@@ -517,6 +528,7 @@ __all__ = [
     "TABLE",
     "WRITE_PAGE",
     "After",
+    "IdentifiedKind",
     "Item",
     "ItemBatch",
     "PreviewWriter",

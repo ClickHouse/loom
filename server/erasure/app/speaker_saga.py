@@ -70,6 +70,7 @@ from server.erasure.domain.scopes import (
     SCOPE_VERSIONS_MIGRATION,
     UNNAMED_LABEL_MIGRATION,
     DecisionReach,
+    IdentifiedHashes,
     SpeakerScope,
     hash_speaker_scope,
     parse_speaker_scope,
@@ -513,12 +514,14 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
 
-def _ledger_person(org: str, scope: SpeakerScope, found: frozenset[str]) -> HashedPerson:
+def _ledger_person(org: str, scope: SpeakerScope, found: IdentifiedHashes) -> HashedPerson:
     """The person a request names, hashed as the ledger stores them: the request's ids and
-    `found`, the `slack_id` hashes of the chat member ids its preview found by the person's
-    stored identity (`speaker_items.read_identified`)."""
+    `found`, the hashes of the upstream ids its preview found by the person's stored
+    identity (`speaker_items.read_identified`)."""
     person = HashedPerson.of_request(org, scope)
-    return replace(person, slack_ids=person.slack_ids | found)
+    return replace(
+        person, slack_ids=person.slack_ids | found.slack_ids, uids=person.uids | found.uids
+    )
 
 
 def _stored_requester(requester: str, person: HashedPerson) -> str:
@@ -542,32 +545,33 @@ async def prepare(
 ) -> ErasureRequestInput:
     """The request with its scope checked against the preview record and stored hashed:
     it must name the record (else `preview_stale`: a client older than the server built
-    it) and no namespace may already keep `erasure_keep_out_max_entries` people out, both
-    checked before anything is read. The chat member ids the preview found by the
+    it) and no namespace may already keep `erasure_keep_out_max_entries` people out,
+    both checked before anything is read. The upstream ids the preview found by the
     person's stored identity, which a record young enough to confirm holds as hashes,
-    then join the request's, and the two together must be at most MAX_IDENTIFIERS (else
-    VALIDATION_FAILED), checked before any namespace's record is read: each selected
-    document is judged, and the scope stored, with them whatever the request names. The
-    record must hold the scope's namespaces (else `preview_stale`: an earlier build's
-    preview, or one past its 89 days, which adds no id), the preview's hash must be the
-    record's with this narrowing applied and each mirror it names a live mirror of a
-    scope namespace (else `preview_mismatch`), and no passage of the person the preview
-    showed in a selected document may have changed (`_narrowed`). Each namespace's record
-    is read once, and its selected documents loaded, before those checks answer in that
-    order. Last, every request waits for every replica to run SCOPE_VERSIONS_MIGRATION: a
-    build before it judges a decision against the head alone, not the version below it
-    the decision was mined from, reads the scope's namespaces past the listed documents by
-    their heads alone, and parses no scope stored with `scope_versions`. It implies
-    MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION, whose builds read a mirror by
-    every version, the upstream ids and the mirror lines, and accept a passage its source
-    removed since the preview, SPEAKER_ERASURE_MIGRATION, before which a build reads no
-    speaker scope, and the read receipts' MIGRATION_V2, before which a build resumes the
-    saga without `speaker.receipts`. A request that selects `sm.UNNAMED` in a document
-    waits for UNNAMED_LABEL_MIGRATION instead, which implies it: a build before it selects
-    no turn or entry by that label. A requester who is the person, by an id the request
-    names or one the record adds, is stored as `person:<hash>`; `input` keeps the added
-    ids for its audit row. `report`: the (namespace, report id) of the removal request the
-    erasure answers, kept in the stored scope."""
+    then join the request's of their kind (chat member ids or other upstream ids), and
+    each kind must hold at most MAX_IDENTIFIERS (else VALIDATION_FAILED), checked before
+    any namespace's record is read: each selected document is judged, and the scope
+    stored, with them whatever the request names. The record must hold the scope's
+    namespaces (else `preview_stale`: an earlier build's preview, or one past its 89
+    days, which adds no id), the preview's hash must be the record's with this narrowing
+    applied and each mirror it names a live mirror of a scope namespace (else
+    `preview_mismatch`), and no passage of the person the preview showed in a selected
+    document may have changed (`_narrowed`). Each namespace's record is read once, and
+    its selected documents loaded, before those checks answer in that order. Last, every
+    request waits for every replica to run SCOPE_VERSIONS_MIGRATION: a build before it
+    judges a decision against the head alone, not the version below it the decision was
+    mined from, reads the scope's namespaces past the listed documents by their heads
+    alone, and parses no scope stored with `scope_versions`. It implies
+    MIRROR_VERSIONS_MIGRATION and PERSON_SOURCES_MIGRATION, whose builds read a mirror
+    by every version, the upstream ids and the mirror lines, and accept a passage its
+    source removed since the preview, SPEAKER_ERASURE_MIGRATION, before which a build
+    reads no speaker scope, and the read receipts' MIGRATION_V2, before which a build
+    resumes the saga without `speaker.receipts`. A request that selects `sm.UNNAMED` in
+    a document waits for UNNAMED_LABEL_MIGRATION instead, which implies it: a build
+    before it selects no turn or entry by that label. A requester who is the person, by
+    an id the request names or one the record adds, is stored as `person:<hash>`;
+    `input` keeps the added ids for its audit row. `report`: the (namespace, report id)
+    of the removal request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
@@ -587,12 +591,13 @@ async def prepare(
         org, scope.preview_id, scope.namespaces, limit=MAX_IDENTIFIERS + 1
     )
     person = _ledger_person(org, scope, found)
-    if len(person.slack_ids) > MAX_IDENTIFIERS:
-        raise ValidationError(
-            f"The Slack member ids sent and those the preview found from the person's email "
-            f"are more than {MAX_IDENTIFIERS}, the most one erasure takes; send fewer, or "
-            "build the request from the preview answer"
-        )
+    for what, ids in (("Slack member ids", person.slack_ids), ("upstream ids", person.uids)):
+        if len(ids) > MAX_IDENTIFIERS:
+            raise ValidationError(
+                f"The {what} sent and those the preview found from the person's email are "
+                f"more than {MAX_IDENTIFIERS}, the most one erasure takes; send fewer, or "
+                "build the request from the preview answer"
+            )
     unnamed = sm.label_hash(org, sm.UNNAMED)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -628,7 +633,7 @@ async def prepare(
         )
     gate = UNNAMED_LABEL_MIGRATION if selects_unnamed else SCOPE_VERSIONS_MIGRATION
     await machines.require_fleet(get_client(), gate)
-    input._found_slack_ids = found  # the audit row names them too (request_audit_subject)
+    input._identified = found  # the audit row names them too (request_audit_subject)
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -638,7 +643,7 @@ async def prepare(
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
                 report=report,
-                found_slack_ids=found,
+                identified=found,
             ),
             "requester": _stored_requester(input.requester, person),
             "preview_sha256": "",
@@ -770,8 +775,8 @@ def request_audit_subject(input: ErasureRequestInput, response: Any) -> dict[str
         return {"scope_type": "speaker", "scope": "{}", "reference": input.reference}
     # The person as the ledger's stored scope holds them, so the counts and hashes are its
     # own: each kind's distinct hashes ("Ana@acme.com" and "ana@acme.com" are one email),
-    # the member ids `prepare` added from the preview record among them.
-    person = _ledger_person(input.org, scope, input._found_slack_ids)
+    # the ids `prepare` added from the preview record among them.
+    person = _ledger_person(input.org, scope, input._identified)
     counts = len(person.emails), len(person.slack_ids), len(person.names), len(person.uids)
     return {
         "scope_type": "speaker",

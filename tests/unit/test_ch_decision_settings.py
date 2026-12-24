@@ -81,6 +81,7 @@ from server.erasure.store import (
     hold_waits,
     removal_markers,
     speaker_code_rows,
+    speaker_items,
     steps_held,
     steps_living_documents,
     steps_memory,
@@ -632,6 +633,24 @@ async def _speaker_preview_held(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
         assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    assert len(read) == 2, read
+
+
+async def _speaker_prepare_record(client: _SettingsRecorder) -> None:
+    """A confirmation's read of one namespace's preview record: its marker, young enough to
+    confirm, then the documents it listed, which the confirmation judges and erases."""
+    uri = "zoom://acme/meetings/planning"
+    marker = dumps({"at": naive_utc_now().isoformat()})
+    rows = {
+        PREVIEW_NAMESPACE: [{"namespace": sw.NS, "key": "", "value": marker}],
+        PREVIEW_DOC: [{"namespace": sw.NS, "key": uri, "value": dumps({"matched": []})}],
+    }
+    answers = {"FROM loom.speaker_erasure_items": lambda p: rows.get(p["kind"], [])}
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        record = await speaker_items.read_preview(sw.ORG, sw.PREVIEW_ID, sw.NS, ch=client)  # type: ignore[arg-type]
+    assert record == {uri: {"matched": []}}
     assert len(read) == 2, read
 
 
@@ -1430,6 +1449,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker gone judgement": _speaker_gone_judgement,
     "speaker preview copy": _speaker_preview_copy,
     "speaker preview held": _speaker_preview_held,
+    # The confirmation's reads of the preview record: a namespace's listed documents, and
+    # the hashes of the ids the preview found by the person's stored identity, which the
+    # stored scope and its keep-out entry take.
+    "speaker prepare record": _speaker_prepare_record,
+    "speaker prepare identified": lambda c: speaker_items.read_identified(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        ["docs"],
+        limit=21,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(

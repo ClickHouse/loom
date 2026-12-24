@@ -190,9 +190,10 @@ class World:
     # the change-history rows by login as stored: ns -> [(login, row)]
     stored: list[docs.StoredId] = field(default_factory=list)
     stored_cut: set[str] = field(default_factory=set)
-    # S10's rows and the namespaces past its bound, and the person keys -> email each read
-    # bound; an unloadable entity hash key
+    # S10's rows: chat member ids by email, and other upstream ids; the namespaces past
+    # its bound, and the person keys -> email each read bound; an unloadable entity hash key
     identified: list[docs.StoredId] = field(default_factory=list)
+    identified_upstream: list[docs.IdentifiedId] = field(default_factory=list)
     identified_cut: set[str] = field(default_factory=set)
     identified_keys: list[dict[str, str]] = field(default_factory=list)
     key_unavailable: bool = False
@@ -366,14 +367,15 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         rows = [r for r in w.stored if r.namespace in namespaces and r.email in emails]
         return rows, frozenset(w.stored_cut & set(namespaces))
 
-    async def identified_ids(
-        org: str, namespaces: Any, keyed: Any
-    ) -> tuple[list[docs.StoredId], frozenset[str]]:
+    async def identified_ids(org: str, namespaces: Any, keyed: Any) -> docs.IdentifiedIds:
         w.reads.append(("S10", ""))
         w.identified_keys.append(dict(keyed))
         emails = set(keyed.values())
-        rows = [r for r in w.identified if r.namespace in namespaces and r.email in emails]
-        return rows, frozenset(w.identified_cut & set(namespaces))
+        return docs.IdentifiedIds(
+            tuple(r for r in w.identified if r.namespace in namespaces and r.email in emails),
+            tuple(u for u in w.identified_upstream if u.namespace in namespaces),
+            frozenset(w.identified_cut & set(namespaces)),
+        )
 
     async def ensure_entity_key() -> None:
         if w.key_unavailable:

@@ -18492,22 +18492,23 @@ in ClickHouse as before.
 779. **Turn-map participants can hold person keys** (`395_person_identities.sql`: the
      column `person_keys` of `loom.discussion_turns`, default `[]`, and its index
      `idx_person_keys`; `person_identity.PERSON_IDENTITY_MIGRATION`): N's speaker preview
-     reads the member ids of the chat participants whose stored person identity holds the
-     person's keys (S10) and records each as a `preview_identified` row of its record, and
-     N's confirmation adds the recorded ids to the stored scope; N-1 does neither. So a
-     writer of a participant's keys waits until `machines.fleet_at` says every live
-     replica runs migration 395, and N itself writes none: while N-1 serves, S10 finds
-     nothing, no row is recorded, and a confirmation N-1 answers for a preview N took
-     loses no id. N-1 inserts the column's default, ignores a participant's `person_keys`
-     key and reads a scope N stored, whose added member ids are hashes as the request's
-     are. The index is metadata N-1 never reads, and no row holds a key before the gate
-     opens, so no older part needs it materialized. Once the gate opens, a writer stamps a
-     participant's keys only when they come from its own email, which it also stores and
-     an erasure by that email matches, or when it is a Slack thread's or channel-day's
-     participant, which S10 reads by member id. Keys linked through another upstream id
-     kind wait until the preview reads that kind: a participant holding them and no email
-     of the person's would be found by no erasure. `tests/unit/test_schema_baseline.py`
-     ties the mark to the file; the mixed-version gate does not check this rule.
+     reads the upstream ids of the participants whose stored person identity holds the
+     person's keys (S10: a Slack map's member ids and the code-host, tracker and wiki user
+     ids) and records each as a `preview_identified` row of its record, and N's
+     confirmation adds the recorded ids to the stored scope's member ids and upstream ids;
+     N-1 does neither. So a writer of a participant's keys waits until `machines.fleet_at`
+     says every live replica runs migration 395, and N itself writes none: while N-1
+     serves, S10 finds nothing, no row is recorded, and a confirmation N-1 answers for a
+     preview N took loses no id. N-1 inserts the column's default, ignores a participant's
+     `person_keys` key and reads a scope N stored, whose added ids are hashes as the
+     request's are. The index is metadata N-1 never reads, and no row holds a key before
+     the gate opens, so no older part needs it materialized. Once the gate opens, a writer
+     stamps keys linked through an upstream id only on a participant S10 reads by that id,
+     and another participant's keys only from its own email, which it also stores and an
+     erasure by that email matches: a participant holding keys and no id or email an
+     erasure path finds would outlive the person's erasure.
+     `tests/unit/test_schema_baseline.py` ties the mark to the file; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

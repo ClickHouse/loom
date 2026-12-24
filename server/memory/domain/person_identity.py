@@ -21,10 +21,10 @@ from server.erasure.domain.person_hash import person_hash
 
 # schemas/migrations/395_person_identities.sql: no participant's identity is written
 # until every live replica runs it, and so finds the participants that hold the person's
-# keys in a speaker preview. Only a Slack item's participants are found by their keys
-# (`speaker_matches.IDENTIFIED_IDS`), so a writer stamps another participant's keys only
-# when they come from its own email, which it also stores and an erasure matches it by;
-# keys linked through another upstream id wait until the preview reads that id's kind.
+# keys in a speaker preview. A preview finds such a participant by its own upstream id
+# (`speaker_matches.IDENTIFIED_IDS`: a Slack item's member id, or a store id of an author
+# id kind, `discussion.UID_KINDS`), so a writer stamps another participant's keys only
+# when they come from its own email, which it also stores and an erasure matches it by.
 PERSON_IDENTITY_MIGRATION: Final = 395
 
 

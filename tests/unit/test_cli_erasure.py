@@ -221,18 +221,18 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     assert (
         "ran out of time, past the first 500 namespaces, past the first 200 mirrors whose "
         "copies it counts, when its chats store more than 100 Slack member ids beside the "
-        "emails, when more than 100 of its Slack accounts hold one of the emails (a shared "
+        "emails, when more than 100 of its accounts hold one of the emails (a shared "
         "address), when more than 1,000 of its documents wait for delivery to ClickHouse, or "
-        "when the Slack member ids found" in lines[0]
+        "when the Slack member ids or other accounts found" in lines[0]
     )
     assert "Documents waiting for delivery land in a moment: preview again then." in lines[0]
     assert (
-        "holds more member ids for the emails than one erasure takes, or shares an email "
-        "among more than 100 accounts: preview it by --slack-user-id" in lines[0]
+        "holds more ids for the emails than one erasure takes, or shares an email among more "
+        "than 100 accounts: preview it by --slack-user-id" in lines[0]
     )
     assert lines[0].endswith(
-        "preview it by --slack-user-id or --speaker-name without --email, which leaves out "
-        "what matches only by the email."
+        "preview it by --slack-user-id, --upstream-id or --speaker-name without --email, which "
+        "leaves out what matches only by the email."
     )
     assert lines[1] == "Not checked: Weekly (Zoom): 412 transcripts have no attendee emails"
     assert lines[2] == "Resolved: ana@acme.com -> U0123\\x1b[2J (acme)"

@@ -1533,16 +1533,17 @@ case and, for Notion, with or without dashes) or the name transcripts show, and 
 answers, per namespace:
 
 - each account it matched, with the step that found it: a Slack member id stored beside
-  the person's email, or held on a participant whose stored identity holds one of the
-  emails' person keys (`email`), or found by the Slack lookup by email in each workspace
-  (`slack_id`), or an account given (`supplied`; a code-host login and a user id are
-  always given), and for a Slack member id the display names its turns show and its
-  current name. A Slack member id found in one namespace is searched in every namespace of
+  the person's email, or a Slack member id or user id held by a participant whose stored
+  identity holds one of the emails' person keys (`email`), or found by the Slack lookup
+  by email in each workspace (`slack_id`), or an account given (`supplied`; a code-host
+  login is always given), and for a Slack member id the display names its turns show and
+  its current name. A Slack member id found in one namespace is searched in every namespace of
   the preview, as the erasure built from it removes the person's turns by it in each; one
   that is another person's (a reused email) is left out with `left_out_slack_user_ids`: it
   matches no document, though a document that stores the email beside it still matches by
-  the email. An erasure takes at most 20 Slack member ids, so a namespace whose ids would
-  take the person past 20 is not searched and is answered in `unchecked_namespaces`.
+  the email. An erasure takes at most 20 Slack member ids and 20 other accounts, so a
+  namespace whose ids would take the person past 20 of either is not searched and is
+  answered in `unchecked_namespaces`.
   Preview those namespaces again: each one whose own ids fit is checked. The answer names
   no id of a namespace it did not search, so leaving out ids helps only with ids it shows
   from the others. A namespace still not checked on its own is previewed with the person's
@@ -1584,7 +1585,7 @@ answers, per namespace:
 
 The preview changes nothing in the sources. It writes its record, which the erasure reads
 by the answer's `preview_id`: the addresses, revisions and name, turn and quote-run hashes
-of what it listed, the keys of the decisions it found and the hashes of the member ids it
+of what it listed, the keys of the decisions it found and the hashes of the accounts it
 found by a participant's stored identity, no text, kept 90 days. It also writes an audit
 row that keeps the identifiers hashed. A preview by email answers 503 while the entity
 hash key, which keys the emails for that identity lookup, cannot be loaded: preview again
@@ -1596,10 +1597,11 @@ default), `["*"]` is refused 422 `preview_org_too_large`, naming and counting no
 preview named namespaces, 500 at a time, or ask a platform admin to raise the setting.
 A namespace is answered in `unchecked_namespaces`, unsearched, when the call's 20-second
 deadline passed before it, when it is past the first 500 of `["*"]`, when its chats store
-more than 100 Slack member ids beside the person's emails, when more than 100 of its Slack
+more than 100 Slack member ids beside the person's emails, when more than 100 of its
 accounts hold one of the person's emails (a shared address, such as a team mailbox:
-preview it by the person's member ids or names without that email), when its ids would
-take the person past the 20 Slack member ids an erasure takes, when more than 1,000 of its
+preview it by the person's member ids, user ids or names without that email), when its
+ids would take the person past the 20 Slack member ids or the 20 other accounts an
+erasure takes, when more than 1,000 of its
 documents wait for delivery to ClickHouse, or when its mirror is past the first 200 in
 which the preview counts the copies of worker sources at namespace access; one whose
 documents wait for delivery is checked when previewed again shortly.
@@ -1671,10 +1673,11 @@ person that changed or moved, or a preview Loom no longer confirms (more than 89
 or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
 each changed document: preview again, which keeps your choices. A reply, or a change to
 another author's message, comment or block, never refuses. The erasure also takes the
-member ids its preview found by a participant's stored identity, whatever the request
-names: to spare one that is not the person's, preview again with it in
-`left_out_slack_user_ids`. With the ids the request sends it takes at most 20, and more
-answer `VALIDATION_FAILED` ([speaker erasure](../../architecture/speaker-erasure.md#the-erasure)).
+accounts its preview found by a participant's stored identity, whatever the request
+names: to spare a Slack member id that is not the person's, preview again with it in
+`left_out_slack_user_ids`. With the ids the request sends it takes at most 20 of each
+kind, and more answer `VALIDATION_FAILED`
+([speaker erasure](../../architecture/speaker-erasure.md#the-erasure)).
 A request answers 503 `OVERLOADED`, reason `rollout_incomplete`, while a Loom server still
 runs the release before, and erases nothing: try again in a minute. A request with no
 `preview_id`, built by a dashboard tab loaded before an upgrade or an earlier CLI or SDK,

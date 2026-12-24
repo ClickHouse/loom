@@ -252,20 +252,20 @@ record that hold one verified email share its key, and the email hashes a stored
 scope holds give the keys of the clear emails (`saga_steps.scope_entity_keys`).
 
 A person's erasure removes a participant with its keys. The speaker preview finds every
-chat member whose stored identity holds one of the person's keys and matches it by its own
-member id, which the confirmation adds to its stored scope
-([speaker erasure](speaker-erasure.md#upstream-ids-and-how-they-were-found)), so the
+participant whose stored identity holds one of the person's keys by its own upstream id:
+a Slack thread's or channel-day's member id, or the store id of a code-host, tracker or
+wiki author (`discussion.UID_KINDS`). The confirmation adds each id it found to its stored
+scope, the member ids beside the request's member ids and the others beside its upstream
+ids ([speaker erasure](speaker-erasure.md#upstream-ids-and-how-they-were-found)), so the
 keep-out entries and a hold's release match that participant as they match any other, and
 no later sync stores it again.
 
-Only a Slack thread's or channel-day's participant, whose store id is a member id, is
-found by its keys: the preview and the stored scope carry no other upstream id kind. A
-participant whose keys come from its own email, which it also stores, needs no such
-lookup: an erasure by that email matches it and removes its keys with it. So a writer
-stamps a participant's keys only in those two cases. Keys linked through another upstream
-id kind wait until the preview reads that kind: a participant holding them and no email
-of the person's would be found by no erasure path, and its turns would outlive the
-person's erasure.
+A participant with neither, such as a meeting store's attendee, is not found by its keys.
+Its keys must come from its own email, which it also stores: an erasure by that email
+matches it and removes its keys with it. So a writer stamps such a participant's keys
+only from its own email; keys linked through an upstream id go only on a participant the
+preview finds by that id, else no erasure path would find it and its turns would outlive
+the person's erasure.
 
 ## Resolving a mention
 
