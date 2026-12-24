@@ -2353,7 +2353,6 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     deleted_only: bool = False
 
 
-# The hold fields of a list row.
 _LIST_HOLD_FIELDS = frozenset({"on_hold", "hold_ids"})
 
 

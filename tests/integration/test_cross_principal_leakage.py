@@ -16990,7 +16990,7 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
         listed = call(token, a, "knowledge.list")
         named = call(token, a, "knowledge.list", fields=["title"])
         for r in (doc, listed, named):
-            assert r.status_code == 200, r.text[:300]
+            assert r.status_code == 200 and uri in r.text, r.text[:300]
             assert '"on_hold"' not in r.text and '"hold_ids"' not in r.text, r.text[:300]
     refused = call(person("writer", [a], ["writer"]), a, "knowledge.delete", source_uri=uri)
     assert refused.status_code == 423, refused.text[:300]

@@ -250,6 +250,11 @@ async def test_the_hold_ops_read_change_and_release_a_hold(
         assert len(rows) == 3
         assert all((r["on_hold"], r["hold_ids"]) == (True, ["H-1"]) for r in rows)
         assert not any("content_preview" in r for r in rows)  # the projection held
+        folder = await _post(
+            a, "knowledge.list", ns, uri_prefix=["doc://"], delimiter="/", fields=["title"]
+        )
+        assert sorted(r["source_uri"] for r in folder["rows"]) == sorted([a1, a2, named])
+        assert all((r["on_hold"], r["hold_ids"]) == (True, ["H-1"]) for r in folder["rows"])
 
         draft = await _post(
             a,

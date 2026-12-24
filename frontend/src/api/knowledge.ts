@@ -39,7 +39,7 @@ export interface KnowledgeEntry {
   chunk_count: number;
   superseded: boolean;
   /** Whether an active legal hold preserves the document, with the holds that do: answered
-   *  to a namespace admin alone. */
+   *  to a namespace admin alone, on a held document's row named in `fields` or not. */
   on_hold?: boolean;
   hold_ids?: string[];
   /** True when the original uploaded file was preserved and is
