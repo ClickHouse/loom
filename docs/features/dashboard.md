@@ -3552,9 +3552,10 @@ The To decide tabs, in order:
   since it was allowed**. An admin also sees the shared definitions: whether each is
   governed, why a lapsed one lapsed and what brings it back, and the names another
   definition serves.
-- **Reports** lists problems with missing, incorrect or outdated knowledge. Choose
-  **Report a problem** on a memory or document to file one. When no open reports
-  are visible, **Show all reports** includes resolved and dismissed ones.
+- **Reports** lists problems with missing, incorrect or outdated knowledge.
+  Writers can choose **Report a problem** on a memory or document. Admins can
+  review all reports. Others see only their own. When no open reports are
+  visible, **Show all reports** includes resolved and dismissed ones.
 - **Corrections** tracks investigations and proposed changes. A report can wait for
   an investigation. **Open Reports** on the empty list takes you back to those reports.
 - **Upstream changes**: the memories that rest on a memory that changed, grouped by

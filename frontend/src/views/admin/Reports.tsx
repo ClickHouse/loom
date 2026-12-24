@@ -124,6 +124,10 @@ export function ReportsPanel() {
   const navSeq = useStore((s) => s.navSeq);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const listReason = useOpReason("knowledge.reports.list", identity.namespace);
+  const canSubmit = callReason("knowledge.reports.submit", roleRead, whoami, identity.namespace) === null;
+  const filing = canSubmit
+    ? "To flag an issue, open a memory or document and choose Report a problem."
+    : "Filing a report requires writer access to this namespace.";
   // Acting on a report takes an administrator, who also reads every report. Three cases:
   // an administrator; a caller known to be below one, who reads the reports they filed; and
   // a caller whose role the server decides, who is told nothing about whose reports these are.
@@ -430,7 +434,7 @@ export function ReportsPanel() {
           kind="empty"
           icon="flag"
           title="No open reports"
-          description="Resolved and dismissed reports are hidden. To flag an issue, open a memory or document and choose Report a problem. A steward can also request a correction during review."
+          description={`Resolved and dismissed reports are hidden. ${filing}`}
           action={{
             label: "Show all reports",
             onClick: () => {
@@ -438,15 +442,15 @@ export function ReportsPanel() {
               focusViewHeading();
             },
           }}
-          actions={<ReviewItemLinks />}
+          actions={canSubmit && <ReviewItemLinks />}
         />
       ) : reports.length === 0 && allStates ? (
         <ListState
           kind="empty"
           icon="flag"
           title={reporterOnly ? "You haven’t filed any reports" : "No reports"}
-          description="No reports are visible across all states. Choose Report a problem on a memory or document to file one."
-          actions={<ReviewItemLinks />}
+          description={`No reports are visible across all states. ${filing}`}
+          actions={canSubmit && <ReviewItemLinks />}
         />
       ) : reports.length === 0 ? (
         <ListState kind="filtered" things="reports" onClear={clear} />

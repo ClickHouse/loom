@@ -1187,8 +1187,14 @@ describe("CuratorPanel's scheduled pass", () => {
     const summary = within(screen.getByRole("navigation", { name: "Current findings" }));
     expect(summary.getByRole("button", { name: "Proposals (3)" })).toBeVisible();
     expect(summary.queryByText(/Worth pinning/)).toBeNull();
-    await userEvent.click(summary.getByRole("button", { name: "Out of date (50+)" }));
-    expect(card("Out of date")).toHaveFocus();
+    await userEvent.click(summary.getByRole("button", { name: "Proposals (3)" }));
+    expect(card("Proposals")).toHaveFocus();
+    summary.getByRole("button", { name: "Out of date (50+)" }).focus();
+    await userEvent.keyboard("{Enter}");
+    const stale = within(card("Out of date"));
+    expect(stale.getByRole("button", { name: "memory-0" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(stale.getByRole("button", { name: "memory-1" })).toHaveFocus();
     expect(curatorStatus).toHaveBeenCalledTimes(1);
   });
 

@@ -1,6 +1,68 @@
 import { expect, test } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, NAMESPACE } from "./fixtures";
+import { installApi, memoryDetail, NAMESPACE, posted } from "./fixtures";
+
+test("retirement links distinguish two sessions with the same memory key", async ({ page }) => {
+  await installApi(page);
+  const key = "preferred-format";
+  const shared = { namespace: NAMESPACE, agent: "planner", user_id: "reviewer", memory_key: key };
+  const old = {
+    ...shared,
+    session_id: "s1",
+    memory_id: "older",
+    status: "superseded",
+    superseded_by: "newer",
+    value: "Use a table.",
+  };
+  const current = { ...shared, session_id: "s2", memory_id: "newer", status: "active", value: "Use a list." };
+  await page.route("**/v1/memory.auto_retirements", (route) =>
+    route.fulfill({
+      json: {
+        rows: [
+          {
+            ...old,
+            value: undefined,
+            superseded_by_key: key,
+            reason: "kept_in_review",
+            ts: new Date(Date.now() - 60_000).toISOString(),
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
+  );
+  await page.route("**/v1/memory.statuses", (route) =>
+    route.fulfill({
+      json: { rows: [{ memory_id: old.memory_id, status: old.status, superseded_by: current.memory_id }] },
+    }),
+  );
+  await page.route("**/v1/memory.get_by_id", (route) =>
+    route.fulfill({ json: memoryDetail(key, posted(route).memory_id === old.memory_id ? old : current) }),
+  );
+  await page.route("**/v1/memory.get", (route) => {
+    const body = posted(route);
+    const match = [old, current].find(
+      (row) =>
+        row.session_id === body.session_id &&
+        row.agent === body.agent &&
+        row.user_id === body.user_id &&
+        row.memory_key === body.memory_key &&
+        row.namespace === body.namespace,
+    );
+    return route.fulfill({ json: match ? memoryDetail(key, match) : { found: false } });
+  });
+  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=auto`);
+  for (const [side, value] of [
+    ["retired", old.value],
+    ["replacement", current.value],
+  ]) {
+    await page.getByRole("button", { name: `Open ${side} memory ${key}` }).click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText(value, { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+  }
+});
 
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
@@ -34,6 +96,17 @@ for (const width of [1400, 375]) {
       "knowledge.schema_checks.list": { items: [], counts: { total: 0, by_state: {} } },
       "curator.status": {
         state: "off",
+        flagged: {
+          items: [
+            {
+              ...current,
+              memory_id: "flagged",
+              memory_key: "hint:flagged",
+              title: "Needs review",
+              code: "graded_fails",
+            },
+          ],
+        },
         stale: { items: [{ ...current, title: "Linked code changed", code: "stale_link" }] },
       },
       "memory.definitions.disputes": { disputes: [], compared: 0, skipped: 0, unread_names: [] },
@@ -73,8 +146,12 @@ for (const width of [1400, 375]) {
     await check();
     await visit("curator");
     await expect(page.getByText("Schedule off")).toBeVisible();
-    await button("Out of date (1)").click();
-    await expect(page.getByRole("region", { name: "Out of date" })).toBeFocused();
+    await button("Out of date (1)").press("Enter");
+    await expect(button("hint:current")).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(button("hint:flagged")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(button("hint:current")).toBeFocused();
     await check();
     await visit("corrections");
     await button("Open Reports").click();

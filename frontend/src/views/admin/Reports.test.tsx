@@ -54,15 +54,12 @@ const member = (role: MyNamespaceEntry["role"], over: Partial<MyNamespaceEntry> 
   is_new: false,
   ...over,
 });
-type Caller = "admin" | "writer" | "decided by the server" | "unread";
+type Caller = "admin" | "writer" | "viewer" | "decided by the server" | "unread";
 /** The caller the panel reads as. The server decides for a token scoped per namespace whose
  *  only row there is its creator's: the dashboard sees a role it cannot trust as the most. */
 function seed(caller: Caller) {
   const scoped = caller === "decided by the server";
-  const rows =
-    caller === "unread"
-      ? null
-      : [scoped ? member("writer", { inherited: true }) : member(caller as "admin" | "writer")];
+  const rows = caller === "unread" ? null : [scoped ? member("writer", { inherited: true }) : member(caller)];
   act(() => {
     useStore.setState({
       identity,
@@ -113,6 +110,22 @@ afterEach(() => {
 });
 
 describe("the Reports tab", () => {
+  it("offers viewers their report history without sending them to a disabled action", async () => {
+    seed("viewer");
+    vi.mocked(listReports).mockResolvedValue({ reports: [] });
+    render(<ReportsPanel />);
+    const check = () => {
+      expect(screen.queryByText(/Report a problem/)).toBeNull();
+      expect(screen.queryByRole("button", { name: /Open (Memories|Documents)/ })).toBeNull();
+      expect(screen.getByText(/writer access/)).toBeVisible();
+    };
+    await screen.findByText("No open reports");
+    check();
+    await userEvent.click(chip("Show all reports"));
+    await screen.findByText("You haven’t filed any reports");
+    check();
+  });
+
   it("distinguishes no open reports from no reports across all states", async () => {
     seed("admin");
     vi.mocked(listReports).mockResolvedValue({ reports: [] });

@@ -1012,7 +1012,9 @@ function CurrentFindings({ status }: { status: CuratorStatus }) {
           size="sm"
           onClick={() => {
             const target = document.getElementById(sectionId(title));
-            target?.focus({ preventScroll: true });
+            // The first row becomes the keyboard stop across all finding lists.
+            const first = openButtonRows(target)[0]?.[1];
+            (first ?? target)?.focus({ preventScroll: true });
             target?.scrollIntoView?.({ block: "start" });
           }}
         >

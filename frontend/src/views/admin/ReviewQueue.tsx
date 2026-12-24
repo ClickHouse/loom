@@ -252,7 +252,7 @@ const TAB_HELP: Partial<Record<QueueTab, string>> = {
   definitions:
     "Compare shared meanings of the same term, such as “active customer”. Decide which definition to use or allow both when they apply in different contexts.",
   reports:
-    "Triage problems people and agents report about missing, incorrect or outdated knowledge. Take a report, ask for evidence or record how you resolved it.",
+    "Track reports of missing, incorrect or outdated knowledge. Namespace admins can see all reports, take one, ask for evidence or record a resolution.",
   corrections:
     "Track how an agent investigated a problem and review the proposed changes. A report can exist before anyone starts a correction.",
 };
