@@ -950,9 +950,9 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     note_row(row)  # past the unchanged poll: this answer carries the row
     recall_by_agent: list[_RecallByAgent] = []
     served: dict[str, Any] = {}
-    # The usage totals raise the counters the answer serves; a canonical `follow` read
-    # came with its own. The reads beside them below read no counter; the recall
-    # breakdown does, so it reads them first.
+    # The usage totals raise the counters the answer serves; a canonical `follow` read came
+    # with its own. The reads beside them below read no counter; the recall breakdown does,
+    # so it reads them first.
     totals_due = resolved_from is None and reads_usage_totals()
     if input.include_recall_breakdown:
         row = await _with_usage_totals(row, totals_due)
