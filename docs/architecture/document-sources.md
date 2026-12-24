@@ -3224,6 +3224,9 @@ its turn holds from its proof to its insert, then retires every org membership, 
 alias and people row before it answers. The retirement runs on every clear, so a clear that
 failed part way leaves no source designated and clearing again finishes it. A replace keeps
 them serving until the new source's first complete turn retires what its directory lacks.
+Each `knowledge_source_retire` pass counts a designated source that has run no complete
+turn within its bound into `loom.knowledge.identity.org_stale` (`LoomOrgIdentityStale`),
+the bound counted from the designation until its first complete turn.
 While designated, a source's identity stream cannot be turned off (`org_identity_source`),
 and `org.identity_source` shows only turns that ran under the org's key since the
 designation. A removal of the designated source, or of its namespace, writes only the

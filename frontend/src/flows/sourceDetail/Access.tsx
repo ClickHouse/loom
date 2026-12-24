@@ -200,7 +200,7 @@ export function Access({
                     Last complete directory read <ListTime time={detail.group_evidence.identity_read_at} />
                   </>
                 ) : (
-                  "No complete directory read yet: its group entries admit nobody."
+                  "No complete directory read since the identity source was designated."
                 )}
               </div>
             )}

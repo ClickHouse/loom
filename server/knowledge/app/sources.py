@@ -305,6 +305,10 @@ _RECHECK_PER_ITEM = (
     "copies are never re-read live, and a source assigned to a worker bounds its lists "
     "with permission_lag_bound_s instead"
 )
+_EVIDENCE_WORKER = (
+    "group_evidence applies to a source whose copies the namespace's readers read; a "
+    "source worker's own registration keeps its copies for its owner"
+)
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
 RETIREMENT_WINDOW_DAYS = 30  # not a setting: the answer names it, and no reader tunes it
@@ -4057,7 +4061,7 @@ async def _group_evidence_shown(
         return None
     evidence = src.group_evidence
     shown = KnowledgeSourceGroupEvidenceShown(
-        mode=evidence.mode,  # type: ignore[arg-type]
+        mode=evidence.mode,
         authoritative_directory=evidence.authoritative_directory,
     )
     if evidence.org and await viewer.admin(src):
@@ -4087,26 +4091,34 @@ async def _set_group_evidence(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
     """Set where the source's group entries find their members, sent with no other change
-    but `dry_run` and `preview_sha256`, for a namespace administrator, under the sources
-    lease; a value the source holds writes nothing. The dry run answers each group the
-    source's copies name that the org identity source matches and the hash a confirm
-    sends; a change that widens needs it (`preview_required`, `preview_changed`). A source
-    worker's own registration refuses it: its copies are its owner's. A source whose
-    copies are not mirrored, which no group entry admits to, is refused `org`: a preview of
-    no group would otherwise confirm what a later switch to mirrored access admits."""
+    but `dry_run` and `preview_sha256`, for a namespace administrator, and for a crawl
+    source its current operator, as every change of one needs; under the sources lease,
+    and a value the source holds writes nothing. A source assigned to a worker keeps it in
+    its stored options, changed only by the subject that assigned it
+    (`assigned_sources.registrant_change`), as its access and `discover_org_wide` are. The
+    dry run answers each group the source's copies name that the org identity source
+    matches and the hash a confirm sends; a change that widens needs it
+    (`preview_required`, `preview_changed`). A source worker's own registration refuses
+    it: its copies are its owner's. A source whose copies are not mirrored, which no group
+    entry admits to, is refused `org`: a preview of no group would otherwise confirm what
+    a later switch to mirrored access admits."""
     from server.knowledge.app import org_identity  # it imports this module
-    from server.knowledge.domain.assigned_source import with_options
+    from server.knowledge.app.assigned_sources import registrant_change
 
     sent = input.group_evidence
     if sent is None:
         raise ValidationError("send group_evidence", field="group_evidence")
     if domain.is_worker_source(src) and not domain.is_assigned(src):
-        raise ValidationError(_DISCOVERY_WORKER, code="SOURCE_WORKER_OWNED")
+        raise ValidationError(_EVIDENCE_WORKER, code="SOURCE_WORKER_OWNED")
     if other := sorted(catalog_admin.sent_fields(input) - _EVIDENCE_CALL):
         raise BadConfigError(
             f"group_evidence is set in its own call: send it without {', '.join(other)}",
             reason="group_evidence_alone",
         )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
     await require_source_admin(input.org, input.namespace, refused=_EVIDENCE_ADMIN)
     wanted = GroupEvidence(sent.mode, sent.mode == "org" and sent.authoritative_directory)
     if wanted.org:
@@ -4119,7 +4131,7 @@ async def _set_group_evidence(
             src, wanted, limit=_EVIDENCE_PREVIEWED
         )
         preview = KnowledgeSourceGroupEvidencePreview(
-            mode=wanted.mode,  # type: ignore[arg-type]
+            mode=wanted.mode,
             authoritative_directory=wanted.authoritative_directory,
             identity_source=None if designated is None else [designated.namespace, designated.name],
             groups=[KnowledgeSourceEvidenceGroup(**dataclasses.asdict(g)) for g in groups],
@@ -4132,16 +4144,25 @@ async def _set_group_evidence(
         fresh = await fresh_under_lease(src, "knowledge.source.update")
         if wanted.org:
             _require_mirrored_evidence(fresh)
-        if fresh.group_evidence != wanted:
+        assigned = domain.is_assigned(fresh)
+        row = (
+            registrant_change(fresh, group_evidence=wanted)
+            if assigned
+            else dataclasses.replace(fresh, group_evidence=wanted)
+        )
+        if row is not None and fresh.group_evidence != wanted:
             if _evidence_widens(fresh.group_evidence, wanted):
                 designated = await org_identity.source_of(fresh.org)
-                _require_evidence_preview(
-                    input.preview_sha256, org_identity.evidence_hash(fresh, wanted, designated)
+                widening.require_preview(
+                    input.preview_sha256,
+                    org_identity.evidence_hash(fresh, wanted, designated),
+                    needs="trusting the org's directory for a source's groups needs the "
+                    "preview_sha256 of the same call with dry_run",
                 )
-            if domain.is_assigned(fresh):
-                await store.insert_assigned_source(with_options(fresh, group_evidence=wanted))
+            if assigned:
+                await store.insert_assigned_source(row)
             else:
-                await store.insert_source(dataclasses.replace(fresh, group_evidence=wanted))
+                await store.insert_source(row)
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
@@ -4151,22 +4172,6 @@ def _require_mirrored_evidence(src: KnowledgeSource) -> None:
             f"source {src.name!r} does not mirror its copies' access lists, so no group entry "
             "admits to them; switch it to mirrored access first",
             reason="group_evidence_unmirrored",
-        )
-
-
-def _require_evidence_preview(sent: str, expected: str) -> None:
-    if not sent:
-        raise PreconditionFailedError(
-            "trusting the org's directory for a source's groups needs the preview_sha256 of "
-            "the same call with dry_run",
-            reason="preview_required",
-        )
-    # The field's pattern holds `sent` to lower-case hex, as the hash is written.
-    if not hmac.compare_digest(sent, expected):
-        raise PreconditionFailedError(
-            "what the change does has changed since its preview; preview it again and "
-            "confirm the new preview_sha256",
-            reason="preview_changed",
         )
 
 

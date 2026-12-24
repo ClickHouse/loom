@@ -7,6 +7,7 @@ group entry of a source declaring the org's evidence is judged by the org's rows
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import alias_rows
+from server.core.errors import ClaimLostError, ValidationError
 from server.knowledge.app import identity_stream, source_access
 from server.knowledge.app import org_identity as app
 from server.knowledge.domain import group_cap
@@ -258,6 +260,151 @@ async def test_a_root_through_a_group_not_read_whole_reads_nothing(
     read.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "now", [dataclasses.replace(SRC, org_identity=False), dataclasses.replace(SRC, active=False)]
+)
+async def test_a_write_after_a_clear_or_a_removal_is_refused_by_its_proof(
+    world: World, monkeypatch: pytest.MonkeyPatch, now: KnowledgeSource
+) -> None:
+    """Fails when a page or a turn's end of a source whose row no longer holds the
+    designation, or is inactive, inserts anything: a clear or a removal lands under the
+    same sources lease, so the write's proof is what refuses it."""
+    _listed(monkeypatch, {"g1": []})
+
+    async def prove() -> KnowledgeSource:
+        return now
+
+    with pytest.raises(ClaimLostError):
+        await app.write_page(
+            SRC,
+            [_user(ANN)],
+            [_group("g1", ANN)],
+            AT,
+            identity_stream.Written(),
+            room=10,
+            prove=prove,
+        )
+    with pytest.raises(ClaimLostError):
+        await app.end_turn(SRC, AT, whole=True, prove=prove)
+    assert (world.keyed, world.aliases, world.people, world.groups) == ({}, [], [], [])
+    assert world.under_lease == {}
+
+
+async def test_a_turns_end_writes_within_a_pages_members_and_hashes_outside_the_lease(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when one write of a turn's end inserts more members than one page of the turn
+    sends, or hashes its addresses inside the sources lease."""
+    monkeypatch.setattr(app, "IDENTITY_MEMBERS_MAX", 2)
+    _listed(monkeypatch, {"g1": ["g2"], "g2": [], "g3": []})
+    writes: list[dict[str, Any]] = []
+    hashed_under: set[int] = set()
+
+    async def write_keyed(key: Any, groups: Any, read_at: datetime, *, capped: bool) -> int:
+        writes.append(dict(groups))
+        return len(groups)
+
+    def hashed(org: str, address: str) -> str:
+        hashed_under.add(world.lease.held)
+        return address_hash(org, address)
+
+    monkeypatch.setattr(app.identity_stream, "write_keyed", write_keyed)
+    monkeypatch.setattr(app, "address_hash", hashed)
+    await app.end_turn(SRC, AT, whole=False, prove=_prove)
+    # g1 holds two members, g2 and g3 one each: g1 and g2 together pass the bound.
+    assert [sorted(w) for w in writes] == [["g1"], ["g2", "g3"]]
+    assert hashed_under == {0}
+
+
+async def test_a_replace_clears_the_old_source_before_it_sets_the_new(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replace sets the new source before the old one is cleared, which a
+    crash between would leave with two designated, writes either outside its own sources
+    lease, or clears the old one for a new source refused for its stream."""
+    old = dataclasses.replace(SRC, namespace="old-directory", name="people-old", source_id="s0")
+    lease, ran = _Lease(), []
+
+    @asynccontextmanager
+    async def designation(org: str) -> AsyncIterator[None]:
+        yield
+
+    @asynccontextmanager
+    async def sources_lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        async with lease(org, namespace):
+            ran.append(("lease", namespace))
+            yield
+
+    async def write_option(src: KnowledgeSource, on: bool) -> None:
+        ran.append(("option", src.name, on, lease.held))
+
+    async def found(org: str, namespace: str, name: str) -> KnowledgeSource:
+        return new
+
+    monkeypatch.setattr(app.machines, "require_fleet", AsyncMock())
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    monkeypatch.setattr(app, "designation_lease", designation)
+    monkeypatch.setattr(app, "_designated", AsyncMock(return_value=[old]))
+    monkeypatch.setattr(app.source_ops, "_source_or_404", found)
+    monkeypatch.setattr(app.source_ops, "sources_lease", sources_lease)
+    monkeypatch.setattr(app, "_write_option", write_option)
+    new = SRC
+    await app.designate(ORG, SRC.namespace, SRC.name)
+    assert ran == [
+        ("lease", "old-directory"),
+        ("option", "people-old", False, 1),
+        ("lease", "directory"),
+        ("option", "people", True, 1),
+    ]
+    ran.clear()
+    new = dataclasses.replace(SRC, identity_stream=False)
+    with pytest.raises(ValidationError) as refused:
+        await app.designate(ORG, SRC.namespace, SRC.name)
+    assert refused.value.extra["reason"] == "identity_stream_off" and ran == []
+
+
+async def test_a_designation_records_itself_before_the_option_and_again_on_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the option is written before the source's sync state records the
+    designation, so a failed state write leaves a designated source showing an earlier
+    designation's last whole turn that a retry, finding the option on, never clears; or
+    when a source whose stream was turned off since is designated."""
+    stored = {"row": dataclasses.replace(SRC, org_identity=False)}
+    ran: list[str] = []
+
+    async def fresh(src: KnowledgeSource, op: str) -> KnowledgeSource:
+        return stored["row"]
+
+    async def read_state(src: KnowledgeSource) -> dict[str, str]:
+        detail = schedule._with_identities(
+            {}, schedule.IdentityState(org_turn=schedule.OrgTurn(read_at=AT.isoformat()))
+        )
+        return {"detail": json.dumps(detail)}
+
+    async def update_state(src: KnowledgeSource, state: Any, detail: dict[str, Any]) -> None:
+        assert schedule.identity_state(detail).org_turn.read_at == ""
+        ran.append("state")
+
+    async def insert(row: KnowledgeSource) -> None:
+        ran.append("option")
+        stored["row"] = row
+
+    monkeypatch.setattr(app.source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(app.source_ops, "_read_state", read_state)
+    monkeypatch.setattr(app.source_ops, "_update_state", update_state)
+    monkeypatch.setattr(app.source_store, "insert_assigned_source", insert)
+    monkeypatch.setattr(app, "with_options", dataclasses.replace)
+    await app._write_option(SRC, True)
+    assert ran == ["state", "option"] and stored["row"].org_identity
+    await app._write_option(SRC, True)
+    assert ran == ["state", "option"]
+    stored["row"] = dataclasses.replace(SRC, org_identity=False, identity_stream=False)
+    with pytest.raises(ValidationError):
+        await app._write_option(SRC, True)
+    assert ran == ["state", "option"]
+
+
 @pytest.mark.parametrize("designated", [[SRC], []])
 async def test_a_clear_writes_the_option_off_then_retires_outside_the_lease(
     monkeypatch: pytest.MonkeyPatch, designated: list[KnowledgeSource]
@@ -290,29 +437,43 @@ async def test_a_clear_writes_the_option_off_then_retires_outside_the_lease(
 async def test_the_stale_count_reads_every_designated_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a designated source past the first read's bound is never counted."""
+    """Fails when a designated source past the first read's bound is never counted, or
+    when one designated within its bound, which has had no time for a whole turn, is."""
     sources = [
         KnowledgeSource(org=f"org{i}", namespace="dir", name="people", kind="mcp", source_id=str(i))
         for i in range(5)
     ]
     fresh = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    old = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+    turns = {
+        # org0's last whole turn under the org's key is within its bound; org1 has run none
+        # but was designated within it; org2 was designated past it and org3 and org4
+        # hold no state.
+        "org0": schedule.OrgTurn(read_at=fresh, designated_at=old),
+        "org1": schedule.OrgTurn(designated_at=fresh),
+        "org2": schedule.OrgTurn(designated_at=old),
+    }
 
     async def designated(*, after: tuple[str, str, str], limit: int) -> list[KnowledgeSource]:
         return [s for s in sources if (s.org, s.namespace, s.name) > after][:limit]
 
     async def states(keys: Any) -> dict[Any, Any]:
-        # Only org0's last whole turn under the org's key is within its bound.
-        detail = schedule._with_identities(
-            {}, schedule.IdentityState(org_turn=schedule.OrgTurn(read_at=fresh))
-        )
-        return {key: {"detail": json.dumps(detail)} for key in keys if key[0] == "org0"}
+        return {
+            key: {
+                "detail": json.dumps(
+                    schedule._with_identities({}, schedule.IdentityState(org_turn=turns[key[0]]))
+                )
+            }
+            for key in keys
+            if key[0] in turns
+        }
 
     monkeypatch.setattr(app, "ORPHANS_MAX", 2)
     monkeypatch.setattr(app.source_store, "designated_sources", designated)
     monkeypatch.setattr(app.source_store, "read_states_across", states)
     monkeypatch.setattr(app, "decode_assigned_source", lambda src: ({}, []))
     monkeypatch.setattr(app, "assigned_bound_s", lambda config: 3600)
-    assert await app.stale_sources() == 4
+    assert await app.stale_sources() == 3
 
 
 def test_a_directory_page_leaves_an_admins_alias_as_the_admin_wrote_it() -> None:

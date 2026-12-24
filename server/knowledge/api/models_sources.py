@@ -3390,8 +3390,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     )
     group_evidence: KnowledgeSourceGroupEvidence | None = Field(
         None,
-        description="Namespace admins only, sent with no other change but dry_run and "
-        "preview_sha256: where the source's group entries find their members. A change to "
+        description="Namespace admins only, and on a crawl source one who also holds "
+        "org_admin or platform_admin, and on a source assigned to a worker the subject that "
+        "assigned it; sent with no other change but dry_run and preview_sha256: where the "
+        "source's group entries find their members. A change to "
         "org, or to an authoritative directory, widens who reads the source's copies and "
         "needs the preview_sha256 of its dry run; null leaves it as stored.",
     )

@@ -389,14 +389,15 @@ class WorkerSourceHistory:
 # group entry is matched by the directory's stable group id, and by one of the group's
 # addresses only where `authoritative_directory` says the directory's addresses are the
 # upstream's. A group the directory knows only by its display name admits nobody.
-EVIDENCE_SOURCE = "source"
-EVIDENCE_ORG = "org"
-EVIDENCE_MODES = (EVIDENCE_SOURCE, EVIDENCE_ORG)
+EvidenceMode = Literal["source", "org"]
+EVIDENCE_SOURCE: EvidenceMode = "source"
+EVIDENCE_ORG: EvidenceMode = "org"
+EVIDENCE_MODES: tuple[EvidenceMode, ...] = (EVIDENCE_SOURCE, EVIDENCE_ORG)
 
 
 @dataclass(frozen=True)
 class GroupEvidence:
-    mode: str = EVIDENCE_SOURCE
+    mode: EvidenceMode = EVIDENCE_SOURCE
     authoritative_directory: bool = False
 
     @property
@@ -2540,6 +2541,7 @@ __all__ = [
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
+    "EvidenceMode",
     "GroupEvidence",
     "KnowledgeSource",
     "MappedSource",

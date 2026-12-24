@@ -4,8 +4,14 @@ retirement pass retires a removed designated source's memberships, people, group
 directory aliases and rewrites its row without the option, and retires nothing for an
 org that designated another since; a directory group a complete turn dropped matches no
 address; a group entry of a source declaring the org's evidence is judged by the org's
-rows; and a user erasure's `erased` rows outrank a turn's and its rewrite leaves no
-membership naming the user."""
+rows; a user erasure's `erased` rows outrank a turn's and its rewrite leaves no
+membership naming the user; a page and a turn's end after a clear are refused by their
+proof; a replace keeps the old directory until the new source's first complete turn; a
+page claims its directory aliases under the org's alias lease and then the sources
+lease, in one check of two statements; a retirement leaves an alias rewritten since its
+pick; and the group evidence dry run's statements count the copies and members the
+directory adds. The Postgres authority's case runs the designated source's turn and its
+removal on that authority's source and alias rows."""
 
 from __future__ import annotations
 
@@ -13,28 +19,38 @@ import dataclasses
 import os
 import time
 import uuid
-from datetime import timedelta
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import register_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
 HOME = "fleet-scout"
-ANN, BOB = "ann@example.com", "bob@example.com"
+ANN, BOB, BOB2 = "ann@example.com", "bob@example.com", "bob.k@example.com"
 
 
-def _source(org: str, name: str = "people") -> Any:
+def _source(
+    org: str,
+    name: str = "people",
+    *,
+    designated: bool = True,
+    access: str = "namespace",
+    evidence: Any = None,
+) -> Any:
     """An assigned source of `org` streaming its users and groups, designated the org's
-    identity source."""
+    identity source unless `designated` is False, of `access` and declaring `evidence`."""
     from server.knowledge.domain.assigned_source import (
         AssignedItem,
         AssignedSourceConfig,
         encode_assigned_source,
     )
-    from server.knowledge.domain.sources import NAMESPACE_ACCESS
 
     return encode_assigned_source(
         org=org,
@@ -43,7 +59,7 @@ def _source(org: str, name: str = "people") -> Any:
         source_id=str(uuid.uuid4()),
         worker_subject="sa:fleet:scout",
         registrant="host-control",
-        access=NAMESPACE_ACCESS,
+        access=access,
         config=AssignedSourceConfig(
             version=1,
             reader="directory",
@@ -57,8 +73,89 @@ def _source(org: str, name: str = "people") -> Any:
         ),
         items=(AssignedItem(id="all"),),
         identity_stream=True,
-        org_identity=True,
+        org_identity=designated,
+        group_evidence=evidence,
     )
+
+
+async def _accounts(ch: Any, org: str, *handles: str) -> None:
+    """An active SSO account of `org` for each of `handles`, its verified email
+    `<handle>@example.com`: the person a directory record with that primary is."""
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await register_rows(
+        ch,
+        [
+            {
+                "org": org,
+                "namespace": f"home-{handle}",
+                "owner_email": handle,
+                "contact_email": f"{handle}@example.com",
+                "password_hash": "",
+                "description": "",
+                "tags": [],
+                "active": True,
+                "visibility": "private",
+                "created_at": now,
+                "updated_at": now,
+            }
+            for handle in handles
+        ],
+    )
+
+
+def _user(primary: str, *others: str) -> Any:
+    """A directory user record: its verified primary address and its other addresses."""
+    return SimpleNamespace(
+        id=primary, email=primary, email_verified=True, emails=list(others), active=True
+    )
+
+
+def _group(gid: str, *members: str, held: tuple[str, ...] = ()) -> Any:
+    """A directory group read whole: its own members and the groups it holds."""
+    return SimpleNamespace(
+        id=gid,
+        members=list(members),
+        complete=True,
+        display_name="",
+        emails=[],
+        member_groups=list(held),
+    )
+
+
+def _prover(org: str, name: str = "people") -> Callable[[], Any]:
+    """A turn's proof as `put_identities` runs it: the source's row as it stands."""
+    from server.knowledge.store import sources as source_store
+
+    async def prove() -> Any:
+        found = await source_store.latest_source(org, HOME, name)
+        assert found is not None
+        return found
+
+    return prove
+
+
+async def _whole_turn(src: Any, at: datetime, users: list[Any], groups: list[Any]) -> None:
+    """One page of the designated source's turn claimed at `at`, and its end, whole."""
+    from server.knowledge.app import identity_stream, org_identity
+
+    prove = _prover(src.org, src.name)
+    written = identity_stream.Written()
+    page = await org_identity.write_page(src, users, groups, at, written, room=100, prove=prove)
+    ended = await org_identity.end_turn(src, at, whole=True, prove=prove)
+    assert not page.unread and ended.whole
+
+
+async def _alias_states(org: str) -> dict[tuple[str, str], tuple[str, str]]:
+    """Every alias row of the org as it stands: (person, address) to (origin, state)."""
+    from server.core.ch import get_client, sequential_reads
+
+    with sequential_reads():
+        rows = await get_client().query_all(
+            "SELECT person, address, origin, state FROM loom.person_aliases FINAL "
+            "WHERE org = {org:String}",
+            params={"org": org},
+        )
+    return {(r["person"], r["address"]): (r["origin"], r["state"]) for r in rows}
 
 
 async def _evidence(org: str, at: Any) -> None:
@@ -380,3 +477,357 @@ async def test_a_page_writes_nothing_for_an_erased_person(ch: Any) -> None:
         address_hash(org, ANN): "erased",
         address_hash(org, BOB): "active",
     }
+
+
+async def test_a_page_and_a_turns_end_after_a_clear_are_refused_by_their_proof(
+    ch: Any, worker_source_org: Any
+) -> None:
+    """Fails when a write of the designated source's turn that proves itself after a clear
+    inserts a membership, a person or a directory alias: the clear writes the option off
+    under the sources lease each write proves the turn under."""
+    from server.core.datetimes import to_millis, utc_now
+    from server.core.errors import ClaimLostError
+    from server.knowledge.app import identity_stream, org_identity
+    from server.knowledge.store import org_identity as store
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("org-identity-clear"))
+    src = _source(org)
+    await source_store.insert_assigned_source(src)
+    await _accounts(ch, org, "bob")
+    prove = _prover(org)
+    at = to_millis(utc_now())
+    written = identity_stream.Written()
+    await org_identity.write_page(
+        src, [_user(BOB, BOB2)], [_group("g-eng", BOB)], at, written, room=10, prove=prove
+    )
+    assert await store.direct_members(org, ["g-eng"], at) == {"g-eng": [BOB]}
+    assert (await _live(org))["aliases"] == [BOB2]
+
+    await org_identity.clear(org)
+    cleared = {"memberships": [], "people": ["removed"], "addresses": [], "aliases": []}
+    assert await _live(org) == cleared
+    with pytest.raises(ClaimLostError):
+        await org_identity.write_page(
+            src, [_user(BOB, BOB2)], [_group("g-eng", BOB)], at, written, room=10, prove=prove
+        )
+    with pytest.raises(ClaimLostError):
+        await org_identity.end_turn(src, at, whole=True, prove=prove)
+    assert await _live(org) == cleared
+
+
+async def test_a_replace_keeps_the_old_directory_until_the_new_sources_first_complete_turn(
+    ch: Any, worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a replace leaves the old source designated, retires the old directory
+    before the new source's first complete turn, lets a page of the old source's turn
+    write after it, or when that complete turn leaves a group, a person or a directory
+    alias the new directory lacks."""
+    from server.core.datetimes import to_millis, utc_now
+    from server.core.errors import ClaimLostError
+    from server.knowledge.app import identity_stream, org_identity
+    from server.knowledge.domain.org_identity import DIRECT_SOURCE_ID, ORG_SOURCE_ID
+    from server.knowledge.store import sources as source_store
+
+    # Every process of this test's store reads the option.
+    monkeypatch.setattr(org_identity.machines, "require_fleet", AsyncMock())
+    org = worker_source_org(unique_org("org-identity-replace"))
+    old, new = _source(org), _source(org, "directory", designated=False)
+    for src in (old, new):
+        await source_store.insert_assigned_source(src)
+    await _accounts(ch, org, "ann", "bob")
+    first = to_millis(utc_now() - timedelta(minutes=5))
+    await _whole_turn(
+        old, first, [_user(ANN), _user(BOB, BOB2)], [_group("g-eng", ANN), _group("g-old", BOB)]
+    )
+    before = await _live(org)
+    assert before["aliases"] == [BOB2]
+    assert {g for _, g in before["memberships"]} == {"g-eng", "g-old"}
+
+    await org_identity.designate(org, HOME, "directory")
+    designated = await org_identity.source_of(org)
+    assert designated is not None and designated.name == "directory"
+    assert await _live(org) == before
+    with pytest.raises(ClaimLostError):
+        await org_identity.write_page(
+            old,
+            [_user(BOB, BOB2)],
+            [_group("g-old", ANN, BOB)],
+            to_millis(utc_now()),
+            identity_stream.Written(),
+            room=10,
+            prove=_prover(org, "people"),
+        )
+    assert await _live(org) == before
+
+    await _whole_turn(designated, to_millis(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
+    assert await _live(org) == {
+        "memberships": sorted([(DIRECT_SOURCE_ID, "g-eng"), (ORG_SOURCE_ID, "g-eng")]),
+        "people": ["active", "removed"],
+        "addresses": [],
+        "aliases": [],
+    }
+
+
+async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
+    ch: Any, worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page holds more than the org's alias lease and then the sources lease,
+    checks its aliases in more than two statements, gives an address two records list to
+    either person, gives a person more directory aliases than the limit, or keeps a person
+    at the limit from swapping one address for another in one page."""
+    from server.auth import alias_rows
+    from server.core.datetimes import to_millis, utc_now
+    from server.knowledge.app import identity_stream, org_identity
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("org-identity-aliases"))
+    src = _source(org)
+    await source_store.insert_assigned_source(src)
+    await _accounts(ch, org, "ann", "bob", "cal")
+    leases: dict[str, Any] = {"now": 0, "most": 0, "order": []}
+
+    def counted(name: str, real: Any) -> Any:
+        @asynccontextmanager
+        async def held(*args: Any, **kwargs: Any) -> AsyncIterator[None]:
+            async with real(*args, **kwargs):
+                leases["order"].append(name)
+                leases["now"] += 1
+                leases["most"] = max(leases["most"], leases["now"])
+                try:
+                    yield
+                finally:
+                    leases["now"] -= 1
+
+        return held
+
+    monkeypatch.setattr(alias_rows, "claim_lease", counted("alias", alias_rows.claim_lease))
+    monkeypatch.setattr(
+        org_identity.source_ops,
+        "sources_lease",
+        counted("sources", org_identity.source_ops.sources_lease),
+    )
+    statements: list[str] = []
+    real_query = type(ch).query_all
+
+    async def query_all(self: Any, query: str, *args: Any, **kwargs: Any) -> Any:
+        statements.append(query)
+        return await real_query(self, query, *args, **kwargs)
+
+    checks: list[int] = []
+    real_rows = alias_rows.directory_rows
+
+    async def directory_rows(org: str, claims: Any, removals: Any) -> Any:
+        start = len(statements)
+        try:
+            return await real_rows(org, claims, removals)
+        finally:
+            checks.append(len(statements) - start)
+
+    monkeypatch.setattr(type(ch), "query_all", query_all)
+    monkeypatch.setattr(alias_rows, "directory_rows", directory_rows)
+
+    shared = "shared@example.com"
+    cal = [f"cal.{n:02}@example.com" for n in range(1, 12)]
+    written = identity_stream.Written()
+    users = [_user(ANN, shared), _user(BOB, shared), _user("cal@example.com", *cal)]
+    first = to_millis(utc_now())
+    await org_identity.write_page(src, users, [], first, written, room=10, prove=_prover(org))
+    assert (leases["order"], leases["most"], checks) == (["alias", "sources"], 2, [2])
+    # Both records lose the address they share, and Cal's eleventh is past the limit.
+    assert written.users_refused == 3
+    held = await alias_rows.directory_aliases(org, after=("", ""), limit=100)
+    assert [(a.person, a.address) for a in held] == [("cal", a) for a in cal[:10]]
+
+    # Cal, at the limit, swaps the tenth address for another in one page.
+    swapped = [*cal[:9], "cal.new@example.com"]
+    written = identity_stream.Written()
+    again = to_millis(utc_now())
+    await org_identity.write_page(
+        src, [_user("cal@example.com", *swapped)], [], again, written, room=10, prove=_prover(org)
+    )
+    assert written.users_refused == 0
+    held = await alias_rows.directory_aliases(org, after=("", ""), limit=100)
+    assert [a.address for a in held] == sorted(swapped)
+    states = await _alias_states(org)
+    assert states[("cal", cal[9])] == (alias_rows.DIRECTORY, alias_rows.REMOVED)
+    assert ("ann", shared) not in states and ("bob", shared) not in states
+
+
+async def test_a_retirement_leaves_an_alias_rewritten_since_its_pick(ch: Any) -> None:
+    """Fails when a retirement page writes `removed` over a directory alias an admin's
+    re-entry rewrote between the page's pick and its write, or leaves one unchanged since
+    its pick."""
+    from server.auth import alias_rows
+
+    org = unique_org("org-identity-unchanged")
+    await alias_rows.write(
+        [
+            alias_rows.AliasRow(
+                org, "bob", address, alias_rows.DIRECTORY, alias_rows.VERIFIED, "", None, 1
+            )
+            for address in (BOB2, "bob.m@example.com")
+        ]
+    )
+    picked = await alias_rows.directory_aliases(org, after=("", ""), limit=10)
+    assert [a.address for a in picked] == [BOB2, "bob.m@example.com"]
+    # An admin enters one of them again after the pick: the row is the admin's now.
+    await alias_rows.write(
+        [
+            dataclasses.replace(
+                picked[0],
+                origin=alias_rows.ADMIN,
+                state=alias_rows.PENDING,
+                entered_by="ops",
+                version=picked[0].version + 1,
+            )
+        ]
+    )
+    assert await alias_rows.remove_unchanged(org, picked) == 1
+    assert await _alias_states(org) == {
+        ("bob", BOB2): (alias_rows.ADMIN, alias_rows.PENDING),
+        ("bob", "bob.m@example.com"): (alias_rows.DIRECTORY, alias_rows.REMOVED),
+    }
+
+
+async def test_the_dry_run_counts_the_copies_and_members_the_directory_adds(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the group evidence dry run's statements miss a group the source's copies
+    name that the directory matches by id or, only from an authoritative directory, by
+    address, count another source's copies, or count a member the source's own evidence
+    already holds as one the directory adds."""
+    from server.core.datetimes import utc_now
+    from server.core.naming import new_mirror_name
+    from server.knowledge.app import identity_stream, org_identity
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, GroupEvidence, source_id_tag
+    from server.knowledge.store import group_members as group_store
+    from tests.integration._mirrored_copy import document
+
+    org = unique_org("org-identity-preview")
+    at = utc_now() - timedelta(minutes=5)
+    await _evidence(org, at)
+    mirror = new_mirror_name()
+    src = _source(org, "decks", designated=False, access=MIRRORED_ACCESS)
+    copies = {
+        "deck:1": ("g-eng", "eng@example.com"),
+        "deck:2": ("g-eng",),
+        "deck:3": ("g-ops",),
+    }
+    for uri, groups in copies.items():
+        await document(
+            org,
+            mirror,
+            f"{uri}#{src.source_id}",
+            f"text of {uri}",
+            title=uri,
+            access_json=to_json(AccessList(groups=groups)),
+            tags=(source_id_tag(src.source_id),),
+        )
+    # Another source's copy in the same mirror is not counted.
+    await document(
+        org,
+        mirror,
+        "deck:9#other",
+        "text of another source's copy",
+        title="deck:9",
+        access_json=to_json(AccessList(groups=("g-eng",))),
+        tags=(source_id_tag(str(uuid.uuid4())),),
+    )
+    # The source's own evidence of g-eng already holds Bob.
+    own = identity_stream.GroupKey(org, mirror, src.source_id, src.name)
+    version = await group_store.version_for(org, mirror, src.source_id)
+    await group_store.insert([group_store.membership_row(own, "g-eng", [BOB], at, version)])
+
+    async def live_mirror(org_: str, namespace: str) -> str:
+        return mirror
+
+    monkeypatch.setattr(org_identity.mirrors, "live_mirror", live_mirror)
+    by_id, designated, _digest = await org_identity.evidence_preview(
+        src, GroupEvidence("org"), limit=10
+    )
+    assert designated is None
+    assert by_id == [org_identity.EvidenceGroup("g-eng", "g-eng", "id", 2, 2, 1)]
+    trusted, _designated, _digest = await org_identity.evidence_preview(
+        src, GroupEvidence("org", True), limit=10
+    )
+    assert trusted == [
+        org_identity.EvidenceGroup("g-eng", "g-eng", "id", 2, 2, 1),
+        org_identity.EvidenceGroup("eng@example.com", "g-eng", "email", 1, 2, 2),
+    ]
+
+
+async def test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows(
+    worker_source_org: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, under the Postgres authority, a designation, a page's persons and
+    directory aliases, a whole turn's retirement of an alias its directory dropped, the
+    stale count, the read of a declaring source's group evidence, or a removal and its
+    retirement pass misses that authority's source, account or alias rows."""
+    from server.core import pg
+
+    pg.enabled() or pytest.skip("the Postgres authority's source, account and alias rows")
+    from server.code.app.index.pass_budget import PassBudget
+    from server.core.datetimes import to_millis, utc_now
+    from server.knowledge.app import org_identity
+    from server.knowledge.domain.sources import (
+        MIRRORED_ACCESS,
+        GroupEvidence,
+        group_evidence_value,
+    )
+    from server.knowledge.store import source_access as access_store
+    from server.knowledge.store import sources as source_store
+    from tests.integration import _in_process
+
+    # Every process of this test's store reads the option.
+    monkeypatch.setattr(org_identity.machines, "require_fleet", AsyncMock())
+    async with _in_process.stores() as ch:
+        org = worker_source_org(unique_org("org-identity-pg"))
+        trusting = GroupEvidence("org", True)
+        for src in (
+            _source(org),
+            _source(org, "directory", designated=False),
+            _source(org, "decks", designated=False, access=MIRRORED_ACCESS, evidence=trusting),
+        ):
+            await source_store.insert_assigned_source(src)
+        await _accounts(ch, org, "ann", "bob")
+        await org_identity.designate(org, HOME, "directory")
+        designated = await org_identity.source_of(org)
+        assert designated is not None and designated.name == "directory"
+
+        first = to_millis(utc_now() - timedelta(minutes=5))
+        await _whole_turn(
+            designated,
+            first,
+            [_user(ANN), _user(BOB, BOB2)],
+            [_group("g-eng", ANN), _group("g-old", BOB)],
+        )
+        assert (await _live(org))["aliases"] == [BOB2]
+        # Bob leaves the directory: the next whole turn retires his directory alias through
+        # the authority's page of them and its locked re-read.
+        await _whole_turn(designated, to_millis(utc_now()), [_user(ANN)], [_group("g-eng", ANN)])
+        assert (await _live(org))["aliases"] == []
+        # Every org's designated sources share the count: here only its statement is read.
+        assert await org_identity.stale_sources() >= 0
+        (decks,) = [
+            r for r in await access_store.active_sources(org, [HOME]) if r["name"] == "decks"
+        ]
+        assert group_evidence_value(str(decks["group_evidence"])) == trusting
+
+        held = await source_store.latest_source(org, HOME, "directory")
+        assert held is not None
+        await source_store.insert_source(dataclasses.replace(held, active=False))
+        started = time.monotonic()
+        done = await org_identity.retire_orphaned(
+            PassBudget(started, started + 60), worker="knowledge_source_retire", actor="sync"
+        )
+        assert (done.cut, done.failed) == (False, 0)
+        assert await _live(org) == {
+            "memberships": [],
+            "people": ["removed"],
+            "addresses": [],
+            "aliases": [],
+        }
+        latest = await source_store.latest_source(org, HOME, "directory")
+        assert latest is not None and not latest.active and not latest.org_identity

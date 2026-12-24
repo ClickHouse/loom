@@ -663,12 +663,14 @@ class OrgTurn:
     """The last whole turn of a source while it was its org's identity source: when it was
     claimed, the clock of the org's memberships, and its counts (`IdentityState`). Only
     such a turn writes it and a designation clears it, so a turn the source ran under its
-    own key never shows here."""
+    own key never shows here. `designated_at`, when the source was last designated, is
+    where its bound counts from until such a turn ends."""
 
     read_at: str = ""
     kept_out: int = 0
     depth_cut: int = 0
     cycle_cut: int = 0
+    designated_at: str = ""
 
 
 def _org_turn(raw: object) -> OrgTurn:
@@ -678,6 +680,7 @@ def _org_turn(raw: object) -> OrgTurn:
         kept_out=_number(held.get("kept_out")),
         depth_cut=_number(held.get("depth_cut")),
         cycle_cut=_number(held.get("cycle_cut")),
+        designated_at=_text(held.get("designated_at")),
     )
 
 
@@ -773,19 +776,18 @@ def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, 
             "kept_out": state.org_turn.kept_out,
             "depth_cut": state.org_turn.depth_cut,
             "cycle_cut": state.org_turn.cycle_cut,
+            "designated_at": state.org_turn.designated_at,
         },
     }
     return after
 
 
-def org_turn_cleared(detail: dict[str, Any]) -> dict[str, Any] | None:
-    """The sync state with no last whole turn as its org's identity source, which a
-    designation writes, so the source shows none until its first turn under the org's key
-    ends whole; None when it holds none."""
+def org_designated(detail: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """The sync state of a source designated its org's identity source at `at`: no last
+    whole turn as such, so the source shows none until its first turn under the org's key
+    ends whole, and its bound counted from `at` until then."""
     state = identity_state(detail)
-    if state.org_turn == OrgTurn():
-        return None
-    return _with_identities(detail, replace(state, org_turn=OrgTurn()))
+    return _with_identities(detail, replace(state, org_turn=OrgTurn(designated_at=at.isoformat())))
 
 
 def identities_due_at(state: IdentityState, *, bound_s: int, now: datetime) -> datetime:
@@ -927,7 +929,11 @@ def identities_ended(
             not_before="",
             failures=0,
             org_turn=OrgTurn(
-                claimed_at.isoformat(), state.kept_out, state.depth_cut, state.cycle_cut
+                claimed_at.isoformat(),
+                state.kept_out,
+                state.depth_cut,
+                state.cycle_cut,
+                state.org_turn.designated_at,
             )
             if designated
             else state.org_turn,
@@ -995,7 +1001,7 @@ __all__ = [
     "identity_status",
     "interval_seconds",
     "needs_person",
-    "org_turn_cleared",
+    "org_designated",
     "outcome",
     "own_request",
     "parsed_time",

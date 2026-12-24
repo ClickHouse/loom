@@ -2391,13 +2391,16 @@ Then:
 ## LoomOrgIdentityStale
 
 For 15 minutes, a source designated its org's identity source had no complete identity
-turn that started within its `permission_lag_bound_s`. Group entries on the org's
-documents resolve through the org's flattened directory, and a membership older than the
-bound admits nobody
+turn that started within its `permission_lag_bound_s`; a source that has ended none since
+it was designated counts from its designation. Group entries on the org's documents
+resolve through the org's flattened directory, and a membership older than the bound
+admits nobody
 ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)), so
-readers who reach a document only through such a group are shown nothing. The counter
-`loom.knowledge.identity.org_stale` says so: each `knowledge_source_retire` pass adds the
-designated sources it found stale, with no org, source or address.
+readers who reach a document only through such a group are shown nothing. After a
+replace, the previous source's memberships still admit until their own bound passes, and
+the new source counts as stale only once its bound has passed since its designation. The
+counter `loom.knowledge.identity.org_stale` says so: each `knowledge_source_retire` pass
+adds the designated sources it found stale, with no org, source or address.
 
 First step: as an org admin, `org.identity_source` (`loom call org.identity_source`)
 names the designated source and its `last_complete_turn_at`; none means no turn ended

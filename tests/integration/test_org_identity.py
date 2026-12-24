@@ -2,8 +2,10 @@
 session designates an assigned source with its identity stream on, over HTTP only; its
 identity turns write the org's memberships, each group's members flattened through the
 groups it holds, under the org's key; `org.identity_source` answers the source and its
-last complete turn; a clear retires every membership before it answers. The statements
-run on a real ClickHouse."""
+last complete turn; a clear retires every membership before it answers; a replace keeps
+the old directory until the new source's first complete turn; and a mirrored source
+declares the org's evidence only with its dry run's `preview_sha256`, from the subject
+that assigned it. The statements run on a real ClickHouse."""
 
 from __future__ import annotations
 
@@ -17,11 +19,21 @@ from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.org_identity import ORG_NAMESPACE, ORG_SOURCE_ID
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.test_identity_stream import KINDS, PUT_IDENTITIES
-from tests.integration.test_source_worker_turn_ch import HOME, POLL, _assigned, _post
+from tests.integration.test_source_worker_turn_ch import (
+    HOME,
+    HOST,
+    POLL,
+    _assign_notes,
+    _assigned,
+    _post,
+)
 
 SET = "org.set_identity_source"
 GET = "org.identity_source"
 CLAIM = "knowledge.source.worker.claim"
+UPDATE = "knowledge.source.update"
+# A second agent's home in the same org, holding a source assigned to it.
+OTHER_WORKER, OTHER_HOME = "sa:fleet:tern", "fleet-tern"
 
 
 @pytest.fixture(autouse=True)
@@ -68,6 +80,46 @@ def _org_rows(ch_client: Any, org: str) -> dict[str, list[str]]:
         parameters={"org": org, "ns": ORG_NAMESPACE, "sid": ORG_SOURCE_ID, "cap": CAP_GROUP},
     ).result_rows
     return {str(g): sorted(m) for g, m in rows}
+
+
+def _whole_turn(
+    base: str,
+    worker: str,
+    org: str,
+    namespace: str,
+    users: list[dict[str, Any]],
+    groups: list[dict[str, Any]],
+) -> None:
+    """The source `notes` of `namespace` claims its identity turn and sends `users` and
+    `groups` in one page that ends it complete."""
+    claimed = _post(base, worker, CLAIM, {"org": org, **POLL, **KINDS})
+    assert claimed.status_code == 200, claimed.text[:300]
+    turn = claimed.json()
+    assert turn["turn_kind"] == "identities", turn
+    page = _post(
+        base,
+        worker,
+        PUT_IDENTITIES,
+        {
+            "org": org,
+            "namespace": namespace,
+            "name": "notes",
+            "claim": turn["claim"],
+            "seq": 1,
+            "users": users,
+            "groups": groups,
+            "done": True,
+            "complete": True,
+        },
+    )
+    assert page.status_code == 200, page.text[:300]
+
+
+def _users(*addresses: str) -> list[dict[str, Any]]:
+    return [
+        {"id": f"u{n}", "name": a.split("@")[0], "email": a, "email_verified": True}
+        for n, a in enumerate(addresses)
+    ]
 
 
 def test_an_org_admin_designates_reads_and_clears_the_identity_source(
@@ -173,14 +225,6 @@ def test_a_complete_turn_writes_the_orgs_flattened_memberships_and_a_clear_retir
     org, worker, admin = _designated(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "org-identity-turn"
     )
-    claimed = _post(control_plane_url, worker, CLAIM, {"org": org, **POLL, **KINDS})
-    assert claimed.status_code == 200, claimed.text[:300]
-    turn = claimed.json()
-    assert turn["turn_kind"] == "identities", turn
-    users = [
-        {"id": "u1", "name": "Ana", "email": "ana@example.com", "email_verified": True},
-        {"id": "u2", "name": "Bo", "email": "bo@example.com", "email_verified": True},
-    ]
     groups = [
         {
             "id": "g-eng",
@@ -190,23 +234,14 @@ def test_a_complete_turn_writes_the_orgs_flattened_memberships_and_a_clear_retir
         },
         {"id": "g-db", "members": ["bo@example.com"], "complete": True},
     ]
-    page = _post(
+    _whole_turn(
         control_plane_url,
         worker,
-        PUT_IDENTITIES,
-        {
-            "org": org,
-            "namespace": HOME,
-            "name": "notes",
-            "claim": turn["claim"],
-            "seq": 1,
-            "users": users,
-            "groups": groups,
-            "done": True,
-            "complete": True,
-        },
+        org,
+        HOME,
+        _users("ana@example.com", "bo@example.com"),
+        groups,
     )
-    assert page.status_code == 200, page.text[:300]
     assert _org_rows(ch_client, org) == {
         "g-db": ["bo@example.com"],
         "g-eng": ["ana@example.com", "bo@example.com"],
@@ -253,3 +288,101 @@ def test_org_set_identity_source_out_of_reach_answers_as_missing(
         assert theirs.text.replace(org, "<org>") == absent.text.replace(nobody, "<org>")
     kept = _post(control_plane_url, admin_a, GET, {"org": org}).json()
     assert (kept["namespace"], kept["name"]) == (HOME, "notes")
+
+
+def test_a_replace_keeps_the_old_directory_until_the_new_sources_first_complete_turn(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a replace retires the old directory's memberships before the new
+    source's first complete turn, which would leave its groups admitting nobody, or when
+    that turn leaves a group the new directory lacks."""
+    org, worker, admin = _designated(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "org-identity-replace"
+    )
+    groups = [
+        {"id": "g-eng", "members": ["ana@example.com"], "complete": True},
+        {"id": "g-old", "members": ["bo@example.com"], "complete": True},
+    ]
+    users = _users("ana@example.com", "bo@example.com")
+    _whole_turn(control_plane_url, worker, org, HOME, users, groups)
+    old = {"g-eng": ["ana@example.com"], "g-old": ["bo@example.com"]}
+    assert _org_rows(ch_client, org) == old
+
+    _assign_notes(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        org,
+        OTHER_WORKER,
+        OTHER_HOME,
+        identity_stream=True,
+    )
+    replaced = _post(
+        control_plane_url, admin, SET, {"org": org, "namespace": OTHER_HOME, "name": "notes"}
+    )
+    assert replaced.status_code == 200, replaced.text[:300]
+    assert (replaced.json()["namespace"], replaced.json()["last_complete_turn_at"]) == (
+        OTHER_HOME,
+        None,
+    )
+    assert _org_rows(ch_client, org) == old
+
+    other = mint_test_token(
+        org=org, namespaces=[OTHER_HOME], roles=["writer"], subject=OTHER_WORKER
+    )
+    _whole_turn(control_plane_url, other, org, OTHER_HOME, users, groups[:1])
+    assert _org_rows(ch_client, org) == {"g-eng": ["ana@example.com"]}
+    shown = _post(control_plane_url, admin, GET, {"org": org}).json()
+    assert shown["namespace"] == OTHER_HOME and shown["last_complete_turn_at"] is not None
+
+
+def test_a_mirrored_source_declares_the_orgs_evidence_with_its_dry_runs_hash(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mirrored source's group evidence is widened to the org's directory
+    without the `preview_sha256` of its dry run, by a namespace admin who did not assign
+    the source, or when the stored declaration and the designated source are not shown
+    on its `inspect`."""
+    org, _worker, _admin = _designated(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "org-identity-evidence"
+    )
+    _assign_notes(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        org,
+        OTHER_WORKER,
+        OTHER_HOME,
+        access="mirrored",
+    )
+    host = mint_test_token(org=org, namespaces=[OTHER_HOME], roles=["admin"], subject=HOST)
+    at = {"org": org, "namespace": OTHER_HOME, "name": "notes"}
+    org_evidence = {"group_evidence": {"mode": "org"}}
+
+    preview = _post(control_plane_url, host, UPDATE, {**at, **org_evidence, "dry_run": True})
+    assert preview.status_code == 200, preview.text[:300]
+    shown = preview.json()["group_evidence"]
+    assert (shown["mode"], shown["identity_source"]) == ("org", [HOME, "notes"]), shown
+    digest = shown["preview_sha256"]
+    assert len(digest) == 64
+
+    unconfirmed = _post(control_plane_url, host, UPDATE, {**at, **org_evidence})
+    assert unconfirmed.status_code == 409, unconfirmed.text[:300]
+    assert unconfirmed.json()["detail"]["reason"] == "preview_required"
+    namespace_admin = mint_test_token(
+        org=org, namespaces=[OTHER_HOME], roles=["admin"], subject="nia@example.com"
+    )
+    theirs = _post(
+        control_plane_url, namespace_admin, UPDATE, {**at, **org_evidence, "preview_sha256": digest}
+    )
+    assert theirs.status_code == 403, theirs.text[:300]
+    assert theirs.json()["detail"]["code"] == "SOURCE_MANAGED_BY_REGISTRANT"
+
+    confirmed = _post(
+        control_plane_url, host, UPDATE, {**at, **org_evidence, "preview_sha256": digest}
+    )
+    assert confirmed.status_code == 200, confirmed.text[:300]
+    inspected = _post(control_plane_url, host, "knowledge.source.inspect", at)
+    assert inspected.status_code == 200, inspected.text[:300]
+    evidence = inspected.json()["group_evidence"]
+    assert (evidence["mode"], evidence["identity_source"]) == ("org", [HOME, "notes"]), evidence

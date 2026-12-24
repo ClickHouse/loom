@@ -815,8 +815,9 @@ def _init_access_instruments(meter: Any) -> None:
     _org_identity_stale = meter.create_counter(
         name="loom.knowledge.identity.org_stale",
         description="Org identity sources whose last complete identity turn started longer "
-        "ago than their permission_lag_bound_s, so the org's memberships admit nobody; each "
-        "pass of the retirement worker adds those it found",
+        "ago than their permission_lag_bound_s, or that ran none in that long since their "
+        "designation, so the org's memberships pass their bound; each pass of the "
+        "retirement worker adds those it found",
         unit="{source}",
     )
 

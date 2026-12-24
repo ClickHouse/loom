@@ -26,7 +26,15 @@ from __future__ import annotations
 import itertools
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,6 +48,7 @@ from server.core.ch import get_client, query_tag, set_query_tag
 from server.core.datetimes import as_aware_utc, to_millis, utc_now
 from server.core.errors import ClaimLostError, OverloadedError, ValidationError
 from server.identity.domain import widening
+from server.knowledge.api.models_source_worker import IDENTITY_MEMBERS_MAX
 from server.knowledge.app import identity_stream, mirrors, suppression
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -142,17 +151,20 @@ def _off(src: KnowledgeSource) -> KnowledgeSource:
 async def _write_option(src: KnowledgeSource, on: bool) -> None:
     """Write the option on `src`, read again under its sources lease the caller holds:
     a widening journal record when it turns on, a restrictive one when off. Turned on, the
-    source's last whole turn as the org's identity source is cleared, so the source shows
-    none until its first turn under the org's key ends whole."""
+    source must still stream its users and groups, and its sync state records the
+    designation first (`schedule.org_designated`), so the source shows no whole turn until
+    its first under the org's key, its bound counts from now, and a retry after a failed
+    option write records it again."""
     fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
+    if on:
+        _require_stream(fresh)
     if fresh.org_identity == on:
         return
-    await source_store.insert_assigned_source(with_options(fresh, org_identity=on))
     if on:
         state = await source_ops._read_state(fresh)
-        detail = schedule.org_turn_cleared(json_object(state.get("detail", "")))
-        if detail is not None:
-            await source_ops._update_state(fresh, state, detail)
+        detail = schedule.org_designated(json_object(state.get("detail", "")), utc_now())
+        await source_ops._update_state(fresh, state, detail)
+    await source_store.insert_assigned_source(with_options(fresh, org_identity=on))
 
 
 async def _retire_all(org: str, *, spent: Callable[[], bool] = identity_stream.never_spent) -> bool:
@@ -184,9 +196,7 @@ async def designate(org: str, namespace: str, name: str) -> None:
                 async with source_ops.sources_lease(old.org, old.namespace):
                     await _write_option(old, False)
         async with source_ops.sources_lease(org, namespace):
-            fresh = await source_ops.fresh_under_lease(src, "org.set_identity_source")
-            _require_stream(fresh)
-            await _write_option(fresh, True)
+            await _write_option(src, True)
 
 
 def _require_stream(src: KnowledgeSource) -> None:
@@ -312,8 +322,6 @@ class Page:
     unread: bool = False
     # The addresses of the page's directory people a keep-out list holds.
     kept_out: int = 0
-    depth_cut: int = 0
-    cycle_cut: int = 0
 
 
 @dataclass
@@ -412,6 +420,9 @@ async def write_page(
             wanted.setdefault(r.person, set()).update(r.others)
     held = await alias_rows.own(org, wanted)
     claims, removals = alias_rows.directory_changes(held, wanted)
+    listed = {a for r in records for a in (r.primary, *r.others)}
+    # Hashed before the sources lease, whose hold is bounded for a few statements.
+    hashes = {a: address_hash(org, a) for a in listed.union(*(g.members or () for g in kept))}
     async with AsyncExitStack() as stack:
         aliases: list[alias_rows.AliasRow] = []
         if claims or removals:
@@ -420,9 +431,6 @@ async def write_page(
             out.users_refused += refused
         async with source_ops.sources_lease(org, src.namespace):
             await _proved(prove)
-            listed = {a for r in records for a in (r.primary, *r.others)}
-            addresses = listed | {m for g in kept for m in g.members or ()}
-            hashes = {a: address_hash(org, a) for a in addresses}
             try:
                 keep = await keep_out(org, src.namespace, hashes.values())
             except KeepOutUnreadable:
@@ -556,12 +564,59 @@ class _OwnMembers:
         return found
 
 
+def _runs(found: Mapping[str, list[str] | None]) -> Iterator[dict[str, list[str] | None]]:
+    """`found` cut into runs of roots whose members together stay within the members one
+    page of a turn sends (`IDENTITY_MEMBERS_MAX`), so one write of a turn's end holds the
+    sources lease no longer than a page's does. A root holds at most `GROUP_MEMBERS_MAX`,
+    so every run holds at least one."""
+    run: dict[str, list[str] | None] = {}
+    size = 0
+    for root, members in found.items():
+        count = len(members or ())
+        if run and size + count > IDENTITY_MEMBERS_MAX:
+            yield run
+            run, size = {}, 0
+        run[root] = members
+        size += count
+    if run:
+        yield run
+
+
+async def _write_flat(
+    src: KnowledgeSource, run: Mapping[str, list[str] | None], read_at: datetime, prove: Prove
+) -> bool:
+    """Write a run of flattened roots under the org's key, under the sources lease with the
+    turn proved again and the keep-out lists read right before the insert. False when a
+    list could not be read, so nothing was written."""
+    org = src.org
+    # Hashed before the sources lease, whose hold is bounded for a few statements.
+    hashes = {a: address_hash(org, a) for found in run.values() for a in found or ()}
+    async with source_ops.sources_lease(org, src.namespace):
+        await _proved(prove)
+        try:
+            keep = await keep_out(org, src.namespace, hashes.values())
+        except KeepOutUnreadable:
+            return False
+        out_of = {a for a, h in hashes.items() if h in keep.held}
+        await identity_stream.write_keyed(
+            org_key(org),
+            {
+                root: None if found is None else [m for m in found if m not in out_of]
+                for root, found in run.items()
+            },
+            read_at,
+            capped=True,
+        )
+    return True
+
+
 async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prove: Prove) -> Ended:
     """End the designated source's turn read at `read_at`: flatten each group it listed
-    through the groups it holds into the memberships group entries read, a page at a time
-    under the sources lease with the keep-out lists read again; then, for a `whole` turn,
-    retire the groups, people and directory aliases it did not list; and count the readers
-    past the per-reader cap into the org key's over-cap row.
+    through the groups it holds into the memberships group entries read, `PAGE` roots at a
+    time and each write within a page's members (`_runs`), under the sources lease with
+    the keep-out lists read again; then, for a `whole` turn, retire the groups, people and
+    directory aliases it did not list; and count the readers past the per-reader cap into
+    the org key's over-cap row.
 
     The retirement and the count run after the turn is proved again, outside the sources
     lease, whose hold is bounded for a few statements: they write no member, and a
@@ -580,26 +635,10 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     roots = sorted(flats)
     own = _OwnMembers(org, read_at, flats)
     for at in range(0, len(roots), PAGE):
-        page = await own.flattened(roots[at : at + PAGE], complete)
-        async with source_ops.sources_lease(org, src.namespace):
-            await _proved(prove)
-            addresses = {m for found in page.values() for m in found or ()}
-            hashes = {a: address_hash(org, a) for a in addresses}
-            try:
-                keep = await keep_out(org, src.namespace, hashes.values())
-            except KeepOutUnreadable:
+        for run in _runs(await own.flattened(roots[at : at + PAGE], complete)):
+            if not await _write_flat(src, run, read_at, prove):
                 ended.unread, ended.whole = True, False
                 return ended
-            out_of = {a for a, h in hashes.items() if h in keep.held}
-            await identity_stream.write_keyed(
-                org_key(org),
-                {
-                    root: None if found is None else [m for m in found if m not in out_of]
-                    for root, found in page.items()
-                },
-                read_at,
-                capped=True,
-            )
     await _proved(prove)
     if whole:
         set_query_tag("knowledge.identity.retire")
@@ -740,9 +779,11 @@ async def retire_orphaned(budget: PassBudget, *, worker: str, actor: str) -> Orp
 
 
 async def stale_sources() -> int:
-    """How many designated sources, in every org, started their last whole turn under the
-    org's key longer ago than their bound, or never did: their org's memberships admit
-    nobody. Read `ORPHANS_MAX` sources at a time."""
+    """How many designated sources, in every org, ran no whole turn under the org's key
+    within their bound: the last started longer ago than it, or none did and it has passed
+    since their designation. Until a replacing source's first whole turn, the previous
+    directory's memberships admit within their own bound. Read `ORPHANS_MAX` sources at a
+    time."""
     now = utc_now()
     stale = 0
     after = ("", "", "")
@@ -756,8 +797,8 @@ async def stale_sources() -> int:
             except AssignedSourceRefused:
                 continue  # a registration this build does not read runs no turn here
             turn = _org_turn(states.get((src.org, src.namespace, src.name), {}))
-            read = schedule.parsed_time(turn.read_at)
-            if read is None or (now - read).total_seconds() > assigned_bound_s(config):
+            since = schedule.parsed_time(turn.read_at) or schedule.parsed_time(turn.designated_at)
+            if since is None or (now - since).total_seconds() > assigned_bound_s(config):
                 stale += 1
         if len(rows) < ORPHANS_MAX:
             break
