@@ -1022,6 +1022,7 @@ class AuthSettings(BaseModel):
     cors_origins: str = ""
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
+    # Keep it at 16 MiB or more when the MCP source worker runs the org identity source.
     max_request_bytes: int = 32 * 1024 * 1024
     # Requests in flight in one process that are not held calls or uploads; past it a
     # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
