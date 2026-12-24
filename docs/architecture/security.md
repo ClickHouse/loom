@@ -124,7 +124,8 @@ its caller names the same person as the delegated creator; an answer's child los
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
 
-A personal token reads by default what its creator reads, and the person narrows it. With
+A personal token reads by default what its creator reads, save their MCP worker sources
+(below), and the person narrows it. With
 no namespaces named, or with `*` among them, its claim covers `*` at the role of the
 sign-in that minted it, as any delegated `*` token's is: `writer` for a person who
 administers no org, `admin` for an org or platform admin. The gate's creator cap
@@ -157,7 +158,8 @@ it keeps `reads_as_creator`, from a caller that carries it. The connected accoun
 run as they run for the person's session (`connected_accounts.reading_subject`): the
 creator's standing, a disconnected or replaced account, and the token's revocation each
 refuse. Connecting an account, and adding, changing the items of, probing and retiring
-its sources, stay with the person's own session.
+its sources, stay with the person's own session, as do the person's MCP worker sources:
+their live reads and their copies (`connected_accounts.own_subject`).
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root

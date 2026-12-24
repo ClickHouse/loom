@@ -779,14 +779,17 @@ parsing, Check and Add go to the pick. A passed check shows the destination with
 see it, the account and what was found, then the server's rule under "Of the people who
 can see" the destination. Changing the pick asks for a new check and clears each
 statement given for the earlier pick, which the person gives again for the new one: a
-tracker's for every reader of the namespace, a github source's for its private
-repositories, and a slack source's that the members were told. Add reads who can see
+tracker's for every reader of the namespace, a GitHub source's for its private
+repositories, and a Slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
-or when that read fails or is refused, nothing is added and the dialog says which. A
-source added to another place than the one in view is reported with the place's title
-and an **Open** action. A repository's card keeps its fixed destination. The dialog
-decides no access: the server authorizes every call on the place it names, and a
-collection revoked between Check and Add answers as a missing one does.
+or when that read fails or is refused, nothing is added and the dialog says which. Each
+of those outcomes also clears the tracker's and the GitHub source's statements, which
+name the readers the check listed, and the person gives them again before Add; the Slack
+statement stays, as its notice names the destination's title. A source added to another
+place than the one in view is reported with the place's title and an **Open** action. A
+repository's card keeps its fixed destination. The dialog decides no access: the server
+authorizes every call on the place it names, and a collection revoked between Check and
+Add answers as a missing one does.
 
 A person's **My files** hold no source, so their header's **Add a source** opens the
 dialog with no destination picked. The page reads no source list there; the dialog reads
@@ -2833,19 +2836,23 @@ check, the waves, the digest and the card lint's findings on the texts the card 
 and stores nothing. A field a column fills is checked only when the composite runs, where
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
 whether the caller reads a part's namespace. A request key the op's input has no field
-for is an error at `request.<key>`, since a call of the op would run without it: a stored
-request holds no key its op drops. That includes the keys a transport reads off a call
-itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
-nothing would read them. When the keys cannot all be listed (an empty name, one that is not
-valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
-them. An error under a key inside a request field, such as an unknown key of `links`,
-judges that key alone: one that cannot be listed (an empty name, one that is not valid
-UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, `request.links`, and the message says a key's name is not shown. A sibling key
-that can be listed is still named, and each key that cannot gets an error of its own.
-The set's own 422 places its errors by the same rule, such as the error for a part's key
-other than `id`, `kind`, `request` and `bindings`
-([the error envelope](../reference/errors.md#the-error-envelope-over-http)). From the
+for is an error at its place, since a call of the op would run without it: at the top
+level `request.<key>`, and inside an object a field reads, such as a `query` part's group
+column, `request.group_by.0.column.<key>`. A stored request holds no key its op drops.
+That includes the keys a transport reads off a call itself, such as `consumer` and
+`traffic_class`: a part runs through no transport, so nothing would read them. When the
+keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
+2,048 bytes together), one error at `request` names none of them. An error the op's input
+gives under a key inside a request field is the op's own, such as an unknown key of
+`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
+and it judges that key alone: one that cannot be listed (an empty name, one that is not
+valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
+parent, such as `request.links` or `request.params`, and the message says a key's name is
+not shown. A sibling key that can be listed is still named, and each key that cannot gets
+an error of its own. The set's own 422 places its errors by the same rule, such as the
+error for a part's key other than `id`, `kind`, `request` and `bindings`
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
+checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
 
 ```bash
@@ -5149,7 +5156,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   on the Documents page, for the **Destination** picked, **My files** included, and in a
   repository card's Sources. The choice is not offered until the list of the place picked
   has answered, nor when that read fails. **Every reader of the namespace** comes with the
-  attestation to tick, given again after another **Destination** is picked. With the CLI:
+  attestation to tick, given again after another **Destination** is picked or after Add
+  could not confirm who can see it. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -7945,7 +7953,9 @@ passages pass, and a mirrored item once, however many places hold its copy. The 
 `coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
 archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
 is judged as the hits are served. An item not yet embedded under the deployment's
-embedding model is not counted, as a search does not find it.
+embedding model is not counted, as a search does not find it. A field whose
+[class](../architecture/sharing.md#field-classes) your access does not include, in the
+namespace that stores an item, counts that item's values under the one value `masked`.
 
 A mirrored copy is counted only for a reader whose access plan admits its access list,
 as a search admits its passages. A count checks at most
@@ -7966,17 +7976,21 @@ each access list against its committed head, so a copy deleted or given another 
 its head can count until the change reaches ClickHouse; it is always a copy in a
 namespace the reader may search.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
-runs: `unknown_facet` for a field no active source in scope declares, with `declared`
-(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
-type parses or an enum value no source in scope lists; `facet_range_type` for a range
-over a field of another type; `facet_type_conflict` for a range over a field the sources
-declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+**Refusals.** Each is refused before the search runs. A 422 `VALIDATION_FAILED` carries
+its `reason`: `unknown_facet` for a field no active source in scope declares, with
+`declared` (at most 50 names) and `declared_more`; `facet_value_invalid` for a value no
+declared type parses or an enum value no source in scope lists; `facet_range_type` for a
+range over a field of another type; `facet_type_conflict` for a range over a field the
+sources declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
-search whose `sources` or `kinds` select no source reads no declared field, so it refuses
-none of the first four and counts each asked field empty.
+`as_of`. A condition on a field whose [class](../architecture/sharing.md#field-classes)
+your access does not include, in a namespace whose items the search keeps (with `sources`
+or `kinds`, one a selected source is registered in), is a 403 `AUTH_INSUFFICIENT` with
+reason `field_class_not_granted` and `field`, as the items it keeps would confirm a value;
+counting the field is served. A `live_sources` search refuses `facets`, which a live
+source cannot apply. A search whose `sources` or `kinds` select no source reads no
+declared field, so it refuses none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7996,15 +8010,19 @@ filters count.
 `person_grouping_denied` where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
-row. A filter on one person still works there: `facets: {"assignee": "<address>"}`
-keeps that person's items, and the other fields are counted.
+row, whether or not the field's class is hidden from you. A filter on one person still
+works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
+fields are counted.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
-sources declare with its declared `types` (null when they could not be read), and
+sources declare with its declared `types` and `masked: true` when its class is one your
+access does not include (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
 passage** panel lists them beside its filters: each counted field's values with their
 counts, a value that filters by itself, "Other" and "No value" counts, and a control by
-type for a field it does not count.
+type for a field it does not count. A `masked` field's counts are shown as text, with no
+filter control, and a filter on it that the address carries is left out of the search and
+listed to remove.
 
 ```bash
 loom call knowledge.search query="checkout outage" \
@@ -8035,6 +8053,10 @@ declare for it, by its column, its filters and its coverage alike.
 | `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
 | `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
 
+A field whose [class](../architecture/sharing.md#field-classes) your access does not
+include in the namespace is a hidden column: a group by it answers the one group
+`masked`, its `count` the items holding a value, and every other aggregate of it null.
+
 An aggregate reads every value of the items in its group, so an item with two values of
 a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
 millisecond. `p50` and `p95` apply only to a facets dataset.
@@ -8046,8 +8068,9 @@ each, and an item with none under no group. A datetime field groups by its insta
 `where` keeps the items that match every condition: `eq` and `in` compare a value as
 [facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
 or version as a range does, and `is_null` and `not_null` keep the items without or with a
-value of the field. `order_by` names a result column; rows that tie come back in group
-order. `limit` caps the rows, and `truncated` says more groups matched.
+value of the field, a hidden column's too. `order_by` names a result column; rows that
+tie come back in group order. `limit` caps the rows, and `truncated` says more groups
+matched.
 
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
@@ -8057,17 +8080,20 @@ source states that could not be read, or a call that came near its deadline befo
 access list was checked. A plan that needs more rows, time or memory than one request may
 use fails with `422`, never part of an aggregate.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
-`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
-`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
-for a field no selected source declares, with `declared` and `declared_more`;
-`facet_type_conflict` for a field the selected sources declare as two types, with `types`
-(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
-above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter; and `person_grouping_denied` for a `group_by` over a person field where the
-namespace turned [person grouping](namespaces-and-sharing.md#person-grouping) off, while a
-`where` on one person and an aggregate over the field are served.
+**Refusals.** Each is refused before the read. A 422 `VALIDATION_FAILED` carries its
+`reason`: `facet_dataset_alone` for a facets dataset beside another dataset, a join or
+`select`; `unknown_source`, with `index` and `nearest` as for a search's `sources`;
+`unknown_facet` for a field no selected source declares, with `declared` and
+`declared_more`; `facet_type_conflict` for a field the selected sources declare as two
+types, with `types` (`sources` names the ones that agree); `facet_filter_op` for a filter
+other than those above; `aggregate_type` for an aggregate over a field of a type it does
+not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
+search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
+where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
+off, a hidden column too, while a `where` on one person and an aggregate over the field
+are served. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
+`AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
+facet filter.
 
 ```bash
 loom call knowledge.query \

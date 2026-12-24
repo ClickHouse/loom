@@ -18442,14 +18442,46 @@ in ClickHouse as before.
      `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
      does not check this rule.
 
-777. **A personal agent token reads its creator's connected accounts live** (no
+777. **Field classes are written once every replica masks them**
+     (`393_grant_field_classes.sql` and `pg_migrations/160_grant_field_classes.sql`;
+     `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
+     source profile declares with a class, and reads the classes a grant lists from the
+     grant's `field_classes` column, which N-1 neither writes nor reads. N-1 would serve
+     a classed value in clear, store a facet rule's `field_class` it then refuses to
+     read, and write a grant row without the column, which a ClickHouse insert fills
+     with `[]`. So N refuses a `grants.create` that lists `field_classes`, and a profile
+     apply or source add whose facet rule gains a class, 503 `OVERLOADED`
+     `rollout_incomplete` with a 30-second retry until `machines.fleet_at` says every
+     live process runs migration 393: no class exists while N-1 serves, so N masks
+     nothing N-1 serves. On ClickHouse, a grant N-1 writes once classes exist lists
+     none, which masks more and never less; N's next write of the grant without the
+     field keeps the classes of its live row. Under the Postgres authority, N-1's upsert
+     sets only the columns it knows, so a grant it writes keeps the classes stored on
+     the row, through a role change and through a revocation and a new grant. A
+     rollback leaves the column and the rules: the earlier build reads a grant row
+     without its classes and serves every value in clear, and refuses a profile whose
+     stored facet rule names a class, as for any rule it cannot read, so it derives
+     nothing for that source. Before a rollback, an admin removes `field_class` from
+     every profile's facet rules, restricts the namespaces whose readers must not see
+     the values, and under the Postgres authority clears every grant's classes
+     (`field_classes: []`), so a grant revoked during the rollback lists none once N
+     serves again ([upgrades](../operations/upgrades.md#field-classes)).
+     `tests/unit/test_field_classes.py`, `tests/unit/test_grant_cache_classes.py` and
+     `tests/unit/test_field_masking.py` check N's side; the mixed-version gate checks that
+     a grant each build writes reads on the other, N's refusal while N-1 serves, N's
+     write of `[]`, N-1's `ignored_args`, N's write of a class once N-1 stops and its
+     role change that keeps it, and that a grant N-1 revokes and writes again lists no
+     class.
+
+778. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads
      and permission rechecks of the creator's connected sources for a token that carries
      the claim beside `reads_as_creator`. N-1 does not read the claim, so it runs none of
      them for that token and answers it as before (`owner` or `identity` skips,
-     `not_permitted`): a mixed fleet fails closed. A token N-1 mints carries no claim, and
+     `not_permitted`, and a live search whose live section fails as unavailable where N
+     answers it `not_served`): a mixed fleet fails closed. A token N-1 mints carries no claim, and
      N reads a missing claim as false, so it keeps what it had until the person mints
      another. N-1 ignores the body's `live_accounts` as an unknown key and answers none:
      when it was on, the SDKs raise `NotAppliedError` with the minted token, the CLI
@@ -18679,6 +18711,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
   base build has the column or serves no delegation, and the refusal where it reads no
   audience);
+- a grant a base build without the grant column writes lists no field class on this
+  build, the base build lists this build's grants, and while it serves this build
+  refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, writes one that lists `[]`, and the base
+  build names `field_classes` in `ignored_args`; once the base build stops, this build
+  writes a class and a role change it writes keeps it, and once the base build serves
+  again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
+  rule 777; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

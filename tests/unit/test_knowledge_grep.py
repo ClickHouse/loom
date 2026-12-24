@@ -673,3 +673,30 @@ def test_grep_imports_no_model_provider() -> None:
         "assert not loaded, loaded\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+async def test_a_line_and_its_context_are_masked_for_a_reader_without_the_class(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import field_access
+    from server.core.field_classes import MASKED, Declaration, Held, OrgClasses
+    from server.knowledge.app import field_masking
+    from server.knowledge.store import field_classes
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build([Declaration("team", "customer", "customer_id", "facet:t/c")])
+
+    async def held(org: str, namespace: str) -> Any:
+        return Held(False)
+
+    async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
+        return [field_classes.ItemValue("team", "a.md", "customer", "ACME-7", "keyword")]
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    monkeypatch.setattr(field_access, "held", held)
+    monkeypatch.setattr(field_classes, "item_values", item_values)
+    store.docs = {("team", "a.md"): (1, "for ACME-7\nhit ACME-7\n")}
+    store.hit = lambda text: "hit" in text
+    out = await _grep(context=1)
+    (line,) = out.lines
+    assert line.text == f"hit {MASKED}" and line.context_before == [f"for {MASKED}"]

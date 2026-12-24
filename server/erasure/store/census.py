@@ -1777,6 +1777,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
+    "loom.memory_change_requests": (
+        "none: who asked for a change, a Loom principal and its session, run or request, "
+        "hashed; a user erasure deletes the requests the user made "
+        "(`change_requests.delete`), and a person erasure never names a Loom user"
+    ),
     "loom.memory_user_corrections": _PRINCIPALS,
     "loom.namespace_invites": _PRINCIPALS,
     "loom.namespaces": _PRINCIPALS,
