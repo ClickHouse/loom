@@ -601,12 +601,15 @@ A knowledge delivery parked with `last_error`
 `parked_knowledge_deliveries` counts it. It stands at an
 address where a privacy removal record reads `purged`, and its row carries the document id that
 record names or a version older than the moment the record entered `purged`. It is
-removed, not retried: a retry parks it again only while that record is kept, 120 days
-after it entered `purged`
-([removal records](../architecture/decision-lineage.md#removal-records)).
+removed, not retried: the delivery worker and the publication of a ClickHouse restore's
+reconcile park it again whenever it is due, whatever the removal records hold, and the
+holds of that reconcile leave it as it is.
 `loom reconcile --restored postgres --point <time> --apply` deletes it
 where it deletes its head
-([restoring one store](backup-and-recovery.md#restoring-one-store)). Where
+([restoring one store](backup-and-recovery.md#restoring-one-store)). That reconcile
+finds the head by the removal record, which is kept 120 days after it entered `purged`
+([removal records](../architecture/decision-lineage.md#removal-records)), so it is run
+within that time. Where
 the head stays, have the document's source write it again, then delete the row by its
 key. Where that head is a delete (`knowledge.get` answers the document deleted), have
 the source write the document and delete it again before the row is deleted: a delete

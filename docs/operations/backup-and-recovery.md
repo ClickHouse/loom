@@ -978,6 +978,8 @@ says; then:
    `not published: a purged privacy removal at its address`
    ([parked deliveries](postgres.md#what-the-boot-checks)), and the reconcile of the
    Postgres restore, with `--apply`, deletes it where it deletes the head.
+   The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
+   that text.
    After the count the command lists the heads it matched by commit
    time alone, the first twenty and a count of the rest, in the dry run too: have the
    source of a document written at such an address after the removal write it again once
@@ -1299,6 +1301,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
   delivery ClickHouse has not taken of a
   document written between the removal and the purge is parked the same way.
+  The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
+  that text.
   Each
   delete of a key marks its org owed a retirement of its wrap, which the
   `content_key_retire` worker runs
