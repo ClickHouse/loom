@@ -3884,14 +3884,14 @@ handler of an operation but those of `curator.status` and `curator.opinions_requ
 which they define, and those of `namespace.audit` and `namespace.validate`, which a pass
 runs to count findings and which write nothing, and call the function `memory.set`'s
 handler hands its write to only as a dry run, which `tests/unit/test_curator_modules.py`
-checks against the handler of every operation, over the names their source holds, and
-they call no correction function but the open, the stage, the close, the cancel and
-three reads, which the same test checks. A candidate is written only when each quote the
-answer rests on stands in the cited revision of the document, and it becomes a fact only
-when a person who administers the namespace accepts the hash of the text they were
-served. The quote check does not prove that the answer follows from the quotes: a
-document written to mislead can get a false statement drafted beside true quotes, and
-the review is the control for that.
+checks against the handler of every operation by reading the modules' source, where a
+name built at run time is not seen, and they call no correction function but the open,
+the stage, the close, the cancel and three reads, which the same test checks. A
+candidate is written only when each quote the answer rests on stands in the cited
+revision of the document, and it becomes a fact only when a person who administers the
+namespace accepts the hash of the text they were served. The quote check does not prove
+that the answer follows from the quotes: a document written to mislead can get a false
+statement drafted beside true quotes, and the review is the control for that.
 
 `namespace.tune` drafts changes to a namespace's guide and categories from fixed
 templates, and

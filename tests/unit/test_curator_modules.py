@@ -8,8 +8,11 @@ where one stands, and never the module that accepts a plan. The module that coun
 pass's findings names the handlers of `namespace.audit` and `namespace.validate`, two
 of the reports it runs, which write nothing.
 
-The census reads the names a module's source holds, as a name, an import, an attribute
-or text. A name built while the module runs is not seen."""
+The census reads the modules' source: a name, an attribute, an import, a keyword of a
+class pattern and a text constant. It resolves no binding and follows no call. A name
+built while the module runs, a name bound to something else, the write module reached
+as an attribute of its package and a function of another module that writes a fact
+itself are not seen."""
 
 from __future__ import annotations
 
@@ -39,6 +42,9 @@ MODULES = sorted(
 # The function `memory.set`'s handler (`handle_memory_set_op`) hands its write to: the
 # one a curator module may name, to call as a dry run.
 ALLOWED = "handle_memory_set"
+# The module of `ALLOWED` and of the functions it hands its write to: a curator module
+# imports `ALLOWED` from it under that name, nothing else of it, and never the module.
+WRITE_MODULE = "server.memory.app.write"
 # The functions the handlers of `memory.pin` and `knowledge.upsert` hand their writes to.
 OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert"}
 # The reports of a pass that run through their operation's handler, by the module that
@@ -67,12 +73,6 @@ CORRECTION_CALLS = {
 VALUES = {"Caller", "CorrectionLink"}
 
 
-def _bare(name: str) -> str:
-    """A name without its leading underscores: `_handle_memory_set` is the function
-    `handle_memory_set` hands its write to."""
-    return name.lstrip("_")
-
-
 def _handlers(operations: Iterable[Any]) -> set[str]:
     """The name of every operation's handler function, and of the function a handler
     named `<function>_op` hands its call to: the function of that name in the
@@ -91,55 +91,65 @@ def _handlers(operations: Iterable[Any]) -> set[str]:
     return names
 
 
+def _text(node: ast.AST) -> str | None:
+    """The text of a str or bytes constant; None for any other node."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
+        return node.value.decode("utf-8", "replace")
+    return None
+
+
+def _name_of(node: ast.AST) -> str:
+    """The name a node reads, or the attribute it reaches; '' for any other node."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
 def _named(tree: ast.AST) -> dict[str, int]:
-    """Every name a module reads, imports, reaches as an attribute or holds as text,
-    without its leading underscores, with the first line that holds it:
+    """Every name a module's source holds, with the first line that holds it: a name it
+    reads, an attribute it reaches, each part of a module path it imports, each name it
+    imports and imports as, a keyword of a class pattern, and a text constant, since
     `getattr(module, "<name>")` reaches a function by its name as text."""
     names: dict[str, int] = {}
     for node in ast.walk(tree):
         found: list[str] = []
-        if isinstance(node, ast.Name):
-            found = [node.id]
-        elif isinstance(node, ast.Attribute):
-            found = [node.attr]
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            found = [node.value]
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            found = [alias.name.rsplit(".", 1)[-1] for alias in node.names]
-            found += [alias.asname for alias in node.names if alias.asname]
-        for name in found:
-            names[_bare(name)] = min(node.lineno, names.get(_bare(name), node.lineno))
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found = (getattr(node, "module", None) or "").split(".")
+            for alias in node.names:
+                found += [*alias.name.split("."), alias.asname or ""]
+        elif isinstance(node, ast.MatchClass):
+            found = list(node.kwd_attrs)
+        elif (text := _text(node)) is not None:
+            found = [text]
+        elif _name_of(node):
+            found = [_name_of(node)]
+        for name in filter(None, found):
+            names[name] = min(node.lineno, names.get(name, node.lineno))
     return names
 
 
-def _defined(tree: ast.AST) -> set[str]:
-    """The functions a module defines itself: an operation's own handler lives in one."""
-    return {
-        _bare(node.name)
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+def _is_write_module(path: str) -> bool:
+    """Whether a module path is the write module's, in full or as a relative import
+    writes it."""
+    return bool(path) and f".{WRITE_MODULE}".endswith(f".{path}")
 
 
-def _handler_reads(tree: ast.AST) -> list[int]:
-    """The lines where a module reads the attribute `handler`: an operation taken from
-    the registry gives its handler that way, under no name this census reads."""
-    return [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Attribute) and node.attr == "handler"
-    ]
-
-
-def _write_name(node: ast.AST) -> str:
-    """The name the node reads `ALLOWED`, or the function beneath it, by: a name, or an
-    attribute of a module. No text for any other node."""
-    name = ""
-    if isinstance(node, ast.Name):
-        name = node.id
-    elif isinstance(node, ast.Attribute):
-        name = node.attr
-    return name if _bare(name) == ALLOWED else ""
+def _takes_more(node: ast.Import | ast.ImportFrom) -> bool:
+    """Whether an import takes more of the write path than `ALLOWED` under its own name:
+    the write module itself, another name of it, or a name that holds `ALLOWED`."""
+    module = (getattr(node, "module", None) or "") if isinstance(node, ast.ImportFrom) else ""
+    for alias in node.names:
+        own = bool(module) and alias.name == ALLOWED and alias.asname in (None, ALLOWED)
+        holds = ALLOWED in alias.name or ALLOWED in (alias.asname or "")
+        if _is_write_module(f"{module}.{alias.name}".strip(".")):
+            return True
+        if (_is_write_module(module) or holds) and not own:
+            return True
+    return False
 
 
 def _true(node: ast.AST) -> bool:
@@ -149,7 +159,7 @@ def _true(node: ast.AST) -> bool:
 def _is_dry_run(call: ast.Call) -> bool:
     """Whether the write the call sends is a dry run as the draft step sends it: its
     first argument is `<write>.model_copy(update={...})`, where every key of the
-    update is written out as text and `dry_run` is the constant True."""
+    update is a str constant and each `dry_run` among them is the constant True."""
     if not call.args or not isinstance(write := call.args[0], ast.Call):
         return False
     if not (isinstance(write.func, ast.Attribute) and write.func.attr == "model_copy"):
@@ -158,7 +168,7 @@ def _is_dry_run(call: ast.Call) -> bool:
         if keyword.arg == "update" and isinstance(keyword.value, ast.Dict):
             keys = keyword.value.keys
             # An unpacked mapping has no key here, and a computed key may be `dry_run`.
-            if not all(isinstance(k, ast.Constant) for k in keys):
+            if not all(isinstance(k, ast.Constant) and isinstance(k.value, str) for k in keys):
                 return False
             flags = [
                 v
@@ -170,32 +180,32 @@ def _is_dry_run(call: ast.Call) -> bool:
 
 
 def _write_uses(tree: ast.AST) -> tuple[int, list[int]]:
-    """How many times a module calls `ALLOWED`, and the lines where it uses the function
-    any other way than as the function of the draft step's dry-run call. A call that is
-    no such dry run may write a fact. A read that binds the function to another name or
-    hands it on as a value, an import under another name and its name as text would
-    each let the module call it where this census sees no call. The same name behind
-    leading underscores is the function `ALLOWED` hands its write to."""
+    """How many times a module calls `ALLOWED`, and the lines that hold the function's
+    name any other way than as the function of the draft step's dry-run call or as its
+    import under its own name. A call that is no such dry run may write a fact. A read
+    that binds the function to another name or hands it on as a value, an import under
+    another name, a class pattern and a text that holds its name would each let the
+    module call it where this census counts no call. A longer name that holds it, such
+    as `_handle_memory_set`, is the function it hands its write to, and an import of
+    the write module or of another name of it reaches the functions beneath that one."""
     calls: set[int] = set()
     wrong: list[int] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _write_name(node.func) == ALLOWED:
+        if isinstance(node, ast.Call) and _name_of(node.func) == ALLOWED:
             calls.add(id(node.func))
             if not _is_dry_run(node):
                 wrong.append(node.lineno)
     for node in ast.walk(tree):
-        if _write_name(node):
-            if id(node) not in calls:
-                wrong.append(node.lineno)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if _bare(node.value) == ALLOWED:
-                wrong.append(node.lineno)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                name = alias.name.rsplit(".", 1)[-1]
-                renamed = alias.asname not in (None, ALLOWED)
-                if _bare(name) == ALLOWED and (name != ALLOWED or renamed):
-                    wrong.append(node.lineno)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            beyond = _takes_more(node)
+        elif isinstance(node, ast.MatchClass):
+            beyond = any(ALLOWED in attr for attr in node.kwd_attrs)
+        elif (text := _text(node)) is not None:
+            beyond = ALLOWED in text or WRITE_MODULE in text
+        else:
+            beyond = ALLOWED in _name_of(node) and id(node) not in calls
+        if beyond:
+            wrong.append(node.lineno)
     return len(calls), sorted(wrong)
 
 
@@ -217,14 +227,16 @@ def _correction_calls(tree: ast.AST) -> set[str]:
 
 
 def test_the_curator_writes_only_drafts_and_corrections() -> None:
-    """Fails when a module of the curator imports or names, as a name or as text, the
-    handler of any operation other than its own two, `namespace.audit` and
-    `namespace.validate`, or the function behind a handler named `<function>_op` other
-    than `memory.set`'s, reads an operation's `handler` attribute, uses `memory.set`'s
-    function any other way than as the function of the draft step's dry-run call, names
-    the module that accepts a plan, or calls a correction function other than open,
-    checkpoint, close, cancel and the three reads: each would let a pass change a fact,
-    which only a person's review may."""
+    """Fails when a module of the curator names, as a name, an import or a text, the
+    handler of any operation other than `namespace.audit` and `namespace.validate`, the
+    function behind a handler named `<function>_op` other than `memory.set`'s, or an
+    operation's `handler` attribute; holds the name of `memory.set`'s function any
+    other way than as the function of the draft step's dry-run call and its import;
+    imports the write module or another name of it; names the module that accepts a
+    plan; or calls a correction function other than open, checkpoint, close, cancel
+    and the three reads. Each would let a pass change a fact, which only a person's
+    review may. The handlers of the curator's own two operations are defined in its
+    modules and named nowhere in them."""
     handlers = _handlers(ALL_OPERATIONS)
     assert {ALLOWED, *OTHER_WRITES} <= handlers and len(handlers) > 300
     assert {path.name for path in MODULES} >= {
@@ -249,16 +261,20 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     corrected: set[str] = set()
     for name, path in names.items():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        refused = handlers - {ALLOWED} - _defined(tree) - REPORTS.get(name, set())
-        named = {n: line for n, line in _named(tree).items() if n in refused}
-        assert not named, f"{name}: a handler named, as a name or as text, at {named} (name: line)"
-        assert not _handler_reads(tree), (name, _handler_reads(tree))
-        assert ACCEPTING not in _named(tree), name
+        held = _named(tree)
+        # `handler`: an operation taken from the registry gives its handler by that name.
+        refused = (handlers | {"handler"}) - {ALLOWED} - REPORTS.get(name, set())
+        named = {n: line for n, line in held.items() if n in refused}
+        assert not named, (
+            f"{name}: a handler, or an operation's `handler`, named as a name or as text "
+            f"at {named} (name: line)"
+        )
+        assert ACCEPTING not in held, f"{name}:{held.get(ACCEPTING)} names the accepting module"
         beyond = _correction_calls(tree) - CORRECTION_CALLS
         assert not beyond, (name, sorted(beyond))
         corrected |= _correction_calls(tree)
         here, wrong = _write_uses(tree)
-        assert not wrong, f"{name}: lines {wrong} use {ALLOWED} outside the dry-run call"
+        assert not wrong, f"{name}: lines {wrong} hold {ALLOWED} outside the dry-run call"
         calls += here
     # The draft step's one call, so the check above is over a call that exists.
     assert calls == 1
@@ -279,6 +295,14 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             id="a dry run of another callee",
         ),
         pytest.param(
+            'async def f(w):\n    await handle_memory_set(replace(w, update={"dry_run": True}))\n',
+            id="a dry run of another copy",
+        ),
+        pytest.param(
+            'async def f(w, k):\n    await handle_memory_set(w.model_copy(update={"key": k}))\n',
+            id="a copy with no dry run",
+        ),
+        pytest.param(
             "async def f(w, later):\n"
             '    await handle_memory_set(w.model_copy(update={"dry_run": True, **later}))\n',
             id="an update that unpacks a mapping",
@@ -289,18 +313,13 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             id="an update with a computed key",
         ),
         pytest.param(
+            'async def f(w):\n    await handle_memory_set(w.model_copy(update={b"dry_run": True}))\n',
+            id="a dry run keyed by bytes",
+        ),
+        pytest.param(
             "async def f(w):\n"
             '    await handle_memory_set(w.model_copy(update={"dry_run": True, "dry_run": False}))\n',
-            id="a dry run set twice",
-        ),
-        pytest.param(
-            "async def f(w):\n"
-            '    await write._handle_memory_set(w.model_copy(update={"dry_run": True}))\n',
-            id="the function beneath it",
-        ),
-        pytest.param(
-            "from server.memory.app.write import _handle_memory_set\n",
-            id="the function beneath it, imported",
+            id="a dry run set and unset",
         ),
         pytest.param("write_fact = handle_memory_set\n", id="bound to another name"),
         pytest.param("write_fact = partial(write.handle_memory_set)\n", id="handed on"),
@@ -309,12 +328,36 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
             id="imported under another name",
         ),
         pytest.param('write_fact = getattr(write, "handle_memory_set")\n', id="named as text"),
+        pytest.param('send = getattr(write, b"handle_memory_set".decode())\n', id="named as bytes"),
+        pytest.param(
+            'send = pkgutil.resolve_name("server.memory.app.write:handle_memory_set")\n',
+            id="named inside a text",
+        ),
+        pytest.param(
+            "match write:\n    case object(handle_memory_set=send):\n        pass\n",
+            id="a class pattern",
+        ),
+        pytest.param(
+            "async def f(app, w):\n    await app.write._handle_memory_set(w)\n",
+            id="the function beneath it",
+        ),
+        pytest.param(
+            "from server.memory.app.write import _memory_set_phases\n",
+            id="another name of the write module",
+        ),
+        pytest.param(
+            "from server.memory.app.write import *\n", id="every name of the write module"
+        ),
+        pytest.param("from server.memory.app import write\n", id="the write module"),
+        pytest.param("import server.memory.app.write as w\n", id="the write module by its path"),
+        pytest.param("from . import write\n", id="the write module, relative"),
+        pytest.param('w = sys.modules["server.memory.app.write"]\n', id="the write module as text"),
     ],
 )
 def test_a_use_of_the_write_function_outside_a_dry_run_call_is_found(source: str) -> None:
     """Fails when the census passes a module that calls `memory.set`'s function other
-    than as the draft step's dry run, or that reaches it, or the function beneath it,
-    in a way the census counts no call for."""
+    than as the draft step's dry run, that holds its name in a way the census counts no
+    call for, or that imports the write module or another name of it."""
     _, wrong = _write_uses(ast.parse(source))
     assert wrong
 
@@ -333,14 +376,22 @@ def test_a_dry_run_call_of_the_write_function_is_counted(write: str) -> None:
     assert _write_uses(ast.parse(source)) == (1, [])
 
 
-def test_a_handler_is_found_by_text_by_its_private_name_and_through_the_registry() -> None:
-    """Fails when the census misses a handler a module holds as text or behind leading
-    underscores, or a read of an operation's `handler` attribute."""
+def test_a_name_is_found_as_text_in_a_module_path_and_in_a_class_pattern() -> None:
+    """Fails when the census misses a handler a module holds as text, the accepting
+    module in the path of an import, or an operation's `handler` however it is read."""
     by_text = ast.parse('pin = getattr(handlers, "handle_memory_pin")\n')
     assert _named(by_text) == {"pin": 1, "getattr": 1, "handlers": 1, "handle_memory_pin": 1}
-    assert "handle_memory_pin" in _named(ast.parse("from w import _handle_memory_pin as p\n"))
-    assert _handler_reads(ast.parse("x = 1\ny = OPERATIONS_BY_NAME[op].handler(w)\n")) == [2]
-    assert _handler_reads(ast.parse("handler = OPERATIONS_BY_NAME[op]\n")) == []
+    # The first line that holds a name, whatever order the walk meets its nodes in.
+    assert _named(ast.parse("f(a)\na = 1\n"))["a"] == 1
+    accepting = "from server.knowledge.app.corrections_apply import _accept\n"
+    assert ACCEPTING in _named(ast.parse(accepting))
+    for source in (
+        "send = OPERATIONS_BY_NAME[op].handler\n",
+        'send = getattr(OPERATIONS_BY_NAME[op], "handler")\n',
+        'send = vars(op)["handler"]\n',
+        "match op:\n    case Operation(handler=send):\n        pass\n",
+    ):
+        assert "handler" in _named(ast.parse(source)), source
 
 
 async def _lonely_op() -> None:
