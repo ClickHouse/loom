@@ -540,6 +540,7 @@ class _Source:
     ) -> None:
         self.issues, self.cands, self.down, self.facts = issues, cands, set(down), facts or {}
         self.calls: list[tuple[str, Any]] = []
+        self.on_loom = False
 
     def repos(self):
         return [REPO]
@@ -799,6 +800,36 @@ async def test_links_handler_serves_candidates_with_the_record_beside_them(links
     assert out.verdict == "not_computed" and out.computed_at == ""
     with pytest.raises(ValidationError):
         await h.handle_tracker_links(TrackerLinksInput(org=ORG, namespace=NS))
+
+
+@pytest.mark.asyncio
+async def test_a_binding_on_loom_s_store_has_no_computed_candidates(links_wired) -> None:
+    """The links worker computes no candidates over Loom's store: the stored list and its
+    stats are not read, the verdict is `not_computed`, and the record is still read."""
+    repo, holder = links_wired
+    repo.by_issue[7] = [_row(7, 9, rank=1, score=1.6, at=T0)]
+    repo.stats = {"issues": 1, "pairs": 1, "last_computed": T0}
+    holder["src"].on_loom = True
+    holder["src"].record = {7: [9]}
+    out = await h.handle_tracker_links(
+        TrackerLinksInput(org=ORG, namespace=NS, issue_number=7, include_record=True)
+    )
+    assert out.verdict == "not_computed" and out.items == [] and out.computed_at == ""
+    assert out.record == {"status": "served", "numbers": [9]}
+
+
+def test_no_worker_pass_covers_a_binding_on_loom_s_store(monkeypatch) -> None:
+    from server.tracker.workers import embed
+    from tests.unit import _tracker_loom as tl
+
+    tl.bind(monkeypatch, tl.loom_row())
+    try:
+        assert (tl.ORG, tl.NAMESPACE) not in wk.due_scope()
+        assert (tl.ORG, tl.NAMESPACE) not in embed.due_scope()
+    finally:
+        from server.tracker.app import registry_sources
+
+        registry_sources.reset_for_tests()
 
 
 def test_passes_floor_is_the_score_then_a_closing_keyword() -> None:

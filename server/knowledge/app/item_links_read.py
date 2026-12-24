@@ -228,6 +228,16 @@ async def scope_for(org: str, namespace: str, *, also: Iterable[str] = ()) -> Li
     return LinkScope(org, tuple(read), len(split.skipped), plan, mirrors, labels, downgraded)
 
 
+async def scope_over(org: str, namespaces: Iterable[str]) -> LinkScope:
+    """The scope of a links read over exactly `namespaces`, each authorized already and
+    with no fan-out: a tracker binding on Loom's store reads its own namespaces' links."""
+    read = sorted(set(namespaces))
+    plan = await source_access.prepare(org, read)
+    labels = await label_scope.scope(org, read)
+    mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
+    return LinkScope(org, tuple(read), 0, plan, mirrors, labels)
+
+
 _EXTRACTOR: Final = "startsWith(asserter, 'extractor:')"
 
 

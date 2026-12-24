@@ -1,0 +1,160 @@
+# Tracker binding over Loom's store
+
+A tracker binding with `store: loom` reads no external database. It serves the
+[record contract](record-contract.md) from the documents, facets and strong links that
+Loom already holds in a set of namespaces, such as the issues and pull requests a
+[GitHub source](../../architecture/document-sources.md#a-github-source) syncs. `tracker.item`, `tracker.links`,
+`tracker.release` and `tracker.answer` answer from it with no external registration, no
+credential and no feed job.
+
+## What it reads
+
+- **Items.** The documents of the binding's read namespaces whose address matches a
+  family's template: issues at `github://{container}/issues/{number}` and change requests
+  at `github://{container}/pull/{number}` by default. Only the containers a tracker
+  namespace lists in `repos` are read, as for any tracker namespace.
+- **Item columns.** `id`, `source_id`, `number`, `url`, `title`, `body`, `author`,
+  `is_private`, `created_at` and `updated_at` come from the document itself. Every other
+  column comes from the facet field `columns` maps it to, or reads as its contract default.
+  The title drops the `#<number> ` prefix a code-host document carries.
+- **Edges.** The strong links between two items the caller reads, of the relations
+  `relations` maps to edge types, each end followed through a `moved` alias. A lead link,
+  a removed link and a link whose validity ended are not edges.
+- **Derived tables.** A table of `tables` is built from one family's items: one row per
+  item, or one per value of its `explode` facet. Its columns read facets (`facet:<field>`),
+  item columns (`item:<column>`, `item:container`) or the exploded value (`explode`),
+  each optionally followed by `|upper` or `|lower`.
+
+A logical table the binding does not project reads as an empty table, and the templates
+that need it answer `not_provided`, naming it.
+
+## The spec
+
+Only `store_spec.read_namespaces` is required:
+
+```bash
+loom call tracker.source.add org=acme name=code store=loom \
+  namespaces:='[{"namespace":"qa-team","repos":["acme/widgets"]}]' \
+  store_spec:='{"read_namespaces":["team"]}' dry_run:=true
+```
+
+The answer carries the spec the binding stores, with every default written out:
+
+```json
+{
+  "read_namespaces": ["team"],
+  "kinds": {
+    "issue": { "kind": "github", "address": "github://{container}/issues/{number}" },
+    "change": { "kind": "github", "address": "github://{container}/pull/{number}" }
+  },
+  "columns": { "state": "state", "merged_at": "merged_at", "base_branch": "base_ref" },
+  "relations": {
+    "fixes": "fixes",
+    "references": "references",
+    "duplicate_of": "duplicate_of",
+    "caused_by": "caused_by",
+    "backport_of": "backport_of",
+    "reverts": "reverts"
+  },
+  "tables": {}
+}
+```
+
+- `kinds` defaults to the `github` kind's issues and change requests. A template names
+  `{container}` and `{number}` once each and ends with `{number}`.
+- `columns` defaults to the facets the `github` kind writes on a change request when every
+  family is of that kind, and to none otherwise. An explicit `{}` is kept.
+- `relations` defaults to the contract's relations under their own names. Each relation
+  must be registered in one of the read namespaces.
+- `tables` has no default: the `github` kind writes no release facets, so `release_items`
+  reads as empty until a spec derives it, for example:
+
+  ```json
+  {
+    "release_items": {
+      "family": "issue",
+      "explode": "release",
+      "columns": {
+        "release_version": "explode",
+        "issue_number": "item:number",
+        "issue_repo": "item:container",
+        "status": "facet:release_status",
+        "issue_state": "facet:state|upper",
+        "fix_version": "facet:fix_version",
+        "updated_at": "item:updated_at"
+      }
+    }
+  }
+  ```
+
+`tracker.source.add` refuses a spec with more read namespaces than
+`knowledge_search_max_namespaces`, a mirror or derived namespace, a namespace the caller
+does not administer, a kind that is no source kind or keeps no numbered items, an address
+outside its kind's, and a relation no read namespace registers. The add waits until every
+replica runs a build that reads such bindings, and answers 503 `rollout_incomplete` until
+then.
+
+## Item ids
+
+An item's id is `item_id(<family>, <host document id>)`: the host's stable id of the
+document (`source_document_id` in its metadata), which a move or a change of visibility
+keeps. A document without one takes its address instead, so its id changes when it
+moves. An edge's ends carry the same ids as the items.
+
+## Who reads what
+
+A binding reads only its own org's namespaces, and each read only what its caller may
+read:
+
+- the read namespaces the caller may view, under a narrowed token's audience;
+- the derived shadows of those namespaces whose label sets the caller holds;
+- no document with an access list, no superseded version, and no body of a document with
+  hidden text;
+- no edge whose other end the caller cannot read; such an edge is dropped and never
+  counted.
+
+A read namespace whose grant could not be verified refuses the read. A namespace the
+directory classifies restricted gives private rows, which a standard tracker namespace
+does not serve. Background workers never read a binding on Loom's store: it has no
+caller.
+
+## What it does not serve
+
+- **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
+  its record's `fixes` come from the binding's strong links.
+- **The tracker's own vector index.** No worker embeds a binding on Loom's store, so
+  `tracker.similar` finds no items on it.
+- **Credential operations.** `tracker.source.rotate` and `tracker.source.inspect` refuse
+  a binding on Loom's store with `NOT_EXTERNAL`, and `tracker.source.set_mapping` refuses
+  `store` and `store_spec` with `store_switch_unsupported`.
+
+## Checking a binding
+
+`tracker.source.check` and `loom tracker-contract-check` report a binding on Loom's store
+from its stored spec, with no credential: what it provides, the columns it holds and each
+template's readiness. `tracker.source.list` shows its row with `store: loom` and
+`mode: loom`, a closed breaker, no freshness counts and no feed, and its `store_spec` to an
+admin of every one of its namespaces.
+
+## Cache and erasure
+
+A read's rows stay in the process cache for at most `tracker_loom_store_cache_ttl_s`
+seconds (30 by default, at most 300; 0 caches nothing), keyed by the caller's read scope.
+A deleted or erased document leaves tracker answers within that bound. The binding keeps
+no copy of the documents, facets or links it reads; its registry row holds namespace
+names, kinds, facet fields and relation names, and no content.
+
+## Load
+
+A read by item ref or by one column's values reads only those items' rows: the statement
+binds their addresses against the documents' primary key, or a facet value against the
+facets' key. A list read with neither, such as counts by severity, reads every item of
+the namespace's containers. `bench/tracker_store_load.py` loads a store of a given size
+on a dedicated ClickHouse and measures each tracker op's latency against its budget; it
+makes no provider call.
+
+## Related
+
+- [Record contract](record-contract.md): tables, columns, mapping mode, sources
+- [Tracker overview](overview.md): what the ops answer
+- [Configuration reference](../../reference/configuration.md#tracker)

@@ -1,0 +1,130 @@
+"""The gate of a tracker binding on Loom's store: what its caller reads of it, and its reads
+through Loom's own ClickHouse client.
+
+A binding reads only its own org's namespaces, intersected with the caller's reach: each
+read namespace the caller may view (`authz.row_reach`, which also applies a narrowed
+audience), their derived shadows the caller's label scope admits, and no document row the
+label condition leaves out (`label_scope.namespaces_sql`). A verdict that could not be
+verified refuses the read rather than narrowing it in silence. `ReadScope.digest` hashes
+all of it, so the rows cache never serves one caller's rows to another.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from typing import Any
+
+from server.auth import authz
+from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
+from server.core import ch, label_scope, naming
+from server.operations.base import Role
+from server.settings import settings
+from server.tracker.domain import store_loom
+from server.tracker.domain.contract import ContractFailed
+from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.namespaces import TrackerNamespace
+from server.tracker.domain.scope import ReadScope
+
+
+def configured(cfg: TrackerNamespace) -> bool:
+    """A binding on Loom's store is configured once its stored spec parses."""
+    return cfg.store_spec is not None
+
+
+async def ensure(cfg: TrackerNamespace) -> None:
+    """The contract check of a binding on Loom's store: its stored spec parses. Its report
+    follows from the spec (`store_loom.report`); nothing is read."""
+    if cfg.store_spec is None:
+        raise ContractFailed(f"{cfg.source}: store_spec does not parse")
+
+
+async def read_scope(cfg: TrackerNamespace) -> ReadScope:
+    """What the current caller reads of `cfg`'s binding. Raises `TrackerUnavailable` with
+    no signed-in caller where auth is required (a worker never reads one), and when a read
+    namespace's grant could not be verified."""
+    from server.identity.app import namespace_classification
+
+    if current_auth() is None and settings.auth_required:
+        raise TrackerUnavailable(
+            "a tracker binding on Loom's store reads only for a signed-in caller"
+        )
+    spec = cfg.store_spec
+    if spec is None:
+        raise TrackerUnavailable("the binding's stored spec does not parse")
+    verdicts = await asyncio.gather(
+        *(authz.row_reach(cfg.org, ns, Role.VIEWER) for ns in spec.read_namespaces)
+    )
+    if any(v is None for v in verdicts):
+        note_answered_unverified()
+        raise TrackerUnavailable("the binding's read namespaces could not be verified")
+    readable = sorted(ns for ns, ok in zip(spec.read_namespaces, verdicts, strict=True) if ok)
+    label_params: dict[str, Any] = {}
+    shadows: list[str] = []
+    label_sql = "0"
+    if readable:  # the label condition has no form for no target
+        label = await label_scope.scope(cfg.org, readable)
+        label_sql = label_scope.namespaces_sql(label, label_params, prefix="lgs")
+        shadows = sorted(label.shadows)
+    flags = await asyncio.gather(
+        *(namespace_classification.is_restricted(cfg.org, ns) for ns in readable)
+    )
+    restricted = [ns for ns, flag in zip(readable, flags, strict=True) if flag]
+    # a restricted namespace's shadow holds its private items too
+    private = sorted({*restricted, *(s for s in shadows if naming.target_of(s) in restricted)})
+    prefixes: dict[str, tuple[str, ...]] = {
+        family: store_loom.address_prefixes(fs.address, cfg.repos)
+        for family, fs in (spec.kinds or {}).items()
+    }
+    params = {
+        "lg_org": cfg.org,
+        "lg_ns_all": [*readable, *shadows],
+        "lg_restricted": private,
+        **label_params,
+        **store_loom.read_params(spec, prefixes),
+    }
+    material = [
+        store_loom.spec_digest(spec),
+        readable,
+        shadows,
+        label_sql,
+        sorted(label_params.items()),
+        restricted,
+        list(cfg.repos),
+    ]
+    digest = hashlib.sha256(json.dumps(material, default=str).encode()).hexdigest()[:16]
+    return ReadScope(
+        digest,
+        tuple(readable),
+        tuple(restricted),
+        tuple(shadows),
+        label_sql,
+        prefixes,
+        params,
+    )
+
+
+async def query_rows(
+    sql: str,
+    params: dict[str, Any],
+    *,
+    scope: ReadScope,
+    tag: str,
+    max_execution_s: float | None,
+    query_settings: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """A projected statement's rows, read with Loom's own client under the scope's values,
+    tagged after the request's operation, so the query log counts them as its own."""
+    limit = max_execution_s or settings.tracker_live_text_budget_ms / 1000
+    with ch.query_step_tag(f"tracker.loom_store.{tag}"):
+        rows: list[dict[str, Any]] = await ch.get_client().query_all(
+            sql,
+            {**params, **scope.params},
+            settings={"max_execution_time": limit, **(query_settings or {})},
+        )
+    return rows
+
+
+__all__ = ["configured", "ensure", "query_rows", "read_scope"]

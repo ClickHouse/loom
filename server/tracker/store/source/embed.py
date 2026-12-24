@@ -11,6 +11,7 @@ from typing import Any
 
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.tracker.domain.store_loom import ItemBound
 from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import split_source, upstream_dt
@@ -105,6 +106,7 @@ class EmbedReads(SourceBase):
             cache_key=["embed_items_by_number", kind, body_chars, refs, stamp],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=1.0,
+            bound=ItemBound(refs=tuple(refs)),
         )
         return [self._embed_item(kind, r) for r in rows]
 

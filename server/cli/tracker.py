@@ -257,7 +257,8 @@ def _render_contract_report(rep: Any) -> list[str]:
     from server.tracker.app.sources import template_readiness
 
     d = rep.to_dict()
-    lines = [f"{d['source']} ({d['database']}): {'OK' if d['ok'] else 'FAIL'} — {d['summary']}"]
+    where = "Loom's store" if d["mode"] == "loom" else d["database"]
+    lines = [f"{d['source']} ({where}): {'OK' if d['ok'] else 'FAIL'} — {d['summary']}"]
     lines.append("  optional present: " + (", ".join(d["optional_present"]) or "-"))
     if d["optional_incomplete"]:
         lines.append(
@@ -367,6 +368,11 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
         try:
             for key in keys:
                 ep = eps.get(key)
+                if ep is not None and ep.store == "loom":
+                    # Checked from its stored spec: no external client, no credential
+                    json_out = bool(getattr(args, "json", False))
+                    rc = max(rc, _loom_check(key, ep, reports, json_out=json_out))
+                    continue
                 if ep is None or not sources.credential_configured(key):
                     print(
                         f"{key}: not configured (endpoint or credential missing)",
@@ -428,6 +434,29 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
         return rc
 
     return run_connected(_run, org_free=reads("reads the tracker source registry"))
+
+
+def _loom_check(key: str, ep: Any, reports: dict[str, Any], *, json_out: bool) -> int:
+    """Check a binding on Loom's store from its stored spec: its report goes in `reports`
+    and is printed unless `json_out`. 1 when the report fails or the spec does not parse
+    (printed), else 0."""
+    import dataclasses
+
+    from server.tracker.app.sources import template_readiness
+    from server.tracker.domain import store_loom
+
+    spec = store_loom.parse_spec(ep.store_spec_json)
+    if spec is None:
+        print(f"{key} (Loom's store): FAIL — store_spec does not parse", file=sys.stderr)
+        return 1
+    rep = dataclasses.replace(store_loom.report(spec), source=key)
+    out = rep.to_dict()
+    if json_out:
+        out["readiness"] = [r.model_dump() for r in template_readiness(rep)]
+    else:
+        print("\n".join(_render_contract_report(rep)))
+    reports[key] = out
+    return 0 if out["ok"] else 1
 
 
 def register_tracker_contract_check(sub: Any) -> None:

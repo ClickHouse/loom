@@ -11,6 +11,7 @@ from typing import Any
 from server.core import bm25
 from server.settings import settings
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_REFERENCES
+from server.tracker.domain.store_loom import ItemBound
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import similar_row, split_source, str_list, upstream_dt
 
@@ -51,6 +52,7 @@ class SimilarReads(SourceBase):
                 {"refs": refs},
                 cache_key=["item", refs],
                 budget_ms=self._similar_budget(),
+                bound=ItemBound(refs=tuple(refs)),
             ),
             self._rows(
                 "similar_item_pr",
@@ -63,6 +65,7 @@ class SimilarReads(SourceBase):
                 {"refs": refs},
                 cache_key=["item", refs],
                 budget_ms=self._similar_budget(),
+                bound=ItemBound(refs=tuple(refs)),
             ),
         )
         rows = issues or prs
@@ -369,6 +372,7 @@ class SimilarReads(SourceBase):
             params,
             cache_key=["mentions", refs, sorted(kinds), before, exclude],
             budget_ms=self._similar_budget(),
+            bound=ItemBound(refs=tuple(refs)),
         )
         out = [similar_row(r) for r in rows]
         order = {n: i for i, n in enumerate(numbers)}

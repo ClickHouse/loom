@@ -8301,6 +8301,11 @@ settings:
   # empty result is kept at most 60 s. [restart]
   # tracker_live_cache_ttl_s: 300.0
 
+  # Seconds a tracker read over Loom's store serves its rows from the process cache; a
+  # deleted or erased document leaves tracker answers within this bound. 0 = no cache.
+  # [live]
+  # tracker_loom_store_cache_ttl_s: 30.0
+
   # Kill switch: off = every tracker read answers `tracker_unavailable`. [restart]
   # tracker_live_serve: true
 

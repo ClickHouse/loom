@@ -27789,6 +27789,35 @@ export interface TrackerSimilarOutput {
   namespaces?: string[];
 }
 
+export interface StoreSpec {
+  /** The namespaces whose documents it reads. */
+  read_namespaces: string[];
+  /** Per family (issue, change): kind and address template. */
+  kinds?: Record<string, FamilySpec> | null;
+  /** Item column -> the facet field that holds it. */
+  columns?: Record<string, string> | null;
+  /** Edge type -> the link relation that holds it. */
+  relations?: Record<string, string> | null;
+  /** Derived tables by contract name. */
+  tables?: Record<string, DerivedTable>;
+}
+
+export interface FamilySpec {
+  /** The source kind that writes them. */
+  kind: string;
+  /** The address template, e.g. github://{container}/issues/{number}. */
+  address: string;
+}
+
+export interface DerivedTable {
+  /** The family whose items the rows come from. */
+  family: "issue" | "change";
+  /** A facet field: one row per value of it. */
+  explode?: string | null;
+  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  columns?: Record<string, string>;
+}
+
 export interface TrackerSourceNamespaceSpec {
   /** qa-<team>; standard or restricted. */
   namespace: string;
@@ -27814,18 +27843,22 @@ export interface TrackerSourceAddInput {
   org: string;
   /** Source name: 2–32 lower-case letters, digits, - or _. */
   name: string;
-  /** ClickHouse host (a URL is accepted; only the host is kept). */
-  host: string;
+  /** ClickHouse host (a URL is accepted; only the host is kept). Required for store external. */
+  host?: string;
   /** HTTPS port (8443 on ClickHouse Cloud). */
   port?: number;
   /** TLS. */
   secure?: boolean;
-  /** The database holding the contract views. */
-  database: string;
-  /** A READ-ONLY user (SELECT on the views and system.columns). */
-  user: string;
+  /** The database holding the contract views. Required for store external. */
+  database?: string;
+  /** A READ-ONLY user (SELECT on the views and system.columns). Required for store external. */
+  user?: string;
   /** Stored encrypted at rest; never returned. */
-  password: string;
+  password?: string;
+  /** external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. */
+  store?: "external" | "loom";
+  /** For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. */
+  store_spec?: StoreSpec | null;
   /** The tracker namespaces reading this source. */
   namespaces: TrackerSourceNamespaceSpec[];
   /** Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {l */
@@ -27859,6 +27892,8 @@ export interface TrackerSourceAddOutput {
   written?: boolean;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
+  store?: string;
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceCheckInput {
@@ -27890,6 +27925,7 @@ export interface TrackerSourceCheckOutput {
   id_basis?: "upstream_id" | "source_id" | "";
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
+  store?: string;
 }
 
 export interface TrackerSourceInspectInput {
@@ -28000,6 +28036,10 @@ export interface TrackerSourceSetMappingInput {
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
+  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  store?: "external" | "loom" | null;
+  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceSetMappingOutput {

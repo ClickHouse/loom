@@ -1,0 +1,310 @@
+"""A tracker binding on Loom's store, in its pure parts: the spec it stores and the defaults
+it fills, the addresses its templates name, the contract report it gives, and the rewrite
+of a reader's statement onto the projections, which names every value only as a bound
+parameter and fails closed on a table it does not project."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from pydantic import ValidationError
+
+from server.tracker.domain import store_loom
+from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.contract import CONTRACT_RELATIONS
+from server.tracker.domain.mapping import MappingError, stub_sql
+from server.tracker.domain.scope import ReadScope
+from server.tracker.domain.store_loom import ItemBound, StoreSpec
+
+DB = store_loom.LOOM_STORE_DB
+
+
+def _spec(**raw: object) -> StoreSpec:
+    return store_loom.filled(StoreSpec.model_validate({"read_namespaces": ["team"], **raw}))
+
+
+RELEASES = _spec(
+    tables={
+        "release_items": {
+            "family": "issue",
+            "explode": "release",
+            "columns": {
+                "release_version": "explode",
+                "issue_number": "item:number",
+                "issue_repo": "item:container",
+                "issue_state": "facet:state|lower",
+                "status": "facet:release_status",
+            },
+        }
+    }
+)
+
+
+def _scope(spec: StoreSpec, repos: tuple[str, ...] = ("acme/widgets",)) -> ReadScope:
+    prefixes = {f: store_loom.address_prefixes(fs.address, repos) for f, fs in spec.kinds.items()}
+    return ReadScope(
+        digest="d",
+        namespaces=("team",),
+        label_sql="namespace = {lgs_t0:String}",
+        prefixes=prefixes,
+        params={"lgs_t0": "team", **store_loom.read_params(spec, prefixes)},
+    )
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> None:
+    store_loom.reset_for_tests()
+
+
+# --- the spec ----------------------------------------------------------------------
+
+
+def test_a_spec_naming_only_its_namespaces_reads_the_github_kind() -> None:
+    spec = store_loom.default_spec(["team"])
+    assert {f: (s.kind, s.address) for f, s in spec.kinds.items()} == {
+        "issue": ("github", "github://{container}/issues/{number}"),
+        "change": ("github", "github://{container}/pull/{number}"),
+    }
+    assert spec.columns == dict(store_loom.GITHUB_COLUMNS)
+    assert spec.relations == {r: r for r in CONTRACT_RELATIONS}
+    assert spec.tables == {}
+
+
+def test_an_explicit_empty_map_is_kept_and_another_kind_gets_no_github_columns() -> None:
+    assert _spec(columns={}, relations={}).columns == {}
+    other = _spec(kinds={"issue": {"kind": "tickets", "address": "tickets://{container}/{number}"}})
+    assert other.columns == {}
+    assert set(other.kinds) == {"issue"}
+
+
+def test_the_stored_spec_round_trips_and_a_bad_one_parses_to_none() -> None:
+    spec = store_loom.default_spec(["team", "ops"])
+    assert store_loom.parse_spec(store_loom.spec_json(spec)) == spec
+    assert store_loom.parse_spec("") is None
+    assert store_loom.parse_spec("{") is None
+    assert store_loom.parse_spec('{"read_namespaces": []}') is None
+    # a stored spec without its defaults is read filled
+    assert store_loom.parse_spec('{"read_namespaces":["team"]}') == spec.model_copy(
+        update={"read_namespaces": ["team"]}
+    )
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "github://{container}/issues",  # no number
+        "github://{container}/{container}/{number}",  # two containers
+        "github://{number}/{container}",  # does not end with the number
+        "{container}/issues/{number}",  # no scheme
+        "github://{container}/is'sues/{number}",  # a quote
+        "github://{container}/is sues/{number}",  # a space
+    ],
+)
+def test_an_address_template_outside_the_form_is_refused(address: str) -> None:
+    with pytest.raises(ValidationError):
+        _spec(kinds={"issue": {"kind": "github", "address": address}})
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"read_namespaces": []},
+        {"read_namespaces": ["team", "team"]},
+        {"read_namespaces": ["Team Space"]},
+        {"read_namespaces": ["team"], "columns": {"title": "title"}},  # a core column
+        {"read_namespaces": ["team"], "columns": {"no_such_column": "x"}},
+        {"read_namespaces": ["team"], "columns": {"state": "Not A Field"}},
+        {"read_namespaces": ["team"], "relations": {"fixes": "Fixes Now"}},
+        {
+            "read_namespaces": ["team"],
+            "kinds": {"epic": {"kind": "github", "address": "a://{container}/{number}"}},
+        },
+        {"read_namespaces": ["team"], "tables": {"github_issues": {"family": "issue"}}},
+        {"read_namespaces": ["team"], "tables": {"edges": {"family": "issue"}}},
+        {"read_namespaces": ["team"], "tables": {"qa_bugs": {"family": "issue"}}},
+        {
+            "read_namespaces": ["team"],
+            "tables": {"release_items": {"family": "issue", "columns": {"nope": "facet:x"}}},
+        },
+        {
+            "read_namespaces": ["team"],
+            "tables": {"release_items": {"family": "issue", "columns": {"status": "sql:1"}}},
+        },
+        {
+            "read_namespaces": ["team"],
+            "tables": {"release_items": {"family": "issue", "columns": {"status": "item:nope"}}},
+        },
+        {  # an explode source with no explode field
+            "read_namespaces": ["team"],
+            "tables": {"release_items": {"family": "issue", "columns": {"status": "explode"}}},
+        },
+        {  # an explode field no column reads
+            "read_namespaces": ["team"],
+            "tables": {"release_items": {"family": "issue", "explode": "release"}},
+        },
+        {"read_namespaces": ["team"], "unknown": 1},
+    ],
+)
+def test_a_spec_outside_the_form_is_refused(raw: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        StoreSpec.model_validate(raw)
+
+
+def test_the_derivable_tables_leave_out_the_item_tables_edges_and_restricted_ones() -> None:
+    assert "release_items" in store_loom.DERIVABLE
+    for table in ("github_issues", "github_prs", "edges", "item_aliases", "qa_bugs"):
+        assert table not in store_loom.DERIVABLE
+
+
+# --- addresses -----------------------------------------------------------------------
+
+
+def test_a_ref_and_its_address_name_each_other() -> None:
+    spec = store_loom.default_spec(["team"])
+    issue = spec.kinds["issue"].address
+    assert store_loom.address_of(issue, "acme/widgets#07") == "github://acme/widgets/issues/7"
+    assert store_loom.address_of(issue, "acme/widgets") is None
+    assert store_loom.address_of(issue, "acme/widgets#x") is None
+    assert store_loom.ref_of_address(spec, "github://acme/widgets/pull/9") == (
+        "change",
+        "acme/widgets#9",
+    )
+    assert store_loom.ref_of_address(spec, "github://acme/widgets/issues/9/comments") is None
+    assert store_loom.ref_of_address(spec, "https://example.com/acme/widgets/issues/9") is None
+    pattern = store_loom.address_regex(issue)
+    m = re.fullmatch(pattern, "github://acme/widgets/issues/12")
+    assert m is not None and m.groups() == ("acme/widgets", "12")
+    assert store_loom.address_prefixes(issue, ["acme/widgets", "acme/tools"]) == (
+        "github://acme/widgets/issues/",
+        "github://acme/tools/issues/",
+    )
+
+
+# --- the report ----------------------------------------------------------------------
+
+
+def test_the_report_provides_the_projected_tables_and_holds_only_their_real_columns() -> None:
+    report = store_loom.report(RELEASES)
+    assert report.mode == "loom" and report.ok
+    assert report.database == DB
+    for table in ("github_issues", "github_prs", "edges", "release_items"):
+        assert report.provides(table)
+    assert not report.provides("qa_bugs")
+    assert "qa_bugs" in report.stubbed
+    assert report.has_column("github_issues", "title")
+    assert report.has_column("github_prs", "is_merged")  # from the state facet
+    assert report.has_column("github_prs", "base_branch")
+    assert not report.has_column("github_issues", "labels")  # no facet holds it
+    assert report.has_column("release_items", "status")
+    assert not report.has_column("release_items", "fix_version")
+    without_state = store_loom.report(_spec(columns={}))
+    assert not without_state.has_column("github_prs", "is_merged")
+    assert not without_state.provides("release_items")
+
+
+# --- the rewrite ---------------------------------------------------------------------
+
+
+def test_referenced_reads_the_named_columns_and_every_column_for_a_star() -> None:
+    sql = f"SELECT p.title, count(*) AS n FROM {DB}.github_prs AS p WHERE is_merged = 1"
+    assert store_loom.referenced(sql, "github_prs") == {"title", "is_merged"}
+    assert store_loom.referenced(f"SELECT * FROM {DB}.github_prs", "github_prs") == set(
+        COLUMNS_READ["github_prs"]
+    )
+    # a column name inside a longer word is not read
+    assert "number" not in store_loom.referenced("SELECT pr_number FROM t", "github_issues")
+
+
+def test_a_rewrite_leaves_no_store_reference_and_stubs_an_unprojected_table() -> None:
+    sql = (
+        f"SELECT i.title, b.bug_id FROM {DB}.github_issues FINAL AS i"
+        f" LEFT JOIN {DB}.qa_bugs AS b ON 1"
+    )
+    out, extra = store_loom.rewrite(sql, RELEASES, _scope(RELEASES))
+    assert f"{DB}." not in out
+    assert stub_sql("qa_bugs") in out
+    assert "FROM loom.documents FINAL" in out
+    assert extra == {}
+
+
+def test_a_statement_on_a_table_outside_the_contract_fails_closed() -> None:
+    with pytest.raises(MappingError, match="does not project"):
+        store_loom.rewrite(f"SELECT 1 FROM {DB}.system_tables", RELEASES, _scope(RELEASES))
+
+
+def test_every_value_is_a_bound_parameter() -> None:
+    """Names and values a caller or the spec chooses never reach the statement's text."""
+    spec = _spec(
+        read_namespaces=["zzns-one"],
+        kinds={
+            "issue": {"kind": "zzkind", "address": "zzscheme://{container}/zzi/{number}"},
+            "change": {"kind": "zzkind", "address": "zzscheme://{container}/zzc/{number}"},
+        },
+        columns={"state": "zzstate", "merged_at": "zzmerged"},
+        relations={"fixes": "zzfixes"},
+        tables={
+            "release_items": {
+                "family": "issue",
+                "explode": "zzrelease",
+                "columns": {"release_version": "explode", "status": "facet:zzstatus"},
+            }
+        },
+    )
+    scope = _scope(spec, ("zzorg/zzrepo",))
+    reads = [
+        (f"SELECT * FROM {DB}.github_issues FINAL", ItemBound(refs=("zzorg/zzrepo#4",))),
+        (f"SELECT * FROM {DB}.github_prs FINAL", None),
+        (f"SELECT * FROM {DB}.edges", None),
+        (f"SELECT * FROM {DB}.release_items", ItemBound(facet=("release_version", ("zz9",)))),
+    ]
+    for sql, bound in reads:
+        out, extra = store_loom.rewrite(sql, spec, scope, bound)
+        assert "zz" not in out, out
+        assert all(f"{{{k}:" in out for k in extra)
+    assert "zzfixes" in scope.params["lg_rel_names"]
+
+
+def test_a_refs_bound_names_each_family_address_and_a_large_one_reads_the_whole_table() -> None:
+    spec = store_loom.default_spec(["team"])
+    scope = _scope(spec)
+    sql = f"SELECT source_id, title FROM {DB}.github_issues FINAL"
+    out, extra = store_loom.rewrite(sql, spec, scope, ItemBound(refs=("acme/widgets#3", "bad")))
+    assert extra == {"lg_bound": ["github://acme/widgets/issues/3", "github://acme/widgets/pull/3"]}
+    assert "{lg_bound:Array(String)}" in out
+    many = tuple(f"acme/widgets#{i}" for i in range(store_loom.BOUND_REFS_MAX + 1))
+    whole, extra = store_loom.rewrite(sql, spec, scope, ItemBound(refs=many))
+    assert extra == {} and "lg_bound" not in whole
+
+
+def test_a_facet_bound_applies_only_where_one_text_facet_holds_the_column() -> None:
+    scope = _scope(RELEASES)
+    sql = f"SELECT issue_number FROM {DB}.release_items WHERE release_version = {{v:String}}"
+    out, extra = store_loom.rewrite(
+        sql, RELEASES, scope, ItemBound(facet=("release_version", ("1.2", "1.2")))
+    )
+    assert extra == {"lg_bf": "release", "lg_bv": ["1.2"]}
+    assert "{lg_bv:Array(String)}" in out
+    # a case-changed source compares other than its stored text: no bound
+    lowered = f"SELECT issue_number FROM {DB}.release_items WHERE issue_state = 'open'"
+    _, extra = store_loom.rewrite(
+        lowered, RELEASES, scope, ItemBound(facet=("issue_state", ("open",)))
+    )
+    assert extra == {}
+    # a column no facet holds: no bound
+    issues = f"SELECT number FROM {DB}.github_issues FINAL WHERE primary_component = 'x'"
+    out, extra = store_loom.rewrite(
+        issues, RELEASES, scope, ItemBound(facet=("primary_component", ("x",)))
+    )
+    assert extra == {} and "lg_bf" not in out
+
+
+def test_a_projection_is_rendered_once_per_shape() -> None:
+    spec = store_loom.default_spec(["team"])
+    scope = _scope(spec)
+    sql = f"SELECT title FROM {DB}.github_issues FINAL"
+    first, _ = store_loom.rewrite(sql, spec, scope, ItemBound(refs=("acme/widgets#1",)))
+    again, _ = store_loom.rewrite(sql, spec, scope, ItemBound(refs=("acme/widgets#2",)))
+    assert first == again
+    unbound, _ = store_loom.rewrite(sql, spec, scope)
+    assert unbound != first

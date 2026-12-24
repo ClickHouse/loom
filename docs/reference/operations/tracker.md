@@ -325,7 +325,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 ## `tracker.source.add`
 
-Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it.
+Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it…
 
 `POST /v1/tracker.source.add` · not served over MCP · role `writer` · write · audited · experimental
 
@@ -333,12 +333,14 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org registering the source. |
 | `name` | `str` | required | Source name: 2–32 lower-case letters, digits, - or _. |
-| `host` | `str` | required | ClickHouse host (a URL is accepted; only the host is kept). |
+| `host` | `str` | `''` | ClickHouse host (a URL is accepted; only the host is kept). |
 | `port` | `int` | `8443` | HTTPS port (8443 on ClickHouse Cloud). |
 | `secure` | `bool` | `True` | TLS. |
-| `database` | `str` | required | The database holding the contract views. |
-| `user` | `str` | required | A READ-ONLY user (SELECT on the views and system.columns). |
-| `password` | `str` | required | Stored encrypted at rest; never returned. |
+| `database` | `str` | `''` | The database holding the contract views. |
+| `user` | `str` | `''` | A READ-ONLY user (SELECT on the views and system.columns). |
+| `password` | `str` | `''` | Stored encrypted at rest; never returned. |
+| `store` | `Literal['external', 'loom']` | `'external'` | external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. |
+| `store_spec` | `StoreSpec \| None` | `None` | For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. |
 | `namespaces` | `list[TrackerSourceNamespaceSpec]` | required | The tracker namespaces reading this source. |
 | `mapping` | `dict[str, Any] \| None` | `None` | Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {lit}, {concat}, {coalesce}, {eq}, {in}, {has}, {cast}, {lower}. |
 | `dry_run` | `bool` | `False` | Run every check and write nothing; a schema that fails the contract is returned with view_templates instead of refused. |
@@ -356,6 +358,8 @@ Register a tracker source: a ClickHouse endpoint and database holding the record
 | `written` | `bool` | True when the source and its namespaces were stored; False on a dry run. |
 | `view_templates` | `dict[str, str]` | On a dry run: table -> a view draft for each required table the schema fails; `{}` when it meets the contract or a `mapping` was given. |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace the add names; its declared containers are read once the source is stored, so a dry run leaves them unchecked. |
+| `store` | `str` | What the binding reads: external or loom. |
+| `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for an external source. |
 
 ## `tracker.source.check`
 
@@ -384,6 +388,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `id_basis` | `Literal['upstream_id', 'source_id', '']` | What item ids follow: upstream_id when the source holds the upstream's own id, else source_id; "" when unreachable. |
 | `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
 | `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
+| `store` | `str` | What the source reads: external or loom. |
 
 ## `tracker.source.inspect`
 
@@ -429,7 +434,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, feed: {provider, last_run_at, ok, error}\|None (the last feed run; None when none was reported), contract: {ok: bool\|None, summary, checked_at, optional_present[]… |
+| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, store: external\|loom, store_spec (a loom binding's, for an admin of every one of its namespaces), mode: views\|mapping\|loom, feed: {provider, last_run_at, ok, error}\|None… |
 | `self_service` | `bool` | Whether tracker.source.add/rotate/remove answer on this deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the form only when they do |
 
 ## `tracker.source.remove`
@@ -505,6 +510,8 @@ Change a registered tracker's mapping, with the same checks as add; `mapping: nu
 | `name` | `str` | required | The tracker's name. |
 | `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`. |
 | `dry_run` | `bool` | `False` | Check and write nothing. |
+| `store` | `Literal['external', 'loom'] \| None` | `None` | The store to switch the tracker to; a build without tracker store switching refuses it. |
+| `store_spec` | `StoreSpec \| None` | `None` | As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
