@@ -38,11 +38,11 @@ dependencies = [
   # tests/unit/test_remote_ch_follows_no_redirect.py checks it on: the lock and that test
   # are the check. A release without those names builds no such client.
   "clickhouse-connect>=1.14.0",
-  "aiohttp>=3.10",           # clickhouse-connect's async client requires it
-  "anyio>=4",                # a wait no cancellation cuts short: server.core.shielded
+  "aiohttp>=3.10",              # clickhouse-connect's async client requires it
+  "anyio>=4",                   # a wait no cancellation cuts short: server.core.shielded
   "httpx[http2]>=0.27",
-  "idna>=3.7",               # UTS 46 host names: server.settings.catalog.ascii_host
-  "dnspython>=2.6",          # a cancellable lookup for names a tenant chooses: server.core.hosts
+  "idna>=3.7",                  # UTS 46 host names: server.settings.catalog.ascii_host
+  "dnspython>=2.6",             # a cancellable lookup for names a tenant chooses: server.core.hosts
   "tenacity>=9.0",
   "pyjwt[crypto]>=2.15",
   # Application Default Credentials for the native Vertex AI client.
