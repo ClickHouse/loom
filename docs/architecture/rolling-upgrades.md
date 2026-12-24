@@ -6630,23 +6630,22 @@ in ClickHouse as before.
      not check this rule.
 
 330. **A validation refusal's error list is bounded by N only** (no migration, no stored
-     form): N lists the first 20 errors of a 422 `VALIDATION_FAILED` in `detail.errors`,
-     of the MCP tool error of the same call in `structuredContent.errors` and of a
-     route's own 422 in `detail`. Each has `type`, `loc`, `msg` and the scalar values of
-     `ctx`, within the lengths of the
-     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none
-     has `input`; `errors_more` counts the errors left out. N-1 lists every error, over
-     HTTP each with its `input`, and sends no count. A client reads `type`, `loc` and
-     `msg` of the errors listed, which both builds serve, and reads an absent
-     `errors_more` as no error left out. The ledger row's and the code trace row's
-     error text are built from the list each build answers, so the same refused call
-     can read differently on the two builds; the code, the class and the
-     200-character bound are the same. N's MCP `ORG_MISMATCH` refusal names the org the
-     call sent only when the name can be listed; N-1 names it always. No fleet gate,
-     and a rollback leaves nothing behind.
+     form): N lists up to the first 20 errors of a 422 `VALIDATION_FAILED` in
+     `detail.errors`, of the MCP tool error of the same call in
+     `structuredContent.errors` and of a route's own 422 in `detail`. Each has `type`,
+     `loc`, `msg` and the scalar values of `ctx`, within the lengths of the
+     [error envelope](../reference/errors.md#the-error-envelope-over-http), and none has
+     `input`; `errors_more` counts the errors left out. N-1 lists every error, over HTTP
+     each with its `input`, and sends no count. A client reads `type`, `loc` and `msg`
+     of the errors listed, which both builds serve, and reads an absent `errors_more` as
+     no error left out. The ledger row's and the code trace row's error text are built
+     from the list each build answers, so the same refused call can read differently on
+     the two builds; the code, the class and the 200-character bound are the same. N's
+     MCP `ORG_MISMATCH` refusal names the org the call sent only when the name can be
+     listed; N-1 names it always. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_validation_refusal_bounds.py` and
-     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_non_finite_input_422.py` check N's answers. The mixed-version gate
+     does not check this rule.
 
 331. **Clients read upstream change kinds they do not know** (no migration, no wire
      change): the Rust SDK reads a `change` it does not know on `UpstreamChange`,
@@ -15324,15 +15323,25 @@ in ClickHouse as before.
      path holds one). N
      starts no job for a network remote `code.repo.add` does not take. Among them:
      `host:path` with no login, a `login@host:path` whose login holds a character
-     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     outside letters, digits, `_`, `.` and `-` or starts with `-`, or whose path
+     starts with `//`, a scheme other than `https` and `ssh`
      (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
      password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
-     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
-     but around the address in the host position, written or percent-encoded, an
-     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
-     reads as `local/<10 hex>/<name>`, the name of an entry added by path
-     (rule 649). The token goes in
+     number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
+     anywhere but around the address in the host position, written or
+     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
+     path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
+     port 0, such a login, such a path and a remote that holds a character that does
+     not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
+     remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
+     Forgejo API and no pull request or issue link of a Forgejo entry whose remote
+     the parser refuses for one of them; the parser, through which `code.repo.add`,
+     `code.repo.remote_branches` and those URLs read a remote, drops the white
+     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
+     inside it, and stores it
+     without the port or the tab, a row both builds read alike. The token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -15341,8 +15350,11 @@ in ClickHouse as before.
      none, the operator lists the repository over a path on the server. No fleet
      gate. After a rollback N-1 starts the jobs again and clears the record at its
      next pass.
-     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
-     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py`,
+     `tests/unit/test_code_git_proxy_wire.py`,
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_repo_self_service.py` and
+     `tests/unit/test_code_remote_spec.py` check N's side; the mixed-version gate
      does not check this rule.
 
 668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
@@ -18382,7 +18394,55 @@ in ClickHouse as before.
      a link's definition calls, and `tests/unit/test_scip_go_names.py` the compiler tier's
      names; the mixed-version gate does not check this rule.
 
-775. **The byte step of a user's erasure keeps each original that an open ingestion job
+775. **A validation refusal names a caller's key whole or not at all on N only** (no
+     migration, no statement; the text of `error` in the `args` map of a refused call's
+     row of `loom.agent_events` and of `error_text` in `loom.code_search_trace` changes
+     form): N lists each key of an error's `loc` whole, in the `detail.errors` of a 422
+     `VALIDATION_FAILED`, the `structuredContent.errors` of the MCP tool error of the
+     same call and the `detail` of a route's own 422. A key that cannot be listed (an
+     empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at its parent,
+     and `msg` then ends with ` (at a key whose name is not shown)`. N-1 cuts a key past
+     64 characters to its first 63 and `…`, and lists an empty key as `""`. N lists the
+     errors after the first only while the `loc`s listed take at most 16,384 bytes
+     together as JSON with ASCII escapes, so it can list fewer than 20 errors and count
+     the rest in `errors_more`; N-1 lists the first 20. A client reads `loc` as a list
+     of segments and `errors_more` as the count left out on both builds, and a client
+     that compares a `loc` with the keys it sent finds a long key whole on N and cut on
+     N-1. N's rows write `<field>: <message>` with a field of at most 100 characters: a
+     key or name segment that would take it past that, or that the 200-character bound
+     would change, ends the field at its parent with ` (at a name that is not shown)`, a
+     note that ends a listed `msg` moves to after the field, and the later errors follow
+     in order while each fits whole. N-1's rows join every error and cut the text at 200
+     characters, which can cut a key or drop the message. The code, the class and the
+     200-character bound are the same on both builds. Each build writes the rows of the
+     calls it serves and no build rewrites one, so the rows of a rollout hold both forms
+     for one refusal. No server, dashboard, CLI or SDK reader parses the text; a history
+     rule whose leaf names `error` in `args_equal` compares the text of the build that
+     wrote the row. The server package's client line reads the answer of either build.
+     No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_validation_refusal_bounds.py`,
+     `tests/unit/test_code_trace_decidable.py` and
+     `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
+     mixed-version gate does not check this rule.
+
+776. **The audit row of a key a request to forget removed** (no migration, no stored
+     form, no statement): on N a request to forget that `memory.set_from_messages` lands
+     writes one `memory.delete` audit row for each key it removed, naming who asked, the
+     key and `via`, with `queued` for a window replayed from the queue and an
+     `unconfirmed` outcome for a key whose delete failed or was cancelled. A delete the
+     server refused wrote no tombstone and leaves no row. N-1 writes none: under the
+     ClickHouse authority a key it removes this way has no audit row. A window is
+     extracted by the build of the replica that takes it, so a removal has its row only
+     where a replica on N extracted the window, which is every window once every replica
+     runs N. The insert fails open, as an op's audit row does: a row whose insert failed
+     is counted (`audit_writes_dropped`), and a process that stops before the insert
+     writes none. The audit rows are ordinary ones: a rollback needs no step. The
+     dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
+     was deleted, until the browser loads N's bundle.
+     `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+777. **The byte step of a user's erasure keeps each original that an open ingestion job
      of another writer names as its file, its transcript or its artifact**
      (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
      N's byte step, in a user's erasure and in a user's release runner under its filter,

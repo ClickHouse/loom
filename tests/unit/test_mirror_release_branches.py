@@ -84,7 +84,7 @@ def test_fetch_branches_sends_refspecs_on_stdin_without_prune(monkeypatch) -> No
         )
     )
     assert n == 2
-    assert _subcommand(seen["argv"]) == ("fetch", "--stdin", "https://github.com/o/r.git")
+    assert _subcommand(seen["argv"]) == ("fetch", "--stdin", "--", "https://github.com/o/r.git")
     assert "--prune" not in seen["argv"]
     assert seen["stdin"] == b"+refs/heads/25.8:refs/heads/25.8\n+refs/heads/26.3:refs/heads/26.3\n"
     assert "tok" not in " ".join(seen["argv"]) and "GIT_CONFIG_KEY_0" in seen["env"]

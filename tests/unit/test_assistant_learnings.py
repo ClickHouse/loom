@@ -860,7 +860,7 @@ async def test_a_request_cannot_turn_filing_on(
     seen: list[tuple[Any, str, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         # The setting changes mid-call: the extraction keeps the value read on entry.
         monkeypatch.setattr(settings, "memory_extract_agent_learnings", not setting)
@@ -889,7 +889,7 @@ async def test_a_declared_request_files_no_learning(
     seen: list[tuple[Any, bool]] = []
 
     async def fake_inner(
-        input: Any, rule_agent: str, learnings_on: bool
+        input: Any, rule_agent: str, learnings_on: bool, replayed: bool
     ) -> MemorySetFromMessagesOutput:
         seen.append((input.agent_learnings, learnings_on))
         return MemorySetFromMessagesOutput()
