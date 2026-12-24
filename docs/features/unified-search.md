@@ -1012,10 +1012,13 @@ predicates, whatever the ranking; a count that left items out, could not be read
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
 facet that `knowledge.search` would refuse fails the call with the same 422 and reason
 before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. `fields` naming `facets` serves each knowledge hit's facet values. The
-coding and tasks tiers' `loom_search` schemas do not list the fields; a call that sends
-them is served. `loom_search`'s text prints each counted field's first values fenced as
-data, since the values come from the items' own text.
+`facet_past_time`. A count over a person field where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
+`person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
+naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
+`loom_search` schemas do not list the fields; a call that sends them is served.
+`loom_search`'s text prints each counted field's first values fenced as data, since the
+values come from the items' own text.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from server.core import pg, pg_grants, pg_registry
-from server.core.ch import own_write_reads
+from server.core.ch import decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
@@ -119,36 +119,20 @@ LIFECYCLE_COLUMNS = (
 )
 
 
-async def lifecycle_rows(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+async def directory_columns(
+    org: str,
+    namespaces: Sequence[str],
+    columns: Sequence[str],
+    *,
+    settings: dict[str, Any] | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """{namespace: its archive date, replacements and down-rank factor} of each of
-    `namespaces` that has a directory row."""
+    """{namespace: its `columns`} of each of `namespaces` that has a directory row, from the
+    registry's head under the Postgres authority. `columns` includes `namespace`;
+    `settings` go with the ClickHouse read."""
     names = sorted(set(namespaces))
     if not names:
         return {}
-    if pg.enabled():
-        rows = await pg_registry.select(
-            LIFECYCLE_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
-        )
-    else:
-        rows = await (ch or _default_client()).query_all(
-            f"SELECT {', '.join(LIFECYCLE_COLUMNS)} FROM loom.namespaces FINAL "
-            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
-            params={"org": org, "ns": names, "n": len(names)},
-        )
-    return {str(r["namespace"]): dict(r) for r in rows}
-
-
-async def opt_out_lists(
-    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
-) -> dict[str, str]:
-    """{namespace: its stored attribution opt-out list} of each of `namespaces` that has a
-    directory row."""
-    names = sorted(set(namespaces))
-    if not names:
-        return {}
-    columns = ("namespace", "attribution_opt_out")
     if pg.enabled():
         rows = await pg_registry.select(
             columns, "org = $1 AND namespace = ANY($2::text[])", org, names
@@ -158,8 +142,42 @@ async def opt_out_lists(
             f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
             "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
             params={"org": org, "ns": names, "n": len(names)},
+            settings=settings,
         )
-    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+    return {str(r["namespace"]): dict(r) for r in rows}
+
+
+async def lifecycle_rows(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """{namespace: its archive date, replacements and down-rank factor} of each of
+    `namespaces` that has a directory row."""
+    return await directory_columns(org, namespaces, LIFECYCLE_COLUMNS, ch=ch)
+
+
+async def opt_out_lists(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored attribution opt-out list} of each of `namespaces` that has a
+    directory row."""
+    rows = await directory_columns(org, namespaces, ("namespace", "attribution_opt_out"), ch=ch)
+    return {ns: str(r["attribution_opt_out"] or "") for ns, r in rows.items()}
+
+
+async def person_grouping(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored person-grouping policy} of each of `namespaces` that has a
+    directory row, read from a replica that has every change of it. Its answer decides
+    whether a read is refused."""
+    rows = await directory_columns(
+        org,
+        namespaces,
+        ("namespace", "facet_person_grouping"),
+        settings={"select_sequential_consistency": 1, **decision_settings()},
+        ch=ch,
+    )
+    return {ns: str(r["facet_person_grouping"]) for ns, r in rows.items()}
 
 
 async def unclaimed_rows(

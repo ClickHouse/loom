@@ -25,6 +25,7 @@ from server.identity.api.models_attribution import (
 )
 from server.identity.api.models_grants import FieldClassName
 from server.identity.domain.clean_up import CleanUpAuto
+from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -84,6 +85,17 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+
+# Whether reads may group by person-typed facets here, set by namespace.register and
+# collection.settings_set.
+FacetPersonGroupingField = Annotated[
+    GroupingPolicy | None,
+    Field(
+        description="`deny` refuses facet counts and facets group_by over person-typed "
+        "fields in this namespace, while a filter on one person still works; a new "
+        "namespace allows them, and null keeps the stored value."
     ),
 ]
 
@@ -383,6 +395,8 @@ class NamespaceRegisterInput(BaseModel):
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
 
@@ -631,6 +645,10 @@ class NamespaceGetOutput(AudienceEcho):
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
     attribution_opt_out: OptOutReadField = None
+    # `deny` when facet counts and facets group_by over person-typed fields are refused
+    # here (a stored value this build does not know reads as deny), else `allow`; None
+    # when not found.
+    facet_person_grouping: GroupingPolicy | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

@@ -7959,6 +7959,14 @@ sources, or those the set's `sources` and `kinds` select, before any document is
 holds the items a search ordered by date with the same filters lists, the items the same
 filters count.
 
+**People.** A count over a field the sources declare as `person` is refused with
+`person_grouping_denied` where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
+`fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
+row, whether or not the field's class is hidden from you. A filter on one person still
+works there: `facets: {"assignee": "<address>"}` keeps that person's items, and the other
+fields are counted.
+
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
 sources declare with its declared `types` and `masked: true` when its class is one your
 access does not include (null when they could not be read), and
@@ -8032,8 +8040,11 @@ use fails with `422`, never part of an aggregate.
 `declared_more`; `facet_type_conflict` for a field the selected sources declare as two
 types, with `types` (`sources` names the ones that agree); `facet_filter_op` for a filter
 other than those above; `aggregate_type` for an aggregate over a field of a type it does
-not take, with `field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a
-search's facet filter. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
+not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
+search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
+where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
+off, a hidden column too, while a `where` on one person and an aggregate over the field
+are served. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
 `AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
 facet filter.
 

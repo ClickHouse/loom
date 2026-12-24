@@ -205,6 +205,11 @@ Then it writes from each build and reads from the other, and checks:
   refuses a `namespace.register` that sets `archived_on` with a 503, a 30-second retry
   and reason `rollout_incomplete`, and stores no date (skipped where N-1 carries the
   lifecycle migration);
+- a `namespace.register` that sets `facet_person_grouping` is served by a base build
+  without the column, which names the field in `ignored_args` and stores nothing; while
+  it serves, N refuses a change of the field with a 503, a 30-second retry and reason
+  `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
+  where N-1 carries the person grouping migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -1152,6 +1157,7 @@ class Scenario:
         self.unresolved_report_across()
         self.derived_relations_across()
         self.findings_across()
+        self.person_grouping_waits_for_the_fleet()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -4811,6 +4817,54 @@ class Scenario:
                 == ("references", "issue://example/app/2")
                 and str(finding.get("to_address", "")).startswith("record:mixed/finding/"),
                 "N answers the link a record of a linked schema asserts",
+            )
+        finally:
+            base.start()
+
+    def person_grouping_waits_for_the_fleet(self) -> None:
+        """A namespace's person grouping on a mixed fleet, in a namespace of its own. N-1
+        does not know `facet_person_grouping`: it registers the namespace, names the field
+        in `ignored_args` and stores nothing. While N-1 serves, N refuses a change with a
+        503, a 30-second retry and reason `rollout_incomplete`, before it writes, since
+        N-1 writes the row without the column, which reads `allow` again. Once N-1 stops,
+        N stores the change; N-1 then starts again for the cases after this one. Skipped
+        where N-1 carries the migration: the fleet is then at it."""
+        base = self.builds["N-1"]
+        if any((base.tree / "schemas" / "migrations").glob("*_facet_person_grouping.sql")):
+            print("  skip  person grouping: N-1 has the column")
+            return
+        ns = f"grouping-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns)
+        scope = {"org": self.org, "namespace": ns}
+        register = {**scope, "owner_email": "owner@example.com", "facet_person_grouping": "deny"}
+
+        def stored() -> str | None:
+            return self.call("N", "namespace.get", scope, token).get("facet_person_grouping")
+
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "facet_person_grouping" in (old.get("ignored_args") or []),
+            "N-1 names the person grouping it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a person grouping change with a 503 and a 30-second retry while N-1 "
+            f"serves ({status} {detail.get('reason')})",
+        )
+        self.check(stored() == "allow", "N stores no person grouping while N-1 serves")
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, detail = self.answer("N", "namespace.register", register, token)
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
+                status, detail = self.answer("N", "namespace.register", register, token)
+            self.check(
+                status == 200 and stored() == "deny",
+                "N stores the person grouping once N-1 has stopped "
+                f"({status} {detail.get('reason')})",
             )
         finally:
             base.start()

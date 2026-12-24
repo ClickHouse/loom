@@ -563,7 +563,9 @@ describe("The Review queue's Corrections tab", () => {
     seed("admin");
     render(<ReviewQueue />);
     await screen.findByRole("heading", { name: "Stages" }, WAIT);
-    expect(screen.getByRole("tab", { name: /Corrections/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: /Reports/ })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: /^Corrections/, pressed: true })).toBeVisible();
+    expect(screen.queryByRole("tab", { name: /Corrections/ })).toBeNull();
     expect(sent(fetchMock, "get")).toEqual([{ org: "acme", namespace: "team", correction_id: ID }]);
     // The address names the tab it opened, so the tab outlives the correction: Back to
     // corrections leaves an address a reload opens on this tab.

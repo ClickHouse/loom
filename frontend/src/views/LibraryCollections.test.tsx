@@ -45,6 +45,7 @@ const api = vi.hoisted(() => ({
       namespace: id.namespace,
       archived_on: null,
       preferred_namespaces: [],
+      facet_person_grouping: "allow",
       attribution_opt_out: [],
     }),
   ),

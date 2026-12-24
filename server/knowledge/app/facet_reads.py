@@ -21,7 +21,11 @@ one statement, with the share of its items holding each named field.
 
 A field whose class the caller's access does not include (docs/architecture/sharing.md,
 Field classes) is counted and grouped by under the one value `masked`, and a filter on its
-values is refused (`field_masking.refuse_hidden_filters`)."""
+values is refused (`field_masking.refuse_hidden_filters`). A count or a group-by over a
+person-typed field is refused while a namespace the request reads denies person grouping
+(`refuse_person_grouping`), whether or not its class is hidden: masking applies only to
+the grouping a namespace allows. A filter on one person and an aggregate over the field
+are not grouping and are never checked."""
 
 from __future__ import annotations
 
@@ -45,10 +49,12 @@ from server.core.errors import (
     ValidationError,
     unknown_source,
 )
+from server.core.listed_names import quoted_name, quoted_names
 from server.core.logging_config import log_value
 from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
+from server.identity.app import facet_grouping
 from server.knowledge.api.models_facets import (
     FacetCondition,
     FacetFieldCounts,
@@ -89,6 +95,7 @@ from server.knowledge.domain.facets import (
     INPUT_TEXT,
     INPUT_TITLE,
     METADATA_INPUT,
+    PERSON_TYPE,
     RULE_UNKNOWN,
 )
 from server.knowledge.domain.query import param_text
@@ -105,7 +112,9 @@ from server.knowledge.store import documents as documents_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store.document_facets import FacetsRecord, ItemFacet, MirrorGroup
 from server.knowledge.store.documents import DocumentRow
-from server.observability import metrics
+from server.memory.app.provenance import writer_actor
+from server.observability import audit, metrics
+from server.observability.genai import current_operation
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -475,6 +484,47 @@ def count_fields(fields: Sequence[str], known: DeclaredFields | None) -> tuple[s
     return asked
 
 
+async def refuse_person_grouping(
+    org: str, namespaces: Sequence[str], fields: Sequence[str], known: DeclaredFields
+) -> None:
+    """Refuse, 422 `person_grouping_denied`, a count or a group-by over the fields of
+    `fields` that `known` declares as person when a namespace of `namespaces`, the
+    request's readable ones, denies person grouping: deny anywhere refuses the request,
+    since leaving the namespace out would serve counts that look complete. Each denying
+    namespace first gets an audit row naming the op and the fields, never a value, nor the
+    namespace the request was addressed to, which that namespace's admins may not read; a
+    lost row never turns the refusal into a grant. Nothing is read for a request that
+    groups by no person field."""
+    person = sorted({f for f in fields if f in known and PERSON_TYPE in known[f].types})
+    if not person:
+        return
+    denied = await facet_grouping.denied_in(org, namespaces)
+    if not denied:
+        return
+    actor, op = writer_actor(), current_operation()
+    await asyncio.gather(
+        *(
+            audit.emit(
+                "knowledge.person_grouping_refused",
+                org=org,
+                namespace=ns,
+                actor=actor,
+                subject={"op": op, "fields": person},
+            )
+            for ns in denied
+        )
+    )
+    named = quoted_names(denied) or f"{len(denied)} namespaces"
+    raise ValidationError(
+        f"grouping by the person facet {quoted_name(person[0])} is denied in {named}; "
+        "filter by one person instead, count or group by another field, or leave those "
+        "namespaces out",
+        reason="person_grouping_denied",
+        fields=person,
+        denied_in=list(denied),
+    )
+
+
 @dataclass(frozen=True)
 class FacetAsk:
     """A search's facet conditions and counts, resolved before any search read."""
@@ -499,20 +549,27 @@ async def resolve(
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses before
-    any search read: 422, and 403 for a condition on a field hidden from the caller in a
-    namespace whose items the search keeps: one of `namespaces`, or with `sources`, one a
-    selected source is registered in (`field_masking.refuse_hidden_filters`). For a search
-    whose source filter `selects_nothing`, no declared field is read: it keeps no
-    condition, and each asked field counts empty (`counts`)."""
+    any search read: 422, a count over a person field that a namespace denies included,
+    and 403 for a condition on a field hidden from the caller in a namespace whose items
+    the search keeps: one of `namespaces`, or with `sources`, one a selected source is
+    registered in (`field_masking.refuse_hidden_filters`). For a search whose source
+    filter `selects_nothing`, no declared field is read: it keeps no condition, and each
+    asked field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)
+    counted = count_fields(fields, known) if fields else ()
     filters = predicates(facets, known) if facets and known is not None else ()
     if filters:
         # A source's items, a mirrored copy's too, are masked by where it is registered.
         kept = namespaces if sources is None else sorted({ns for ns, _ in sources} & {*namespaces})
         masking = await field_masking.masking_for(org, kept)
         field_masking.refuse_hidden_filters(masking, filters)
+    # The filters are checked first: only an otherwise valid request is refused for person
+    # grouping and leaves its audit rows. A denied person field is refused whether or not
+    # its class is hidden, so it is never counted under `masked`.
+    if known is not None:
+        await refuse_person_grouping(org, namespaces, counted, known)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -526,7 +583,7 @@ async def resolve(
         )
     return FacetAsk(
         filters=filters,
-        count_fields=count_fields(fields, known) if fields else (),
+        count_fields=counted,
         count_values=min(values or ceiling, ceiling),
         applied=applied,
     )
@@ -860,6 +917,14 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
     masking = await field_masking.masking_for(input.org, [input.namespace])
     fp = facet_query.resolve_facets(plan, known, hidden=masking.names(input.namespace).keys())
     field_masking.refuse_hidden_filters(masking, fp.filters)
+    # A group-by over a person field a namespace denies is refused, a hidden one too:
+    # it is never grouped under `masked`.
+    await refuse_person_grouping(
+        input.org,
+        [input.namespace],
+        [g.column.field for g in fp.groups if g.column is not None],
+        known,
+    )
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(
         org=input.org,
