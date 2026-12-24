@@ -827,8 +827,8 @@ index of the live heads, so a namespace-wide read costs one head per asked key, 
 namespace ([storage authority](../../architecture/storage-authority.md#search)).
 `memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
 scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
-bulk import can seed with no reads behind it); the inspector's **Last recalled** shows
-them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
+bulk import can seed with no reads behind it); the inspector's **Last served** shows
+them. `memory.health` counts a row as served, not silent, on its own recall credit or a
 served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
 orders the memories that wait for a decision by their key's served reads ([the
 worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item

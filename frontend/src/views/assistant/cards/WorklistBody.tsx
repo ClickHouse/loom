@@ -907,7 +907,7 @@ function Row({
       item.served_count === 0
         ? `No agent read in ${served}`
         : total == null
-          ? `Recalled ${item.served_count.toLocaleString()}× ${by} in ${served}`
+          ? `Served ${item.served_count.toLocaleString()}× ${by} in ${served}`
           : `Served ${item.served_count.toLocaleString()}× ${by}, of the namespace's ${total.toLocaleString()} reads in ${served}`,
     );
   }

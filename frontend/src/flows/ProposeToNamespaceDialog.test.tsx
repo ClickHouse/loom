@@ -8,7 +8,7 @@ import { axeViolations } from "../test/axe";
 import { ProposeToNamespaceDialog } from "./ProposeToNamespaceDialog";
 
 // A memory is proposed to another memory namespace the person writes, where it waits for an
-// administrator of that namespace and is not recalled until accepted.
+// administrator of that namespace and is not served until accepted.
 
 vi.mock("../components/Toast", () => ({
   toast: vi.fn(),
@@ -107,7 +107,7 @@ describe("ProposeToNamespaceDialog", () => {
     open();
     const dialog = screen.getByRole("dialog", { name: "Propose to namespace" });
     expect(dialog).toHaveTextContent(
-      "An administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, no agent there recalls it.",
+      "An administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, it is served to no agent there.",
     );
     expect(screen.getByRole("button", { name: "Propose memory" })).toBeDisabled();
     expect(await axeViolations(dialog)).toEqual([]);
@@ -121,7 +121,7 @@ describe("ProposeToNamespaceDialog", () => {
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops to accept it, and is not recalled until then.",
+      "Proposed to ops: it waits for an administrator of ops to accept it, and is not served until then.",
       "ok",
       "Open proposals",
     ]);
@@ -169,7 +169,7 @@ describe("ProposeToNamespaceDialog", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     const [said, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops to accept it, and is not recalled until then.",
+      "Proposed to ops: it waits for an administrator of ops to accept it, and is not served until then.",
       "info",
       "Open proposals",
     ]);

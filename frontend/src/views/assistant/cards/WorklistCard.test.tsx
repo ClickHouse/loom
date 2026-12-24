@@ -22,7 +22,7 @@ import { storedCard, type TurnCard } from "./types";
 
 // The worklist starter's card: `namespace.worklist` for the current org and namespace with
 // the op's defaults. One section per kind that holds a waiting row, each row with its
-// writer and how often its key was recalled; a conflict or stale row opens the memory
+// writer and how often its key was served; a conflict or stale row opens the memory
 // drawer under its writer's identity, a proposal opens its address in the Review queue.
 // A waiting thing that is not a memory row is an entry, drawn by its label, state and age;
 // a kind the answer did not read for the caller is one line with no number. Where the
@@ -484,7 +484,7 @@ describe("Assistant: the worklist card", () => {
 
     // A served key says how often and by how many; an unserved one says so.
     const [first] = rowsOf(card, "Conflicts");
-    expect(first).toHaveTextContent("Recalled 12× by 3 agents in the last 30 days");
+    expect(first).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
     expect(first).toHaveTextContent("used 4×, harm 1× (this row, all time)");
     expect(first).toHaveTextContent("last written");
     const [proposal] = rowsOf(card, "Proposals");
@@ -556,7 +556,7 @@ describe("Assistant: the worklist card", () => {
     expect(second).toHaveTextContent("ada");
     expect(second).not.toHaveTextContent("sre-agent");
     // The copies of a key share its count.
-    for (const copy of [first, second]) expect(copy).toHaveTextContent("Recalled 12× by 3 agents in the last 30 days");
+    for (const copy of [first, second]) expect(copy).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
   });
 
   it("a stale row names who verified it", async () => {
@@ -603,7 +603,7 @@ describe("Assistant: the worklist card", () => {
     // A count the namespace does not record is not a row's own zero.
     for (const li of within(card).getAllByRole("listitem")) {
       expect(li).not.toHaveTextContent("No agent read in the last");
-      expect(li).not.toHaveTextContent("Recalled");
+      expect(li).not.toHaveTextContent("Served");
     }
   });
 
@@ -756,7 +756,7 @@ describe("Assistant: the worklist card", () => {
     expect(within(first).getByRole("time")).toHaveAttribute("datetime", "2026-09-12T08:00:00.000Z");
     // No count, no value and no revision number; a target with no agent names none.
     expect(first).not.toHaveTextContent(String(REVISION));
-    expect(first).not.toHaveTextContent(/Recalled|No agent read|last written/);
+    expect(first).not.toHaveTextContent(/Served|No agent read|last written/);
     expect(first.textContent).not.toMatch(/(^|\s)-(\s|$)/);
     // A label that is the key shows it once, and the agent beside it.
     expect(second.textContent?.match(/glossary\/sla/g)).toHaveLength(1);
@@ -912,7 +912,7 @@ describe("Assistant: the worklist card", () => {
     expect(headings).toEqual(["Conflicts", "Proposals"]);
     expect(cutLine(card, "Conflicts")).toHaveTextContent(/^Showing 2 of 12$/);
     expect(section(card, "Proposals")).toHaveTextContent("1 proposals");
-    expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Recalled 12× by 3 agents in the last 30 days");
+    expect(rowsOf(card, "Conflicts")[0]).toHaveTextContent("Served 12× by 3 agents in the last 30 days");
     expect(card).not.toHaveTextContent(NOT_LISTED_HERE);
     expect(card).not.toHaveTextContent(
       /not shown to your role|could not be read|at least|Show the other|waiting since/,
@@ -1326,14 +1326,14 @@ describe("Assistant: the worklist card", () => {
     });
     const [changed, gone, later, older] = rowsOf(card, "Evidence changed").map(linesOf);
     expect(changed).toHaveLength(1);
-    expect(changed[0]).toMatch(/^Source changed · Recalled 12× by 3 agents in the last 30 days · used 2×, harm 0× /);
-    expect(gone[0]).toMatch(/^Source gone · Recalled 12× /);
+    expect(changed[0]).toMatch(/^Source changed · Served 12× by 3 agents in the last 30 days · used 2×, harm 0× /);
+    expect(gone[0]).toMatch(/^Source gone · Served 12× /);
     // A state a later server answers shows as its own words.
-    expect(later[0]).toMatch(/^Source moved · Recalled 12× /);
+    expect(later[0]).toMatch(/^Source moved · Served 12× /);
     // An answer without the field, as a server a release behind sends, shows no state.
-    expect(older[0]).toMatch(/^Recalled 12× /);
+    expect(older[0]).toMatch(/^Served 12× /);
     // A row of another kind carries no state.
-    expect(linesOf(rowsOf(card, "Conflicts")[0])[0]).toMatch(/^Recalled 12× /);
+    expect(linesOf(rowsOf(card, "Conflicts")[0])[0]).toMatch(/^Served 12× /);
     expect(card).not.toHaveTextContent(/source_(changed|gone|moved)/);
     cleanup();
     resetInsights();
@@ -1973,7 +1973,7 @@ describe("Assistant: the worklist card", () => {
     const lines = linesOf(first);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(
-      /^Recalled 12× by 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
+      /^Served 12× by 3 agents in the last 30 days · used 4×, harm 1× \(this row, all time\) · last written /,
     );
     expect(stewardOf(first)).toBeNull();
     expect(first).not.toHaveTextContent(/run|Steward|of the namespace's/);

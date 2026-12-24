@@ -590,13 +590,14 @@ def _grade_lines(run: Mapping[str, Any]) -> list[str]:
 
 
 def _figure_lines(answer: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
-    """What the run used, wrote, recalled and observed, then its turns, cost, time
-    and budget. Turns and cost are a session's: a run that names none has neither."""
-    recalled = _number(answer.get("recalled", -1))
+    """What the run used and wrote, the keys its recall history holds, what it observed,
+    then its turns, cost, time and budget. Turns and cost are a session's: a run that names
+    none has neither."""
+    in_history = _number(answer.get("recalled", -1))
     lines = [
         _fact("used", _keys(run.get("memories_used"))),
         _fact("wrote", _keys(run.get("memories_written"))),
-        _fact("recalled", "not recorded" if recalled < 0 else recalled),
+        _fact("recall history", "not recorded" if in_history < 0 else in_history),
         _fact("observations", _number(answer.get("observations"))),
     ]
     if _names_one(run.get("session_id")):

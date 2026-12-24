@@ -2707,7 +2707,7 @@ follows:
 - **What this run read** ([what a run read](#what-a-run-read)), which counts the items the run
   was served and those its agent reported as used, then **Recall history**: the keys
   the searches in the recall history returned under the run and those its close listed as
-  recalled, a record apart from the reads, and the link to the run's recall history.
+  served, a record apart from the reads, and the link to the run's recall history.
 
 Checks, commits and PRs, intents, decisions and questions with nothing in them are not
 drawn as sections: one line under the rest names each ("No checks reported · No commits
@@ -2914,8 +2914,8 @@ counts every run the filters match, and is null on a full page after the first, 
 page alone cannot tell it.
 
 The full field lists are in the [operations reference](../reference/operations.md#run).
-`memory.outcome_run` records one helped / hurt outcome for every memory recalled under a
-run, for callers that grade in bulk rather than naming keys.
+`memory.outcome_run` records one helped / hurt outcome for every memory a run's
+searches returned, for callers that grade in bulk rather than naming keys.
 
 ## Example
 
