@@ -15,18 +15,15 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Final
 
-from server.core import ch
+from server.core import ch, ch_params
 from server.core.label_scope import ItemRef
 
 TABLE: Final = "loom.label_item_sets"
-# A waited insert: a majority of the replicas hold it before the label set that names it.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # The sets that hold one of the items asked, through the two item indexes.
 _HOLDING_SQL: Final = f"""
 SELECT DISTINCT item_set_id
 FROM {TABLE}
 WHERE org = {{org:String}} AND (mirror, source_uri) IN {{items:Array(Tuple(String, String))}}
-ORDER BY item_set_id
 """
 # Whether a set holds the retired marker (`label_scope.RETIRED_ITEM`), on its sort key.
 _RETIRED_SQL: Final = f"""
@@ -44,20 +41,22 @@ async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> No
         for i in sorted(set(items))
     ]
     if rows:
-        await ch.get_client().insert(TABLE, rows, settings=dict(_WRITE_SETTINGS))
+        await ch.get_client().insert(TABLE, rows, settings=ch.waited_insert_settings())
 
 
 async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
     """The ids of the sets that hold one of `items`, sorted, read with sequential
-    consistency: what finds the rows whose label carries an item that left."""
+    consistency, one statement per part of the items that fits a form field: what finds
+    the rows whose label carries an item that left."""
     wanted = sorted({(i.mirror, i.source_uri) for i in items})
-    if not wanted:
-        return []
+    held: set[int] = set()
     with ch.query_tag("labels.sets_holding"), ch.sequential_reads():
-        rows = await ch.get_client().query_all(
-            _HOLDING_SQL, {"org": org, "items": wanted}, settings=ch.decision_settings()
-        )
-    return [int(r["item_set_id"]) for r in rows]
+        for part in ch_params.chunks(wanted):
+            rows = await ch.get_client().query_all(
+                _HOLDING_SQL, {"org": org, "items": part}, settings=ch.decision_settings()
+            )
+            held.update(int(r["item_set_id"]) for r in rows)
+    return sorted(held)
 
 
 async def retired(org: str, item_set_id: int) -> bool:

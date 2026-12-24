@@ -59,6 +59,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
+    document_purge,
     held_items,
     ingestions,
     source_controls,
@@ -626,6 +627,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
 }
 
 

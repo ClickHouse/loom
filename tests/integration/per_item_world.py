@@ -95,6 +95,15 @@ class PerItemWorld:
         namespace_labels.drop_shadow_sets(self.org, SHADOW)
         return item_set
 
+    async def plain(self, *ids: int) -> None:
+        """Store the label sets `ids` in the shadow, with the rows' entries and no items:
+        sets no row carries, which every reader of the entries reads."""
+        for label_set_id in ids:
+            await label_sets.insert_set(
+                self.org, SHADOW, label_set_id, self.entries, actor=WRITER.subject
+            )
+        namespace_labels.drop_shadow_sets(self.org, SHADOW)
+
     async def supersede_p(self) -> None:
         """Write `P`'s row again, superseded, as a sync that found its document gone."""
         before = self.p.row

@@ -48,8 +48,6 @@ _COUNT_SETTINGS: Final = {
     "max_execution_time": COUNT_SECONDS,
 }
 _READ_SETTINGS: Final = {"select_sequential_consistency": 1, "use_query_condition_cache": 0}
-# A waited insert, as `label_sets` writes the summary.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # The tables a ReplacingMergeTree does not keep: every row there is one version.
 _APPEND_ONLY: Final = frozenset({"loom.conversations", "loom.skills", "loom.chunks"})
 # The tables Postgres holds under its memory authority, counted there.
@@ -269,5 +267,5 @@ async def write_entries(org: str, entries: Sequence[SummaryEntry]) -> None:
         )
         return
     await ch.get_client().insert(
-        REMOVALS, [removal_row(org, e) for e in entries], settings=dict(_WRITE_SETTINGS)
+        REMOVALS, [removal_row(org, e) for e in entries], settings=ch.waited_insert_settings()
     )

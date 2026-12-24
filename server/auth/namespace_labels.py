@@ -85,8 +85,6 @@ REMOVALS: Final = "label_removals"
 ROWS_MAX: Final = 10_000
 # A replica's read of a namespace's label state sees every write acknowledged before it.
 _READ_SETTINGS: Final = {"select_sequential_consistency": 1}
-# Waited inserts: acknowledged once the table's replicas hold them, never buffered.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,7 +289,7 @@ async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation
             {"org": org, "namespace": n, "incarnation": incarnation, "version": incarnation}
             for n in names
         ],
-        settings=dict(_WRITE_SETTINGS),
+        settings=ch.waited_insert_settings(),
     )
     await grant_cache.changed(org, kind=KIND)
 
@@ -323,7 +321,7 @@ async def put_settings(
         "version": time.time_ns(),
     }
     await ch.get_client().insert(
-        "loom.namespace_label_settings", [row], settings=dict(_WRITE_SETTINGS)
+        "loom.namespace_label_settings", [row], settings=ch.waited_insert_settings()
     )
     await grant_cache.changed(org, kind=KIND)
 
@@ -789,26 +787,29 @@ def _memo() -> ItemMemo:
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
     """The item sets of `sets` the request reads: one that loads whole, as many items as
     its label set counts, whose every item's list admits the request. In the order given,
-    a set the request has not loaded is taken while its `item_count` fits the item rows
-    the request has left of `LABEL_ITEMS_CHECKED_MAX`, and one it loaded costs nothing
-    more; only the items of loaded sets are checked. From the first set that does not fit,
-    the rest are refused and their label sets counted, and no reply says so. An item set
-    that cannot be read refuses every set."""
+    a set the request has not loaded is taken when its `item_count` fits the item rows the
+    request has left of `LABEL_ITEMS_CHECKED_MAX`, which a load charges once it succeeds,
+    and one it loaded costs nothing more; only the items of loaded sets are checked. A set
+    that does not fit is refused and its label sets counted, and no reply says so. An item
+    set that cannot be read refuses every set."""
     counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
     if not counts:
         return frozenset()
     memo = _memo()
     async with memo.lock:
         taken: dict[int, int] = {}
+        refused: set[int] = set()
+        charge = 0
         for set_id, count in counts.items():
-            if (org, set_id) not in memo.sets:
-                if memo.loaded + count > label_scope.LABEL_ITEMS_CHECKED_MAX:
-                    metrics.count_label_per_item_check_capped(
-                        sum(s.item_set_id in counts and s.item_set_id not in taken for s in sets)
-                    )
-                    break
-                memo.loaded += count
-            taken[set_id] = count
+            if (org, set_id) in memo.sets:
+                taken[set_id] = count
+            elif memo.loaded + charge + count <= label_scope.LABEL_ITEMS_CHECKED_MAX:
+                charge += count
+                taken[set_id] = count
+            else:
+                refused.add(set_id)
+        if refused:
+            metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
         if not taken:
             return frozenset()
         try:
@@ -816,6 +817,7 @@ async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[
         except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
             log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
             return frozenset()
+        memo.loaded += charge
         # A set that loads short lost an item to an erasure of its mirror; one holding the
         # retired marker lost one to a whole purge of its document, and is never read again.
         whole = {

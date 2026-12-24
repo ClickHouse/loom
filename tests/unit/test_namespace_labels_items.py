@@ -5,8 +5,9 @@ distinct item per request, also by tasks that build scopes at once, and never fo
 the entries refuse, a set a purge retired or under a `none` ceiling; an unverified answer
 (marked the server's), a failed check, no check and a set past the request's item bound
 admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
-request loaded, a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and
-the item sets load in parts that each fit a form field, or as bigints from Postgres."""
+request loaded, once a load succeeds, and a set that does not fit refuses itself alone; a
+shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets load
+in parts that each fit a form field, or as bigints from Postgres."""
 
 from __future__ import annotations
 
@@ -226,6 +227,41 @@ async def test_the_bound_counts_the_item_rows_a_request_loaded(
     # Both label sets that carry the refused item set are counted.
     assert world.capped == [2]
     assert world.loads == [[101, 102]] and world.check.asked == [[A, B, C]]
+
+
+async def test_a_set_that_does_not_fit_refuses_itself_alone(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two of four item rows loaded, a set of three does not fit and is refused, and
+    the sets after it are still read: one the request loaded costs nothing more, and one
+    of a single item fits what is left."""
+    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    first = ShadowSet(21, ("r1#0",), 101, 2)
+    assert await namespace_labels._readable_item_sets(ORG, [first]) == frozenset({101})
+    world.items[104] = (A, C, D)
+    big, small = ShadowSet(25, ("r1#0",), 104, 3), ShadowSet(26, ("r1#0",), 103, 1)
+    read = await namespace_labels._readable_item_sets(ORG, [big, first, small])
+    assert read == frozenset({101, 103})
+    assert world.capped == [1] and world.loads == [[101], [103]]
+    assert world.check.asked == [[A, B], [D]]
+
+
+async def test_a_load_that_fails_charges_nothing_to_the_bound(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed load refuses its sets and leaves the bound as it was, so a later scope of
+    the request loads them within it."""
+    monkeypatch.setattr(label_scope, "LABEL_ITEMS_CHECKED_MAX", 4)
+    read_item_sets = namespace_labels._read_item_sets
+
+    async def down(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", down)
+    assert (await _read()).per_item == {}
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    assert (await _read()).per_item == {SHADOW: frozenset({21, 22})}
+    assert world.capped == [] and world.loads == [[101, 102]]
 
 
 async def test_a_shadow_lets_in_its_first_sets_that_carry_items_up_to_the_id_bound(

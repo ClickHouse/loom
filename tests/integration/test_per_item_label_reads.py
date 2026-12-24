@@ -5,16 +5,16 @@ Two rows of `eng~derived` carry the copy `P`, whose list names x and l. `memory.
 `memory.list` and its count serve them, and `memory.search` finds them among its
 candidates, for x and l, and for none of r, whom the list leaves out, bot b and an admin
 of every namespace, both of whom the label's entries admit; under the id bound and past
-it. Once l is taken off `P`'s list, l's next
-read serves nothing; once `P`'s document is superseded, nobody's does; and with `Q`,
-whose list names x alone, beside `P`, the rows read for x alone. A request loads the item
-set in one statement and checks each item once, whatever the number of rows that carry
-it, and binds the label set to its statements only for a reader every item admits.
+it, once two label sets without items join the shadow. Once l is taken off `P`'s list,
+l's next read serves nothing; once `P`'s document is superseded, nobody's does; and with
+`Q`, whose list names x alone, beside `P`, the rows read for x alone. A request loads the
+item set in one statement and checks each item once, whatever the number of rows that
+carry it, and binds the label set to its statements only for a reader every item admits.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
@@ -70,11 +70,14 @@ async def _reads(w: PerItemWorld, who: str) -> tuple[set[str], set[str], int, in
     return (await _got(w, who), await _listed(w, who), await _counted(w, who), await _found(w, who))
 
 
-def _bounds(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """Each read under the id bound, then past it, where the shadow's sets without items
-    are read in a subquery and its checked per-item sets are bound beside it."""
+async def _bounds(w: PerItemWorld, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
+    """Each read under the id bound, then past it: two label sets without items, which no
+    row carries, join the shadow and its bound drops to one, so a reader's sets without
+    items are read in a subquery, and the per-item set, the shadow's first, is bound beside
+    it for a reader every item admits."""
     yield "under the id bound"
-    monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 0)
+    await w.plain(1, 2)
+    monkeypatch.setattr(label_scope, "SHADOW_IDS_BOUND_MAX", 1)
     yield "past the id bound"
 
 
@@ -87,7 +90,7 @@ async def test_the_rows_read_for_those_every_item_admits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = per_item
-    for bound in _bounds(monkeypatch):
+    async for bound in _bounds(w, monkeypatch):
         for who in ("x", "l"):
             assert await _reads(w, who) == EVERY, (who, bound)
         for who in REFUSED:
@@ -153,7 +156,7 @@ async def test_a_request_loads_and_checks_each_item_once(
             if isinstance(value, list)
         )
 
-    for bound in _bounds(monkeypatch):
+    async for bound in _bounds(w, monkeypatch):
         for who, admitted in (("x", True), ("r", False)):
             sent.clear()
             checked.clear()

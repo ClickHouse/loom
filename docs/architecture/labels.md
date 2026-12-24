@@ -954,9 +954,9 @@ readable sets, and `LabelScope.per_item` names it. An answer that could not be v
 check that fails and a process with no check installed admit nothing, and an unverified
 answer marks the reply the server's. A request loads at most `LABEL_ITEMS_CHECKED_MAX`
 (20,000) item rows, and checks only the items it loaded: in order, a set it has not loaded
-counts its `item_count` and one it loaded counts nothing, and once a set does not fit, it
-and the remaining sets are refused and `loom.labels.per_item_check_capped` counts their
-label sets; no reply says so. The tasks of one request share that bound and the memo: one
+counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
+that does not fit is refused and `loom.labels.per_item_check_capped` counts its label sets;
+no reply says so. The tasks of one request share that bound and the memo: one
 loads and checks at a time, so two scopes built at once load and check each item once. The
 check itself reads under a `none` ceiling, so it never loads items again. The check runs
 before any statement, so no page, count or cut sees a refused row. No set that carries items

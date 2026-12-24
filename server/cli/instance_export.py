@@ -514,19 +514,15 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 
 async def _memories(
-    w: BundleWriter,
-    ch: Any,
-    selected: dict[str, list[str]],
-    counts: Counts,
-    left_out: list[dict[str, Any]],
-) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    w: BundleWriter, ch: Any, selected: dict[str, list[str]], counts: Counts
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]], list[dict[str, Any]]]:
     """Every live head of each namespace and of its derived shadow, as the snapshot
     payload's rows (a labelled row with its entries, which place it on import) plus their
-    org and namespace; returns each (org, user id) of an end user they name, and each
-    (org, subject) of a verifier or locker. A shadow row stays behind, counted in
-    `left_out`, unless its label set is one the export read, before the rows, as carrying
-    no per-item entries: the bundle carries a label as its entries alone, and the target
-    would serve a row whose label carries items by them."""
+    org and namespace; returns each (org, user id) of an end user they name, each (org,
+    subject) of a verifier or locker, and the left-behind rows of the shadow rows it left
+    out. A shadow row stays behind unless its label set is one the export read, before the
+    rows, as carrying no per-item entries: the bundle carries a label as its entries alone,
+    and the target would serve a row whose label carries items by them."""
     from server.core.naming import is_anonymous_user, shadow_of
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import snapshot_rows as snap
@@ -534,6 +530,7 @@ async def _memories(
     keep = _SnapshotMemoryRow.model_fields
     users: set[tuple[str, str]] = set()
     actors: set[tuple[str, str]] = set()
+    left_out: list[dict[str, Any]] = []
     with w.section("memories") as sink:
         for org, names in selected.items():
             for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
@@ -554,7 +551,7 @@ async def _memories(
                     left_out.append(
                         {"kind": "memories_with_items", "org": org, "namespace": ns, "n": behind}
                     )
-    return users, actors
+    return users, actors, left_out
 
 
 async def _plain_label_sets(ch: Any, org: str, shadow: str) -> frozenset[int]:
@@ -929,8 +926,7 @@ async def _export(
         _write(w, "grants", grants)
         writers = await _identity_sections(w, ch, orgs, selected, content)
         counts: Counts = {}
-        with_items: list[dict[str, Any]] = []
-        users, actors = await _memories(w, ch, content, counts, with_items)
+        users, actors, with_items = await _memories(w, ch, content, counts)
         await _documents(w, ch, content, counts)
         await _deletion_refusals(w, ch, content)
         # No grant of a subject the source revoked lands, and an account it revoked lands with

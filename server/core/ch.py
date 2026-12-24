@@ -496,6 +496,13 @@ def decision_reads() -> Iterator[None]:
         decision_reads_var.reset(token)
 
 
+def waited_insert_settings() -> dict[str, Any]:
+    """The settings of a waited insert: acknowledged once a majority of the table's
+    replicas hold it, never buffered, and not parallel, so a sequentially consistent read
+    on any replica sees it. A new dict on every call, so a caller may merge into it."""
+    return {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+
+
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
 # insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
 # Keeper's default session timeout (30 s), by when a replica that died without a clean

@@ -43,7 +43,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core import authority_copy, ch_params, pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads, waited_insert_settings
 from server.core.key_range import key_range_where
 from server.core.label_scope import RETIRED_ITEM
 from server.core.logging_config import log_value
@@ -285,8 +285,6 @@ _QUOTING_SCOPE: Final = (
 _ITEM_SCOPE: Final = (
     "org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)}"
 )
-# The retired marker's insert: a majority of the replicas hold it before the items go.
-_WAITED: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
 _FLOORED: Final = (
@@ -780,14 +778,17 @@ async def _purge_slice(
 
 
 async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -> int:
-    """Retire each item set holding one of the addresses, then delete their items: one
-    waited insert of the retired marker (`label_scope.RETIRED_ITEM`) per set the read
-    found, before a delete bound to those sets, one per part of them that fits a form field
-    (`ch_params.chunks`), so an item of a set first stored since the read stays for
-    `residue` to count and the next pass to retire. The statements sent."""
+    """Retire each item set holding one of the addresses, read as a decision with
+    sequential consistency, then delete their items: one waited insert of the retired
+    marker (`label_scope.RETIRED_ITEM`) per set the read found, before a delete bound to
+    those sets, one per part of them that fits a form field (`ch_params.chunks`), so an
+    item of a set first stored since the read stays for `residue` to count and the next
+    pass to retire. The statements sent."""
     with sequential_reads():
         rows = await ch.query_all(
-            f"SELECT DISTINCT item_set_id FROM {LABEL_ITEMS_TABLE} WHERE {where}", params
+            f"SELECT DISTINCT item_set_id FROM {LABEL_ITEMS_TABLE} WHERE {where}",
+            params,
+            settings=decision_settings(),
         )
     if not (sets := sorted(int(r["item_set_id"]) for r in rows)):
         return 1
@@ -795,7 +796,7 @@ async def _retire_item_sets(where: str, params: dict[str, Any], ch: _CHClient) -
     await ch.insert(
         LABEL_ITEMS_TABLE,
         [{"org": params["org"], "item_set_id": s, **retired} for s in sets],
-        settings=dict(_WAITED),
+        settings=waited_insert_settings(),
     )
     sent = 2
     for part in ch_params.chunks(sets):

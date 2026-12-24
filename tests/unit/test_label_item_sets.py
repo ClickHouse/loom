@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.auth import namespace_labels
-from server.core import ch, pg, set_ids
+from server.core import ch, ch_params, pg, set_ids
 from server.core.errors import DerivationPendingError
 from server.core.label_scope import (
     RETIRED_ITEM,
@@ -171,6 +171,20 @@ async def test_the_sets_holding_an_item_are_read_consistently(client: _CH) -> No
     assert settings == {"use_query_condition_cache": 0, "sequential": True}
     assert await label_item_sets.sets_holding(ORG, []) == []
     assert len(client.reads) == 1
+
+
+async def test_the_sets_holding_many_items_are_read_in_parts_that_each_fit_a_field(
+    client: _CH,
+) -> None:
+    """Items whose pairs render past one form field are read in parts that each fit, and
+    a set two parts find is answered once, in order."""
+    items = [ItemRef(A.mirror, f"https://docs.example.com/{n:05}") for n in range(2_000)]
+    assert not ch_params.fits([(i.mirror, i.source_uri) for i in items])
+    client.answer = [{"item_set_id": 9}, {"item_set_id": 3}]
+    assert await label_item_sets.sets_holding(ORG, items) == [3, 9]
+    parts = [params["items"] for _, params, _ in client.reads]
+    assert len(parts) > 1 and all(ch_params.fits(p) for p in parts)
+    assert [pair for p in parts for pair in p] == sorted((i.mirror, i.source_uri) for i in items)
 
 
 async def test_record_item_set_stores_a_set_and_answers_its_id(client: _CH) -> None:

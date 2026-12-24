@@ -182,8 +182,7 @@ async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
     monkeypatch.setattr(exp, "memory_heads", memory_heads)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     writer = SimpleNamespace(section=lambda name: sink)
-    left: list[dict[str, Any]] = []
-    await exp._memories(writer, _CH(), {"acme": ["team"]}, {}, left)  # type: ignore[arg-type]
+    _, _, left = await exp._memories(writer, _CH(), {"acme": ["team"]}, {})  # type: ignore[arg-type]
     assert [r["memory_key"] for r in sink.rows] == ["plain", "labelled"]
     assert left == [{"kind": "memories_with_items", "org": "acme", "namespace": "team", "n": 3}]
     # Only the shadow's label sets are read, those that carry no items.
