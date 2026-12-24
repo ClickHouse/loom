@@ -338,7 +338,7 @@ _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 _MODEL_INPUT = ".completion.usage.input"
 # The bytes two asks' model inputs may differ by: the offline provider counts the bytes of
 # its prompt, whose planned reads carry their timing values (`ms`, `*_ms`), which can gain
-# digits between two asks. Under half the probe word, so a leaked word still exceeds it.
+# digits between two asks.
 _MODEL_INPUT_NOISE = 6
 
 
