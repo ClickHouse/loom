@@ -351,9 +351,10 @@ async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its
         observed=NOW,
         ignored=domain.Filters(),
     )
+    await _follow(world)
     # A hold on the copy of issue 2, which the first page holds.
-    held = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#2"): (1,)})
-    retention = app.FeedRetention(SOURCE, held, CUTOFF, FLOOR)
+    world.held = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#2"): (1,)})
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
 
     async def retire(until=math.inf):
         return await app._retire(
@@ -371,14 +372,86 @@ async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its
     # A run whose turn has ended starts no page; a source held whole retires nothing.
     await world.record.insert("feed_issues", [_issue(6, updated_at=OLD.isoformat()) | IDENTITY])
     assert await retire(until=0) == 0
-    whole = app.FeedRetention(SOURCE, HeldSet({"records": (2,)}, {}), CUTOFF, FLOOR)
-    assert (
-        await app._retire(
-            world.record, spec, "team", REPO, OWNER, TARGET, whole, resume_until=math.inf
-        )
-        == 0
-    )
+    world.held = HeldSet({"records": (2,)}, {})
+    assert await retire() == 0
     assert await _numbers(world.record, "feed_issues") == [2, 6, 9]
+
+
+async def _bindings(record):
+    """Every column of the record's bindings as the last write left them, the version apart,
+    and that version."""
+    rows = await record.query_all("SELECT * FROM feed_retention FINAL ORDER BY repository")
+    return [{k: v for k, v in row.items() if k != "version"} for row in rows], [
+        row["version"] for row in rows
+    ]
+
+
+# The binding `follow` writes for REPO.
+BOUND = app.identity("team") | dict(
+    repository=REPO,
+    source_namespace="docs",
+    source_name="records",
+    source_id=SOURCE.source_id,
+    deleted=0,
+)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_each_page_reads_the_binding_and_the_holds_again(world, monkeypatch):
+    """A hold placed during a run keeps its issue from the next page on, and a binding
+    cleared, or moved to another source, ends the run at the next page."""
+    monkeypatch.setattr(app, "DOCUMENT_BATCH", 1)
+    issues = [_issue(n, updated_at=(OLD + timedelta(hours=n)).isoformat()) for n in range(1, 5)]
+    await world.record.insert("feed_issues", [row | IDENTITY for row in issues])
+    spec = app._PROVIDERS["github"]
+    await app._compose(
+        world.record,
+        spec,
+        IDENTITY,
+        [1, 2, 3, 4],
+        private=False,
+        observed=NOW,
+        ignored=domain.Filters(),
+    )
+    await _follow(world)
+    world.held = EMPTY
+
+    async def hold_issue_2():
+        world.held = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#2"): (1,)})
+
+    async def clear():
+        await app.unfollow(world.record, org="team", owner_uuid=OWNER, repo=REPO)
+
+    # What lands after each page that deletes, as another job's command would.
+    landing = [hold_issue_2, clear]
+    deleted = store.delete_items
+
+    async def delete_items(*args):
+        await deleted(*args)
+        await landing.pop(0)()
+
+    monkeypatch.setattr(store, "delete_items", delete_items)
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
+
+    async def retire():
+        return await app._retire(
+            world.record, spec, "team", REPO, OWNER, TARGET, retention, resume_until=math.inf
+        )
+
+    # Issue 1 goes, the hold then keeps issue 2, issue 3 goes, and the cleared binding
+    # stops the run before issue 4.
+    assert await retire() == 2
+    assert landing == []
+    assert await _numbers(world.record, "feed_issues") == [2, 4]
+    # A binding moved to another source of the repository ends a run of the first.
+    world.sources["others"] = _source(
+        "table", "33333333-2222-4333-8444-555555555555", name="others"
+    )
+    await _follow(world, name="others")
+    assert await retire() == 0
+    assert await _numbers(world.record, "feed_issues") == [2, 4]
+    assert [fields["subject"]["items"] for _, fields in world.audits] == [1, 1]
 
 
 @needs_clickhouse
@@ -386,8 +459,13 @@ async def test_retirement_goes_a_page_at_a_time_past_held_items_and_stops_at_its
 async def test_an_unbound_record_keeps_its_history_and_scans_from_its_cursors(world):
     await _seed(world.record)
     await _follow(world)
+    followed, (written,) = await _bindings(world.record)
+    assert followed == [BOUND]
     cleared = await app.unfollow(world.record, org="team", owner_uuid=OWNER, repo=REPO)
     assert cleared == {"repository": REPO, "follows": None}
+    # Cleared under a later version, naming the source it followed.
+    rows, (version,) = await _bindings(world.record)
+    assert rows == [BOUND | {"deleted": 1}] and version > written
     assert await store.retention_binding(world.record, "team", REPO) is None
     world.sources = {}  # nothing is read in the deployment
     assert await _sync(world, deletes=False) == dict(items=0, comments=0, review_comments=0)
@@ -398,6 +476,8 @@ async def test_an_unbound_record_keeps_its_history_and_scans_from_its_cursors(wo
     # Following again reads as the last write.
     world.sources = {SOURCE.name: SOURCE}
     await _follow(world)
+    rows, (again,) = await _bindings(world.record)
+    assert rows == [BOUND] and again > version
     assert await store.retention_binding(world.record, "team", REPO) == {
         "source_namespace": "docs",
         "source_name": "records",
@@ -453,8 +533,10 @@ async def test_a_bound_record_whose_writer_cannot_delete_is_refused(world):
 async def test_a_failed_audit_row_deletes_nothing(world):
     await _seed(world.record)
     before = await world.record.query_all(DOCUMENTS)
+    await _follow(world)
     world.audit_error = OSError("audit store unreachable")
-    retention = app.FeedRetention(SOURCE, EMPTY, CUTOFF, FLOOR)
+    world.held = EMPTY
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
     with pytest.raises(OSError, match="audit store unreachable"):
         await app._retire(
             world.record,
@@ -520,7 +602,9 @@ async def test_an_item_is_as_recent_as_its_latest_comment_and_a_comment_alone_re
         _comment(40, NEW, "recent reply on an issue not held", number=4),
     ]
     await world.record.insert("feed_comments", [row | IDENTITY for row in comments])
-    retention = app.FeedRetention(SOURCE, EMPTY, CUTOFF, FLOOR)
+    await _follow(world)
+    world.held = EMPTY
+    retention = app.FeedRetention(SOURCE, CUTOFF, FLOOR)
     retired = await app._retire(
         world.record,
         app._PROVIDERS["github"],

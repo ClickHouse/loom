@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core.datetimes import iso_utc_ms
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
@@ -158,6 +158,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
         f"{KIND_NAMES.get(kind, kind)} sources yet.",
         reason="kind_not_ready",
     )
+
+
+def window_anchor(created_at: datetime | None, now: datetime) -> datetime:
+    """Where a source's first-run window counts back from: when the source was added, or
+    `now` for one whose creation time is not known."""
+    return as_aware_utc(created_at) or now
 
 
 def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:

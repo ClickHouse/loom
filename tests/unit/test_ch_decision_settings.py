@@ -1532,9 +1532,11 @@ async def _aggregate(client: _SettingsRecorder, read: Callable[[], Awaitable[Any
 
 async def _feed_retirement(client: _SettingsRecorder) -> None:
     """A tracker feed record's retention: the binding a run reads, which decides whether
-    it deletes, then one retirement page, which lists the items past retention, reads
-    which of their copies a hold keeps, and tombstones and deletes the rest."""
+    it deletes, then one retirement page, which reads the binding again, lists the items
+    past retention, reads which of their copies a hold keeps, and tombstones and deletes
+    the rest."""
     every, one = client.query_all, client.query_one
+    binding: dict[str, Any] | None = None  # none for the run's first read
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
@@ -1549,7 +1551,7 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
         row = await one(sql, params, settings, **kw)
         if "AS now_ms" in sql:  # the record clock the tombstones' version reads
             return {"now_ms": 2, "prior_ms": 1}
-        return None if "FROM feed_retention" in sql else row
+        return binding if "FROM feed_retention" in sql else row
 
     @asynccontextmanager
     async def lease(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
@@ -1557,15 +1559,17 @@ async def _feed_retirement(client: _SettingsRecorder) -> None:
 
     source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
     held = HeldSet({}, {"source-doc:s2:acme/widgets#1": (1,)})
-    retention = tracker_feed.FeedRetention(source, held, datetime(2025, 1, 1, tzinfo=UTC), None)
+    retention = tracker_feed.FeedRetention(source, datetime(2025, 1, 1, tzinfo=UTC), None)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         patch.setattr(client, "query_one", query_one)
         patch.setattr(tracker_feed, "fenced", lease)
         patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
         patch.setattr(tracker_feed.audit, "emit_strict", AsyncMock())
+        patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=held))
         bound = await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
         assert bound is None
+        binding = {"source_namespace": "docs", "source_name": "notes", "source_id": "s1"}
         retired = await tracker_feed._retire(
             client,  # type: ignore[arg-type]
             tracker_feed._PROVIDERS["github"],

@@ -120,7 +120,7 @@ from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import as_aware_utc, iso_utc_ms, utc_now
+from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
@@ -220,6 +220,7 @@ from server.knowledge.domain.source_controls import (
     Controls,
     ControlsUnreadable,
     new_pass_id,
+    window_anchor,
 )
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
@@ -1031,12 +1032,7 @@ async def _item_floor(src: KnowledgeSource) -> str:
         return ""
     now = utc_now()
     controls = await source_controls.controls_of(src)
-    return iso_utc_ms(controls.upload_floor(_window_anchor(src, now), now))
-
-
-def _window_anchor(src: KnowledgeSource, now: datetime) -> datetime:
-    """Where the first-run window counts back from: when the source was added."""
-    return as_aware_utc(src.created_at) or now
+    return iso_utc_ms(controls.upload_floor(window_anchor(src.created_at, now), now))
 
 
 async def _take(src: KnowledgeSource, kind: TurnKind) -> str:
@@ -2375,7 +2371,9 @@ async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
     if (at := lineage.item_time_of({DATE_KEY: date})) is None:
         return False
     now = utc_now()
-    return controls.keeps_out(at, held=held, anchor=_window_anchor(turn.src, now), now=now)
+    return controls.keeps_out(
+        at, held=held, anchor=window_anchor(turn.src.created_at, now), now=now
+    )
 
 
 def refuse_revision_put(turn: Turn, document_id: str) -> None:

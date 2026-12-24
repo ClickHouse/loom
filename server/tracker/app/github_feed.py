@@ -14,14 +14,18 @@ from typing import Any
 
 from server.clients import github_feed as provider
 from server.core.ch import decision_reads
-from server.core.datetimes import as_aware_utc, iso_utc_ms, utc_now
+from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.app import legal_holds, read_item, source_controls
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
-from server.knowledge.domain.source_controls import ControlsUnreadable
+from server.knowledge.domain.source_controls import (
+    ControlsUnreadable,
+    utc_instant,
+    window_anchor,
+)
 from server.knowledge.domain.sources import KnowledgeSource, normalize_name
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -873,11 +877,19 @@ class FeedRetention:
     """The retention a repository follows for one run, read before its first request."""
 
     source: KnowledgeSource
-    held: HeldSet  # the legal holds of the source's namespace
     cutoff: datetime | None  # item times strictly before it are past retention
     # The later of the cut-off and the first-run window's start: a stream with no cursor
     # starts there, and no row a scan read from before it is written.
     floor: datetime | None
+
+
+async def _holds(org: str, namespace: str) -> HeldSet:
+    """The legal holds of the retention source's namespace; holds that cannot be read
+    refuse the run."""
+    try:
+        return await legal_holds.held_set(org, namespace)
+    except HoldsUnreadable as e:
+        raise domain.FeedInputError("the retention source's holds could not be read") from e
 
 
 async def _retention(
@@ -908,14 +920,16 @@ async def _retention(
     try:
         # The controls in force: a change that waits its hour is not read.
         controls = await source_controls.controls_for_turn(src)
-        held = await legal_holds.held_set(org, src.namespace)
-    except (ControlsUnreadable, HoldsUnreadable) as e:
-        raise domain.FeedInputError(
-            "the retention source's retention or holds could not be read"
-        ) from e
-    now = utc_now()
-    anchor = as_aware_utc(src.created_at) or now  # the window counts back from the creation
-    return FeedRetention(src, held, controls.cutoff(now), controls.upload_floor(anchor, now))
+    except ControlsUnreadable as e:
+        raise domain.FeedInputError("the retention source's retention could not be read") from e
+    # Read here so that holds that cannot be read refuse the run before any request; each
+    # retirement page reads them again (`_retire`).
+    await _holds(org, src.namespace)
+    # To the millisecond, as the record's DateTime64(3) rows and a provider's `since` hold
+    # a time: a finer floor would refuse a row updated in its own millisecond.
+    now = utc_instant(utc_now())
+    anchor = utc_instant(window_anchor(src.created_at, now))
+    return FeedRetention(src, controls.cutoff(now), controls.upload_floor(anchor, now))
 
 
 async def _configured(ch: _CHClient, org: str, owner_uuid: str, repo: str) -> tuple[int, str]:
@@ -1001,12 +1015,14 @@ async def _retire(
     """Retire the repository's items last updated before the retention's cut-off, oldest
     first, one page under each lease and at most RETIRE_PER_TURN a run, starting no page
     at or after `resume_until`; how many it retired. An item's time is the latest of its
-    row's and its comments' (`store.expired_items`). An issue whose document's copy a
-    legal hold keeps stays, as does every item of a source held whole. A page writes its
-    audit row, then its documents as tombstones, so the table source retires their
-    copies, then deletes its item rows and their comments."""
-    src, cutoff, held = retention.source, retention.cutoff, retention.held
-    if cutoff is None or src.name in held.sources:
+    row's and its comments' (`store.expired_items`). Each page reads the binding and the
+    holds again under its lease: a binding cleared or moved to another source since the
+    run read it ends the run, an issue whose document's copy a legal hold keeps stays,
+    and a source held whole retires nothing more. A page writes its audit row, then its
+    documents as tombstones, so the table source retires their copies, then deletes its
+    item rows and their comments."""
+    src, cutoff = retention.source, retention.cutoff
+    if cutoff is None:
         return 0
     retired = 0
     after = (domain.EPOCH, 0)
@@ -1015,22 +1031,32 @@ async def _retire(
         async with fenced(_key(target)) as uncertain:
             await require_owner(ch, org, owner_uuid)
             with decision_reads():  # each statement decides or makes a delete
+                # `follow` and `unfollow` write under this lease, so the page reads their
+                # last write, as it reads a hold placed since the last page.
+                binding = await store.retention_binding(ch, org, repo)
+                if binding is None or binding["source_id"] != src.source_id:
+                    return retired
+                held = await _holds(org, src.namespace)
+                if src.name in held.sources:
+                    return retired
                 page = await store.expired_items(ch, org, repo, cutoff, after, limit)
                 if not page:
                     return retired
                 last = page[-1]
                 after = (domain.utc(last["updated_at"]), int(last["number"]))
-                numbers = [int(item["number"]) for item in page]
+                retired_prs = [int(item["number"]) for item in page if item["is_pr"]]
+                retired_issues = [int(item["number"]) for item in page if not item["is_pr"]]
                 if not held.empty():
-                    # A change request has no document, so no copy of its own to hold.
-                    documents = await store.document_items(ch, org, repo, numbers)
+                    # A pull request has no document, so no copy of its own to hold.
+                    documents = await store.document_items(ch, org, repo, retired_issues)
                     kept = {
                         number
                         for number, item_id in documents.items()
                         if held.covers(src.name, assigned_uri(src.source_id, item_id))
                     }
-                    numbers = [number for number in numbers if number not in kept]
-                if numbers:
+                    retired_issues = [number for number in retired_issues if number not in kept]
+                count = len(retired_issues) + len(retired_prs)
+                if count:
                     # The page's record first: a failed one ends the run with nothing deleted.
                     await audit.emit_strict(
                         "tracker.feed.retired",
@@ -1040,19 +1066,16 @@ async def _retire(
                         subject={
                             "source": src.name,
                             "repository": repo,
-                            "items": len(numbers),
+                            "items": count,
                             "cutoff": iso_utc_ms(cutoff),
                             "mechanism": "retention",
                         },
                     )
-                    prs = {int(item["number"]) for item in page if item["is_pr"]}
-                    issues = [number for number in numbers if number not in prs]
                     uncertain(True)
-                    await store.tombstone_documents(ch, org, repo, issues)
-                    changes = [number for number in numbers if number in prs]
-                    await store.delete_items(ch, org, repo, issues, changes)
+                    await store.tombstone_documents(ch, org, repo, retired_issues)
+                    await store.delete_items(ch, org, repo, retired_issues, retired_prs)
                     uncertain(False)
-                    retired += len(numbers)
+                    retired += count
         if len(page) < limit:
             return retired
     return retired

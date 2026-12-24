@@ -470,6 +470,9 @@ then read upstream or written. From the controls the run takes two times:
 - The floor: the later of the cut-off and the start of the source's first-run window,
   `backfill_days` before the source's creation.
 
+Both are cut to the millisecond, the precision of the record's `DateTime64(3)` rows and
+of a provider's `since`, so a row updated in the floor's own millisecond is inside it.
+
 A stream with no cursor, such as that of a new repository or one a private
 observation reset, starts at the floor instead of at the start of the repository's
 history. The run writes no item or comment the provider returns that was last updated
@@ -484,13 +487,17 @@ retires the repository's items whose time is before the cut-off, oldest first by
 `RETIRE_PER_TURN` (5,000) a run, and starts no page once the turn's time is up; the
 next run takes the rest. Each page, under the writer lease:
 
-1. Writes one `tracker.feed.retired` audit row in the source's namespace, with the
+1. Reads the binding and the legal holds again. A binding that `--clear` ended, or that
+   now follows another source, ends the run, and a hold placed since the last page
+   keeps what it covers. `follow` and `unfollow` write under the same lease, so a page
+   reads their last write.
+2. Writes one `tracker.feed.retired` audit row in the source's namespace, with the
    source, the repository, the number of items and the cut-off. A failed write ends
    the run with nothing deleted.
-2. Writes the page's documents again as tombstones under a later version, with
+3. Writes the page's documents again as tombstones under a later version, with
    `deleted = 1`, no title, body or link, and `repository:<repository>` as the one
    label. The table source reads them as changed and retires its copies.
-3. Deletes the page's comment rows, then its issue rows, then its pull request rows,
+4. Deletes the page's comment rows, then its issue rows, then its pull request rows,
    with a lightweight `DELETE FROM` each. A run cut between two leaves rows the next
    run lists again, never a comment without its item.
 
@@ -498,7 +505,8 @@ An issue whose document's copy a legal hold covers stays with its comments, and 
 pages go on past it. A hold on the whole source stops retirement. A pull request has
 no document, so no copy of its own to hold. The reads that decide a delete, the
 binding a run reads among them, take no body and run as decision reads, with the
-query condition cache off.
+query condition cache off. That setting exists from ClickHouse 25.3, and an earlier
+server refuses it as unknown, so a version-8 record needs a server of 25.3 or later.
 
 Retirement runs in a `sync` of the repository. A bound repository that is no longer
 synced, because it left the source allowlist or its job stopped, keeps its rows past

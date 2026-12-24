@@ -11,8 +11,8 @@ backups and erasure. The job makes no model or embedding calls.
 Prepare and initialize the record as for the
 [GitHub feed](github-feed.md#prepare-the-record). A schema version 1 record holds only
 GitHub repositories; running the same `init` command again upgrades it: `init` creates
-the `feed_providers` table and then marks the record as schema version 7, the current
-one. A CLI build that reads only an earlier version refuses an upgraded record, so
+the `feed_providers` table and then marks the record with the current schema version. A
+CLI build that reads only an earlier version refuses an upgraded record, so
 upgrade every scheduled job before rerunning `init`.
 
 A Linear issue is also an [issue document](github-feed.md#issue-documents), always

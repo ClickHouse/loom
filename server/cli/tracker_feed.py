@@ -406,8 +406,8 @@ def register_tracker_feed(sub: Any) -> None:
             "Follow, for one repository, the retention and first-run window of the knowledge "
             "table source that reads its documents: each sync of the repository then retires "
             "the issues and pull requests last updated before the source's retention, and "
-            "starts a stream with no cursor at the window. The writer needs ALTER DELETE on "
-            "the record."
+            "starts a stream with no cursor at the later of the retention's cut-off and the "
+            "window's start. The writer needs ALTER DELETE on the record."
         ),
     }
     for name in ("init", "configure", "sync", "documents", "ignore", "retention"):

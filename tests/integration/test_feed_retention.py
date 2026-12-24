@@ -2,9 +2,12 @@
 source reading its documents, against a real ClickHouse. A sync retires the items past
 the source's retention from the record, leaving content-free tombstones the table source
 reads as gone, and keeps an issue whose copy a legal hold keeps. The source's next turn
-then removes the tombstoned copies with the mechanism `retention`. A repository with no
-cursor reads nothing from before the source's first-run window, and a source of another
-organization cannot be followed.
+then removes the tombstoned copies with the mechanism `retention`, through the removal
+funnel every source shares, whose purge takes a removed copy's link and facet rows with
+it (`tests/integration/test_document_purge.py`: `test_a_removed_document_leaves_every_table`
+and `test_a_removed_document_takes_its_rests_on_edges_and_decision_marks`). A repository
+with no cursor reads nothing from before the source's first-run window, and a source of
+another organization cannot be followed.
 
 The record is the feed's own database (`test_github_feed.py`'s `feed_record`), the
 upstream provider is a fake, and the sync runs in-process against the deployment's

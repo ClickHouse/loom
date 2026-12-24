@@ -8,7 +8,9 @@ content, backups and erasure. The job makes no model or embedding calls.
 ## Prepare the record
 
 Use an empty database with a stable database UUID, separate from the Loom deployment
-database. Give a dedicated writer permission to create tables and views, to replace its
+database, on ClickHouse 25.3 or later: a `sync` of the current record version reads
+with the `use_query_condition_cache` setting, which an earlier server refuses as
+unknown. Give a dedicated writer permission to create tables and views, to replace its
 views, to add columns to its tables, and to read and insert rows in that database. Keep
 its credentials separate from the tracker reader.
 
@@ -107,7 +109,7 @@ sealed token.
   line on standard error.
 - A repository with no sealed token needs a record of schema version 3 or later. Run
   the same `init` command again to upgrade an older record, after every scheduled feed
-  job runs a build that reads the current version, 7: an older job refuses the upgraded
+  job runs a build that reads the current version: an older job refuses the upgraded
   record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
@@ -328,7 +330,9 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
 - Before any request, each `sync` of the repository reads the source's retention, its
   first-run window and the legal holds of its namespace. A source removed or replaced,
   one that no longer reads the repository, or a retention or a hold that cannot be read
-  refuses the run with nothing written.
+  refuses the run with nothing written. Each page of retirement reads the binding and
+  the holds again, so a `--clear` or a hold that lands during a run counts from the
+  next page.
 - A stream with no cursor, such as a new repository's, starts at the later of the
   retention's cut-off and the window's start, and the run stores nothing older.
 - The run then retires the issues and pull requests whose latest update, their own or
