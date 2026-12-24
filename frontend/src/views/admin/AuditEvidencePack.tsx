@@ -64,7 +64,7 @@ type Export =
 
 /** The line a refused Check or Export shows: the upgrade line for a server that does not
  *  serve the op yet, else the error with its request id. Check only estimates, so its line
- *  is a read's; a pack too large adds each file's size under it. */
+ *  is a read's; a Check refused as too large adds each file's size under it. */
 function checkOrExportLine(error: unknown, action: "check" | "export"): string {
   if (isRolloutIncomplete(error) || isOpAbsent(error)) return ROLLOUT_LINE;
   return errorLine(error, { bare: false, read: action === "check" });

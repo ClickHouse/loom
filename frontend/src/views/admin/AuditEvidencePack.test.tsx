@@ -243,7 +243,7 @@ describe("Evidence pack: Export", () => {
   });
 
   // Fails when an export that lost its connection before the answer reads as a failed read:
-  // the pack may have been written on the server.
+  // the export may have started on the server, its audit row written and the org's lease held.
   it("keeps the write warning for an export that lost its connection before the answer", async () => {
     const { sink, closed, aborted } = recordingSink();
     vi.mocked(openFileSink).mockResolvedValueOnce(sink);
