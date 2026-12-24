@@ -4912,15 +4912,15 @@ writes each page as the page turn does (`source_sync_notion.read_page`, `write_p
 - **The edits since the stamp come first.** Each turn first reads the search's pages
   edited after its stamp, newest first; a data-source row is a page, so the search lists
   an edited row and no data source is queried for it. A listed page whose stored copy has
-  the listed edit, read past the settle margin, costs no read, and a row the search shows
-  in an excluded data source costs none at all. The reading is a round that keeps its
-  search cursor in `changes`, so a turn the pass's budget cuts leaves the rest to the
-  next; once the round ends, the newest edit its first page listed is the stamp, unless a
-  search page of the round answered incomplete: the stamp then stays, the turn is marked
-  (`listing: incomplete search`), and the next round lists the same edits again. That
-  stamp is the reading's own: the source's stamp moves only on a turn that ended whole,
-  so a page that failed elsewhere in a turn would hold it, and each round would list a
-  longer window.
+  the listed edit, read past the settle margin, and a turn map costs no read, and a row
+  the search shows in an excluded data source costs none at all. The reading is a round
+  that keeps its search cursor in `changes`, so a turn the pass's budget cuts leaves the
+  rest to the next; once the round ends, the newest edit its first page listed is the
+  stamp, unless a search page of the round answered incomplete: the stamp then stays, the
+  turn is marked (`listing: incomplete search`), and the next round lists the same edits
+  again. That stamp is the reading's own: the source's stamp moves only on a turn that
+  ended whole, so a page that failed elsewhere in a turn would hold it, and each round
+  would list a longer window.
 - **Exclusions and fail-closed ancestry.** A page is kept out when it is a row of an
   excluded data source, an excluded person or integration created it, or a page or data
   source above it is kept out. An excluded id that names a database, stored past the 20
@@ -4987,7 +4987,7 @@ suppression first:
   have a map (`source_sync_notion.stored_pages`, `discussion_turns.mapped_among`), and a
   copy with none, stored before its map was kept or whose map's write failed after its
   row, is read again at its unchanged revision at its next listing, until it has one
-  ([rolling upgrades](rolling-upgrades.md), rule 717). A turn that cannot read the maps
+  ([rolling upgrades](rolling-upgrades.md), rule 747). A turn that cannot read the maps
   marks none, and the next one reads them again.
 
 ## Surfaces

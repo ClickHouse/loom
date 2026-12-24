@@ -17521,7 +17521,7 @@ in ClickHouse as before.
      and `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
      gate does not check this rule.
 
-717. **A page store's page is written with its properties and a map of its blocks'
+748. **A page store's page is written with its properties and a map of its blocks'
      authors** (no migration). N writes each `notion` page through the native write: its
      rich-text properties as leading lines, its `state:` and `prop-` tags, a meeting
      block's three sections, `source_item_type` (`other_document` or

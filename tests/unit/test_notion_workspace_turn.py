@@ -360,6 +360,23 @@ def test_a_copy_with_no_map_is_read_again_by_the_next_generation(world: Workspac
     assert world.block_reads(ROOT) == 0
 
 
+def test_an_edit_whose_copy_has_no_map_is_read_again_by_the_next_round(world: Workspace) -> None:
+    """Fails when the round of edits skips a copy that holds the listed edit but no turn map:
+    the round lists that edit again, and no generation is due to read the page."""
+    _generation(world)
+    world.now += timedelta(minutes=10)
+    world.edit(ROOT, iso_utc_ms(world.now - timedelta(minutes=5)), "Edited page.")
+    _run()
+    world.docs[world.uri(ROOT)]["turn_map"] = None  # its map's write failed after its row
+    world.ledger.clear()
+    _run()
+    assert world.block_reads(ROOT) == 1
+    assert world.docs[world.uri(ROOT)]["turn_map"] is not None
+    world.ledger.clear()
+    _run()
+    assert world.block_reads(ROOT) == 0
+
+
 def test_an_unshared_page_retires_after_the_generation(world: Workspace) -> None:
     gone = oid(9)
     world.add_page(gone, under_page(ROOT))

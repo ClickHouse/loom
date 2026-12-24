@@ -13,9 +13,9 @@ data source's rows by creation time found on the way. Each page is looked up onc
 generation (a query's row arrives whole); a read page's child pages and child databases
 join the queue, and a page whose stored copy has its revision has no block read, unless
 `source_sync_notion.refetch_unchanged` asks for it: the pages and data sources it held
-when last read join the queue in its place. A window's rows are read a result page at a time;
-a query the store answers incomplete is split by creation time until it answers whole,
-and one that fails is tried again by a later turn. Each page is handled once a
+when last read join the queue in its place. A window's rows are read a result page at a
+time; a query the store answers incomplete is split by creation time until it answers
+whole, and one that fails is tried again by a later turn. Each page is handled once a
 generation, and its mark is written after its outcome, so a page a turn stops at is
 handled again. A turn stops between items once the pass's budget is spent, and is marked
 cut; the next one resumes from the stored queue. A generation starts when the last one is
@@ -637,11 +637,11 @@ async def _changes(t: _WorkspaceTurn, since: str, listed_at: datetime) -> None:
     """What changed since `since`: the search's pages edited after it less the settle
     margin, newest first, in a round that the pass's bound, a failed request or a stop
     leaves for the next turn to resume (`Changes`). A page whose stored copy holds the
-    listed edit costs no read, and a row of an excluded data source none at all. Once the
-    round meets an edit before the margin, or the search's end, the newest edit its first
-    page listed is the next `since`, unless a search page of the round answered
-    incomplete: that turn is marked, and `since` stays for the next round to list the
-    same edits again."""
+    listed edit and has a turn map costs no read, and a row of an excluded data source
+    none at all. Once the round meets an edit before the margin, or the search's end, the
+    newest edit its first page listed is the next `since`, unless a search page of the
+    round answered incomplete: that turn is marked, and `since` stays for the next round
+    to list the same edits again."""
     margin = timedelta(seconds=pages.SETTLE_S)
     after = iso_utc_ms((parse_iso_aware(since) or listed_at) - margin)
     ch = t.changes
@@ -688,8 +688,9 @@ async def _edited(t: _WorkspaceTurn, obj: dict[str, Any], edited: str) -> bool:
         prior
         and edited == prior["source_revision"]
         and pages.settled(edited, prior.get("read_at", ""))
+        and not prior.get(pages.UNMAPPED)
     ):
-        return True  # its stored copy holds the edit
+        return True  # its stored copy holds the edit and its map
     return await _handle(t, page_id, _holder(obj, ""), again=True)
 
 
