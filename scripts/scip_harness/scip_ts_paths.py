@@ -371,7 +371,7 @@ def _star_of(pattern: str, rel: str) -> str | None:
     return rel[len(head) : len(rel) - len(tail)]
 
 
-def _redirected(target: str, data: dict[str, Any]) -> list[str]:
+def redirected(target: str, data: dict[str, Any]) -> list[str]:
     """`target`, relative to its package, and each path a `typesVersions` mapping of the
     package's `package.json` (`data`) sends it to, under any version range."""
     rel = _in_package(target)
@@ -384,6 +384,26 @@ def _redirected(target: str, data: dict[str, Any]) -> list[str]:
             for to in sent if isinstance(sent, list) else [sent]:
                 if isinstance(to, str):
                     out.append(_in_package(to.replace("*", part)))
+    return out
+
+
+def sent_to(rel: str, data: dict[str, Any]) -> list[str] | None:
+    """Each path, relative to its package, that a `typesVersions` mapping of the package's
+    `package.json` (`data`) sends to `rel`, under any version range: `redirected` read
+    backwards, `src/helper` for `alt/src/helper` under `{"*": ["alt/*"]}`. None where a
+    pattern sends each path it takes to `rel`, one target with no `*`, so no list holds
+    them."""
+    out: list[str] = []
+    versions = data.get("typesVersions")
+    for mapping in versions.values() if isinstance(versions, dict) else ():
+        for pattern, sent in mapping.items() if isinstance(mapping, dict) else ():
+            for to in sent if isinstance(sent, list) else [sent]:
+                if not isinstance(to, str) or (part := _star_of(_in_package(to), rel)) is None:
+                    continue
+                if "*" in pattern and "*" not in to:
+                    return None
+                if "*" in pattern or not part:
+                    out.append(_in_package(pattern.replace("*", part)))
     return out
 
 
@@ -423,7 +443,7 @@ def _own_paths(
     for key, _target in export_entries(data):
         if key == "." or "*" in key or (keys is not None and key not in keys):
             continue
-        for rel in _redirected(key, data):
+        for rel in redirected(key, data):
             files += as_file(pkg_dir, rel)
             files += [pkg_dir / rel / f"index{ext}" for ext in RESOLVED_EXTS]
             if _declaration(rel):
@@ -482,8 +502,8 @@ def resolution_candidates(
     rewrite expands the pattern in, that one included (`_pattern_roots`), `src/` after an
     empty `dist/`. A subpath import no entry names, which the compiler resolves by path,
     of a package with no `exports` or, under Node10, one its `exports` leaves out, is not
-    read. Where `keys` is given, only the entries of those keys (`export_entries`), `.`
-    with the fields and the `index`, and each by the target's own form alone, as the
+    read here. Where `keys` is given, only the entries of those keys (`export_entries`),
+    `.` with the fields and the `index`, and each by the target's own form alone, as the
     compiler reads it through a link in node_modules; for a config the rewrite patches, a
     source of another form moves the alias it writes instead (`_source_for`). Without
     `keys`, the forms the rewrite maps a target to count as well: more than the compiler
@@ -505,7 +525,7 @@ def resolution_candidates(
         ]
     files = _own_paths(pkg_dir, data, keys, reached_at) if own_path else []
     heads: dict[str, None] = {}  # a pattern target's part before its `*`, once each
-    for rel in (r for target in named for r in _redirected(target, data)):
+    for rel in (r for target in named for r in redirected(target, data)):
         head, star, _ = rel.partition("*")
         if star:
             heads[head] = None

@@ -6625,6 +6625,114 @@ def test_a_link_changed_in_a_directory_an_import_through_a_scope_link_reaches(
     assert out.returncode == (0 if moves else 1), out.stderr
 
 
+@pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize(
+    ("manifest", "resolution", "held", "added", "deleted", "spec", "moves"),
+    [
+        (
+            {"exports": {"./feature": "./feature.js"}},
+            "Node10",
+            ["other.d.ts"],
+            ["other.ts"],
+            [],
+            "other",
+            True,
+        ),
+        (
+            {"main": "./src/index.ts"},
+            "Node10",
+            ["src/util.ts"],
+            ["src/util/index.ts"],
+            ["src/util.ts"],
+            "src/util",
+            True,
+        ),
+        (
+            {"main": "./src/index.ts"},
+            "Bundler",
+            ["src/util.ts"],
+            ["src/util/index.ts"],
+            ["src/util.ts"],
+            "src/util",
+            True,
+        ),
+        (
+            {"main": "./src/index.ts", "typesVersions": {"*": {"*": ["alt/*", "*"]}}},
+            "Node10",
+            ["src/util.ts"],
+            ["alt/src/util.ts"],
+            [],
+            "src/util",
+            True,
+        ),
+        ({"main": "./src/index.ts"}, "Node10", [], ["src/fresh.ts"], [], "src/fresh", False),
+    ],
+    ids=[
+        "beside-a-declaration",
+        "into-a-directory",
+        "into-a-directory-bundler",
+        "where-types-versions-sends-it",
+        "the-only-file",
+    ],
+)
+def test_a_subpath_import_by_path_through_a_link_moves_by_a_file_beside_another_it_tries(
+    tmp_path: Path,
+    manifest: dict[str, Any],
+    resolution: str,
+    held: list[str],
+    added: list[str],
+    deleted: list[str],
+    spec: str,
+    moves: bool,
+    rewrite: bool,
+) -> None:
+    """`@x/lib`, in `packages/lib`, exports `./feature` alone, or has no `exports` and a
+    `main`, and `node_modules/@x` is a link to `packages`. `app`'s `src/use.ts` imports
+    `@x/lib/<spec>` under `resolution`: the compiler resolves it by path, as Node10 reads
+    no `exports` and Bundler reads none a package lacks, trying the path as a file, then
+    as a directory, each first where a `typesVersions` mapping sends it, `alt/src/util`
+    before `src/util` under `{"*": ["alt/*", "*"]}`. The window adds `other.ts` beside the
+    `other.d.ts` the import takes, turns `src/util.ts` into `src/util/index.ts`, or adds
+    `alt/src/util.ts`, so the import takes the one at the base and the other at the head
+    (tsc 5.9.3), which moves the import of `app`, the project whose config reaches
+    `@x/lib` so; where the window adds the only file the compiler tries for a path, it
+    moves an import only where a source names that path, which the check does not read,
+    and counts for nothing."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules/@x").symlink_to("../packages")
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib", **manifest}))
+    for name in ["feature.ts", "src/index.ts", *held]:
+        _write(tmp_path, f"packages/lib/{name}", "export const f = 1;\n")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    options = {"module": "ESNext" if resolution == "Bundler" else "CommonJS"}
+    config = {"compilerOptions": {**options, "moduleResolution": resolution}, "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    use = f'import * as lib from "@x/lib/{spec}";\nexport {{ lib }};\n'
+    _write(tmp_path, "packages/app/src/use.ts", use)
+    base = _commit(tmp_path, "base")
+    for name in deleted:
+        (tmp_path / "packages/lib" / name).unlink()
+    for name in added:
+        _write(tmp_path, f"packages/lib/{name}", "export const f = 2;\n")
+    _commit(tmp_path, "head")
+    changed = [f"packages/lib/{name}" for name in added]
+    gone = [f"packages/lib/{name}" for name in deleted]
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, gone, ["packages/app"], paths=rewrite)
+    assert moved == (False, frozenset({"packages/app"} if moves else ()))
+    window = ["--base", base, *(["--workspace-paths"] if rewrite else [])]
+    for flag, listed in (("--changed-file-list", changed), ("--deleted-file-list", gone)):
+        at = tmp_path / ".git" / flag.strip("-")  # where no later commit takes it
+        at.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in listed))
+        window += [flag, str(at)]
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + [*window, "packages/app"],
+        capture_output=True,
+    )
+    assert out.returncode == (0 if moves else 1), out.stderr
+
+
 @pytest.mark.parametrize("arbitrary", [False, True], ids=["plain", "arbitrary-extensions"])
 @pytest.mark.parametrize(
     ("key", "added"),
