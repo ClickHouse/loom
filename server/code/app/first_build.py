@@ -120,7 +120,7 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     `view`, leaves the subject to the ledger and the tracker record. A commit of
     `view` whose time is no Unix time is placed and not known: the ledger is asked for
     it by its full form and the bases of a window the ledger dates are checked against
-    it, and the mirror dates no window and reads no branch for it."""
+    it, and the mirror dates no window for it."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -136,10 +136,9 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
         return
     sub.sha, sub.placed = parts[0], True
     when = unix_time(parts[1]) if len(parts) > 1 else None
-    if when is None:
-        return
-    sub.mirror_known = True
-    sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
+    if when is not None:
+        sub.mirror_known = True
+        sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:
@@ -249,7 +248,7 @@ async def handle_code_first_build(input: Any) -> Any:
         carrier=carrier,
         checked=checked,
         exhausted=exhausted,
-        merge_known=bool(sub.sha and (sub.ledger_known or sub.mirror_known)),
+        merge_known=bool(sub.sha and (sub.ledger_known or sub.placed)),
     )
     if not tracker_ns and "tracker_unavailable" in causes:
         causes = ["tracker_unbound" if c == "tracker_unavailable" else c for c in causes]
