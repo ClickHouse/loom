@@ -10,6 +10,7 @@ the caller's own pending aliases is answered as a missing one.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.auth import alias_proof, alias_rows, aliases
@@ -99,14 +100,46 @@ async def handle_confirm(input: AliasConfirmInput) -> AliasConfirmOutput:
     )
 
 
+# The labels of the keyed hashes an alias's audit rows hold its address and its person as
+# (`audit.keyed`): protocol constants, since another label gives every stored row another
+# value.
+ALIAS_AUDIT_LABEL = b"person-alias-audit"
+PERSON_AUDIT_LABEL = b"person-alias-audit-person"
+
+
+def _in_org(org: str, value: str) -> str:
+    """The compact JSON `[org, value]`, the value in lower case: what an alias's audit rows
+    key, bound to the org."""
+    return json.dumps([org, value.lower()], separators=(",", ":"), ensure_ascii=False)
+
+
+def address_hmac(org: str, address: str) -> str:
+    """The keyed hash an alias's audit rows hold `address` as: `audit.keyed` of the compact
+    JSON `[org, address]`, the address in lower case as the alias is stored, so an add's
+    row and its removal's hold one value however each call spelled it. The rows are filed
+    under the org's `-` and outlive an erasure, so an unkeyed hash would let any reader
+    confirm a guessed address. The org is in the hashed value because only an org admin
+    makes the server hash a chosen address there, by adding or removing that alias, which
+    writes a row naming them; a guess hashed in another org matches no row of this one."""
+    return audit.keyed(ALIAS_AUDIT_LABEL, _in_org(org, address))
+
+
+def person_hmac(org: str, handle: str) -> str:
+    """The keyed hash an alias's audit rows hold the person as: `audit.keyed` of the compact
+    JSON `[org, handle]`, the person's login handle in lower case, so one person's rows
+    hold one value whichever spelling each call named them by. Keyed and bound to the org
+    as the address is (`address_hmac`), under a label of its own: a handle is often an
+    email address."""
+    return audit.keyed(PERSON_AUDIT_LABEL, _in_org(org, handle))
+
+
 def _alias_subject(input: Any, response: Any, outcome: str, handle: str) -> dict[str, Any]:
-    """The person as `{"hmac"}` of `handle` (`alias_rows.person_hmac`), the address as
-    `{"hmac"}` (`alias_rows.address_hmac`), and the answer's `outcome`: the row names
-    neither in clear."""
+    """The person as `{"hmac"}` of `handle` (`person_hmac`), the address as `{"hmac"}`
+    (`address_hmac`), and the answer's `outcome`: the row names neither in clear."""
     return {
         **audit.input_subject(input),
-        "person": {"hmac": alias_rows.person_hmac(input.org, handle)},
-        "address": {"hmac": alias_rows.address_hmac(input.org, input.address)},
+        "person": {"hmac": person_hmac(input.org, handle)},
+        "address": {"hmac": address_hmac(input.org, input.address)},
         outcome: response.get(outcome),
     }
 

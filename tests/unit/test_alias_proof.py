@@ -7,6 +7,7 @@ alias when the provider vouches for its address and signs nobody in."""
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import replace
 from datetime import datetime
@@ -20,6 +21,8 @@ from server.auth import alias_proof, alias_rows, oauth
 from server.auth.alias_rows import AliasRow
 from server.core.errors import GrantBusyError, PreconditionFailedError
 from server.core.secrets_at_rest import seal
+from server.identity.api.models_aliases import AliasAddInput
+from server.identity.app import person_aliases
 from server.settings import settings
 from tests.unit.principals import principal
 from tests.unit.test_ledger_withheld_text import _unkeyed_hashes
@@ -140,18 +143,17 @@ def test_the_proof_asks_for_credentials_and_verifies_without_signing_in(
     assert isinstance(emit, AsyncMock)
     event = emit.await_args
     assert event is not None and event.args == ("auth.alias_verified",)
-    address = {"hmac": alias_rows.address_hmac("acme", PENDING.address)}
-    assert event.kwargs["subject"] == {"address": address, "origin": "admin"}
+    assert event.kwargs["subject"] == {"origin": "admin"}
 
 
-def test_a_proved_alias_is_audited_by_the_keyed_hash_its_add_and_removal_hold(
+def test_a_proved_alias_is_audited_with_nothing_of_its_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the row a proof writes holds a value a reader computes from the address
     without the root secret, such as the alias's id, an unkeyed hash of the org, the
-    person (the row's actor) and the address; or when its address is not the keyed hash
-    the alias's add and removal hold (`alias_rows.address_hmac`), however it is spelled,
-    so a reader matches the three rows."""
+    person (the row's actor) and the address; or when it holds the keyed address or person
+    the alias's add and removal rows hold, which would tie the person this row names in
+    clear to the keyed person of those rows, and so to their other aliases."""
     subjects: list[Any] = []
 
     async def emit(event_type: str, **kw: Any) -> str:
@@ -159,7 +161,7 @@ def test_a_proved_alias_is_audited_by_the_keyed_hash_its_add_and_removal_hold(
         return ""
 
     def proved(address: str) -> Any:
-        row = replace(PENDING, address=address, state="verified", version=2)
+        row = replace(PENDING, address=address.lower(), state="verified", version=2)
         pending = {"org": row.org, "person": row.person, "alias_id": row.alias_id}
         monkeypatch.setattr(alias_rows, "prove", AsyncMock(return_value=row))
         asyncio.run(alias_proof.finish_oidc(pending, address, "upstream"))
@@ -168,10 +170,13 @@ def test_a_proved_alias_is_audited_by_the_keyed_hash_its_add_and_removal_hold(
     monkeypatch.setattr(alias_proof.audit, "emit", emit)
     monkeypatch.setattr(alias_proof.oauth, "revoke_at", AsyncMock())
     assert _unkeyed_hashes(proved, monkeypatch) == []
-    assert proved("Bob.Second@ACME.com") == {
-        "address": {"hmac": alias_rows.address_hmac("acme", "bob.second@acme.com")},
-        "origin": "admin",
-    }
+    added = person_aliases.add_audit_subject(
+        AliasAddInput(org="acme", person="bob", address=PENDING.address),
+        {"person": "bob", "changed": True},
+    )
+    written = json.dumps(proved(PENDING.address))
+    assert added["address"]["hmac"] not in written and added["person"]["hmac"] not in written
+    assert json.loads(written) == {"origin": "admin"}
 
 
 def test_a_proof_with_jit_on_provisions_links_and_attests_nothing(

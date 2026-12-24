@@ -56,7 +56,6 @@ from server.core.datetimes import naive_utc_now_ms, to_naive_utc
 from server.core.errors import GrantBusyError, PreconditionFailedError, ValidationError
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.principals import account_address_refusal
-from server.observability import audit
 from server.settings import ALIAS_MAX_SETTING, settings
 
 # The migration whose build reads alias rows: aliases are written, and a proof starts, only
@@ -125,45 +124,11 @@ class AliasClaim:
 
 def alias_id(org: str, person: str, address: str) -> str:
     """The id of the alias row of (org, person, address): a hash of its key, so no row
-    stores it and an id names no other org's or person's row. Unkeyed, so no audit row
-    holds it: a reader who knows the org and the person computes it from a guessed
-    address."""
+    stores it and an id names no other org's or person's row. Unkeyed, so a reader who
+    knows the org and the person computes it from a guessed address: no audit row holds
+    it, and the ledger row of `person.alias_confirm` leaves it out (`LEDGER_HIDDEN`)."""
     key = json.dumps([org, person.lower(), address.lower()])
     return hashlib.sha256(key.encode()).hexdigest()[:32]
-
-
-# The labels of the keyed hashes an alias's audit rows hold its address and its person as
-# (`audit.keyed`): protocol constants, since another label gives every stored row another
-# value.
-ALIAS_AUDIT_LABEL = b"person-alias-audit"
-PERSON_AUDIT_LABEL = b"person-alias-audit-person"
-
-
-def _in_org(org: str, value: str) -> str:
-    """The compact JSON `[org, value]`, the value in lower case: what an alias's audit rows
-    key, bound to the org."""
-    return json.dumps([org, value.lower()], separators=(",", ":"), ensure_ascii=False)
-
-
-def address_hmac(org: str, address: str) -> str:
-    """The keyed hash an alias's audit rows hold `address` as: `audit.keyed` of the compact
-    JSON `[org, address]`, the address in lower case as the alias is stored, so its add's,
-    its removal's and its proof's rows hold one value however each call spelled it. The
-    rows are filed under the org's `-` and outlive an erasure, so an unkeyed hash would let
-    any reader confirm a guessed address. The org is in the hashed value because only an
-    org admin makes the server hash a chosen address there, by adding or removing that
-    alias, which writes a row naming them (a proof hashes the address an add stored); a
-    guess hashed in another org matches no row of this one."""
-    return audit.keyed(ALIAS_AUDIT_LABEL, _in_org(org, address))
-
-
-def person_hmac(org: str, handle: str) -> str:
-    """The keyed hash an alias's audit rows hold the person as: `audit.keyed` of the compact
-    JSON `[org, handle]`, the person's login handle in lower case, so one person's rows
-    hold one value whichever spelling each call named them by. Keyed and bound to the org
-    as the address is (`address_hmac`), under a label of its own: a handle is often an
-    email address."""
-    return audit.keyed(PERSON_AUDIT_LABEL, _in_org(org, handle))
 
 
 def address_refusal(address: str) -> str | None:

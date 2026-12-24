@@ -180,7 +180,7 @@ async def test_a_removal_needs_no_active_account(
     assert out.removed
     assert directory["removals"] == [("acme", "Lee@Example.com", "lee2@example.com")]
     subject = h.remove_audit_subject(asked, out.model_dump(mode="json"))
-    assert subject["person"] == {"hmac": alias_rows.person_hmac("acme", "lee")}
+    assert subject["person"] == {"hmac": h.person_hmac("acme", "lee")}
 
 
 @pytest.fixture

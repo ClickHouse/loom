@@ -22,7 +22,7 @@ _HOLDER = (
 )
 _ADDRESS = "The alias, an email address; stored in lower case."
 # The ledger keeps nothing of a person or an address an alias's audit rows hold as a keyed
-# hash (`alias_rows.person_hmac`, `alias_rows.address_hmac`).
+# hash (`person_aliases.person_hmac`, `person_aliases.address_hmac`).
 _KEYED = Annotated[str, LEDGER_HIDDEN]
 
 
@@ -81,7 +81,11 @@ class AliasConfirmInput(BaseModel):
     provider to sign in with the alias."""
 
     org: str = Field(description="The caller's org.")
-    alias_id: str = Field(min_length=1, max_length=64, description="The pending alias's id.")
+    # The ledger keeps nothing of it: the id is an unkeyed hash of the org, the caller and the
+    # address (`alias_rows.alias_id`), which a reader of the row would test a guess against.
+    alias_id: Annotated[str, LEDGER_HIDDEN] = Field(
+        min_length=1, max_length=64, description="The pending alias's id."
+    )
 
 
 class AliasConfirmOutput(BaseModel):
