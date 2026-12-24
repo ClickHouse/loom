@@ -1211,6 +1211,24 @@ async def test_a_decision_outside_the_reach_found_by_the_version_purge_is_counte
     assert run.counts["decisions_outside_scope"] == 1
 
 
+# Fails when a census that reopens `speaker.decisions` lowers `decisions_outside_scope`:
+# the reopened step finds only what the version purge left, and the decision outside the
+# reach that the purge found still stays and is counted.
+async def test_a_reopened_decisions_step_keeps_the_outside_count(world: World) -> None:
+    _quoted_below_a_listed_head(world, deleted=False)
+    there = sw.decision("k9", PLANNING, ns="repo")
+    world.mined[(NS, PLANNING)] = [(there, 1, 2)]
+    world.stored_keys.add(there.key)
+    run = _from_preview(world)
+    await speaker_saga.step_suppress(run)
+    await speaker_saga.step_rewrite(run)
+    await speaker_saga.step_purge_versions(run)
+    assert run.counts["decisions_outside_scope"] == 1
+    await speaker_saga.step_decisions(run)
+    assert there.key in world.stored_keys
+    assert run.counts["decisions_outside_scope"] == 1
+
+
 # Fails when the version purge takes a version before the decisions it judged there are
 # recorded and purged: a run cut by a failed decision purge would leave the decision with
 # no map left to tell it. Resumed, the step purges it and then the version, once each.

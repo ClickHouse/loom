@@ -1369,7 +1369,7 @@ async def step_decisions(run: SpeakerRun) -> int:
         raise SpeakerPurgeIncomplete(f"{left} decisions wait for a purge to finish")
     if not run.replay:
         run.counts["decisions_purged"] = purged
-        run.counts["decisions_outside_scope"] = len(outside)
+        await _count_outside(run)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged
@@ -1950,24 +1950,31 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     # start at this step in another process, and the ledger's detail does not grow with
     # the person's decisions.
     namespaces = set(run.scope.namespaces)
-    decisions = outside = 0
+    decisions = 0
     async for rows in run.recorded("decision", None):
         namespaces.update(ns for _kind, ns, _key, _value in rows)
         decisions += len(rows)
-    async for rows in run.recorded(speaker_items.OUTSIDE, None):
-        outside += len(rows)
     await _drop_answer_caches(run.org, namespaces)
     run.counts.update(totals)
     if not run.replay:
         run.counts["decisions_purged"] = decisions
-        # Never below the count a build that keeps no such record set.
-        kept = run.counts.get("decisions_outside_scope", 0)
-        run.counts["decisions_outside_scope"] = max(kept, outside)
+        await _count_outside(run)
     if lines:
         run.detail["mirror_lines"] = lines
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
     return purged
+
+
+async def _count_outside(run: SpeakerRun) -> None:
+    """`decisions_outside_scope`: the `decision_outside` items recorded, each key once,
+    never below the stored count. A step a census reopens finds again only what the purges
+    left, and a build that records no such item set the count alone."""
+    outside = 0
+    async for rows in run.recorded(speaker_items.OUTSIDE, None):
+        outside += len(rows)
+    kept = run.counts.get("decisions_outside_scope", 0)
+    run.counts["decisions_outside_scope"] = max(kept, outside)
 
 
 async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], int, int]:
@@ -2588,6 +2595,23 @@ async def _in_reach(
     return _reached(se, await _found_for_entry(org, namespace, d, m, se, mirror=mirror))
 
 
+async def _headless_reach(
+    org: str, namespace: str, uri: str, se: SuppressionEntry, *, mirror: bool
+) -> set[MemoryKey]:
+    """The decisions mined from any version of `uri`, an `erased` document with no head
+    left, that the entry's erasure purges (`_reached`)."""
+    judged = await _judged_decisions(
+        org,
+        namespace,
+        se.person,
+        include_naming=bool(se.include_naming_decisions),
+        at_heads=[],
+        below={uri: None},
+        theirs=_entry_below_the_head(se, mirror),
+    )
+    return _reached(se, judged)
+
+
 def _reached(
     se: SuppressionEntry, found: Sequence[speaker_decisions.FoundDecision]
 ) -> set[MemoryKey]:
@@ -2747,7 +2771,11 @@ async def _erase_released(
                 continue
             m, retitle_at = _release_plan(se, d, mirror=mirror, erased=uri in erased)
             if not await _release_decisions(
-                org, namespace, se, erasure_id, row_of.get(uri), d, m, mirror=mirror
+                org,
+                namespace,
+                erasure_id,
+                row_of.get(uri),
+                await _in_reach(org, namespace, d, m, se, mirror=mirror),
             ):
                 left.add(uri)
                 continue
@@ -2793,11 +2821,11 @@ async def _erase_released(
             elif not await _release_decisions(
                 org,
                 namespace,
-                se,
                 erasure_id,
                 row_of[uri],
-                mirror=mirror,
-                headless=uri if uri in erased else "",
+                await _headless_reach(org, namespace, uri, se, mirror=mirror)
+                if uri in erased
+                else set(),
             ):
                 left.add(uri)
             elif uri in erased:
@@ -2852,7 +2880,11 @@ async def _release_deleted(
         m, retitle_at = _release_plan(se, d, mirror=mirror, erased=uri in erased)
         recorded = json.loads(erased.get(uri) or "{}")
         if not await _release_decisions(
-            org, namespace, se, erasure_id, row_of.get(uri), d, m, mirror=mirror
+            org,
+            namespace,
+            erasure_id,
+            row_of.get(uri),
+            await _in_reach(org, namespace, d, m, se, mirror=mirror),
         ):
             left.add(uri)
         elif m.turn_ids or m.participants or retitle_at is not None:
@@ -2973,38 +3005,14 @@ async def _release_again(
 
 
 async def _release_decisions(
-    org: str,
-    namespace: str,
-    se: SuppressionEntry,
-    erasure_id: str,
-    row: dict[str, Any] | None,
-    d: LoadedDoc | None = None,
-    m: DocMatch | None = None,
-    *,
-    mirror: bool = False,
-    headless: str = "",
+    org: str, namespace: str, erasure_id: str, row: dict[str, Any] | None, found: set[MemoryKey]
 ) -> bool:
-    """The decisions of a released document purged: the in-reach ones that quote the
-    person in `d` (matched as `m`) or in a version below it a decision cites, or in any
-    version of `headless`, the address of an `erased` document with no head left, before
-    the release purges those versions, and those its wait row names, which a purge before
-    left unconfirmed (their heads gone, so no read finds them). The found keys are written
-    on the row before the purge. Whether every one was confirmed: until then the caller
-    keeps the text and the row waits."""
-    found: set[MemoryKey] = set()
-    if d is not None and m is not None:
-        found = await _in_reach(org, namespace, d, m, se, mirror=mirror)
-    elif headless:
-        judged = await _judged_decisions(
-            org,
-            namespace,
-            se.person,
-            include_naming=bool(se.include_naming_decisions),
-            at_heads=[],
-            below={headless: None},
-            theirs=_entry_below_the_head(se, mirror),
-        )
-        found = _reached(se, judged)
+    """The decisions of a released document purged before the release purges its
+    versions: `found`, those a read finds (`_in_reach` for a document with a head,
+    `_headless_reach` for an `erased` one with none), and those its wait row names, which a
+    purge before left unconfirmed (their heads gone, so no read finds them). The found keys
+    are written on the row before the purge. Whether every one was confirmed: until then
+    the caller keeps the text and the row waits."""
     if row is not None:
         await hold_waits.note_decision_keys(row, [key_text(k) for k in found])
     return not await _purge_keys(org, namespace, found | _recorded(row), erasure_id=erasure_id)

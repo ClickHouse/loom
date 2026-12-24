@@ -381,17 +381,21 @@ def match_turn_map(
     """The person's turns and participants in one document. `selected`: the selection
     keys of the labels to erase, None when the selection does not name the document (every
     matched turn and participant); an empty set removes nothing."""
+    ties = _ties(turn_map)
     found: set[str] = set()
     labels: dict[str, str] = {}
     kept: list[Turn] = []
-    for turn, basis in turn_bases(person, turn_map):
+    for turn in turn_map.turns:
+        basis = _turn_basis(person, turn_map, turn, ties)
+        if not basis:
+            continue
         found.add(basis)
         labels.setdefault(normalize_name(turn.speaker), turn.speaker)
         if selected is None or person.selection_key(turn.speaker) in selected:
             kept.append(turn)
     kept_refs = {t.speaker_ref for t in kept}
     removed: list[int] = []
-    for i, basis in enumerate(_participant_basis(person, turn_map, _ties(turn_map))):
+    for i, basis in enumerate(_participant_basis(person, turn_map, ties)):
         if not basis:
             continue
         q = turn_map.participants[i]

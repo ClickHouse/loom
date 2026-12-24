@@ -17355,6 +17355,7 @@ in ClickHouse as before.
      `tests/unit/test_source_controls.py` check the gate, and
      `tests/unit/test_knowledge_source_sync_github.py` an entry of `ruled` whose copy
      another build wrote again; the mixed-version gate does not check this rule.
+
 742. **The surfaces that say a memory names something of a replaced decision** (no
      migration, nothing stored; wire change: `names_replaced` and `names_replaced_more` on
      the hits of `memory.search`, `loom_search` and `memory.for_file`, the `names_replaced`
@@ -17457,7 +17458,7 @@ in ClickHouse as before.
      before the preview, which its census does not count. Migration 380 gates both
      behaviours: every confirmation on N answers 503 `OVERLOADED`, reason
      `rollout_incomplete`, until `machines.fleet_at` says every live replica runs migration
-     378, which implies 371, 327, 276 and 261, erasing nothing; and N stores every scope
+     380, which implies 371, 327, 276 and 261, erasing nothing; and N stores every scope
      with `scope_versions: true`, a top-level key N-1's parser refuses, as it refuses any
      key it does not know (rule 695). An N-1 replica that resumes a saga N started fails it
      before any step, having erased nothing more, and N-1's `erasure.status` and
@@ -17484,10 +17485,10 @@ in ClickHouse as before.
      `deleted: false` and keeps (`_release_deleted` hands it to `remove_deleted` and
      `purge_deleted`); and it purges the versions below a released head, or every row of
      one with none, having judged its decisions at the head alone. A saga a build before
-     378 completed may have left such versions: once N serves alone,
+     380 completed may have left such versions: once N serves alone,
      `loom erasure-re-verify --completed-since <time> --resume` counts them and runs the
      steps that own them again, which judge their decisions first; a decision whose version
-     a build before 378 purged is found by no build.
+     a build before 380 purged is found by no build.
      `tests/unit/test_speaker_prepare_refusals.py`, `tests/unit/test_speaker_scope.py`,
      `tests/unit/test_speaker_saga_steps.py`, `tests/unit/test_speaker_release_runner.py`
      and `tests/unit/test_speaker_decisions_revisions.py` check N's side; the mixed-version
