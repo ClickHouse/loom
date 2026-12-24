@@ -68,6 +68,7 @@ from server.knowledge.api.models_knowledge import (
     _SearchHit,
 )
 from server.knowledge.domain import doc_lines
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.store import field_classes as store
@@ -835,13 +836,15 @@ async def refuse_hidden(
         )
 
 
-def refuse_hidden_filters(masking: Masking, fields: Iterable[str]) -> None:
-    """403 `field_class_not_granted` for the first of `fields` (sorted), facet fields a
-    read filters on, that `masking` hides in a namespace: the items a filter keeps would
-    confirm a value the caller does not see. Counting such a field is served, as MASKED.
-    It names a field and a class the caller sees in the namespace's facet rules, and a
-    namespace it reads, so it confirms no value."""
-    for field in sorted(set(fields)):
+def refuse_hidden_filters(masking: Masking, filters: Iterable[FacetPredicate]) -> None:
+    """403 `field_class_not_granted` for the first field (sorted) of `filters`, the facet
+    predicates a read keeps items by, that `masking` hides in a namespace and that a
+    predicate compares values of: the items it keeps would confirm a value the caller does
+    not see. A test of whether an item holds a value is served, as a `count` of the field
+    is, and so is counting the field, as MASKED. The refusal names a field and a class the
+    caller sees in the namespace's facet rules, and a namespace it reads, so it confirms
+    no value."""
+    for field in sorted({f.field for f in filters if f.by_value}):
         found = sorted((ns, names[field]) for ns, names in masking.hidden.items() if field in names)
         if found:
             ns, cls = found[0]
@@ -1008,7 +1011,8 @@ def _masked_row(
     counts: Counter[str],
 ) -> tuple[JsonValue, ...]:
     """One live row masked: a cell under a hidden column (`classes`, by position) reads
-    MASKED, and each other string is masked by the row's own hidden values."""
+    MASKED, or [MASKED] for a list (`_masked_cell`), and each other string is masked by the
+    row's own hidden values."""
     values: list[tuple[str, str]] = []
     for cls, cell in zip(classes, row, strict=True):
         _hidden_values(cell, hidden, cls, values, 0)
@@ -1019,7 +1023,7 @@ def _masked_row(
     for cls, cell in zip(classes, row, strict=True):
         if cls is not None:
             counts[cls] += 1
-            masked.append(MASKED)
+            masked.append(_masked_cell(cell))
         else:
             masked.append(walk.value(cell, item, text=True))
     return tuple(masked)

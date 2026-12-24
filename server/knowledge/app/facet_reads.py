@@ -20,8 +20,8 @@ count set over one namespace and its sources, grouped and aggregated by facet va
 one statement, with the share of its items holding each named field.
 
 A field whose class the caller's access does not include (docs/architecture/sharing.md,
-Field classes) is counted and grouped by under the one value `masked`, and a filter on it
-is refused (`field_masking.refuse_hidden_filters`)."""
+Field classes) is counted and grouped by under the one value `masked`, and a filter on its
+values is refused (`field_masking.refuse_hidden_filters`)."""
 
 from __future__ import annotations
 
@@ -499,17 +499,20 @@ async def resolve(
     """A request's `facets`, `facet_counts` and `facet_values` resolved against the fields
     the sources of `namespaces` declare, those a source filter selected (`sources`) when
     it sent one, read once and only when either of the first two is set. Refuses before
-    any search read: 422, and 403 for a condition on a field hidden from the caller in one
-    of `namespaces` (`field_masking.refuse_hidden_filters`). For a search whose source
-    filter `selects_nothing`, no declared field is read: it keeps no condition, and each
-    asked field counts empty (`counts`)."""
+    any search read: 422, and 403 for a condition on a field hidden from the caller in a
+    namespace whose items the search keeps: one of `namespaces`, or with `sources`, one a
+    selected source is registered in (`field_masking.refuse_hidden_filters`). For a search
+    whose source filter `selects_nothing`, no declared field is read: it keeps no
+    condition, and each asked field counts empty (`counts`)."""
     if not facets and not fields:
         return FacetAsk()
     known = None if selects_nothing else await declared(org, namespaces, sources=sources)
     filters = predicates(facets, known) if facets and known is not None else ()
     if filters:
-        masking = await field_masking.masking_for(org, namespaces)
-        field_masking.refuse_hidden_filters(masking, (f.field for f in filters))
+        # A source's items, a mirrored copy's too, are masked by where it is registered.
+        kept = namespaces if sources is None else sorted({ns for ns, _ in sources} & {*namespaces})
+        masking = await field_masking.masking_for(org, kept)
+        field_masking.refuse_hidden_filters(masking, filters)
     ceiling = settings.knowledge_facet_count_max_values
     applied: tuple[Applied, ...] = ()
     if fields and values is not None and values > ceiling:
@@ -844,8 +847,9 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
     set that left readable items out says so in `incomplete`. A field hidden from the
     caller in the namespace is a hidden column (`facet_query.resolve_facets`): the
     namespace's mirrors hold copies of its own sources, which its declarations mask, so a
-    field is hidden from the whole plan or not at all. A `where` on one is refused before
-    the count set is read (`field_masking.refuse_hidden_filters`)."""
+    field is hidden from the whole plan or not at all. A `where` that compares one's values
+    is refused before the count set is read (`field_masking.refuse_hidden_filters`);
+    `is_null` and `not_null` on it are served, as its `count` is."""
     facet_query.only_dataset(plan)  # a mixed plan is refused before any read
     (dataset,) = input.datasets
     narrowed = bool(dataset.sources or dataset.kinds)
@@ -855,7 +859,7 @@ async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQu
     known = await declared_of(input.org, sources)
     masking = await field_masking.masking_for(input.org, [input.namespace])
     fp = facet_query.resolve_facets(plan, known, hidden=masking.names(input.namespace).keys())
-    field_masking.refuse_hidden_filters(masking, (f.field for f in fp.filters))
+    field_masking.refuse_hidden_filters(masking, fp.filters)
     read_plan = await source_access.prepare(input.org, [input.namespace])
     q = search.HybridSearchQuery(
         org=input.org,

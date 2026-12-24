@@ -74432,6 +74432,8 @@ pub struct ExtractorDefault {
 pub struct FacetFieldDeclared {
     pub field: String,
     pub types: Vec<String>,
+    #[serde(default = "default_facet_field_declared_masked")]
+    pub masked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162028,6 +162030,9 @@ fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSource
 }
 fn default_knowledge_source_list_output_extractor_defaults() -> Option<Vec<ExtractorDefault>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_facet_field_declared_masked() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_list_output_facet_fields() -> Option<Vec<FacetFieldDeclared>> {
     serde_json::from_str("[]").expect("schema default")

@@ -57,6 +57,7 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    sources,
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
@@ -494,12 +495,13 @@ async def test_a_live_row_masks_hidden_cells_and_the_rows_own_values_elsewhere(
     (out,) = await field_masking.mask_live_results([(ORG, _leg(table))])
     assert out.table is not None
     assert out.table.rows == ((MASKED, f"{MASKED} called", {"customer": MASKED, "x": 1}),)
-    # A list under a hidden key keeps its shape.
-    listed = (("x", "y", {"customer": ["ACME-9", "ACME-8"]}),)
+    # A list keeps its shape, under a hidden column as under a hidden key.
+    listed = ((["ACME-7", "ACME-8"], "y", {"customer": ["ACME-9", "ACME-8"]}),)
     (out,) = await field_masking.mask_live_results(
         [(ORG, _leg(dataclasses.replace(table, rows=listed)))]
     )
-    assert out.table is not None and out.table.rows[0][2] == {"customer": [MASKED]}
+    assert out.table is not None
+    assert out.table.rows == (([MASKED], "y", {"customer": [MASKED]}),)
     assert out.table.rows_sha256 == rows_sha256(out.table.rows)
     (untouched,) = await field_masking.mask_live_results([(ORG, _leg(table, ns="sales"))])
     assert untouched.table is table
@@ -532,8 +534,44 @@ async def test_a_facet_filter_on_a_hidden_field_is_refused_and_a_count_of_it_is_
     ask = await facet_reads.resolve(ORG, ["support"], {"component": "A"}, ["customer"], None)
     assert ask.count_fields == ("customer",) and [f.field for f in ask.filters] == ["component"]
     await facet_reads.resolve(ORG, ["sales"], {"customer": "ACME-7"}, None, None)
+    # A source filter keeps the items of the namespaces its sources are registered in.
+    await facet_reads.resolve(
+        ORG, ["sales", "support"], {"customer": "ACME-7"}, None, None, sources={("sales", "crm")}
+    )
+    with pytest.raises(AuthInsufficientError):
+        await facet_reads.resolve(
+            ORG,
+            ["sales", "support"],
+            {"customer": "ACME-7"},
+            None,
+            None,
+            sources={("sales", "crm"), ("support", "tickets")},
+        )
     world.held["support"] = Held(False, frozenset({"customer_id"}))
     await facet_reads.resolve(ORG, ["support"], {"customer": "ACME-7"}, None, None)
+
+
+async def test_the_source_list_marks_a_declared_field_hidden_from_the_caller(
+    world: ClassedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.source.list` does not mark a declared field whose class the
+    caller lacks in the namespace, so a client offers a filter the search refuses, marks
+    one the caller reads, or answers declared fields whose masking could not be read."""
+
+    async def declared(org: str, namespaces: Any, **_: Any) -> dict[str, DeclaredField]:
+        return COUNTED
+
+    async def unread(org: str, storage: Any) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(facet_reads, "declared", declared)
+    marked = [(f.field, f.masked) for f in await sources._facet_fields(ORG, "support") or ()]
+    assert marked == [("component", False), ("customer", True)]
+    assert not any(f.masked for f in await sources._facet_fields(ORG, "sales") or ())
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    assert not any(f.masked for f in await sources._facet_fields(ORG, "support") or ())
+    monkeypatch.setattr(field_masking, "masking_for", unread)
+    assert await sources._facet_fields(ORG, "support") is None
 
 
 async def test_facet_counts_group_a_hidden_field_under_masked_where_it_is_stored(

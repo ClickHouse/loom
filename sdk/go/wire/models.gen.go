@@ -9497,8 +9497,9 @@ type FacetFieldCounts struct {
 
 // FacetFieldDeclared is a model used by Loom operations.
 type FacetFieldDeclared struct {
-	Field string   `json:"field"`
-	Types []string `json:"types"`
+	Field  string   `json:"field"`
+	Types  []string `json:"types"`
+	Masked *bool    `json:"masked,omitempty"`
 }
 
 // FacetRange is a model used by Loom operations.

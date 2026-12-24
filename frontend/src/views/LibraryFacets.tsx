@@ -7,7 +7,10 @@
  * counted is a filter only, with a control by its declared type. The picks ride one address
  * key (lib/facetAddress.ts), so a reload and a copied link keep them, and a change searches
  * again from the first page. A pick no control shows, such as one carried from another
- * place that does not declare its field, is listed as a chip that removes it.
+ * place that does not declare its field, is listed as a chip that removes it. A field
+ * whose values are masked for the reader (`masked`: its class is one their access does
+ * not include) shows its counts as text and takes no filter, which the server refuses: a
+ * pick of it is left out of the search and listed the same way.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -23,10 +26,12 @@ import { type FacetPick, readFacetPicks, setPick, togglePick, writeFacetPicks } 
 import type { PlaceSourcesRead } from "../lib/usePlaceSources";
 import { useShowMore } from "../lib/useShowMore";
 
-/** One facet field the sources declare, with its declared value types. */
+/** One facet field the sources declare, with its declared value types and whether its
+ *  values are masked for the reader; absent from an older server. */
 export interface DeclaredFacet {
   field: string;
   types: string[];
+  masked?: boolean;
 }
 
 /** The declared fields as read: `fields` undefined from a server that declares none, and
@@ -47,6 +52,11 @@ const VALUE_CHARS_MAX = 256;
 const FIELDS_UNREAD = "The facet fields these sources declare could not be read.";
 // Said of the picks of fields the place does not declare, which a search leaves out.
 const NOT_DECLARED = "Not applied: no source here declares these fields.";
+// Said of the picks of fields whose values are masked for the reader, which a search
+// leaves out.
+const NOT_READABLE = "Not applied: your access here does not include these fields' class.";
+// Said beside a field whose values are masked for the reader.
+const MASKED_FIELD = "values masked: your access does not include this field's class";
 
 /** The declared fields of the place's source list and how many one search counts; an
  *  error when the list failed or answers that the fields could not be read. */
@@ -58,19 +68,20 @@ export function facetFieldsOf(read: PlaceSourcesRead): FacetFieldsRead {
   return { status: "ready", fields, max: max ?? null };
 }
 
-/** Each declared field's value types, by field: which picks a search sends, and what a
- *  range bound is read by. Null while the fields are not known: being read, unread, or
- *  from a server that declares none. */
+/** Each declared field's value types, by field, but those of a field masked for the
+ *  reader: which picks a search sends, and what a range bound is read by. Null while the
+ *  fields are not known: being read, unread, or from a server that declares none. */
 export function facetTypes(read: FacetFieldsRead): ReadonlyMap<string, readonly string[]> | null {
   if (read.status !== "ready" || read.fields === undefined) return null;
-  return new Map(read.fields.map((f) => [f.field, f.types]));
+  return new Map(read.fields.filter((f) => !f.masked).map((f) => [f.field, f.types]));
 }
 
 /** The fields counted at first: in field order, those whose declared types all repeat
- *  across items, at most `max`. */
+ *  across items, at most `max`. A masked field, which counts as the one value `masked`,
+ *  is counted only when turned on. */
 export function defaultCounted(fields: readonly DeclaredFacet[], max: number): string[] {
   return fields
-    .filter((f) => f.types.length > 0 && f.types.every((t) => REPEATING.has(t)))
+    .filter((f) => !f.masked && f.types.length > 0 && f.types.every((t) => REPEATING.has(t)))
     .slice(0, max)
     .map((f) => f.field);
 }
@@ -172,6 +183,30 @@ function HeldPicks({
   );
 }
 
+/** The picks `held` a search leaves out (`facetFilters`), with `note` saying why, each a
+ *  chip that removes it. */
+function NotApplied({
+  note,
+  label,
+  held,
+  picks,
+  onPicks,
+}: {
+  note: string;
+  label: string;
+  held: readonly FacetPick[];
+  picks: readonly FacetPick[];
+  onPicks: (picks: FacetPick[]) => void;
+}) {
+  if (!held.length) return null;
+  return (
+    <div className="space-y-1.5">
+      <p className="text-xs text-text-muted">{note}</p>
+      <HeldPicks label={label} held={held} picks={picks} onPicks={onPicks} named />
+    </div>
+  );
+}
+
 /** The control of a field shown as a filter only, holding the picks `shown`: From and To
  *  for a number or a duration (in seconds), the passage filters' date range for a
  *  datetime, else one text box. */
@@ -231,7 +266,8 @@ function FilterControl({
 
 /** A field shown as a filter only: its control by type, its Count toggle when the server
  *  counts (`onCount`), and the picks of the field its control does not show, such as a
- *  value of a number field or a second value of a text one, each removable. */
+ *  value of a number field or a second value of a text one, each removable. A masked
+ *  field takes no control, and its picks are listed with those the search leaves out. */
 function FilterField({
   facet,
   picks,
@@ -246,6 +282,14 @@ function FilterField({
   onCount: (() => void) | null;
 }) {
   const { field } = facet;
+  if (facet.masked)
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-sm">{field}</span>
+        <span className="text-xs text-text-muted">{MASKED_FIELD}</span>
+        {onCount && <CountToggle field={field} on={false} disabled={searching} onToggle={onCount} />}
+      </div>
+    );
   const control = controlOf(facet.types);
   const shown = controlPicks(control, picks, field);
   const held = picks.filter((p) => p.field === field && !shown.includes(p));
@@ -297,7 +341,8 @@ const valueRows = (list: HTMLUListElement | null): Array<[string, HTMLElement]> 
 /** A counted field: its values with their counts, ten at first, then the value counts not
  *  listed and the items with no value, as the answer gives them. A pick of the field that
  *  no shown value is (a bound, or a value typed while the field was not counted) is listed
- *  with a control that removes it, so every filter on the field stays in view. */
+ *  with a control that removes it, so every filter on the field stays in view. A masked
+ *  field's values are text, as no filter on it is taken. */
 function CountedField({
   facet,
   counts,
@@ -313,16 +358,18 @@ function CountedField({
   onPicks: (picks: FacetPick[]) => void;
   onCount: () => void;
 }) {
-  const { field, types } = facet;
+  const { field, types, masked } = facet;
   const more = useShowMore(counts?.values ?? [], FIRST_VALUES, { key: valueKey, rows: valueRows });
   const picked = new Set(picks.filter((p) => p.field === field && p.op === "=").map((p) => p.value));
   const listed = new Set(more.shown.map((v) => v.value));
-  const held = picks.filter((p) => p.field === field && !(p.op === "=" && listed.has(p.value)));
+  // A masked field's picks are listed with those the search leaves out.
+  const held = masked ? [] : picks.filter((p) => p.field === field && !(p.op === "=" && listed.has(p.value)));
   return (
     <fieldset aria-label={field} className="m-0 min-w-0 space-y-1.5 border-0 p-0">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-sm">{field}</span>
         {types.length > 1 && <span className="text-xs text-text-muted">mixed types: {types.join(", ")}</span>}
+        {masked && <span className="text-xs text-text-muted">{MASKED_FIELD}</span>}
         <CountToggle field={field} on disabled={loading} onToggle={onCount} />
       </div>
       {loading ? (
@@ -335,12 +382,16 @@ function CountedField({
             <ul ref={more.list} aria-label={`Values of ${field}`} className="m-0 flex list-none flex-wrap gap-1.5 p-0">
               {more.shown.map((v) => (
                 <li key={v.value} data-facet-value={v.value} className="min-w-0">
-                  <Chip
-                    label={v.value}
-                    count={v.count}
-                    selected={picked.has(v.value)}
-                    onClick={() => onPicks(togglePick(picks, field, v.value))}
-                  />
+                  {masked ? (
+                    <Chip label={v.value} count={v.count} ariaLabel={`${v.value}, ${v.count}`} />
+                  ) : (
+                    <Chip
+                      label={v.value}
+                      count={v.count}
+                      selected={picked.has(v.value)}
+                      onClick={() => onPicks(togglePick(picks, field, v.value))}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -411,12 +462,23 @@ export function LibraryFacets({
   const declared = read.fields;
   const byField = new Map(declared.map((f) => [f.field, f]));
   // The search leaves these out (`facetFilters`): the server would refuse it for them.
-  const undeclared = picks.filter((p) => !byField.has(p.field));
-  const notHere = undeclared.length > 0 && (
-    <div className="space-y-1.5">
-      <p className="text-xs text-text-muted">{NOT_DECLARED}</p>
-      <HeldPicks label="Filters not applied here" held={undeclared} picks={picks} onPicks={setPicks} named />
-    </div>
+  const notHere = (
+    <>
+      <NotApplied
+        note={NOT_DECLARED}
+        label="Filters not applied here"
+        held={picks.filter((p) => !byField.has(p.field))}
+        picks={picks}
+        onPicks={setPicks}
+      />
+      <NotApplied
+        note={NOT_READABLE}
+        label="Filters on masked fields"
+        held={picks.filter((p) => byField.get(p.field)?.masked)}
+        picks={picks}
+        onPicks={setPicks}
+      />
+    </>
   );
   if (declared.length === 0)
     return (

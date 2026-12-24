@@ -4,7 +4,8 @@
  * the counted fields within the server's limit, a filter control by declared type for a
  * field not counted, the facet picks in the address, each state the counts can be in, the
  * toggles reached by Tab and flipped by Space, a pick no control shows listed to remove,
- * and a later page that keeps the first page's counts.
+ * a field masked for the reader counted as text and never filtered by, and a later page
+ * that keeps the first page's counts.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -411,6 +412,37 @@ describe("LibraryFacets", () => {
     render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
     await screen.findByText("No facets declared here");
     expect(screen.getByRole("list", { name: "Filters not applied here" })).toHaveTextContent("ticket: T-1");
+  });
+
+  // Fails when a masked field's count is a filter, which the server refuses, a filter on
+  // it that the address carries is sent or cannot be taken out, the field takes a filter
+  // control, or it takes a place among the fields counted at first.
+  it("shows a masked field's counts as text and sends no filter on it", async () => {
+    history.replaceState(null, "", "/?passage_facets=customer:masked,component:part-3");
+    declares({ facet_fields: [{ field: "customer", types: ["keyword"], masked: true }, ...DECLARED] });
+    const customer = { values: [{ value: "masked", count: 4 }], other_count: 0, distinct_values: 1, missing: 1 };
+    answers({ facet_counts: { ...COUNTS, customer } });
+    const user = await find();
+    await waitFor(() => expect(sent().facet_counts).toEqual(["component", "severity"]));
+    expect(sent().facets).toEqual({ component: "part-3" });
+    expect(facets()).toHaveTextContent("Not applied: your access here does not include these fields' class.");
+    const masked = screen.getByRole("list", { name: "Filters on masked fields" });
+    expect(within(masked).getByText("customer: masked")).toBeInTheDocument();
+
+    await user.click(within(facets()).getByText("More fields"));
+    expect(screen.queryByLabelText("Filter by customer")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Count customer" }));
+    await waitFor(() => expect(sent().facet_counts).toEqual(["severity", "customer"]));
+    const values = await screen.findByRole("list", { name: "Values of customer" });
+    expect(within(values).queryByRole("button")).toBeNull();
+    expect(within(values).getByText("masked, 4")).toBeInTheDocument();
+    expect(facets()).toHaveTextContent("values masked: your access does not include this field's class");
+    expect(sent().facets).toEqual({ component: "part-3" });
+
+    await user.click(within(masked).getByRole("button", { name: "Remove customer masked" }));
+    expect(new URLSearchParams(window.location.search).get("passage_facets")).toBe("component:part-3");
+    expect(screen.queryByRole("list", { name: "Filters on masked fields" })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 
   // Fails when a pick of an uncounted field that its control does not show (a value of a

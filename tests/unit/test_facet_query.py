@@ -586,7 +586,8 @@ def test_a_facets_query_reads_a_hidden_field_masked_and_refuses_a_filter_on_it(
     reads: Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a field hidden from the caller in the namespace is grouped by its values,
-    when a `where` on it reads the count set, which would confirm a value, or when the
+    when a `where` that compares its values reads the count set, which would confirm a
+    value, when one that tests whether an item holds a value is refused, or when the
     masking goes uncounted."""
     world = classed_world(
         monkeypatch, [Declaration("eng", "component", "customer_id", "facet:tickets/component")]
@@ -602,6 +603,9 @@ def test_a_facets_query_reads_a_hidden_field_masked_and_refuses_a_filter_on_it(
         _query(where=[{**_col("component"), "op": "eq", "value": "ACME-7"}])
     assert refused.value.extra == {"reason": "field_class_not_granted", "field": "component"}
     assert len(reads.queries) == 1  # the refused plan read no count set
+    # Whether an item holds a value is served, as the column's count is.
+    _query(where=[{**_col("component"), "op": "not_null"}])
+    assert "['masked']" in reads.ran[-1][0] and len(reads.queries) == 2
     world.held["eng"] = Held(False, frozenset({"customer_id"}))
     _query(where=[{**_col("component"), "op": "eq", "value": "ACME-7"}])
     assert "groupUniqArrayIf(value," in reads.ran[-1][0]

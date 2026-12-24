@@ -7719,7 +7719,9 @@ passages pass, and a mirrored item once, however many places hold its copy. The 
 `coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
 archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
 is judged as the hits are served. An item not yet embedded under the deployment's
-embedding model is not counted, as a search does not find it.
+embedding model is not counted, as a search does not find it. A field whose
+[class](../architecture/sharing.md#field-classes) your access does not include, in the
+namespace that stores an item, counts that item's values under the one value `masked`.
 
 A mirrored copy is counted only for a reader whose access plan admits its access list,
 as a search admits its passages. A count checks at most
@@ -7740,17 +7742,21 @@ each access list against its committed head, so a copy deleted or given another 
 its head can count until the change reaches ClickHouse; it is always a copy in a
 namespace the reader may search.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
-runs: `unknown_facet` for a field no active source in scope declares, with `declared`
-(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
-type parses or an enum value no source in scope lists; `facet_range_type` for a range
-over a field of another type; `facet_type_conflict` for a range over a field the sources
-declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+**Refusals.** Each is refused before the search runs. A 422 `VALIDATION_FAILED` carries
+its `reason`: `unknown_facet` for a field no active source in scope declares, with
+`declared` (at most 50 names) and `declared_more`; `facet_value_invalid` for a value no
+declared type parses or an enum value no source in scope lists; `facet_range_type` for a
+range over a field of another type; `facet_type_conflict` for a range over a field the
+sources declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
-search whose `sources` or `kinds` select no source reads no declared field, so it refuses
-none of the first four and counts each asked field empty.
+`as_of`. A condition on a field whose [class](../architecture/sharing.md#field-classes)
+your access does not include, in a namespace whose items the search keeps (with `sources`
+or `kinds`, one a selected source is registered in), is a 403 `AUTH_INSUFFICIENT` with
+reason `field_class_not_granted` and `field`, as the items it keeps would confirm a value;
+counting the field is served. A `live_sources` search refuses `facets`, which a live
+source cannot apply. A search whose `sources` or `kinds` select no source reads no
+declared field, so it refuses none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7767,11 +7773,14 @@ holds the items a search ordered by date with the same filters lists, the items 
 filters count.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
-sources declare with its declared `types` (null when they could not be read), and
+sources declare with its declared `types` and `masked: true` when its class is one your
+access does not include (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
 passage** panel lists them beside its filters: each counted field's values with their
 counts, a value that filters by itself, "Other" and "No value" counts, and a control by
-type for a field it does not count.
+type for a field it does not count. A `masked` field's counts are shown as text, with no
+filter control, and a filter on it that the address carries is left out of the search and
+listed to remove.
 
 ```bash
 loom call knowledge.search query="checkout outage" \
@@ -7802,6 +7811,10 @@ declare for it, by its column, its filters and its coverage alike.
 | `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
 | `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
 
+A field whose [class](../architecture/sharing.md#field-classes) your access does not
+include in the namespace is a hidden column: a group by it answers the one group
+`masked`, its `count` the items holding a value, and every other aggregate of it null.
+
 An aggregate reads every value of the items in its group, so an item with two values of
 a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
 millisecond. `p50` and `p95` apply only to a facets dataset.
@@ -7813,8 +7826,9 @@ each, and an item with none under no group. A datetime field groups by its insta
 `where` keeps the items that match every condition: `eq` and `in` compare a value as
 [facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
 or version as a range does, and `is_null` and `not_null` keep the items without or with a
-value of the field. `order_by` names a result column; rows that tie come back in group
-order. `limit` caps the rows, and `truncated` says more groups matched.
+value of the field, a hidden column's too. `order_by` names a result column; rows that
+tie come back in group order. `limit` caps the rows, and `truncated` says more groups
+matched.
 
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
@@ -7824,15 +7838,17 @@ source states that could not be read, or a call that came near its deadline befo
 access list was checked. A plan that needs more rows, time or memory than one request may
 use fails with `422`, never part of an aggregate.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
-`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
-`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
-for a field no selected source declares, with `declared` and `declared_more`;
-`facet_type_conflict` for a field the selected sources declare as two types, with `types`
-(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
-above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter.
+**Refusals.** Each is refused before the read. A 422 `VALIDATION_FAILED` carries its
+`reason`: `facet_dataset_alone` for a facets dataset beside another dataset, a join or
+`select`; `unknown_source`, with `index` and `nearest` as for a search's `sources`;
+`unknown_facet` for a field no selected source declares, with `declared` and
+`declared_more`; `facet_type_conflict` for a field the selected sources declare as two
+types, with `types` (`sources` names the ones that agree); `facet_filter_op` for a filter
+other than those above; `aggregate_type` for an aggregate over a field of a type it does
+not take, with `field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a
+search's facet filter. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on a hidden column is a 403
+`AUTH_INSUFFICIENT` with reason `field_class_not_granted` and `field`, as for a search's
+facet filter.
 
 ```bash
 loom call knowledge.query \

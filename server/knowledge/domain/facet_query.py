@@ -121,7 +121,8 @@ def resolve_facets(
 ) -> FacetPlan:
     """`plan` (a `knowledge.query` input's fields) over a facets dataset, against
     `declared`, {field: how the sources in scope declare it}, each field of `hidden` a
-    hidden column. A filter on a hidden column is the caller's to refuse."""
+    hidden column. A filter that compares a hidden column's values is the caller's to
+    refuse; `is_null` and `not_null` on one keep items as its `count` counts them."""
     dataset = only_dataset(plan)
     columns = tuple(
         FacetColumn(i, field, _one_type(field, declared), hidden=field in hidden)

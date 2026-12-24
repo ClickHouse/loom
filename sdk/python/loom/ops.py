@@ -28308,6 +28308,7 @@ class ExtractorDefault(TypedDict, total=False):
 class FacetFieldDeclared(TypedDict, total=False):
     field: Required[str]
     types: Required[list[str]]
+    masked: NotRequired[bool]
 
 
 class KnowledgeSourceListOrgInput(TypedDict, total=False):

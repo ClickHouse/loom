@@ -438,7 +438,8 @@ What a hidden class masks, before the answer is built, so nothing recorded from 
 hidden value:
 
 - the field's cells: its `facets` values and `facet_explain` entries, and a `metadata` or
-  `properties` key of its name;
+  `properties` key of its name. A cell that holds a list reads `["masked"]` and any other
+  `masked`, so an answer keeps its shape;
 - every content field of the answer (`server.operations.content`: title, description,
   content, tags, sections, spans, marks, drafts, passages, discussion names, link
   attributes) and the few id fields that spell the item's text (a speaker, a
@@ -457,8 +458,8 @@ hidden value:
 - a draft by the values its own address holds, as a fetch of that address serves it, in
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
-- in a live leg's rows, every cell under a column or JSON key of the field's name, and
-  each other string by the row's own hidden values.
+- in a live leg's rows, every cell under a column or JSON key of the field's name, a list
+  as `["masked"]` there too, and each other string by the row's own hidden values.
 
 Offsets and hashes follow the masked text. A span, a turn and a hidden passage point into
 it; a hit whose item may be masked answers no `text_range`, as where its chunk sits in the
@@ -475,12 +476,17 @@ hidden in one namespace of the search and not in another counts as each namespac
 it, a mirrored copy as its namespace's. A `knowledge.query` facets dataset reads one
 namespace and the mirrors of its own sources, so a field is hidden from the whole plan or
 not at all: a group by it answers the one group `masked`, its `count` the items holding a
-value, and every other aggregate of it null. A facet filter on a hidden field, a search's
-`facets` condition or a facets dataset's `where`, is refused 403
+value, and every other aggregate of it null. A facet filter that compares a hidden field's
+values, a search's `facets` condition or a facets dataset's `where`, is refused 403
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
-refusal names a field and a class the caller sees in the namespace's facet rules. Counts
-whose masking cannot be read are not served: the search answers its hits with the counts
-`unavailable`, as for any failed count.
+refusal names a field and a class the caller sees in the namespace's facet rules. A
+search's condition is refused where the field is hidden in a namespace whose items the
+search keeps: with a source filter, one a selected source is registered in, as a mirrored
+copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
+served on a hidden field, since they keep the items its `count` counts.
+`knowledge.source.list` marks a declared field hidden from the caller `masked`, so a
+client can offer no filter on it. Counts whose masking cannot be read are not served: the
+search answers its hits with the counts `unavailable`, as for any failed count.
 
 Search (every path that renders a page, at another time too), fetch, list, grep, outline,
 the repository docs a context pack lists, an ingestion's status, a document's datasets and

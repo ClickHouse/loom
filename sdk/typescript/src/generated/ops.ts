@@ -14008,6 +14008,7 @@ export interface ExtractorDefault {
 export interface FacetFieldDeclared {
   field: string;
   types: string[];
+  masked?: boolean;
 }
 
 export interface KnowledgeSourceListOutput {

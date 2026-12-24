@@ -638,8 +638,9 @@ class _SearchHit(Evidence):
     # budget that leaves `linked` out counts its links here too, reason `reply_budget`.
     linked_cut: NodeCut | None = None
     # With `fields` naming `facets`: the item's facet values by field, each field's values
-    # sorted, as knowledge.get serves them; `{}` for an item with none. Absent on every hit
-    # of a search whose `fields` does not name it.
+    # sorted, as knowledge.get serves them; `{}` for an item with none, and `["masked"]`
+    # for a field whose class your access does not include. Absent on every hit of a
+    # search whose `fields` does not name it.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
@@ -944,7 +945,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # unset adds nothing.
     expand: ExpandRequest | None = None
     # Facets: refused with `known_as_of`, which reads no facet. A field no source in scope
-    # declares refuses with `unknown_facet`, naming the declared ones.
+    # declares refuses with `unknown_facet`, naming the declared ones, and a condition on a
+    # field whose class your access does not include with 403 `field_class_not_granted`,
+    # naming it in `field`.
     facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
     # At most knowledge_facet_count_max_fields; more refuses with `limit_exceeded`.
     facet_counts: list[FacetField] | None = Field(
@@ -1128,7 +1131,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     constants: Annotated[dict[str, Any] | None, CONTENT] = None
     # With `facet_counts`: each field's values counted over every readable item that
     # passes the request's filters and literal predicates, whatever the ranking (the count
-    # set); absent without `facet_counts`, or when the counts could not be read, which the
+    # set), and under `masked` where your access does not include the field's class;
+    # absent without `facet_counts`, or when the counts could not be read, which the
     # coverage's `facet_counts` leg says.
     facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Not on the wire: the coverage leg of counts that left items out, could not be read or
@@ -2099,8 +2103,9 @@ class DocumentAnswer(FetchEvidence):
     hold_ids: list[str] | None = None
 
     # The item's current facet values by field, each list sorted: the values its source's
-    # profile read of it, but none read from text the answer leaves out. Absent when it
-    # has none, and on a read with `known_as_of` or `revision`.
+    # profile read of it, but none read from text the answer leaves out, and `["masked"]`
+    # for a field whose class your access does not include. Absent when it has none, and
+    # on a read with `known_as_of` or `revision`.
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.

@@ -81,6 +81,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
@@ -1851,14 +1852,20 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
 
 
 async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
-    """The facets the namespace's active sources declare, by field; None, and noted, when
-    they could not be read, which an empty list would read as none declared."""
+    """The facets the namespace's active sources declare, by field, each `masked` whose
+    class is hidden from the caller there; None, and noted, when they or the masking could
+    not be read, which an empty list would read as none declared."""
     try:
         found = await facet_reads.declared(org, [namespace])
+        masking = await field_masking.masking_for(org, [namespace]) if found else NO_MASKING
     except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
         degradations.partial("knowledge.source.list", "facets_unread", e)
         return None
-    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
+    hidden = masking.names(namespace)
+    return [
+        FacetFieldDeclared(field=f, types=sorted(found[f].types), masked=f in hidden)
+        for f in sorted(found)
+    ]
 
 
 async def _fill_profiles(
