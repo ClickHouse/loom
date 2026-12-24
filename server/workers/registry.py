@@ -1865,12 +1865,18 @@ NOT_PICKS: dict[str, str] = {
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
     "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "fills the route format by key for a job `pg_jobs.due` read"
+    ),
     "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
     "server.knowledge.store.pg_uploads._EXPIRE": "deletes expired uploads",
     "server.memory.store.pg_extraction_jobs._DROPPABLE": "fails requests waiting too long",
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
+    "server.memory.store.run_reads_pg.sweep_expired": (
+        "deletes runs' read records past their expiry"
+    ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
     ),
@@ -2002,6 +2008,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
+    "server.memory.store.run_reads_pg.sweep_expired": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
     "server.knowledge.store.pg_conversation_states.delete_older": (
         "(b) each row's lock, and the round's version bound spares a head written since"
     ),
@@ -2042,6 +2051,9 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.jobs._ERASE_FINISHED_NAMESPACES": "(a) an erasure's step, a request's too",
     "server.core.jobs._ERASE_FINISHED_USER": "(a) an erasure's step, a request's too",
     "server.knowledge.store.pg_jobs._TAKE": "(b) a job's claim, by its lease",
+    "server.knowledge.store.pg_jobs._FILL_ROUTE": (
+        "(b) the row lock skips a concurrent writer and the update fills only an empty route format"
+    ),
     "server.memory.store.pg_extraction_jobs._DROPPABLE": (
         "(b) a SKIP LOCKED pick of waiting jobs, each failed with its token raised: an "
         "overlapping pass finds it failed"
