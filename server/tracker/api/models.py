@@ -665,16 +665,16 @@ class TrackerSourceNamespaceSpec(BaseModel):
 
 
 class TrackerSourceAddInput(BaseModel):
-    """Register a tracker source: a ClickHouse endpoint and database
-    holding the record contract (docs/features/tracker/record-contract.md), a read-only
-    credential, and the tracker namespaces that read it; or, with `store: loom`, a binding
-    over Loom's own documents, facets and links (docs/features/tracker/loom-store.md),
-    which needs only `store_spec.read_namespaces`. Any signed-in person of
-    the org may; they become the namespaces' first admin. Before anything is
-    written the host must resolve to a public address, the credential must
-    hold read access only, and the schema must meet the contract — each
-    refusal names what to fix. The password is stored encrypted, never
-    returned."""
+    """Register a tracker source: an external database, or a binding over Loom's store.
+
+    An external source is a ClickHouse endpoint and database holding the record contract
+    (docs/features/tracker/record-contract.md), a read-only credential, and the tracker
+    namespaces that read it. Before anything is written its host must resolve to a public
+    address, the credential must hold read access only, and the schema must meet the
+    contract — each refusal names what to fix. The password is stored encrypted, never
+    returned. A binding with `store: loom` reads Loom's own documents, facets and links
+    (docs/features/tracker/loom-store.md) and needs only `store_spec.read_namespaces`. Any
+    signed-in person of the org may add either; they become the namespaces' first admin."""
 
     org: str = Field(..., description="The org registering the source.")
     name: str = Field(..., description="Source name: 2–32 lower-case letters, digits, - or _.")

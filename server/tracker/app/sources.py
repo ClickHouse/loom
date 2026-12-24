@@ -423,6 +423,9 @@ def _loom_contract_view(name: str, spec: store_loom.StoreSpec | None) -> dict[st
 
 
 _SPEC_UNPARSED = "store_spec does not parse"
+# The audience check's note for a binding on Loom's store: its containers are read under
+# each caller's own scope, so no admin's check samples them for every reader.
+_LOOM_UNSAMPLED = "containers unchecked: a binding on Loom's store is not sampled"
 
 
 async def _contract_view(
@@ -725,8 +728,9 @@ class CredentialFacts:
 async def credential_facts(
     org: str | None, names: Collection[str] | None = None
 ) -> list[CredentialFacts]:
-    """Each tracker source of `org`, or of every org with None, in (org, name) order; with
-    `names`, only the sources so named, whose feeds alone are read."""
+    """Each tracker source of `org`, or of every org with None, that reads an external
+    database, in (org, name) order; with `names`, only the sources so named, whose feeds
+    alone are read. A binding on Loom's store holds no credential and has no feed."""
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
@@ -734,7 +738,12 @@ async def credential_facts(
     every = sources.endpoints().values() if org is None else sources.endpoints_for(org).values()
     by_org: dict[str, list[Any]] = {}
     for ep in every:
-        if ep.org and (org is None or ep.org == org) and (names is None or ep.name in names):
+        if (
+            ep.org
+            and ep.store != "loom"
+            and (org is None or ep.org == org)
+            and (names is None or ep.name in names)
+        ):
             by_org.setdefault(ep.org, []).append(ep)
     fed: dict[str, list[str]] = {}
     for (entry_org, ns), entry in sources.namespace_entries().items():
@@ -750,7 +759,7 @@ async def credential_facts(
                 name=ep.name,
                 origin=sources.source_origin(ep.key),
                 namespaces=tuple(sorted(fed.get(ep.key, ()))),
-                mode="loom" if ep.store == "loom" else ("mapping" if ep.mapping_json else "views"),
+                mode="mapping" if ep.mapping_json else "views",
                 feed=None if feeds is None else feeds.get(ep.name),
                 feed_read=feeds is not None,
             )
@@ -1116,20 +1125,22 @@ def _require_store_inputs(input: TrackerSourceAddInput) -> None:
 
 
 async def _require_store_fleet() -> None:
-    """The one fleet gate of every write of a binding on Loom's store: an older replica
-    reads every registry row as external, so no such row is written before every live
-    replica reads them."""
+    """The fleet gate of adding a binding on Loom's store: an older replica reads every
+    registry row as external, so no such row is added before every live replica reads
+    them. Every other write refuses a binding on Loom's store or keeps its store."""
     from server.auth import machines
     from server.core import ch
 
     await machines.require_fleet(ch.get_client(), store_loom.TRACKER_STORE_MIGRATION)
 
 
-# The item address roots of the kinds whose documents can be a tracker's items.
 def _item_roots() -> dict[str, str]:
-    from server.knowledge.domain.kinds import github, linear
+    """The address root of each kind whose documents can be a tracker's items: those whose
+    address ends in the item's number, which a family's template reads. A linear item's
+    address ends in its id, so that kind keeps no numbered items."""
+    from server.knowledge.domain.kinds import github
 
-    return {"github": github.ADDRESS_ROOT, "linear": linear.ADDRESS_PREFIX}
+    return {"github": github.ADDRESS_ROOT}
 
 
 async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> record_contract.ContractReport:
@@ -1174,7 +1185,8 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> record_cont
         root = roots.get(fs.kind)
         if root is None:
             raise ValidationError(
-                f"store_spec.kinds.{family}.kind {fs.kind!r} keeps no numbered items",
+                f"store_spec.kinds.{family}.kind {fs.kind!r} keeps no numbered items: "
+                "its item addresses carry no number",
                 code="BAD_STORE_SPEC",
             )
         if not fs.address.startswith(root):
@@ -1557,7 +1569,8 @@ async def handle_tracker_source_set_audience(
     values on a table with no `audience` column. Its findings refuse nothing. A new
     version of the registry row, read again after the check under the source's claim,
     carries every other namespace and the credential as they are stored then.
-    `audience: null` removes it, and the namespace then serves nothing."""
+    `audience: null` removes it, and the namespace then serves nothing. A binding on
+    Loom's store is checked against its stored spec's report, with no external read."""
     from server.tracker.app import registry_sources
 
     _require_self_service()
@@ -1568,9 +1581,16 @@ async def handle_tracker_source_set_audience(
     auth = current_auth()
     if auth is not None:
         await _require_admin(auth, input.org, ns)
-    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    report = await _report_within(key, src.database, deadline)
-    check = await audience_check(key, src.database, report, ns, input.audience, deadline=deadline)
+    if src.store == "loom":
+        stored_spec = store_loom.parse_spec(src.store_spec_json)
+        report = store_loom.report(stored_spec) if stored_spec is not None else None
+        check = _audience_verdict(report, ns, input.audience, admin=True, present=_LOOM_UNSAMPLED)
+    else:
+        deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+        report = await _report_within(key, src.database, deadline)
+        check = await audience_check(
+            key, src.database, report, ns, input.audience, deadline=deadline
+        )
     if not input.dry_run:
         async with source_change(input.org, name):
             # The check can take seconds: a write another admin made meanwhile (another

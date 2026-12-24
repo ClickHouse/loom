@@ -5115,7 +5115,7 @@ module ClickHouse
         end
 
         # `tracker.source.add` (writer, experimental).
-        # Register a tracker source: a ClickHouse endpoint and database
+        # Register a tracker source: an external database, or a binding over Loom's store.
         # Required: org, name, namespaces.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("tracker.source.add", body, fields, request_options)

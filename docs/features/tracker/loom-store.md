@@ -89,8 +89,9 @@ The answer carries the spec the binding stores, with every default written out:
 
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror or derived namespace, a namespace the caller
-does not administer, a kind that is no source kind or keeps no numbered items, an address
-outside its kind's, and a relation no read namespace registers. The add waits until every
+does not administer, a kind that is no source kind or keeps no numbered items (only
+`github` item addresses end in a number), an address outside its kind's, and a relation no
+read namespace registers. The add waits until every
 replica runs a build that reads such bindings, and answers 503 `rollout_incomplete` until
 then.
 

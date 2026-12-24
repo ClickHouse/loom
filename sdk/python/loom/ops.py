@@ -47461,7 +47461,7 @@ class TrackerSimilarOutput(TypedDict, total=False):
 
 
 class TrackerSourceAddInput(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: Required[str]
     name: Required[str]
@@ -47479,7 +47479,7 @@ class TrackerSourceAddInput(TypedDict, total=False):
 
 
 class StoreSpec(TypedDict, total=False):
-    "What a tracker binding on Loom's store reads. Only `read_namespaces` is required: the"
+    "What a tracker binding on Loom's store reads; only `read_namespaces` is required."
 
     read_namespaces: Required[list[str]]
     kinds: NotRequired[Optional[dict[str, "FamilySpec"]]]
@@ -47489,14 +47489,14 @@ class StoreSpec(TypedDict, total=False):
 
 
 class FamilySpec(TypedDict, total=False):
-    "Which source kind's documents are a family's items, and the address template each"
+    "A family's items: the source kind whose documents they are, and their address template."
 
     kind: Required[str]
     address: Required[str]
 
 
 class DerivedTable(TypedDict, total=False):
-    "A contract table built from one family's items: one row per item, or per value of"
+    "A contract table built from one family's items, one row per item or per facet value."
 
     family: Required[Literal["issue", "change"]]
     explode: NotRequired[Optional[str]]
@@ -47519,7 +47519,7 @@ class Audience(TypedDict, total=False):
 
 
 class TrackerSourceAddBody(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: NotRequired[str]
     name: Required[str]

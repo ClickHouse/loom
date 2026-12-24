@@ -4,6 +4,7 @@ duplicate-check fit and embedding reset."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import pathlib
 import sys
@@ -440,8 +441,6 @@ def _loom_check(key: str, ep: Any, reports: dict[str, Any], *, json_out: bool) -
     """Check a binding on Loom's store from its stored spec: its report goes in `reports`
     and is printed unless `json_out`. 1 when the report fails or the spec does not parse
     (printed), else 0."""
-    import dataclasses
-
     from server.tracker.app.sources import template_readiness
     from server.tracker.domain import store_loom
 

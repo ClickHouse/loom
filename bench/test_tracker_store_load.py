@@ -105,7 +105,7 @@ def test_a_small_load_reads_back_as_the_binding_reads_it(tmp_path: Path) -> None
     first = next(r for r in rows if r["source_id"] == "acme/repo-00#1")
     assert first["id"] == str(item_id("issue", "I_0"))
     assert not first["title"].startswith("#")
-    # item 7 is the first change request, merged
+    # item 7 is the first change request, and open: only an even one is merged
     (change,) = read(
         "SELECT id, state, is_merged FROM loom_store.github_prs WHERE source_id = 'acme/repo-07#1'"
     )

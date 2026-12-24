@@ -325,7 +325,7 @@ The reports that already say it: duplicate and related issues / PRs for a pasted
 
 ## `tracker.source.add`
 
-Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it…
+Register a tracker source: an external database, or a binding over Loom's store.
 
 `POST /v1/tracker.source.add` · not served over MCP · role `writer` · write · audited · experimental
 

@@ -2657,13 +2657,39 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
         assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", f"{op}: {r.text[:200]}"
 
 
+def test_a_binding_on_loom_over_another_tenants_namespace_answers_as_over_a_missing_one(
+    control_plane_url, seed, tokens
+) -> None:
+    """Tenant B's writer passes the gate of `tracker.source.add` and asks for a binding on
+    Loom's store that reads tenant A's namespace: the refusal, whichever check gives it, is
+    the one a namespace nobody created gets, so it confirms nothing. A dry run, so a wrong
+    answer writes no row."""
+    nobody = f"tracker-nobody-{uuid.uuid4().hex[:8]}"
+
+    def shown(read: str) -> tuple[int, Any]:
+        body = {
+            "org": seed.org,
+            "name": "no-such-source",
+            "store": "loom",
+            "store_spec": {"read_namespaces": [read]},
+            "namespaces": [{"namespace": "tracker-none"}],
+            "dry_run": True,
+        }
+        r = _post(control_plane_url, tokens["b_writer"], "tracker.source.add", body)
+        assert r.status_code >= 400, f"{r.status_code} {r.text[:200]}"
+        return r.status_code, json.loads(r.text.replace(read, "NS"))
+
+    assert shown(seed.ns_a) == shown(nobody)
+
+
 def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
     control_plane_url, seed, tokens
 ) -> None:
     """A principal of another org reads tenant A's namespace with each tracker read, naming
     tenant A's org and naming none (its own org then): every answer is the one a namespace
     nobody configured gets, so none confirms the namespace. Two orgs that each hold a
-    tracker binding are checked in tests/integration/test_tracker_two_orgs.py."""
+    tracker binding are checked in tests/integration/test_tracker_two_orgs.py, and the
+    readers of a binding on Loom's store in tests/integration/test_tracker_loom_store.py."""
     reads = {
         "tracker.item": {"numbers": [1]},
         "tracker.links": {"issue_number": 1},

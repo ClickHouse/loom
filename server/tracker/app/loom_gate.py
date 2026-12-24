@@ -67,7 +67,8 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
     if readable:  # the label condition has no form for no target
         label = await label_scope.scope(cfg.org, readable)
         label_sql = label_scope.namespaces_sql(label, label_params, prefix="lgs")
-        shadows = sorted(label.shadows)
+        # the shadows the condition admits, a capped one with no listed set among them
+        shadows = sorted(label_scope.reads_shadows(label, readable))
     flags = await asyncio.gather(
         *(namespace_classification.is_restricted(cfg.org, ns) for ns in readable)
     )

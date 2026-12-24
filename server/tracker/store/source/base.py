@@ -144,7 +144,7 @@ class SourceBase:
         # the lock makes readers gathered on one source share that read
         self._names: RelationNames | None = None
         self._names_lock = asyncio.Lock()
-        # what this request's caller reads of the binding (`_scope`), read once
+        # what this request's caller reads of the binding (`read_scope`), read once
         self._read_scope: ReadScope | None = None
         self._scope_lock = asyncio.Lock()
 
@@ -214,7 +214,7 @@ class SourceBase:
         """Whether the binding reads Loom's own store."""
         return self.cfg is not None and self.cfg.store == "loom"
 
-    async def _scope(self) -> ReadScope:
+    async def read_scope(self) -> ReadScope:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest."""
@@ -521,7 +521,7 @@ class SourceBase:
         two callers who read different rows never share an entry."""
         await self._admit()
         assert self.cfg is not None
-        scope = await self._scope()
+        scope = await self.read_scope()
         if self.cfg.store == "loom":
             spec = self.cfg.store_spec
             if spec is None:

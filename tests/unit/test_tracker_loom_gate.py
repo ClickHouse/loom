@@ -74,6 +74,29 @@ async def test_a_readable_shadow_is_read_and_a_restricted_ones_items_are_private
     assert scope.params["lg_restricted"] == sorted(["vault", vault])
 
 
+async def test_a_capped_shadow_the_condition_admits_is_read_and_private(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A capped shadow lists no label set: the condition judges its sets in SQL, so the
+    scope reads it as a shadow of its target all the same."""
+    vault = naming.shadow_of("vault")
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            capped=frozenset({vault}),
+            org=org,
+            admit=label_scope.AdmitContext(allowed=frozenset({"vault#1"})),
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    scope = await loom_gate.read_scope(_cfg())
+    assert vault in scope.params.values()  # the condition admits it
+    assert scope.shadows == (vault,)
+    assert scope.params["lg_ns_all"] == ["team", "vault", vault]
+    assert scope.params["lg_restricted"] == sorted(["vault", vault])
+
+
 async def test_a_grant_that_could_not_be_verified_refuses_the_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -154,6 +177,27 @@ async def test_two_callers_never_share_a_cached_read(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(settings, "tracker_loom_store_cache_ttl_s", 0.0)
     await read()
     assert len(gate.statements) == 6
+
+
+async def test_two_callers_never_share_the_error_names_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The error names come from item bodies, which differ by caller over Loom's store."""
+    from server.tracker.store.source import embed
+
+    embed._ERROR_NAMES.clear()
+    gate = tl.install(monkeypatch, tl.LoomGate())
+
+    async def read() -> None:
+        await TrackerSource(tl.ORG, tl.NAMESPACE).error_name_codes(tl.ORG, tl.NAMESPACE)
+
+    await read()
+    await read()
+    assert len(gate.statements) == 1
+    tl.reach(monkeypatch, {"team": True})  # a narrower caller reads its own bodies
+    await read()
+    assert len(gate.statements) == 2
+    embed._ERROR_NAMES.clear()
 
 
 async def test_an_external_report_cached_under_the_name_never_rewrites_a_loom_read(

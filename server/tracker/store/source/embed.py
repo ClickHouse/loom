@@ -16,9 +16,9 @@ from server.tracker.store.embed import EmbedHit, TrackerEmbedRepo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import split_source, upstream_dt
 
-# (org, namespace, scope digest) -> (read's start, error name -> code); the reader checks
-# the start against the live TTL too.
-_ERROR_NAMES: TtlCache[tuple[str, str, str], tuple[float, dict[str, int]]] = TtlCache(
+# (org, namespace, scope digest, caller scope digest) -> (read's start, error name ->
+# code); the reader checks the start against the live TTL too.
+_ERROR_NAMES: TtlCache[tuple[str, str, str, str], tuple[float, dict[str, int]]] = TtlCache(
     lambda: settings.tracker_error_names_ttl_s, name="tracker.error_names", maxsize=10_000
 )
 # a ClickHouse server error line: `Code: 9. DB::Exception: … (SIZES_OF_COLUMNS_DOESNT_MATCH)`
@@ -251,9 +251,12 @@ class EmbedReads(SourceBase):
         the record's own bodies (`Code: 9. DB::Exception: … (NAME)`, the most
         frequent code per name). A draft that quotes `SIZES_OF_COLUMNS_DOESNT_MATCH`
         without `Code: 9` then matches the issues carrying code 9. Cached per
-        source for `tracker_error_names_ttl_s`; {} without repositories, and a failed
-        read raises `TrackerUnavailable`."""
-        key = (self.org, self.namespace, self.cfg.scope_key if self.cfg is not None else "")
+        source and caller scope for `tracker_error_names_ttl_s`, as its rows are (over
+        Loom's store two callers read different bodies); {} without repositories, and a
+        failed read raises `TrackerUnavailable`."""
+        scope = await self.read_scope()  # admits first, so the binding is known
+        assert self.cfg is not None
+        key = (self.org, self.namespace, self.cfg.scope_key, scope.digest)
         hit = _ERROR_NAMES.get(key)
         now = time.monotonic()
         if hit is not None and now - hit[0] < settings.tracker_error_names_ttl_s:

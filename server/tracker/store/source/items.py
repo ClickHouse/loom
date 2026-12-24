@@ -446,6 +446,35 @@ class ItemReads(SourceBase):
             for r in ordered[:limit]
         ]
 
+    async def _blocker_fixes(self, ids: list[str]) -> list[dict[str, Any]]:
+        """`release_blockers_with_fixes`' fixing PRs on an external source: the `fixes`
+        edges to the blockers' `ids` joined to the PRs under every form an edge end names
+        each by, whose ids are not in their sort key: a scan of two narrow columns, under
+        the text budget as `fix_prs_of_issues`. [] when the registry spells no `fixes`."""
+        spellings = await self._spellings(REL_FIXES) if ids else []
+        if not spellings:
+            return []
+        fixes = (
+            f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
+        )
+        return await self._rows(
+            "blocker_fixes",
+            f"""SELECT e.to_id AS to_id, p.source_id AS source_id,
+                       p.is_merged AS is_merged, p.minor_version AS minor_version
+                FROM ({fixes}) AS e
+                INNER JOIN (
+                    SELECT f AS end_id, source_id, is_merged, minor_version
+                    FROM {self.db}.github_prs FINAL
+                    ARRAY JOIN {self._end_forms("github_prs")} AS f
+                    WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fixes}))
+                ) AS p ON p.end_id = e.from_id
+                LIMIT 1000""",
+            {"fixes": spellings, "ids": ids},
+            cache_key=[ids, spellings],
+            budget_ms=self._text_budget(),
+        )
+
     async def _loom_blocker_fixes(self, sids: list[str]) -> list[dict[str, Any]]:
         """`release_blockers_with_fixes`' fixing changes over Loom's store, from the
         blockers' own `fixes` links (`_loom_edges`), each change read by its ref: rows of
@@ -611,10 +640,7 @@ class ItemReads(SourceBase):
         if not sids:
             return []
         lacking = await self._parts_lacking("release_blockers")
-        # the blockers' issue rows by key, which give every id an edge may name each by;
-        # then their `fixes` edges joined to the fixing PRs under every form an edge end
-        # names each by, whose ids are not in their sort key: a scan of two narrow columns,
-        # under the text budget as `fix_prs_of_issues`
+        # the blockers' issue rows by key, which give every id an edge may name each by
         issues = await self._item_rows(
             "blocker_issues",
             sids,
@@ -622,38 +648,15 @@ class ItemReads(SourceBase):
             cols=("url", "title", "severity_level", "primary_component", "assignees"),
         )
         ours = self._forms_of(issues)
-        ids = sorted(ours)
-        if self.on_loom:
-            # the blockers' own `fixes` links, keyed by the ref an edge row answers
-            ours, ids = {sid: sid for sid in sids}, []
         # a lacking `fixes` part reads no edges, nor the registry that spells them
-        fix_spellings = [] if lacking or not ids else await self._spellings(REL_FIXES)
-        fixes = (
-            f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
-            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
-        )
-        fixed = (
-            await self._rows(
-                "blocker_fixes",
-                f"""SELECT e.to_id AS to_id, p.source_id AS source_id,
-                           p.is_merged AS is_merged, p.minor_version AS minor_version
-                    FROM ({fixes}) AS e
-                    INNER JOIN (
-                        SELECT f AS end_id, source_id, is_merged, minor_version
-                        FROM {self.db}.github_prs FINAL
-                        ARRAY JOIN {self._end_forms("github_prs")} AS f
-                        WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fixes}))
-                    ) AS p ON p.end_id = e.from_id
-                    LIMIT 1000""",
-                {"fixes": fix_spellings, "ids": ids},
-                cache_key=[ids, fix_spellings],
-                budget_ms=self._text_budget(),
-            )
-            if fix_spellings
-            else await self._loom_blocker_fixes(sids)
-            if self.on_loom and not lacking
-            else []
-        )
+        if lacking:
+            fixed: list[dict[str, Any]] = []
+        elif self.on_loom:
+            # the blockers' own `fixes` links, keyed by the ref an edge row answers
+            ours = {sid: sid for sid in sids}
+            fixed = await self._loom_blocker_fixes(sids)
+        else:
+            fixed = await self._blocker_fixes(sorted(ours))
         merged: dict[str, list[str]] = {}
         open_: dict[str, list[str]] = {}
         releases: dict[str, list[str]] = {}

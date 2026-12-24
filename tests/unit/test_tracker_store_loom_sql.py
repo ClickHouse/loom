@@ -268,7 +268,7 @@ async def _read(store: Path, sql: str, bound: store_loom.ItemBound | None = None
     """`sql` on the logical tables, projected for the binding's caller."""
     source = _source()
     await source._admit()
-    scope = await source._scope()
+    scope = await source.read_scope()
     out, extra = store_loom.rewrite(sql, SPEC, scope, bound)
     return clickhouse_local.run([], out, {**extra, **scope.params}, path=store)
 

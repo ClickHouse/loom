@@ -3032,6 +3032,10 @@ async def test_add_on_loom_binds_the_read_namespaces_without_an_endpoint(_cfg, m
     assert card["contract"]["ok"] and card["breaker"]["state"] == "CLOSED"
     checked = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="clickstack"))
     assert checked.store == "loom" and checked.contract["ok"]
+    # the credential inventory lists no credential for it: it holds none
+    facts = await sources_app.credential_facts(ORG)
+    assert facts and "clickstack" not in {f.name for f in facts}
+    assert await sources_app.credential_facts(ORG, {"clickstack"}) == []
 
 
 @pytest.mark.asyncio
@@ -3076,6 +3080,21 @@ async def test_a_dry_run_on_loom_checks_the_spec_and_writes_nothing(_cfg, monkey
             "must start with",
         ),
         (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "kinds": {
+                        "issue": {
+                            "kind": "linear",
+                            "address": "linear://{container}/issue/{number}",
+                        }
+                    },
+                }
+            },
+            "BAD_STORE_SPEC",
+            "keeps no numbered items: its item addresses carry no number",
+        ),
+        (
             {"store_spec": {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}},
             "BAD_STORE_SPEC",
             "'closes' is not registered",
@@ -3105,10 +3124,16 @@ async def test_an_external_source_takes_no_spec_and_needs_its_endpoint(_cfg) -> 
 async def test_add_on_loom_reads_only_namespaces_its_caller_administers(
     _cfg, monkeypatch, admin: bool | None
 ) -> None:
+    from server.auth import fail_closed
+
+    unverified: list[bool] = []
+    monkeypatch.setattr(fail_closed, "note_answered_unverified", lambda: unverified.append(True))
     _loom_gates(monkeypatch, admin=admin)
     with pytest.raises(AuthInsufficientError, match=f"read namespace '{READ_NS}'"):
         await handle_tracker_source_add(_loom_input())
     assert "loom.qa_sources" not in _cfg.inserted
+    # a grant that could not be read answers as a refusal, and the request says so
+    assert unverified == ([True] if admin is None else [])
 
 
 @pytest.mark.asyncio
@@ -3140,11 +3165,43 @@ async def test_a_binding_on_loom_takes_no_credential_mapping_or_store_switch(
         with pytest.raises(ValidationError) as refused:
             await call()
         assert refused.value.to_detail()["code"] == "NOT_EXTERNAL"
-    with pytest.raises(ValidationError) as switch:
-        await handle_tracker_source_set_mapping(
-            TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=None, store="external")
-        )
-    assert switch.value.to_detail()["reason"] == "store_switch_unsupported"
+    rows = _cfg.inserted["loom.qa_sources"]
+    written = len(rows)
+    for field, value in (("store", "external"), ("store_spec", {"read_namespaces": [READ_NS]})):
+        with pytest.raises(ValidationError) as switch:
+            await handle_tracker_source_set_mapping(
+                TrackerSourceSetMappingInput(
+                    org=ORG, name="clickstack", mapping=None, **{field: value}
+                )
+            )
+        detail = switch.value.to_detail()
+        assert (detail["reason"], detail["field"]) == ("store_switch_unsupported", field)
+        assert "retry_after_s" not in detail
+    assert len(rows) == written  # nothing written
+
+
+@pytest.mark.asyncio
+async def test_an_audience_on_loom_is_checked_against_its_spec_with_no_external_read(
+    _cfg, monkeypatch
+) -> None:
+    async def no_external_read(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a binding on Loom's store read an external database")
+
+    ch = _cfg
+    _loom_gates(monkeypatch)
+    private = TrackerSourceNamespaceSpec(
+        namespace=PRIVATE, repos=["ClickHouse/stack-private"], restricted=True
+    )
+    await handle_tracker_source_add(_loom_input(namespaces=[private]))
+    monkeypatch.setattr(sources_app.contract, "check_shared", no_external_read)
+    monkeypatch.setattr(source_health, "containers_present", no_external_read)
+    out = await _audience_change(PRIVATE, "ClickHouse/stack-private")
+    assert out.written and out.check.declared and out.check.ok
+    assert out.check.notes == [sources_app._LOOM_UNSAMPLED]
+    added, written = ch.inserted["loom.qa_sources"]
+    assert (written["store"], written["store_spec"]) == ("loom", added["store_spec"])
+    stored = json.loads(written["namespaces_json"])[PRIVATE]
+    assert stored["audience"]["containers"] == ["ClickHouse/stack-private"]
 
 
 @pytest.mark.asyncio

@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -107,8 +108,7 @@ _SCHEME_RE: Final = re.compile(r"^[a-z][a-z0-9+.-]*://")
 
 
 class FamilySpec(ClosedModel):
-    """Which source kind's documents are a family's items, and the address template each
-    lives at."""
+    """A family's items: the source kind whose documents they are, and their address template."""
 
     kind: str = Field(
         pattern=r"^[a-z][a-z0-9_]{0,31}$", description="The source kind that writes them."
@@ -135,8 +135,9 @@ class FamilySpec(ClosedModel):
 
 
 class DerivedTable(ClosedModel):
-    """A contract table built from one family's items: one row per item, or per value of
-    the `explode` facet."""
+    """A contract table built from one family's items, one row per item or per facet value.
+
+    With `explode`, an item gives one row per value of that facet."""
 
     family: Family = Field(description="The family whose items the rows come from.")
     explode: str | None = Field(
@@ -152,9 +153,10 @@ class DerivedTable(ClosedModel):
 
 
 class StoreSpec(ClosedModel):
-    """What a tracker binding on Loom's store reads. Only `read_namespaces` is required: the
-    rest defaults to the github kind's issues and change requests, their state, merge time
-    and base branch facets, and links named as the contract's relations."""
+    """What a tracker binding on Loom's store reads; only `read_namespaces` is required.
+
+    The rest defaults to the github kind's issues and change requests, their state, merge
+    time and base branch facets, and links named as the contract's relations."""
 
     read_namespaces: list[str] = Field(
         ..., min_length=1, max_length=1000, description="The namespaces whose documents it reads."
@@ -388,8 +390,6 @@ def report(spec: StoreSpec) -> ContractReport:
 
 @lru_cache(maxsize=256)
 def _report(raw: str) -> ContractReport:
-    import time
-
     spec = StoreSpec.model_validate_json(raw)
     mapped = _mapped_tables(spec)
     placeholder = {t: (f"(SELECT * FROM {LOOM_STORE_DB}.__{t})",) * 2 for t in mapped}

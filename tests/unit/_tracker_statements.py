@@ -201,11 +201,12 @@ class NoNeighbours:
 
 
 def readers() -> set[str]:
-    """Every public reader of `TrackerSource`."""
+    """Every public reader of `TrackerSource`: `lacking` (what the source holds) and
+    `read_scope` (what the caller reads of it) send no statement of their own."""
     return {
         name
         for name, fn in inspect.getmembers(TrackerSource, inspect.iscoroutinefunction)
-        if not name.startswith("_") and name != "lacking"
+        if not name.startswith("_") and name not in ("lacking", "read_scope")
     }
 
 

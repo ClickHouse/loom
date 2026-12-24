@@ -115,7 +115,7 @@ async def edges_for(
     mapped = spec.relations or {}
     names = [r for r in (rel_types if rel_types is not None else sorted(mapped)) if r in mapped]
     wanted = sorted({r for r in refs if r and _container(r) in cfg.repos})
-    scope = await source._scope()
+    scope = await source.read_scope()
     if not names or not wanted or not scope.namespaces:
         return []
     relations: dict[str, str] = {}
