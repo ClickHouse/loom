@@ -275,7 +275,7 @@ async def privacy_remove(
     `knowledge.document.removed` and `.deferred` audit rows. Under the Postgres authority
     the call is refused whole (`HeadMoved`, 409) before any record while an address of
     the call, a summary taken with a transcript included, has a head above the row the
-    facts read answered (`_refuse_unpublished`)."""
+    facts read answered, or a head and no row there (`_refuse_unpublished`)."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")

@@ -118,21 +118,23 @@ async def test_a_refused_removal_leaves_an_open_record_as_it_is(
     assert (world.tombstoned, world.audits, settled) == ([], [], [])
 
 
-# Fails when a refused call records a deferral for an address a hold covers.
+# Fails when a refused call records a deferral for an address a hold covers, or the head
+# read is asked only about the addresses no hold covers.
+@pytest.mark.parametrize("kept", [ONE, TWO], ids=["the unheld address", "the held address"])
 async def test_a_refused_removal_beside_a_hold_defers_nothing(
-    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
+    world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]], kept: str
 ) -> None:
-    _head_read(monkeypatch, ONE)
+    _head_read(monkeypatch, kept)
     world.heads = {TWO: _head(DOC_B)}
     with pytest.raises(HeadMoved) as refused:
         await _remove([ONE, TWO], held=_Holds({TWO: (7,)}))
-    assert refused.value.source_uri == ONE
+    assert refused.value.source_uri == kept
     assert _nothing_written(world, settled)
 
 
-# Fails when a head read that fails is taken as no head: the error leaves the call and
-# nothing is written.
-async def test_a_head_read_that_fails_leaves_the_removal_with_its_error(
+# Fails when a head read that fails is taken as no head: the removal raises the read's
+# error and writes nothing.
+async def test_a_removal_raises_the_error_of_a_head_read_that_fails(
     world: _World, monkeypatch: pytest.MonkeyPatch, settled: list[list[Removal]]
 ) -> None:
     class Unread(RuntimeError):
