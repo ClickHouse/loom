@@ -130,7 +130,8 @@ async def test_decisions_expiry_and_recovery(team: tuple[Agent, Agent], reader: 
     }
     assert not (await admin.call("memory.get", {"memory_key": "log"}))["expires_at"]
     assert (await admin.call("memory.proposals"))["total"] == 3
-    assert (await reader.call("memory.for_file", {"path": "orders.py"}))["hits"] == []
+    before = await reader.call("memory.for_file", {"path": "orders.py"})
+    assert before["hits"] == [] and before["rendered"] == ""
     for item in preview["items"]:
         item["selected"] = item["action"] != "trial"
     receipt = await run(admin, now=datetime.now(UTC), plan=preview, apply=True)
