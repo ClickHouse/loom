@@ -1013,32 +1013,39 @@ A row names the person the read was made as (`reader_person`: the caller's own p
 the person a delegated or strict acting-for read reads as, `''` for a bot reading under its
 own roles), the person a delegated or acting-for read was made for (`delegator`), and the
 audience; `subjects` holds both people, so a user erasure finds the row. A process writes
-an item row under a key again once an eighth of `labels_token_run_window_s`, as the
-setting stands at the read, has passed, so the newest read a key holds is never older than
-that. ClickHouse keeps every row, and a
-read takes an entry's newest `first_read_at`. Under the Postgres memory authority the item
-rows go to `run_read_items`, whose primary key holds the item, the person and the
-delegator, in the transaction of the namespace rows, and a repeated read moves the row's
-read time and expiry forward.
+an item row under a key, for one context, end user and session, again once an eighth of
+`labels_token_run_window_s`, as the setting stands at the read, has passed, so the newest
+read a key holds is never older than that. ClickHouse keeps every row, and a read takes an
+entry's newest `first_read_at` across its end users and sessions. Under the Postgres memory
+authority the item rows go to `run_read_items`, whose primary key holds the item, the
+person, the delegator, the end user and the session, in the transaction of the namespace
+rows, and a repeated read moves the row's read time and expiry forward. Each end user and
+session keeps a row of its own in both stores, so the erasure of one leaves another's
+read.
 
 Item reads are recorded once every live process runs `label_scope.PER_ITEM_MIGRATION`,
-whose erasure steps and document purge take them. A reply recorded under no run key reads
-only its shadow rows' item sets, not the namespaces' removals. A record whose insert
-fails, or whose label state cannot be read for a reply that served an item or a shadow
-row, leaves an `item_incomplete` marker under each of those keys: a plain insert in ClickHouse, the same
-upsert in Postgres, so a later failure moves the marker's time forward. When the marker
-fails too, the read is refused 503 `run_label_unavailable`, cause `items`, for a person as
-for a bot: a later write could carry what it read.
+whose erasure steps and document purge take them. A reply with no run key is read for
+its items as one in a run is, from its answer's rows when its handler noted none, but
+reads only its shadow rows' item sets, not the namespaces' removals. A record whose insert
+fails, whose answer is too large to name its namespaces, or whose label state cannot be
+read for a reply that served an item or a shadow row, leaves an `item_incomplete` marker
+under each of those keys: a plain insert in ClickHouse, the same upsert in Postgres, so a
+later failure moves the marker's time forward. When the marker fails too, the read is
+refused 503 `run_label_unavailable`, cause `items`, for a person as for a bot: a later
+write could carry what it read.
 
 A write reads its writer's item reads in the statements that already read its run
 records, so item reads add no statement to a write:
 
 - the request run's chain read (`run_reads.reads_of`) reads the MCP session's run in its
   first statement, beside the run. The session run's namespace rows join the run's
-  entries, which only narrows a label; its `incomplete` marker does not mark the run
-  incomplete, so a new run still writes, while its `item_incomplete` marker counts. A run
-  whose chain continues the session's run (a `parent` row names it) takes it as a run of
-  the chain, read once, and is held by its `incomplete` marker too;
+  entries, which only adds entries to a label. They do not make the run recorded, so a
+  bot's write whose own run and chain recorded nothing is still labelled from its token
+  run, which holds the token's reads, the session's among them. The session run's
+  `incomplete` marker does not mark the run incomplete, so a new run still writes, while
+  its `item_incomplete` marker counts. A run whose chain continues the session's run (a
+  `parent` row names it) takes it as a run of the chain, read once, recorded by its reads
+  and held by its `incomplete` marker;
 - a bot's token run read takes its writer identity key, so a bot's write finds what the
   bot read whether or not it names a run;
 - for any other writer, the run's chain read takes the writer identity key. A person's
@@ -1056,7 +1063,12 @@ identity read many documents across its users is not refused `label_too_wide` fo
 `labels.item_evidence` gathers what attributes a write from its run's and its token run's
 records: each item entry, whether an `item_incomplete` marker was read, whether item
 entries were truncated, and each mirror a namespace row of the run's record names that no
-item entry it keeps covers, a read a build that records no items served.
+item entry it keeps covers, a read a build that records no items served. A bot's token run
+is not read for those mirrors: its namespace rows outlive the writer identity window that
+bounds its item entries, so they cannot tell a mirror an older build served from one
+whose item entries aged out of the window. A bot's write in no run therefore names no
+mirror its token run read while no item was recorded, and only its item entries within
+the window attribute it.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer
@@ -1220,7 +1232,8 @@ label set carries items.
 
 A build before `label_scope.PER_ITEM_MIGRATION` records no item read: until every live
 process runs it, no process records one. A mirror that a write's run read, with no item
-entry of that mirror, is named in `mirror_without_items`. `isolates_contexts` is refused
+entry of that mirror, is named in `mirror_without_items`; one only a bot's token run read
+is not ([per-item reads](#per-item-reads-and-attribution)). `isolates_contexts` is refused
 until then.
 
 A build that does not label working-memory blocks reads and writes a block under its

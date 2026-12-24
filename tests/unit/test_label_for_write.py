@@ -796,3 +796,30 @@ async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
     )
     assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
     assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+def _read_row(key: str, namespace: str) -> dict[str, Any]:
+    return {
+        "run_key": key,
+        "kind": "read",
+        "namespace": namespace,
+        "incarnation": 0,
+        "audience": "",
+    }
+
+
+async def test_a_bots_run_that_read_nothing_is_labelled_from_its_token_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MCP session's run, read beside the write's run, adds its reads to the run's
+    entries but does not make the run recorded: a bot's write in a begun run that read
+    nothing is labelled from its token run, which holds every read of the token, so what
+    it read outside the session is kept."""
+    monkeypatch.setattr(run_reads, "reads_of", _READS_OF)
+    monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
+    monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
+    store = _Record({"run:r1": BeginRow(BOT.family, naive_utc_now())})
+    store.rows["run:s1"] = [_read_row("run:s1", "public")]
+    store.rows["tok:jti-x::"] = [_read_row("tok:jti-x::", n) for n in ("public", "secret")]
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    assert (await _label()).entries == ("public#0", "secret#0")

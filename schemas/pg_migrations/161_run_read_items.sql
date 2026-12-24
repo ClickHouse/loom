@@ -1,13 +1,14 @@
 -- The Postgres half of schemas/migrations/400_run_read_items.sql under the Postgres memory
 -- authority. Item entries live in a table of their own, whose key holds the item, the
 -- person read as and the delegator: loom.run_reads' key has none of them, so an insert
--- there would keep the first item of a mirror and drop the rest. A repeated read of an
--- entry moves its `first_read_at` and `expires_at` forward (ON CONFLICT DO UPDATE with
--- GREATEST), so the stored time is the newest read, and so does a repeated
--- 'item_incomplete' marker. Text columns sort as ClickHouse compares bytes (COLLATE "C").
--- `pg_retention_sweep` deletes the rows past `expires_at`; each erasure step's filter
--- has an index: the namespace (with the item, for the document step), the session and
--- the subjects a user erasure matches.
+-- there would keep the first item of a mirror and drop the rest. The key holds the end
+-- user and session too, so an erasure of one session or user takes its own reads and
+-- leaves another's. A repeated read of an entry moves its `first_read_at` and
+-- `expires_at` forward (ON CONFLICT DO UPDATE with GREATEST), so the stored time is the
+-- newest read, and so does a repeated 'item_incomplete' marker. Text columns sort as
+-- ClickHouse compares bytes (COLLATE "C"). `pg_retention_sweep` deletes the rows past
+-- `expires_at`; each erasure step's filter has an index: the namespace (with the item,
+-- for the document step), the session and the subjects a user erasure matches.
 CREATE TABLE IF NOT EXISTS loom.run_read_items (
     org text COLLATE "C" NOT NULL,
     run_key text COLLATE "C" NOT NULL,
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS loom.run_read_items (
     first_read_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     PRIMARY KEY (org, run_key, kind, namespace, item, reader_person, delegator, incarnation,
-                 audience)
+                 audience, user_id, session_id)
 );
 CREATE INDEX IF NOT EXISTS run_read_items_expiry ON loom.run_read_items (expires_at);
 CREATE INDEX IF NOT EXISTS run_read_items_by_namespace

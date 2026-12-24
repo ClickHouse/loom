@@ -2,8 +2,9 @@
 two items of one mirror are two rows, a repeated read moves an entry's time forward, two
 delegators' reads stay apart, an MCP read in its session's run that serves one item twice
 records it once per key for a write there, a repeated marker keeps its latest time, a
-writer identity's old marker refuses nothing, and the sweep, the erasure steps and a
-document's purge leave none of their rows. Runs in a database of its own; needs only
+writer identity's old marker refuses nothing, the sweep, the erasure steps and a
+document's purge leave none of their rows, and a session's erasure leaves another
+session's read of the same entry. Runs in a database of its own; needs only
 LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -252,3 +253,21 @@ async def test_the_erasure_steps_and_a_document_purge_leave_none_of_their_rows(
         assert keys == ["run:c"]
         await steps_pg.delete_pg_run_read_items_by_user(ORG, "z@example.com", ["Z@example.com"])
         assert await admin.fetchval("SELECT count(*) FROM loom.run_read_items") == 0
+
+
+async def test_a_session_erasure_leaves_another_sessions_read_of_the_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One entry read in two sessions is two rows, read back as one entry: erasing one
+    session leaves the other's read, which a write of the same writer still finds."""
+    async with _authority(monkeypatch) as admin:
+        await run_reads_pg.record([], [_item(WID_X, P, session="s1")])
+        await run_reads_pg.record([], [_item(WID_X, P, session="s2")])
+        assert await admin.fetchval("SELECT count(*) FROM loom.run_read_items") == 2
+        got = await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))
+        assert [e.item for e in got.items] == [P]
+        await steps_pg.delete_pg_run_read_items_by_session(ORG, "team", "s1")
+        sessions = await admin.fetchval("SELECT array_agg(session_id) FROM loom.run_read_items")
+        assert sessions == ["s2"]
+        got = await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))
+        assert [e.item for e in got.items] == [P]

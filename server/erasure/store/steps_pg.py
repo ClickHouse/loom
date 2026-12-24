@@ -1454,9 +1454,9 @@ _DELETE_RUN_READ_ITEMS = """
 WITH gone AS (
     DELETE FROM loom.run_read_items
     WHERE (org, run_key, kind, namespace, item, reader_person, delegator, incarnation,
-           audience) IN (
+           audience, user_id, session_id) IN (
         SELECT org, run_key, kind, namespace, item, reader_person, delegator, incarnation,
-               audience
+               audience, user_id, session_id
         FROM loom.run_read_items WHERE org = $1 AND {pred} LIMIT $3
     )
     RETURNING 1

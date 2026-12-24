@@ -59,11 +59,12 @@ class RunReads:
     """What a run's chain, and the keys read beside it, recorded. `begin` is None for a
     token run and an unknown run; `entries` the `entry_text` of every read row;
     `audiences` the audience of each ('' for none); `chain` the run and the runs it
-    continues, the run first; `recorded` whether any read row was found; `incomplete`
-    whether a run of the chain is marked incomplete (a key read beside it marks only its
-    items); `truncated` whether a level held more than `READS_MAX` rows besides its item
-    entries; `items` the item entries; `items_incomplete` whether a key lost item reads;
-    `items_truncated` whether a level held more than `READS_MAX` item entries."""
+    continues, the run first; `recorded` whether a run of the chain holds a read row (one
+    read beside it does not count); `incomplete` whether a run of the chain is marked
+    incomplete (a key read beside it marks only its items); `truncated` whether a level
+    held more than `READS_MAX` rows besides its item entries; `items` the item entries;
+    `items_incomplete` whether a key lost item reads; `items_truncated` whether a level
+    held more than `READS_MAX` item entries."""
 
     run_key: str
     begin: BeginRow | None

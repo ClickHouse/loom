@@ -412,6 +412,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("delegator", "text"),
             ("incarnation", "bigint"),
             ("audience", "text"),
+            ("user_id", "text"),
+            ("session_id", "text"),
         ),
     ),
 )

@@ -596,6 +596,22 @@ async def test_a_run_that_continues_the_session_run_is_held_by_its_incomplete_ma
     assert marker_keys == [*chain, "wid:tok:jti-2"]
 
 
+async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of_the_chain(
+    store: _CH,
+) -> None:
+    """The MCP session's run, read beside the run, adds its namespaces to the entries but
+    leaves the run unrecorded; a run whose chain continues the session run is recorded by
+    its reads."""
+    store.levels["run:s-1"] = [
+        {"run_key": "run:s-1", "kind": "read", "namespace": "a", "incarnation": 0, "audience": ""}
+    ]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.entries == frozenset({"a#0"}) and not got.recorded
+    store.levels["run:r1"] = [_parent("run:r1", "run:s-1")]
+    got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
+    assert got.entries == frozenset({"a#0"}) and got.recorded
+
+
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:
     return [
         {

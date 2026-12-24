@@ -1,11 +1,11 @@
 """loom.run_reads under the Postgres memory authority, as `run_reads` keeps it in
 ClickHouse: one statement a reply, which stores nothing for a row already held. Item
 entries and their markers go to `loom.run_read_items`, whose key holds the item, the person
-read as and the delegator: a repeated one moves its read time and expiry forward
-(`record`), so the stored time is the newest read. Every committed row is seen by
-every read, so the markers need no read of their own beyond the same `SELECT`. A writer
-identity's rows and markers count only within the window that starts at `since`.
-`pg_retention_sweep` deletes the rows past `expires_at`.
+read as, the delegator, the end user and the session: a repeated one moves its read time
+and expiry forward (`record`), so the stored time is the newest read. Every committed row
+is seen by every read, so the markers need no read of their own beyond the same `SELECT`.
+A writer identity's rows and markers count only within the window that starts at
+`since`. `pg_retention_sweep` deletes the rows past `expires_at`.
 """
 
 from __future__ import annotations
@@ -76,6 +76,8 @@ ITEM_KEY: Final = (
     "delegator",
     "incarnation",
     "audience",
+    "user_id",
+    "session_id",
 )
 _ITEM_TEXT: Final = frozenset(ITEM_COLUMNS) - {
     "incarnation",
@@ -117,8 +119,9 @@ LIMIT 1
 """
 # A writer identity's rows count within the window that starts at $4.
 _IN_WINDOW: Final = f"(NOT starts_with(run_key, '{WRITER_KEY_PREFIX}') OR first_read_at >= $4)"
-# An item entry is one row: its read time is the newest read. The item entries and the
-# other rows are bounded apart, as in ClickHouse; the item markers are read by `_INCOMPLETE`.
+# An item entry is its rows of every end user and session, grouped as in ClickHouse: its
+# read time is the newest read. The item entries and the other rows are bounded apart; the
+# item markers are read by `_INCOMPLETE`.
 _LEVEL: Final = f"""
 (SELECT run_key, kind, namespace, incarnation, audience, '' AS item, '' AS reader_person,
         '' AS delegator, min(first_read_at) AS first_at, max(first_read_at) AS last_at
@@ -130,10 +133,11 @@ _LEVEL: Final = f"""
  LIMIT $3)
 UNION ALL
 (SELECT run_key, kind, namespace, incarnation, audience, item, reader_person, delegator,
-        first_read_at AS first_at, first_read_at AS last_at
+        min(first_read_at) AS first_at, max(first_read_at) AS last_at
  FROM loom.run_read_items
  WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{ITEM}' AND expires_at > now()
    AND {_IN_WINDOW}
+ GROUP BY run_key, kind, namespace, incarnation, audience, item, reader_person, delegator
  ORDER BY first_at
  LIMIT $3)
 ORDER BY first_at

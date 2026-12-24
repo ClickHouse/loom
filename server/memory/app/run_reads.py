@@ -108,10 +108,13 @@ def _item_rewrite_s() -> int:
     return max(1, int(settings.labels_token_run_window_s) // 8)
 
 
-# The monotonic time a process stored each item entry, by key, item and the context it was
-# read in, compared with `_item_rewrite_s` as the setting stands at each lookup. Put only
-# once an insert is acknowledged.
-_items_seen: TtlCache[tuple[str, str, str, str, str, str, str], float] = TtlCache(
+# An item entry as a process stored it: the org, the run key, the mirror, the item, the
+# context it was read in (the person read as, the delegator, the audience), and the end
+# user and session it was read for, each of which an erasure scope holds apart.
+_ItemSeen = tuple[str, str, str, str, str, str, str, str, str]
+# The monotonic time a process stored each item entry, compared with `_item_rewrite_s` as
+# the setting stands at each lookup. Put only once an insert is acknowledged.
+_items_seen: TtlCache[_ItemSeen, float] = TtlCache(
     _item_rewrite_s, name="memory.run_reads_items_seen", maxsize=200_000
 )
 # Each run's earliest begin row, once read: a run's family never changes.
@@ -264,17 +267,20 @@ async def record_reply(
         _refuse(p, "store_unavailable" if p.rule == "bot" else "store", e)
         return
     writer = writer_key(p, auth) if items_recorded() else ""
-    if not keys and not (writer and _may_hold_items(served)):
-        return  # no run, and no item read noted: nothing to record
+    if not (keys or writer):
+        return  # no run, and no item read can be recorded
     if state == "lost":
         await _failed(org, p, keys, ident, "fleet")
         return
     names = _served_names(op, namespace, served, answer)
+    # After `_served_names`, which notes the answer's shadow rows: an answer too large to
+    # name may hold any item.
+    serves_items = bool(writer) and (served.unknown or _may_hold_items(served))
+    if not (keys or serves_items):
+        return  # no run, and no item read: nothing to record
     item_keys: list[str] = []
     session_begin: list[dict[str, Any]] = []
-    # Asked again: `_served_names` may have noted the answer's shadow rows since, and an
-    # answer too large to name may hold any item.
-    if writer and (served.unknown or _may_hold_items(served)):
+    if serves_items:
         item_keys, session_begin = await _item_keys(org, p, keys, writer, ident)
     if served.unknown:
         await _failed(org, p, keys, ident, "served_unknown", item_keys=item_keys)
@@ -459,13 +465,9 @@ async def _keys(
 async def _item_keys(
     org: str, p: Principal, keys: Sequence[str], writer: str, ident: Ident
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """The keys a reply's item reads go under, each once, and the begin row of the MCP
-    session's run when it has none yet: the request's run when its reads go under it
-    (`keys`; a token's run key holds no item), the session's run when that differs and
-    its begin row names the caller's family, and the writer identity key `writer`. The
-    transport derived the session's run from the caller's own subject, so one without a
-    begin row gets one, as `_keys` writes it, and one whose begin row cannot be read holds
-    them too: an extra item entry only narrows the writes that read it."""
+    """The keys a reply's item reads go under, each once: the request's run when its reads
+    go under it, the MCP session's run unless its begin row names another family (one with
+    none gets the begin row returned beside), and the writer identity key `writer`."""
     rid = request_run()
     run = labels.run_key(rid) if rid else ""
     holds = [run] if run in keys else []
@@ -590,8 +592,8 @@ def _item_rows(
     ident: Ident,
 ) -> list[dict[str, Any]]:
     """One `item` row per key and item, in the context it was read in (the person read
-    as, the delegator and the audience); none for one this process stored within an
-    eighth of the writer identity window."""
+    as, the delegator and the audience); none for one this process stored, for the same
+    end user and session, within an eighth of the writer identity window."""
     person, delegator, audience = context
     now = time.monotonic()
     return [
@@ -611,12 +613,12 @@ def _item_rows(
         for key in keys
         for ref in items
         if not _stored_lately(
-            (org, key, ref.mirror, ref.source_uri, person, delegator, audience), now
+            (org, key, ref.mirror, ref.source_uri, *context, ident.user_id, ident.session_id), now
         )
     ]
 
 
-def _stored_lately(key: tuple[str, str, str, str, str, str, str], now: float) -> bool:
+def _stored_lately(key: _ItemSeen, now: float) -> bool:
     """Whether this process stored the item entry `key` less than `_item_rewrite_s` before
     `now`."""
     at = _items_seen.get(key)
@@ -712,7 +714,7 @@ def _seen_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, int, str]:
     )
 
 
-def _item_seen_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str, str]:
+def _item_seen_key(row: Mapping[str, Any]) -> _ItemSeen:
     return (
         str(row["org"]),
         str(row["run_key"]),
@@ -721,6 +723,8 @@ def _item_seen_key(row: Mapping[str, Any]) -> tuple[str, str, str, str, str, str
         str(row["reader_person"]),
         str(row["delegator"]),
         str(row["audience"]),
+        str(row["user_id"]),
+        str(row["session_id"]),
     )
 
 
@@ -814,10 +818,11 @@ async def reads_of(
     `PARENT_CHAIN_MAX` runs, each once. `extra_keys` (the MCP session's run, the writer
     identity key) join the first level's statement: their namespace rows join the
     entries and their item entries and item markers count. An extra key a `parent` row
-    names is a run of the chain, read once; the incomplete markers of the others do not
-    mark the run, so a write from a new run is not held for them. A writer identity key's
-    rows and markers count only within `labels_token_run_window_s`, which the statements
-    bind. Raises `RunReadsUnavailable`."""
+    names is a run of the chain, read once; the others beside the chain neither mark the
+    run incomplete, so a write from a new run is not held for them, nor make it recorded,
+    so a bot whose chain read nothing is labelled from its token run. A writer identity
+    key's rows and markers count only within `labels_token_run_window_s`, which the
+    statements bind. Raises `RunReadsUnavailable`."""
     reads = _reads()
     since = naive_utc_now_ms() - timedelta(seconds=int(settings.labels_token_run_window_s))
     extra = [k for k in dict.fromkeys(extra_keys) if k and k != key]
@@ -829,22 +834,24 @@ async def reads_of(
     entries: set[str] = set()
     audiences: set[str] = set()
     items: list[ItemEntry] = []
+    read_runs: set[str] = set()
     marked_runs: set[str] = set()
     items_incomplete = truncated = items_truncated = False
     while True:
         rows = [r for r in level if r["kind"] != ITEM]
-        found = [r for r in level if r["kind"] == ITEM]
+        item_rows = [r for r in level if r["kind"] == ITEM]
         if len(rows) > READS_MAX:
             truncated, rows = True, rows[:READS_MAX]
-        if len(found) > READS_MAX:
-            items_truncated, found = True, found[:READS_MAX]
-        items.extend(_item_entry(r) for r in found)
+        if len(item_rows) > READS_MAX:
+            items_truncated, item_rows = True, item_rows[:READS_MAX]
+        items.extend(_item_entry(r) for r in item_rows)
         parents: list[str] = []
         for r in rows:
             kind = str(r["kind"])
             if kind == READ:
                 entries.add(entry_text(ServedEntry(str(r["namespace"]), int(r["incarnation"]))))
                 audiences.add(str(r["audience"]))
+                read_runs.add(str(r["run_key"]))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
             elif kind == ITEM_INCOMPLETE:
@@ -867,14 +874,15 @@ async def reads_of(
             marked_runs.add(run_key)
         elif kind == ITEM_INCOMPLETE:
             items_incomplete = True
+    beside = set(extra) - set(chain_keys)
     return RunReads(
         run_key=key,
         begin=begin_row,
         entries=frozenset(entries),
         audiences=frozenset(audiences),
         chain=tuple(chain_keys),
-        recorded=bool(entries),
-        incomplete=bool(marked_runs - set(extra).difference(chain_keys)),
+        recorded=bool(read_runs - beside),
+        incomplete=bool(marked_runs - beside),
         truncated=truncated,
         items=tuple(items),
         items_incomplete=items_incomplete,

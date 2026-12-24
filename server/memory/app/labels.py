@@ -482,7 +482,9 @@ async def item_evidence(
     `labels_token_run_window_s`, attributes too, but for a bot that keeps contexts apart
     only when it was read for the write's delegator and audience (the bot's flags are
     read only when such an entry is there). The mirrors without item entries are taken
-    from `run`'s namespace rows: a token run holds no item."""
+    from `run`'s namespace rows alone: a token run's outlive the window that bounds its
+    writer identity's item entries, so they cannot tell a mirror an older build served
+    from one whose item entries aged out, and a bot's write in no run names none."""
     p = ctx.principal
     key = run_reads.writer_key(p, ctx.auth)
     items = (*run.items, *token.items)

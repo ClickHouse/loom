@@ -13,10 +13,10 @@ items to every reader its other entries admit, so the check refuses while a shad
 label set carries items, and under the Postgres memory authority while any label set
 carries items. Below the release that records per-item reads
 (`label_scope.PER_ITEM_MIGRATION`) a build's document purge leaves the item reads of a
-purged document, and under the Postgres memory authority its erasures leave every item
-read, so the check warns while any exists. Every line reads ClickHouse with the
-deployment's credentials, except the label sets and the item reads, which it reads from
-Postgres under that memory authority; none needs a running server
+purged document, and under the Postgres memory authority its erasures and retention sweep
+leave every item read, so the check warns while any exists. Every line reads ClickHouse
+with the deployment's credentials, except the label sets and the item reads, which it
+reads from Postgres under that memory authority; none needs a running server
 (docs/operations/upgrades.md).
 """
 
@@ -93,9 +93,9 @@ _ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item
 # Whether a label set carries items, in the Postgres twin.
 _PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
 
-# The per-item reads, which name the people who read and the documents read.
-_ITEM_READS = "SELECT count() AS n FROM loom.run_reads WHERE kind = 'item' AND expires_at > now()"
-# Whether a per-item read is held, in the Postgres twin.
+# Whether a per-item read is held: each names a person who read and a document read.
+_ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at > now() LIMIT 1"
+# The same, in the Postgres twin.
 _PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
 
 # The shadow rows of one labelled table by label set: row metadata alone.
@@ -292,37 +292,34 @@ def _per_item_line(query: Query, pg_query: Query | None) -> Line:
 
 
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
-    """WARN while per-item reads are held: an older build's document purge leaves those of
-    a purged document, and under the Postgres memory authority (`pg_query`) it erases
-    none, so they keep the people and documents they name until they expire."""
+    """WARN while per-item reads are held. An older build's document purge leaves those of
+    a purged document, which ClickHouse drops once they expire; under the Postgres memory
+    authority (`pg_query`) that build neither erases nor sweeps any, so they stay until a
+    roll-forward or a manual delete."""
     try:
-        if pg_query is None:
-            n = int(query(_ITEM_READS, {})[0]["n"])
-            found = (
-                f"{n} per-item read(s) are held, and a build below migration "
-                f"{PER_ITEM_MIGRATION} purges a document without deleting its item reads"
-                if n
-                else ""
-            )
-        elif pg_query(_PG_ITEM_READS, {}):
-            found = (
-                "per-item reads are held in loom.run_read_items, which a build below "
-                f"migration {PER_ITEM_MIGRATION} never erases: none of its erasure steps, "
-                "org deletion or document purge reads that table"
-            )
-        else:
-            found = ""
+        held = pg_query(_PG_ITEM_READS, {}) if pg_query is not None else query(_ITEM_READS, {})
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_per_item_reads", WARN, f"could not read the per-item reads: {e}")
-    if not found:
+    if not held:
         return ("rollback_per_item_reads", PASS, "no per-item read is held")
-    days = int(settings.run_reads_retention_days)
-    return (
-        "rollback_per_item_reads",
-        WARN,
-        f"{found}. The ones it leaves keep the people and document addresses they name "
-        f"until they expire, run_reads_retention_days ({days} days) after their last read.",
-    )
+    if pg_query is None:
+        days = int(settings.run_reads_retention_days)
+        detail = (
+            f"per-item reads are held, and a build below migration {PER_ITEM_MIGRATION} "
+            "purges a document without deleting its item reads. Those it leaves keep the "
+            "people and document addresses they name until they expire, "
+            f"run_reads_retention_days ({days} days) after their last read."
+        )
+    else:
+        detail = (
+            "per-item reads are held in loom.run_read_items, which a build below migration "
+            f"{PER_ITEM_MIGRATION} never erases or expires: none of its erasure steps, org "
+            "deletion, document purge or retention sweep reads that table. They keep the "
+            "people and document addresses they name until the deployment rolls forward to "
+            f"migration {PER_ITEM_MIGRATION} or later; once no process of this build serves, "
+            "DELETE FROM loom.run_read_items removes them."
+        )
+    return ("rollback_per_item_reads", WARN, detail)
 
 
 def rollback_checks(

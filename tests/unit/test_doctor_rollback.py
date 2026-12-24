@@ -42,7 +42,7 @@ class FakeCH:
         defaults: int = 0,
         per_item: int = 0,
         item_sets: bool = False,
-        item_reads: int = 0,
+        item_reads: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -58,7 +58,7 @@ class FakeCH:
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
         if "FROM loom.run_reads" in sql:
-            return [{"n": self.item_reads}]
+            return [{"1": 1}] if self.item_reads else []
         if "FROM loom.label_sets" in sql:
             return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
         if "GROUP BY label_set_id" in sql:
@@ -97,7 +97,7 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
 
 
 def test_a_target_that_records_item_reads_checks_nothing_more() -> None:
-    lines = _lines(PER_ITEM_MIGRATION, FakeCH(bots=[_bot("x")], per_item=1, item_reads=1))
+    lines = _lines(PER_ITEM_MIGRATION, FakeCH(bots=[_bot("x")], per_item=1, item_reads=True))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
@@ -118,8 +118,8 @@ def test_a_target_that_writes_labels_checks_only_the_per_item_rows_and_reads() -
 def test_below_the_item_reads_release_held_item_reads_warn(target: int) -> None:
     """An older build purges a document without deleting its item reads, which name the
     people who read it, so they stay until they expire."""
-    grade, detail = _lines(target, FakeCH(item_reads=3))["rollback_per_item_reads"]
-    assert grade == WARN and detail.startswith("3 per-item read(s) are held")
+    grade, detail = _lines(target, FakeCH(item_reads=True))["rollback_per_item_reads"]
+    assert grade == WARN and detail.startswith("per-item reads are held, and a build below")
     assert f"below migration {PER_ITEM_MIGRATION}" in detail
     assert "run_reads_retention_days" in detail
 
@@ -185,21 +185,24 @@ def test_under_postgres_any_label_set_that_carries_items_fails(
 
 @pytest.mark.parametrize("held", [True, False])
 def test_under_postgres_any_item_read_warns(monkeypatch: pytest.MonkeyPatch, held: bool) -> None:
-    """An older build erases nothing of the Postgres table that holds the item reads, so
-    one row of it warns; ClickHouse holds none under that authority and is not read."""
+    """An older build neither erases nor expires a row of the Postgres table that holds
+    the item reads, so one row of it warns with the statement that removes them;
+    ClickHouse holds none under that authority and is not read."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"?column?": 1}] if held and sql == doctor_rollback._PG_ITEM_READS else []
 
-    ch = FakeCH(item_reads=5)
+    ch = FakeCH(item_reads=True)
     out = doctor_rollback.rollback_checks(
         PER_ITEM_LABEL_MIGRATION, query=ch, pg_query=twin, now_ms=NOW_MS
     )
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_reads"]
     if held:
         assert grade == WARN and detail.startswith("per-item reads are held in")
-        assert f"below migration {PER_ITEM_MIGRATION} never erases" in detail
+        assert f"below migration {PER_ITEM_MIGRATION} never erases or expires" in detail
+        assert "DELETE FROM loom.run_read_items" in detail
+        assert "run_reads_retention_days" not in detail
     else:
         assert grade == PASS
 

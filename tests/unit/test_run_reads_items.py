@@ -129,6 +129,44 @@ async def test_a_read_that_serves_no_item_records_none(store: _CH) -> None:
     assert store.inserts == []
 
 
+# An op whose handler notes nothing: the record reads its answer for the namespaces.
+_UNNOTED = SimpleNamespace(name="memory.search", row_scoped=False)
+
+
+async def test_without_a_run_an_answers_shadow_rows_record_their_items(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no run the answer is still read: a shadow row it names records its label set's
+    items under the writer identity key, as the same read in a run does."""
+    SETS["team~derived"] = ((7, ("team#0",), 42, 2),)
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {42: (DOC,)}
+
+    monkeypatch.setattr(run_reads.namespace_labels, "item_sets", item_sets)
+    served = Served(admitted={"team~derived": {7}})
+    answer = {"results": [{"namespace": "team~derived"}]}
+    await run_reads.record_reply(
+        _UNNOTED, _person(), ORG, None, served, SimpleNamespace(org=ORG), answer
+    )  # type: ignore[arg-type]
+    assert [(r["run_key"], r["kind"]) for r in store.rows()] == [("wid:tok:jti-2", "item")]
+
+
+async def test_without_a_run_an_answer_too_large_to_name_marks_the_writer_identity(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer too large to name may hold any item: with no run, the writer identity key
+    takes an item marker and the read is served."""
+    monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 2)
+    answer = [[{"namespace": "team"}], [{"namespace": "other"}]]
+    await run_reads.record_reply(
+        _UNNOTED, _person(), ORG, None, Served(), SimpleNamespace(org=ORG), answer
+    )  # type: ignore[arg-type]
+    assert [(r["run_key"], r["kind"]) for r in store.rows()] == [
+        ("wid:tok:jti-2", "item_incomplete")
+    ]
+
+
 async def test_two_items_of_one_mirror_are_two_rows_with_the_reader_and_audience(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,6 +219,22 @@ async def test_a_new_context_records_the_item_again(
     assert [r["audience"] for r in _item_rows(store)] == ["", "g1"]
 
 
+async def test_a_read_for_another_session_or_end_user_records_the_item_again(
+    store: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each session and end user keeps an entry of its own, so the erasure of one leaves
+    the other's read."""
+    for user_id, session_id in (("-", "s-1"), ("-", "s-2"), ("u-2", "s-2"), ("u-2", "s-2")):
+        ident = run_reads.Ident(user_id=user_id, session_id=session_id, actor="ana@example.com")
+        monkeypatch.setattr(run_reads, "identity", lambda input, p, i=ident: i)
+        await _record(_person(), _served(DOC))
+    assert [(r["user_id"], r["session_id"]) for r in _item_rows(store)] == [
+        ("-", "s-1"),
+        ("-", "s-2"),
+        ("u-2", "s-2"),
+    ]
+
+
 async def test_a_served_shadow_rows_item_set_is_recorded(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -211,7 +265,8 @@ async def test_a_failed_record_leaves_an_item_marker_per_key(
         ("run:s-1", "item_incomplete"),
         ("wid:tok:jti-2", "item_incomplete"),
     ]
-    assert run_reads._items_seen.get((ORG, "run:s-1", MIRROR, DOC.source_uri, "", "", "")) is None
+    seen = (ORG, "run:s-1", MIRROR, DOC.source_uri, "", "", "", "-", "-")
+    assert run_reads._items_seen.get(seen) is None
 
 
 async def test_a_person_whose_item_marker_fails_too_is_refused(
@@ -391,7 +446,8 @@ async def test_without_a_run_only_the_item_sets_are_read(
 
 
 def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() -> None:
-    """A repeated key is merged, since one statement may not update a row twice."""
+    """A repeated key is merged, since one statement may not update a row twice; a read
+    in another session is a key of its own."""
     p = run_reads.principal(_person())
     assert p is not None
     first = run_reads._row(ORG, "run:r1", "item", MIRROR, 0, "", p, run_reads.Ident())
@@ -401,8 +457,10 @@ def test_postgres_item_rows_that_repeat_a_key_go_as_one_at_the_latest_times() ->
         "first_read_at": first["first_read_at"] + timedelta(minutes=5),
         "expires_at": first["expires_at"] - timedelta(minutes=5),
     }
-    merged = run_reads_pg._item_columns([first, later])
+    other_session = {**first, "session_id": "s-2"}
+    merged = run_reads_pg._item_columns([first, later, other_session])
     columns = dict(zip(run_reads_pg.ITEM_COLUMNS, merged, strict=True))
-    assert columns["item"] == [DOC.source_uri]
-    assert columns["first_read_at"] == [as_aware_utc(later["first_read_at"])]
-    assert columns["expires_at"] == [as_aware_utc(first["expires_at"])]
+    assert columns["item"] == [DOC.source_uri] * 2
+    assert columns["session_id"] == ["-", "s-2"]
+    assert columns["first_read_at"][0] == as_aware_utc(later["first_read_at"])
+    assert columns["expires_at"][0] == as_aware_utc(first["expires_at"])
