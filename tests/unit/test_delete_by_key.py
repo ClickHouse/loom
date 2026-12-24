@@ -243,9 +243,9 @@ def test_a_versioned_delete_keeps_a_row_replaced_since_the_read(world, monkeypat
     assert _delete_at(world["row"].version).tombstoned is True
 
 
-def test_get_looks_namespace_wide_after_an_exact_miss_for_the_same_user(world) -> None:
-    """memory.get has the delete's fallback — the caller's own identity
-    first, then the namespace-wide `*` form; the wide row is accepted only
+def test_get_falls_back_to_the_namespace_wide_row_of_the_same_user(world) -> None:
+    """memory.get has the delete's fallback: the namespace-wide `*` form, read beside the
+    caller's own identity, answers when the own row is missing, and its row is accepted only
     when it belongs to the caller's user."""
     from server.memory.api.models_crud import MemoryGetInput
 
