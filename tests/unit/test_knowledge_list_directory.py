@@ -142,18 +142,20 @@ def test_the_slashes_after_a_scheme_end_no_folder() -> None:
 
 @needs_clickhouse
 def test_a_scheme_is_an_ascii_letter_then_ascii_letters_digits_plus_dot_or_hyphen() -> None:
-    """Each character a scheme holds, in each place it holds it: the four addresses that
-    start with a scheme are counted under their first folder, and the two that start
-    with a digit or with letters outside ASCII under the folder that ends at their first
-    '/'. Fails when the pattern takes fewer characters (lowercase letters alone list
-    `s3:/`, `git+ssh:/`, `X-a.1:/` and `HTTP:/`) or more (a digit first lists `1a://h/`,
-    any letter lists `док://kb/`)."""
+    """Each character a scheme holds, in each place it holds it: the five addresses that
+    start with a scheme, one of a single letter among them, are counted under their
+    first folder, and the two that start with a digit or with letters outside ASCII
+    under the folder that ends at their first '/'. Fails when the pattern takes fewer
+    characters (lowercase letters alone list `s3:/`, `git+ssh:/`, `X-a.1:/` and `HTTP:/`;
+    two characters or more list `c:/`) or more (a digit first lists `1a://h/`, any letter
+    lists `док://kb/`)."""
     schemes = ("s3://bucket/key.md", "git+ssh://host/r.md", "X-a.1://h/p.md", "HTTP://h/p.md")
-    tree = [_doc(u) for u in (*schemes, "1a://h/p.md", "док://kb/a.md")]
+    tree = [_doc(u) for u in (*schemes, "c:/data/a.md", "1a://h/p.md", "док://kb/a.md")]
     assert _entries(*tree, prefix="") == [
         ("team", "1a:/", True, 1),
         ("team", "HTTP://h/", True, 1),
         ("team", "X-a.1://h/", True, 1),
+        ("team", "c:/data/", True, 1),
         ("team", "git+ssh://host/", True, 1),
         ("team", "s3://bucket/", True, 1),
         ("team", "док:/", True, 1),
@@ -164,15 +166,16 @@ def test_a_scheme_is_an_ascii_letter_then_ascii_letters_digits_plus_dot_or_hyphe
 def test_an_empty_segment_past_the_scheme_is_a_folder() -> None:
     """A doubled '/' inside a path names a folder with an empty name, which lists what is
     under it, and an address that ends at its authority is a document of the top. Fails
-    when the scheme's rule reaches past the start of an address, or when an address with
-    no '/' after its scheme is listed as a folder."""
+    when the scheme's rule reaches past the start of an address (`m/doc://kb/z.md`, whose
+    first segment is shorter than a scheme start, then lists under `m/doc:/` at the top),
+    or when an address with no '/' after its scheme is listed as a folder."""
     uris = ("docs//x.md", "docs/y.md", "https://example.com", "https://example.com/a//b.md")
-    tree = [_doc(u) for u in (*uris, "mirror/doc://kb/z.md")]
+    tree = [_doc(u) for u in (*uris, "m/doc://kb/z.md")]
     assert _entries(*tree, prefix="") == [
         ("team", "docs/", True, 2),
         ("team", "https://example.com", False, 1),
         ("team", "https://example.com/", True, 1),
-        ("team", "mirror/", True, 1),
+        ("team", "m/", True, 1),
     ]
     assert _entries(*tree, prefix="docs/") == [
         ("team", "docs//", True, 1),
@@ -182,8 +185,8 @@ def test_an_empty_segment_past_the_scheme_is_a_folder() -> None:
     assert _entries(*tree, prefix="https://example.com/a/") == [
         ("team", "https://example.com/a//", True, 1)
     ]
-    assert _entries(*tree, prefix="mirror/") == [("team", "mirror/doc:/", True, 1)]
-    assert _entries(*tree, prefix="mirror/doc:/") == [("team", "mirror/doc://", True, 1)]
+    assert _entries(*tree, prefix="m/") == [("team", "m/doc:/", True, 1)]
+    assert _entries(*tree, prefix="m/doc:/") == [("team", "m/doc://", True, 1)]
 
 
 @needs_clickhouse
