@@ -4,7 +4,7 @@ evidence, and accept or reject them.
 A proposal is written with `memory.set(proposed=true)`; the read path serves
 it only under `include_proposed`. `memory.proposals` answers "which facts are
 on trial and how are they doing": each row carries the graded runs that
-relied on it (from `run.grade`), the self-reported usage counters, what the
+used it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and

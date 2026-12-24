@@ -55,7 +55,7 @@ def _enforce_agent_scope(hits: list[Any], input: Any, work: dict[str, Any]) -> l
     if dropped:
         work["agent_filter_dropped"] = int(work.get("agent_filter_dropped", 0)) + dropped
         log.warning(
-            "memory.search: %d fused row(s) were another agent's own "
+            "memory.search: %d fused row(s) belonged to another agent "
             "and were dropped (a leg served past its agent predicate)",
             dropped,
         )

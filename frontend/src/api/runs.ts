@@ -560,7 +560,7 @@ export interface RunRelianceResponse {
   coverage?: Coverage | null;
 }
 
-/** What a run was served, at which revisions, and what its agent reported relying on, in
+/** What a run was served, at which revisions, and what its agent reported using, in
  *  the run's namespace and in the other `namespaces` named. The server refuses the read
  *  (403) when the caller may not read one of them. */
 export async function getRunReliance(

@@ -13,7 +13,7 @@ the block's calls with the run (see `RunScope`).
 `memories_used` is the credit-assignment signal: each key gets a `used`
 usage event (search-side reinforcement), and on a completed run a positive
 `evidence` event as well. `used_versions` names the version of each key the
-run relied on, so `run.reliance` can say that the run was served that
+run used, so `run.reliance` can say that the run was served that
 revision. The server derives what the run wrote and recalled from the
 run_id, and its cost from the session.
 
@@ -747,7 +747,7 @@ class RunClient:
         keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported relying on: `found`, `items` (each with `namespace`, `kind`,
+        reported using: `found`, `items` (each with `namespace`, `kind`,
         `key`, `state`, `revisions` and `last_served_at`), `truncated` and
         `coverage`. `request_id` lists what one request served instead of a
         run; send one of the two. `namespaces` are other namespaces whose
@@ -1007,7 +1007,7 @@ class RunScope:
         self._begin_kwargs = begin_kwargs
         self.run_id: str = str(begin_kwargs.get("run_id") or "")
         self.used_keys: list[str] = []
-        # The version the run relied on of a used key, where an answer or a hit named
+        # The version the run used of a key, where an answer or a hit named
         # one: the first recorded for the key.
         self.used_versions: dict[str, int] = {}
         # The keys the client put in front of the model (`delivered()`); None bounds nothing.

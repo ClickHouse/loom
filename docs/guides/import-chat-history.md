@@ -103,7 +103,7 @@ so does `--project` with the URI or its last path component.
 ```console
 $ loom ingest-transcript --namespace local
 importing sessions of /home/me/src/my-app (--project chooses another, --discover lists every project)
-target: namespace local: your own namespace: you and the organisation's admins can read these sessions
+target: namespace local: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions
 off-the-record marks: run ledgers of local and coding (where the coding-agent plugin records)
 /home/me/src/my-app  (2 sessions)
   gemini  0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90  2026-11-30  6 turns  9.1 KiB
@@ -113,11 +113,11 @@ would queue no extraction: --extract has the server extract memories from the 1 
 dry run: nothing was written; re-run with --apply to write
 ```
 
-The `target` line says who reads what you import: you and the
-organisation's admins in your own namespace, otherwise how many people and agents hold a grant on it. With logging off the command
-prints `Record conversations is off for <namespace>, so nothing is stored.` and who turns
-it on, and exits 0. `--apply` needs a token and `--namespace`, and prints a line per
-session:
+The `target` line says who reads what you import. In your own namespace that is you, anyone
+you gave access to it and the organisation's admins; in another it is how many people and
+agents hold a grant on it. With logging off the command prints
+`Record conversations is off for <namespace>, so nothing is stored.` and who turns it on,
+and exits 0. `--apply` needs a token and `--namespace`, and prints a line per session:
 
 ```console
 $ loom ingest-transcript --namespace local --apply

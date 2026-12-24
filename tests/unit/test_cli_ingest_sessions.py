@@ -310,7 +310,7 @@ def test_dry_run_lists_sessions_per_project_with_size_date_and_target(
     g1_day = _day(now - timedelta(hours=2, seconds=-1))
     c1_day = _day(now - timedelta(hours=3, seconds=-1))
     assert _out(capsys) == [
-        "target: namespace n: your own namespace: you and the organisation's admins can read these sessions",
+        "target: namespace n: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions",
         "off-the-record marks: run ledgers of n and coding (where the coding-agent plugin records)",
         "/work/lib  (1 sessions)",
         f"  codex  x1  {x1_day}  2 turns  {format_bytes(x1.stat().st_size)}",
@@ -332,7 +332,7 @@ def test_who_reads_own_namespace(
     assert _run("--discover", *LISTED) == 0
     assert (
         _out(capsys)[0]
-        == "target: namespace n: your own namespace: you and the organisation's admins can read these sessions"
+        == "target: namespace n: your own namespace: you, anyone you gave access to it and the organisation's admins can read these sessions"
     )
     assert srv.posted("grants.list") == []
 

@@ -1010,7 +1010,7 @@ Fields for every `run` op: [operations/run.md](operations/run.md).
 | [`run.intent`](operations/run.md#runintent) | Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol. | writer | idempotent | no |  |
 | [`run.list`](operations/run.md#runlist) | A page of a namespace's agent runs and their match count (`total`), filtered and sorted. | viewer | read | hidden |  |
 | [`run.progress`](operations/run.md#runprogress) | Record what the run reports: its live state, the checks it ran, the commits it made and the pull request it opened. | writer | idempotent | no |  |
-| [`run.reliance`](operations/run.md#runreliance) | What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported relying on. | viewer | read | no |  |
+| [`run.reliance`](operations/run.md#runreliance) | What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported using. | viewer | read | no |  |
 | [`run.retract_credit`](operations/run.md#runretract_credit) | Cancel the usage credit of one run, or of the caller's labels over at most 30 days. | writer | idempotent | no | yes |
 | [`run.revision_runs`](operations/run.md#runrevision_runs) | The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it, by grade and by reliance. | viewer | read | no |  |
 

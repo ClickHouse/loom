@@ -184,8 +184,8 @@ See [served is not used](features/runs.md#served-is-not-used).
 Kinds are `memory`, `code` and `bench`.
 See [namespaces and sharing](features/namespaces-and-sharing.md).
 
-**No signal** — Loom served the memory and nobody said whether it was used or misled.
-See [served is not used](features/runs.md#served-is-not-used).
+**No signal** — Loom served the memory and nothing was reported of it: not used, likely
+used or misled. See [a session's receipt](features/observability/cost-and-usage.md#in-a-terminal).
 
 **Operation (op)** — one declared entry in the registry (`server.operations.registry.ALL_OPERATIONS`),
 served at `POST /v1/<op>`, as an MCP tool and through the SDKs.
@@ -193,8 +193,8 @@ See [operations reference](reference/operations.md).
 
 **Org** — the top-level tenant; the first element of the identity tuple.
 
-**Out of date** — a pull request or issue the memory names was merged or closed after the
-memory was written. See
+**Out of date** — a pull request or issue the memory calls unfinished was merged or closed
+after the memory was written. See
 [memories a PR or issue made out of date](concepts/memory.md#memories-a-pr-or-issue-made-out-of-date).
 
 **Overlap** — another active run whose intents meet a run's on the same code: the same

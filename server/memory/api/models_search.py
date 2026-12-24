@@ -108,12 +108,12 @@ class MemorySearchFields(BaseModel):
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
     )
-    # "shared" = the rows promoted to the namespace's shared layer. Under either, a governed
-    # definition whose term or alias the query names is served first.
+    # Under either, a governed definition whose term or alias the query names is served first.
     scope: Literal["private", "shared"] = Field(
         default="private",
-        description="`private` reads the namespace's own rows, whoever wrote them; it is not "
-        "about privacy. For a private note, use `private: true` on `memory.set`.",
+        description="`private` reads the namespace's own rows, whoever wrote them, and `shared` "
+        "the rows promoted to its shared layer; `private` is not about privacy. A private note "
+        "is one saved with `private: true`.",
     )
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
@@ -165,7 +165,7 @@ class MemorySearchFields(BaseModel):
     # lives in tags ("kind:lesson", "source:…") reads it from the hit instead
     # of one memory.get per hit.
     include_tags: bool = False
-    # Carry each hit's reliance counters on the response —
+    # Carry each hit's usage counters on the response —
     # `reinforcement_count` (the folded rank signal), `used_count` (an agent's
     # label: memory.outcome used / run.complete memories_used),
     # `used_cited_count` (memory.ask's own credit for citing the key),
@@ -690,7 +690,7 @@ class _MemorySearchHit(
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
-        # Same rule for the reliance counters (`include_usage`).
+        # Same rule for the usage counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
                 data.pop(name, None)

@@ -2774,14 +2774,14 @@ Search the namespace's memories.
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them; it is not about privacy. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
 | `alpha` | `float` | `0.5` | Lexical weight for `search_mode` "hybrid" / "bm25_hybrid": the score is alpha * lexical + (1 - alpha) * cosine. |
 | `include_top_n_unmatched` | `int` | `0` | When > 0 and a reranker is configured, fetch this many extra candidates by recency to widen the reranker's pool. |
 | `include_tags` | `bool` | `False` | Carry each hit's `tags` on the response. |
-| `include_usage` | `bool` | `False` | Carry each hit's reliance counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing… |
+| `include_usage` | `bool` | `False` | Carry each hit's usage counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing the… |
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |
@@ -2927,14 +2927,14 @@ Same shape as memory.search, less `coverage`; returns the vector leg's per-candi
 | `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
 | `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
 | `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
-| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them; it is not about privacy. |
+| `scope` | `Literal['private', 'shared']` | `'private'` | `private` reads the namespace's own rows, whoever wrote them, and `shared` the rows promoted to its shared layer; `private` is not about privacy. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named presets over the lower-level knobs. |
 | `alpha` | `float` | `0.5` | Lexical weight for `search_mode` "hybrid" / "bm25_hybrid": the score is alpha * lexical + (1 - alpha) * cosine. |
 | `include_top_n_unmatched` | `int` | `0` | When > 0 and a reranker is configured, fetch this many extra candidates by recency to widen the reranker's pool. |
 | `include_tags` | `bool` | `False` | Carry each hit's `tags` on the response. |
-| `include_usage` | `bool` | `False` | Carry each hit's reliance counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing… |
+| `include_usage` | `bool` | `False` | Carry each hit's usage counters on the response — `reinforcement_count` (the folded rank signal), `used_count` (an agent's label: memory.outcome used / run.complete memories_used), `used_cited_count` (memory.ask's own credit for citing the… |
 | `include_duplicates` | `bool` | `False` | A `status='duplicate'` row (set-time dedup at 0.97 cosine named its canonical in `duplicate_of`) is not served; its canonical takes the slot, disclosed on the hit as `resolved_from`. |
 | `include_superseded` | `bool` | `False` | A `status='superseded'` row (a later write replaced it) is not served unless asked. |
 | `include_proposed` | `bool` | `False` | `status='proposed'` rows (facts on trial; a human administrator accepts one, no policy does) are served only here, when asked. |

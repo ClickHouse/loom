@@ -10,11 +10,12 @@ import re
 from tests.unit.tracked_files import ROOT, tracked
 
 _TESTS = re.compile(r"\.test\.tsx?$|/test_[^/]+$")
-# Between two words: a wrapped line, and the comment mark that opens the next one.
-_GAP = r"\s+(?:(?:#|//|\*)\s+)?"
+# Between two words: a wrapped line, and the comment mark that opens the next one, or the
+# quotes between two parts of one string.
+_GAP = r"""(?:\s+(?:(?:#|//|\*)\s+)?|\s*"\s+f?"\s*)"""
 _ROWS = rf"private{_GAP}(?:rows?|memor(?:y|ies)|cop(?:y|ies)|tiers?)\b"
-# Not of a file's mode, of what an agent knows, or beside somebody else who can.
-_ONLY_YOU = rf"only(?<!file only)(?<!directory only)(?<!`~/\.loom` only)(?<!facts only){_GAP}you\b(?! and\b)"
+# Not of a file's mode, of what an agent knows, or beside the admins who can too.
+_ONLY_YOU = rf"only(?<!file only)(?<!directory only)(?<!`~/\.loom` only)(?<!facts only){_GAP}you\b(?! and\b[^.]*\badmins\b)"
 TEXTS = {
     path: (ROOT / path).read_text()
     for path in tracked(
@@ -34,7 +35,9 @@ NOT_A_MEMORY = {
     "docs/features/knowledge.md": "an owner-only source's copy",
     "docs/reference/configuration.md": "an owner-only source's copy",
     "docs/reference/status.md": "an owner-only source's copy",
-    "server/knowledge/": "an owner-only source's copy",
+    "server/knowledge/app/catalog_costs.py": "an owner-only source's copy",
+    "server/knowledge/app/source_sync_worker.py": "an owner-only source's copy",
+    "server/knowledge/domain/mcp_worker_source.py": "an owner-only source's copy",
     "server/settings/catalog.py": "an owner-only source's copy",
     "docs/architecture/provider-reconfiguration.md": "a table being rebuilt",
     "server/insights/store/provider_cleanup.py": "a table being rebuilt",

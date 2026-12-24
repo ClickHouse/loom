@@ -1966,7 +1966,7 @@ export function MemoryInspector({
               )}
               {scopeText &&
                 (scopeAbout ? (
-                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} />
+                  <AboutBadge state="neutral" text={scopeText} about={scopeAbout} label="Who can read this memory" />
                 ) : (
                   <Badge size="sm" state="neutral" text={scopeText} />
                 ))}
@@ -4037,11 +4037,21 @@ function LifecycleBadge({
 }
 
 /** A badge of the Inspector header with what it means on an info button beside it. */
-function AboutBadge({ state, text, about }: { state: BadgeState; text: string; about: string }) {
+function AboutBadge({
+  state,
+  text,
+  about,
+  label = `About ${text.toLowerCase()}`,
+}: {
+  state: BadgeState;
+  text: string;
+  about: string;
+  label?: string;
+}) {
   return (
     <span className="inline-flex items-center gap-0.5">
       <Badge size="sm" state={state} text={text} />
-      <IconButton icon="info-in-circle" size="sm" label={`About ${text.toLowerCase()}`} tooltip={about} />
+      <IconButton icon="info-in-circle" size="sm" label={label} tooltip={about} />
     </span>
   );
 }

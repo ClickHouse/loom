@@ -4,7 +4,7 @@
 back a `run_id` the agent passes on its writes (`memory.set`, `memory.update`,
 `observe.record`); its reads are labelled through `X-Loom-Run-Id` or the MCP
 session's run, since a body `run_id` on a read filters. `run.complete` closes it with the
-terminal status, the memories the agent RELIED on (`memories_used` → a `used`
+terminal status, the memories the agent USED (`memories_used` → a `used`
 usage event, distinct from `recall` = returned), those that misled it, and an outcome
 that feeds the evidence counters. `run.get` / `run.list` render the story: goal → recalled →
 used → written → cost → outcome. `run.active` lists the active runs of several
@@ -1391,7 +1391,7 @@ class RunActiveOutput(AudienceEcho):
 
 class RunRelianceInput(ReplyResume, PerItemInput, AudienceInput):
     """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
-    what the run's client reported relying on.
+    what the run's client reported using.
 
     Each item has one state."""
 

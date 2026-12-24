@@ -372,7 +372,7 @@ Record what the run reports: its live state, the checks it ran, the commits it m
 
 ## `run.reliance`
 
-What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported relying on.
+What run `run_id`, or the one request `request_id`, was served, at which revisions, and what the run's client reported using.
 
 `POST /v1/run.reliance` · MCP `loom_run_reliance` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

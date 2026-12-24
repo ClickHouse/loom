@@ -14,7 +14,7 @@ separate series, `loom.agent_turn_usage`, holds what a coding agent spent on its
 model turns. The two never overlap: one estimates Loom's provider usage, the other records
 the agent's.
 
-This page also covers memory **usage** (recalls, evidence, reliance), which the
+This page also covers memory **usage** (served, cited, used), which the
 `usage_fold` worker folds back into ranking.
 
 ## Where the numbers come from

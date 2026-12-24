@@ -867,9 +867,9 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
   cannot keep one: 403 `PRIVATE_UNAVAILABLE`.
 - **Who can read it.** The person, the agents that use their token, the organisation's
   admins, and anyone the person gave access to that namespace. The team cannot, its
-  namespace's admins included. A read of the team's namespace
-  by the note's owner shows the note beside the team's rows, labelled `(private)`; everyone
-  else gets the answer they would get without it.
+  namespace's admins included. A read of the team's namespace by the note's owner shows
+  the note beside the team's rows, labelled `(private)`; everyone else gets the answer they
+  would get without it.
 - **What a session leaves in the team's namespace.** The turns, reports, observed steps and
   briefs of the person's sessions are stored without the sentences that restate a note. A
   run names the team's memories alone. The team's [audit log](observability/audit.md) and

@@ -1306,7 +1306,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Close the loop on a decision once reality has answered: record what "
         "actually happened and whether it worked (success). Loom revises the "
         "record and, through the run ledger, credits the memories the deciding "
-        "run relied on — a good outcome reinforces them, a bad one marks them."
+        "run used — a good outcome reinforces them, a bad one marks them."
     ),
     "run.begin": (
         "Open a RUN — one execution of a task — BEFORE you start working on "
