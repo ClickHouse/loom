@@ -1094,7 +1094,6 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         ANONYMIZED_STORED,
     )
     from server.memory.domain.promotion_source import promotion_source
-    from server.memory.store import change_requests
     from server.memory.store.redaction import QUOTES_DIGEST, TERMS_DIGEST
     from server.memory.store.sql import SERVED_VALUE
 
@@ -1121,9 +1120,10 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
             if shared is None:
                 shared = await _scrubbed_shared(ch, org)
             source = promotion_source(org, namespace, *key)
-            entry |= {"shared": shared.get((namespace, source), [])}
-            held = await change_requests.held_rows(org, namespace, key, ch=ch)
-            entry |= {"requests_kept": [list(r) for r in held]}
+            entry |= {
+                "shared": shared.get((namespace, source), []),
+                "requests_kept": await _held_requests(ch, org, namespace, key),
+            }
         schemas = entry.get("record_schemas") or []
         if not (entry["head_keeps"] or entry["head_value"] or schemas):
             return entry
@@ -1159,6 +1159,16 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     async for r in _spooled(stream_rows(ch, heads, {"org": org, "reason": KEPT_REASON})):
         key = _record_key(r)
         yield await carried(_kept_head_entry(org, r), key)
+
+
+async def _held_requests(
+    ch: Any, org: str, namespace: str, key: tuple[str, str, str, str]
+) -> list[list[Any]]:
+    """The change request rows the store holds on a redacted key, which its redactions of
+    the key left (`change_requests.held_rows`): the apply leaves them in the copy."""
+    from server.memory.store import change_requests
+
+    return [list(r) for r in await change_requests.held_rows(org, namespace, key, ch=ch)]
 
 
 def _kept_records(

@@ -1922,7 +1922,11 @@ the delete and `loom.memory` after it, which holds the store's tombstone, as the
 deletes of the key retired it and no later write's (its search rows below the tombstone of
 the one that removed the newest version, the active records of a kind its writer wrote
 below the last delete that removed a row of that kind, its `memory.set` chunks that no
-live head of the copy writes, made by the last delete, and a procedure's runs, made by the
+live head of the copy writes, made by the last delete (a clear retires no chunk: the rule is
+that of the newest other delete, so a `memory.delete_version` before a clear keeps every live
+head's, and a `memory.delete` before a `memory.delete_version` still takes every chunk of the
+key made by its time; the apply's tombstone names that rule, which a later export of the copy
+carries), and a procedure's runs, made by the
 last delete that removed a procedure (another writer's procedure may record a run at the
 key after it and before a later delete of another type, and that run stays), each to its
 second, a later write's in that second too, and the live search rows of a summary built
@@ -1969,12 +1973,16 @@ the copy does not hold, a backup that copied other tables after the memory table
 rows of its text: what the store's redaction takes by the key or by the text, rather than
 by the version's rows, is scrubbed by the key and hash the record holds of the version,
 against the copy's head, on every apply, and the dry run counts it. That is the key's
-search, chunk and code-link rows that hold text the copy's heads do not, or the version's,
-a `memory.set` chunk judged by the values of the copy's heads of the key rather than by
+search, chunk and code-link rows that hold text the copy's heads do not, or the version's
+(a search row of the head's text that names an entity, tag, file or concept the head does
+not is another version's, which a backup that copied the search rows after the memory tables
+holds), a `memory.set` chunk judged by the values of the copy's heads of the key rather than by
 the chunks it holds live, which may be a later write's; the shared copies of the text
 promoted from the key, with their search rows, and those the store's redaction scrubbed,
 which the file names by key and version, where the copy holds no row of them (a backup
-that copied the shared tables before the promotion), and the link and kind suggestions
+that copied the shared tables before the promotion), but not a copy of the text above every
+copy of its key the file names, which a promotion since the redaction holds, and the link
+and kind suggestions
 bound to it; the typed records of the version, told by the key's versions in the store that
 the file holds, as the store's redaction tells them, less those it kept; and the cached
 answers and precedents of the key and of those copies' keys. When the copy's head holds the
@@ -1982,10 +1990,14 @@ same text, the head stays, and so do the suggestions and the shared copies of th
 but those the file names, which go. Every path takes the change requests on the key that
 the store's redactions of it deleted: those asked by the end of the file's last redaction
 of the key, within a minute's bound on the clocks' skew. The store keeps a request asked
-since, and so does the copy. An apply's own `memory.redact` row names that end, so a file
+since, and so does the copy, and the file names every request the store holds on the key,
+which the apply leaves, within that bound too. An apply's own `memory.redact` row names that end, so a file
 exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
 the apply writes the version's history row as the redaction leaves it, with the version's
-hash and the redaction's time and reason, naming in its trace the record schemas of the
+hash and the redaction's time and reason (the reason and the actor are the mark's, split by
+the actor the store's `memory.redact` row names; a mark whose call the audit log no longer
+holds is split at its one separator, or kept whole as the reason when it holds more, with no
+actor), naming in its trace the record schemas of the
 version's typed records and the shared copies of its key the file names, with the store's
 next shared version of each, and once it scrubbed them its `memory.redact` row: a later export of the copy carries the
 redaction and those copies from it, so a restore of the same backup again scrubs them
