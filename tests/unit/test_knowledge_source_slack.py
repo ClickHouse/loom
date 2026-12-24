@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     archive_import,
+    screening,
     slack_sources,
     source_controls,
     source_draw,
@@ -1316,9 +1317,10 @@ def _ran(
     world.slack.requests.clear()
     run = _pass(left)
     gate = _gate(world, src)
-    # The scope `_sync_turn` opens, and what it records of the draws.
+    # The scopes `_sync_turn` opens: the gate, the screen policy and the draws it records.
     with (
         source_gate.bound(gate),
+        screening.sync_turn(screening.policy_for(gate.controls, source_name=src.name)),
         source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))

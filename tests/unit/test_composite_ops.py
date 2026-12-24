@@ -31,6 +31,7 @@ from server.knowledge.api.models_composite import (
     CompositeRemoveInput,
     CompositeSetInput,
 )
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.ops_composite import OPERATIONS
 from server.knowledge.app import catalog_section, document_rules, source_controls
 from server.knowledge.app import composites as h
@@ -262,8 +263,10 @@ async def test_a_refusal_writes_a_parts_key_escaped(world: _World) -> None:
     assert world.written == []
 
 
-# The refusal of an unknown key under a closed request field.
+# The refusal of an unknown key under a closed request field, and of a key that is not
+# valid UTF-8.
 _EXTRA = "Extra inputs are not permitted"
+_NOT_UTF8 = "Input should be a valid string, unable to parse raw data as a unicode string"
 
 
 @pytest.mark.parametrize(
@@ -272,7 +275,7 @@ _EXTRA = "Extra inputs are not permitted"
         ("", f"{_EXTRA} (at a key whose name is not shown)"),
         ("k" * 3000, f"{_EXTRA} (at a key whose name is not shown)"),
         # A lone surrogate: the model refuses the field's keys before it reads any.
-        ("\ud800", "Input should be a valid string, unable to parse raw data as a unicode string"),
+        ("\ud800", _NOT_UTF8),
     ],
     ids=["empty", "past_the_bound", "lone_surrogate"],
 )
@@ -313,10 +316,12 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
     """Fails when a key the op's input has no field for passes because it sits inside an
     object a field of the input reads, such as a query's group column or a fetch's line
     range, whose model ignores such a key: the op would drop it at run, as a top-level one."""
-    raw = composite_decl()
+    raw = composite_decl(cross_namespace=True)
     raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
     raw["parts"][1]["request"]["aggregates"][0]["colum"] = {"column": "target_branch"}
-    raw["parts"][2]["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
+    # A line range on a fetch of one document: a fetch of `items` refuses `lines` at run.
+    [target] = (p for p in raw["parts"] if p["id"] == "ops_target")
+    target["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
     # A fetch item refuses an unknown key itself; its line range does not.
     item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stopp": 9}}
     raw["parts"].append({"id": "pinned", "kind": "fetch", "request": {"items": [item]}})
@@ -329,7 +334,7 @@ async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
                 ("request.aggregates.0.colum", "knowledge.query has no such field"),
             ],
         ),
-        ("fixes", [("request.lines.stop", "knowledge.get has no such field")]),
+        ("ops_target", [("request.lines.stop", "knowledge.get has no such field")]),
         ("pinned", [("request.items.0.lines.stopp", "knowledge.get has no such field")]),
     ]
 
@@ -409,8 +414,6 @@ def test_a_mapping_beside_a_model_keeps_the_keys_the_model_would_drop() -> None:
 def test_the_part_check_walks_a_closed_model_through_to_an_open_one() -> None:
     """Fails when the walk stops at a fetch item, which refuses an unknown key itself,
     before its line range, which drops one."""
-    from server.knowledge.api.models_knowledge import KnowledgeGetInput
-
     item = {"source_uri": "doc://eng/a", "lines": {"start": 1, "end": 4, "stop": 9}}
     args = {"org": ORG, "namespace": NS, "items": [item]}
     assert list(unread_paths(KnowledgeGetInput, args)) == [("items", 0, "lines", "stop")]
@@ -449,15 +452,18 @@ _TOO_LONG = "String should have at most 64 characters"
     [
         ("p" * 65, f"request.params.{'p' * 65}.[key]", _TOO_LONG),
         ("p" * 3000, "request.params", _TOO_LONG + KEY_NOT_SHOWN),
+        # A lone surrogate: the input's place writes it as replacement characters, a key
+        # the caller never sent, so the place ends at its parent.
+        ("\ud800", "request.params", _NOT_UTF8 + KEY_NOT_SHOWN),
     ],
-    ids=["listed", "past_the_bound"],
+    ids=["listed", "past_the_bound", "lone_surrogate"],
 )
 async def test_a_live_parts_params_key_is_named_whole_or_not_at_all(
     world: _World, key: str, loc: str, msg: str
 ) -> None:
     """Fails when the error of a live part's `params` key, at `calls.0.params.<key>.[key]`
     of `live.query`'s input, is not placed in the part's request (`request_loc`), cuts
-    the key, or names one no answer can repeat."""
+    the key, or names one no answer can repeat or the caller did not send."""
     raw = composite_decl(live=True)
     raw["parts"][-1]["request"]["params"] = {key: "x"}
     out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))

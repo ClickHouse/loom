@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.ontology_layers import SEED_BY_NAME
 from server.identity.domain.vocabulary_compile import (
     compile_entry,
     compile_vocabulary,
@@ -55,6 +56,15 @@ def test_only_deliverable_rows_compile_in_kind_and_name_order() -> None:
     assert v.by_id["relation_verb/depends_on"].transitive is True
     assert all(v.by_id[e.id] is e for e in v.entries)
     assert (v.capped, v.last_id) == (0, "")
+
+
+def test_a_seed_relations_row_with_no_description_is_delivered_with_the_seeds() -> None:
+    v = compile_vocabulary(
+        [_row("caused_by", "relation_verb", status="follows")], (), repo_names=NAMES, entries_max=9
+    )
+    assert v is not None
+    [entry] = v.entries
+    assert entry.description == SEED_BY_NAME["caused_by"].description
 
 
 def test_nothing_deliverable_compiles_to_none() -> None:

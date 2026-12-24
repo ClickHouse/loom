@@ -2302,10 +2302,11 @@ class BackendUnavailableError(LoomServerError):
     audit notes answers it with `reason: "audit_key_unavailable"` and a 5 s wait while no
     audit key is active or its private part does not open there.
 
-    The proof is not read when it runs past its deadline, or when the store is too busy
-    to run one of its statements: every pooled connection in use, or ClickHouse short of
-    shared memory or at its limit of simultaneous queries. The session-content gate runs
-    it before the body is validated, so resending that refusal is safe on any op.
+    The proof is not read when it runs past its deadline, when the store could not answer
+    one of its statements (no connection, every pooled connection in use, or a state of
+    the store's own that clears by itself), or when the process's ClickHouse client
+    reconnected while the proof ran. The session-content gate runs it before the body is
+    validated, so resending that refusal is safe on any op.
 
     `entity.decide` answers it with `reason: "identity_unavailable"` when the identity
     of its names could not be read with sequential consistency in its slice, and nothing

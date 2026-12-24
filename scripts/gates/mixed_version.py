@@ -184,6 +184,11 @@ Then it writes from each build and reads from the other, and checks:
   declares none, and the list's `names` is named in `ignored_args`; while N-1 serves, N
   refuses each of the four with a 503, a 30-second retry and reason
   `rollout_incomplete` (skipped where N-1 declares the fields);
+- while N-1 serves, N refuses a register that first stores a seed relation's row and a
+  `namespace.set_inherited_ontology` action with a 503 `rollout_incomplete` and a
+  30-second retry, and stores no row; once N-1 stops, N stores them as `follows` and
+  `unused`, and N-1, started again, serves both rows at those statuses, not accepted
+  (skipped where N-1 carries the layer gate migration);
 - a branch's `inherits_trunk_access` sent alone to `code.repo.set_access` on N-1 is
   refused with a 422 and changes nothing; sent with a classification and a join policy,
   N-1 names it in `ignored_args` and keeps the stored value, and N sets it alone
@@ -592,19 +597,23 @@ KEY_EXTRACTOR: dict[str, Any] = {
 SYNC_WRITE = """
 import asyncio, json, sys
 from datetime import UTC, datetime
+from server.code.app.index.repo_registry import read_registry_or_exit
 from server.knowledge.app import item_links_write, source_sync
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import sources
 from server.memory.domain.provenance import pipeline_actor
+from server.wiring import wire
 from tests.integration._in_process import stores
 
 org, namespace, name, uri, text = sys.argv[1:]
 deferred = []
 item_links_write.record_links_deferred = deferred.append
+wire()  # as a server does at import: the write's inserts stamp rows through its seams
 
 
 async def main():
     async with stores():
+        await read_registry_or_exit("sync_write")
         src = await sources.get_source(org, namespace, name)
         changed = datetime.now(UTC).replace(microsecond=0).isoformat()
         item = {"id": uri.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": changed}
@@ -615,6 +624,15 @@ async def main():
 
 asyncio.run(main())
 """
+
+
+def stored_event_columns(table: boundary.Table) -> str:
+    """Event view `table`'s columns, each as text, read from `loom.agent_events`: what the
+    view answers for an unmarked (ordinary) row, whose `args` and `success` the view does
+    not mask. A column the view computes from the row is read through the view's own
+    expression, since the table does not store it."""
+    derived = boundary.DERIVED_EVENT_COLUMNS
+    return ", ".join(f"toString({derived.get(c.name, c.name)})" for c in table.columns)
 
 
 _PORTS: list[int] = []
@@ -1163,6 +1181,7 @@ class Scenario:
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
+        self.seed_layers_wait_for_the_fleet()
         self.branch_access_across()
         self.repo_audience_across()
         self.profile_extractors_across()
@@ -4503,6 +4522,69 @@ class Scenario:
                 f"N refuses {name} with a 503 and a 30-second retry while N-1 serves",
             )
 
+    def seed_layers_wait_for_the_fleet(self) -> None:
+        """A namespace's choices about the seed relations (rule 785). While N-1 serves, N
+        refuses a register that first stores a seed relation's row and an action of
+        `namespace.set_inherited_ontology` with a 503, a 30-second retry and reason
+        `rollout_incomplete`, and stores no row. Once N-1 stops, N stores the first row as
+        `follows` and Stop using as `unused`; N-1, started again for the cases after this
+        one, serves both rows at those statuses, which it reads as not accepted. Neither
+        relation is used for memory facts by default, so N reads them as before. Skipped
+        where N-1 carries the gate migration."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_ontology_layer_gate.sql")):
+            print("  skip  seed relation layers: N-1 carries the gate migration")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        verb = {**scope, "kind": "relation_verb"}
+        calls = (
+            ("namespace.register_ontology", {**verb, "name": "blocks", "description": "Gates."}),
+            (
+                "namespace.set_inherited_ontology",
+                {**verb, "name": "fixes", "action": "stop_using_for_memory_facts"},
+            ),
+        )
+
+        def stored() -> dict[str, str]:
+            listed = self.call(
+                "N-1", "namespace.list_ontology", {**verb, "origin": "namespace", "status": None}
+            )
+            return {
+                e["name"]: e["status"]
+                for e in listed.get("entries") or []
+                if e["name"] in ("blocks", "fixes")
+            }
+
+        for op, body in calls:
+            status, detail = self.answer("N", op, body)
+            self.check(
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                == (503, 30, "rollout_incomplete"),
+                f"N refuses {op} over a seed relation with no row with a 503 "
+                "rollout_incomplete and a 30-second retry while N-1 serves",
+            )
+        self.check(stored() == {}, "N stores no seed relation's row while N-1 serves")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            for op, body in calls:
+                status, detail = self.answer("N", op, body)
+                # until N-1's stop row lands, or its last beat leaves the live window
+                while status == 503 and time.monotonic() < deadline:
+                    time.sleep(2)
+                    status, detail = self.answer("N", op, body)
+                self.check(
+                    status == 200,
+                    f"N serves {op} once N-1 has stopped ({status} {detail.get('reason')})",
+                )
+        finally:
+            base.start()
+        self.check(
+            stored() == {"blocks": "follows", "fixes": "unused"},
+            "N-1 serves the seed relations' rows N stored as follows and unused, not accepted",
+        )
+
     def profile_extractors_across(self) -> None:
         """A dry run of a source profile change that sends `extractors`. A base build
         whose closed profile model has no such key refuses it with a 422, so an
@@ -7365,6 +7447,7 @@ class Scenario:
         """Actual requests from each build retain every ordinary catalog value."""
         table = next(t for t in boundary.TABLES if t.name == boundary.ORDINARY_EVENTS_VIEW)
         columns = ", ".join(f"toString({c.name})" for c in table.columns)
+        stored = stored_event_columns(table)
         for writer in self.builds:
             agent = "event_" + uuid.uuid4().hex
             key = "events/" + writer
@@ -7383,7 +7466,7 @@ class Scenario:
                 f"AND agent = {sql_string(agent)} AND operation = 'memory.set' "
                 f"AND memory_key = {sql_string(key)}"
             )
-            physical = f"SELECT {columns} FROM loom.agent_events WHERE {where}"
+            physical = f"SELECT {stored} FROM loom.agent_events WHERE {where}"
             statement = f"SELECT {columns} FROM loom.{table.name} WHERE {where}"
             deadline = time.monotonic() + SETTLE_S
             while True:
@@ -7430,6 +7513,22 @@ class Scenario:
                 self.check(
                     result["rows"] == [wanted],
                     f"{reader} aggregates {writer}'s ordinary event exactly",
+                )
+                result = self.call(
+                    reader,
+                    "insights.query",
+                    {
+                        "org": self.org,
+                        "namespace": "mixed",
+                        "sql": "SELECT toString(isNull(returned_items)), error_class "
+                        f"FROM loom.{table.name} WHERE {where}",
+                    },
+                )
+                # A write returns no items and a successful call has no error class.
+                self.check(
+                    result["rows"] == [["1", ""]],
+                    f"{reader} answers no returned items and no error class "
+                    f"for {writer}'s memory.set",
                 )
         self.event_access_across()
 

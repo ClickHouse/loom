@@ -2084,6 +2084,9 @@ type ExposureSummaryRow = wire.ExposureSummaryRow
 // ExtractionCoverage is a model used by Loom operations.
 type ExtractionCoverage = wire.ExtractionCoverage
 
+// ExtractionOffer is a model used by Loom operations.
+type ExtractionOffer = wire.ExtractionOffer
+
 // ExtractionPolicyClearInput is the request to extraction_policy.clear.
 type ExtractionPolicyClearInput = wire.ExtractionPolicyClearInput
 
@@ -2387,6 +2390,9 @@ type IdentityMembersInInput = wire.IdentityMembersInInput
 // IdentityMembersInOutput is the response from identity.members_in.
 type IdentityMembersInOutput = wire.IdentityMembersInOutput
 
+// IfcLabel is a model used by Loom operations.
+type IfcLabel = wire.IfcLabel
+
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
 
@@ -2575,6 +2581,9 @@ type InviteEntry = wire.InviteEntry
 
 // ItemFilter is a model used by Loom operations.
 type ItemFilter = wire.ItemFilter
+
+// ItemMeta is a model used by Loom operations.
+type ItemMeta = wire.ItemMeta
 
 // KeepCall is a model used by Loom operations.
 type KeepCall = wire.KeepCall
@@ -4709,6 +4718,12 @@ type NamespaceMarkSeenInput = wire.NamespaceMarkSeenInput
 // NamespaceMarkSeenOutput is the response from namespace.mark_seen.
 type NamespaceMarkSeenOutput = wire.NamespaceMarkSeenOutput
 
+// NamespaceOntologyVerbsInput is the request to namespace.ontology_verbs.
+type NamespaceOntologyVerbsInput = wire.NamespaceOntologyVerbsInput
+
+// NamespaceOntologyVerbsOutput is the response from namespace.ontology_verbs.
+type NamespaceOntologyVerbsOutput = wire.NamespaceOntologyVerbsOutput
+
 // NamespacePolicy is a model used by Loom operations.
 type NamespacePolicy = wire.NamespacePolicy
 
@@ -4750,6 +4765,12 @@ type NamespaceSearchCategoriesInput = wire.NamespaceSearchCategoriesInput
 
 // NamespaceSearchCategoriesOutput is the response from namespace.search_categories.
 type NamespaceSearchCategoriesOutput = wire.NamespaceSearchCategoriesOutput
+
+// NamespaceSetInheritedOntologyInput is the request to namespace.set_inherited_ontology.
+type NamespaceSetInheritedOntologyInput = wire.NamespaceSetInheritedOntologyInput
+
+// NamespaceSetInheritedOntologyOutput is the response from namespace.set_inherited_ontology.
+type NamespaceSetInheritedOntologyOutput = wire.NamespaceSetInheritedOntologyOutput
 
 // NamespaceSnapshotInput is the request to namespace.snapshot.
 type NamespaceSnapshotInput = wire.NamespaceSnapshotInput
@@ -4858,6 +4879,9 @@ type OntologyNote = wire.OntologyNote
 
 // OntologyRef is a model used by Loom operations.
 type OntologyRef = wire.OntologyRef
+
+// OntologyVerb is a model used by Loom operations.
+type OntologyVerb = wire.OntologyVerb
 
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
@@ -6658,6 +6682,9 @@ type TemplateReadiness = wire.TemplateReadiness
 
 // TemplateRule is a model used by Loom operations.
 type TemplateRule = wire.TemplateRule
+
+// TermWarning is a model used by Loom operations.
+type TermWarning = wire.TermWarning
 
 // TermsInput is a model used by Loom operations.
 type TermsInput = wire.TermsInput
@@ -13461,6 +13488,19 @@ func (s NamespaceService) MarkSeen(ctx context.Context, namespace string, opts .
 	return callOperation[NamespaceMarkSeenOutput](s.client, ctx, "namespace.mark_seen", in)
 }
 
+// OntologyVerbs calls namespace.ontology_verbs.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) OntologyVerbs(ctx context.Context, opts ...Option[NamespaceOntologyVerbsInput]) (*NamespaceOntologyVerbsOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceOntologyVerbsOutput](s.client, ctx, "namespace.ontology_verbs", in)
+}
+
 // Register calls namespace.register.
 // The namespace must be named explicitly.
 func (s NamespaceService) Register(ctx context.Context, in NamespaceRegisterInput) (*NamespaceRegisterOutput, error) {
@@ -13540,6 +13580,17 @@ func (s NamespaceService) SearchCategories(ctx context.Context, query string, op
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[NamespaceSearchCategoriesOutput](s.client, ctx, "namespace.search_categories", in)
+}
+
+// SetInheritedOntology calls namespace.set_inherited_ontology.
+func (s NamespaceService) SetInheritedOntology(ctx context.Context, in NamespaceSetInheritedOntologyInput) (*NamespaceSetInheritedOntologyOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceSetInheritedOntologyOutput](s.client, ctx, "namespace.set_inherited_ontology", in)
 }
 
 // Snapshot calls namespace.snapshot.
@@ -16008,12 +16059,14 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.list_mine":                    {idempotent: true, readOnly: true, replays: true},
 	"namespace.list_ontology":                {idempotent: true, readOnly: true, replays: true},
 	"namespace.mark_seen":                    {idempotent: true, readOnly: false, replays: true},
+	"namespace.ontology_verbs":               {idempotent: true, readOnly: true, replays: true},
 	"namespace.register":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.register_category":            {idempotent: false, readOnly: false, replays: true},
 	"namespace.register_ontology":            {idempotent: true, readOnly: false, replays: true},
 	"namespace.restore":                      {idempotent: true, readOnly: false, replays: true},
 	"namespace.rollback":                     {idempotent: false, readOnly: false, replays: true},
 	"namespace.search_categories":            {idempotent: true, readOnly: true, replays: true},
+	"namespace.set_inherited_ontology":       {idempotent: true, readOnly: false, replays: true},
 	"namespace.snapshot":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.summary":                      {idempotent: true, readOnly: true, replays: true},
 	"namespace.taxonomy":                     {idempotent: true, readOnly: true, replays: true},
@@ -16536,7 +16589,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list":                         {{"audience", "audience"}},
 	"namespace.list_accessible":              {{"reply_offset", ""}},
 	"namespace.list_categories":              {{"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.ontology_verbs":               {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.search_categories":            {{"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.set_inherited_ontology":       {{"audience", "audience"}},
 	"namespace.snapshot":                     {{"audience", "audience"}},
 	"namespace.summary":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.taxonomy":                     {{"reply_offset", ""}, {"audience", "audience"}},

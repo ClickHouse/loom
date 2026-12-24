@@ -702,31 +702,7 @@ async def speaker_preview(
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
             return None
-        _, missed = slack.of_namespace(ns)
-        chat = sm.CHAT_KIND in ctx.sources_in(ns).kinds or triage.holds_chat(ns)
-        matched = ids.matched(ns, chat=chat, kinds=ctx.item_kinds(ns))
-        # Every block the chat member ids key lists them all, so a builder that reads only
-        # `resolved` keys its request by each.
-        resolved = list(ids.resolved) if any(m.kind == sm.CHAT_KIND for m in matched) else []
-        person_ns = ids.person(person, ns)
-        rows: list[Item] = []
-        if ns not in triage.full:
-            block = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
-        else:
-            try:
-                held = await legal_holds.held_set(org, ns)
-                block, rows = await _namespace_block(
-                    ctx, ns, person_ns, held, missed, resolved, matched
-                )
-            except HoldsUnreadable as e:
-                # The hold set, or a page's source tags (`held_documents`): never list a
-                # held document as erasable.
-                raise HoldsUnreadableError(_HOLDS_UNREAD) from e
-            except docs.OwedHeadsTooMany:
-                return None
-        found = ids.identified_rows(org, ns, matched)
-        await record.add([*found, *rows, *_ids_rows(ns, block), record.marker(ns)])
-        return block
+        return await _recorded_block(ctx, slack, ns)
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
     await record.close()
@@ -753,6 +729,40 @@ async def speaker_preview(
         unchecked_namespaces=unchecked_ns,
         search_forms=_search_forms(input, ids.logins, answered),
     )
+
+
+async def _recorded_block(
+    ctx: _Ctx, slack: docs.SlackResolution, ns: str
+) -> SpeakerPreviewNamespace | None:
+    """One namespace's block, light or full as the triage chose, with its rows handed to
+    the preview record before it is answered, so a confirmation reads what it listed.
+    None leaves the namespace in `unchecked_namespaces`."""
+    org, ids = ctx.input.org, ctx.ids
+    _, missed = slack.of_namespace(ns)
+    chat = sm.CHAT_KIND in ctx.sources_in(ns).kinds or ctx.triage.holds_chat(ns)
+    matched = ids.matched(ns, chat=chat, kinds=ctx.item_kinds(ns))
+    # Every block the chat member ids key lists them all, so a builder that reads only
+    # `resolved` keys its request by each.
+    resolved = list(ids.resolved) if any(m.kind == sm.CHAT_KIND for m in matched) else []
+    person_ns = ids.person(ctx.person, ns)
+    rows: list[Item] = []
+    if ns not in ctx.triage.full:
+        block = await _light_block(ctx, ns, person_ns, missed, resolved, matched)
+    else:
+        try:
+            held = await legal_holds.held_set(org, ns)
+            block, rows = await _namespace_block(
+                ctx, ns, person_ns, held, missed, resolved, matched
+            )
+        except HoldsUnreadable as e:
+            # The hold set, or a page's source tags (`held_documents`): never list a
+            # held document as erasable.
+            raise HoldsUnreadableError(_HOLDS_UNREAD) from e
+        except docs.OwedHeadsTooMany:
+            return None
+    found = ids.identified_rows(org, ns, matched)
+    await ctx.record.add([*found, *rows, *_ids_rows(ns, block), ctx.record.marker(ns)])
+    return block
 
 
 def _search_forms(
