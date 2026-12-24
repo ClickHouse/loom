@@ -1019,16 +1019,29 @@ def test_an_identity_read_cut_short_stops_before_git(repos) -> None:
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing-empty"])
 @pytest.mark.parametrize("shared", [False, True], ids=["private", "shared"])
-def test_python_s_own_checkout_gets_the_compiler_worker_s_mode(repos, shared, existing) -> None:
+def test_python_s_own_checkout_gets_the_compiler_worker_s_mode(
+    repos, monkeypatch, shared, existing
+) -> None:
     """Under umask 022, Python's own checkout beside the entry's gets the mode the compiler
     worker gives a checkout before git writes into it: 0700, or 2770 when its group is
-    `code_repos_shared_gid`. An existing empty directory gets it too."""
+    `code_repos_shared_gid`. An existing empty directory gets it too. A directory the worker
+    prepares beside it says which bits this filesystem keeps: macOS drops setgid for a group
+    the user is not in."""
+    from server.code.app.index.repo_modes import make_repo_dir
+    from server.settings import settings
+
     tmp = Path(str(repos["tmp"]))
     own = Path(f"{repos['checkout']}.python")
     extra = {}
     if shared:
         os.chmod(tmp, 0o2775)  # the runbook's shared root: its group, setgid
         extra["LOOM_CODE_REPOS_SHARED_GID"] = str(tmp.stat().st_gid)
+        monkeypatch.setattr(settings, "code_repos_shared_gid", tmp.stat().st_gid)
+    want = 0o2770 if shared else 0o700
+    control, probe = tmp / "control", tmp / "probe"
+    make_repo_dir(str(control))
+    probe.mkdir()
+    probe.chmod(want)
     if existing:
         own.mkdir()
         own.chmod(0o755)
@@ -1047,5 +1060,7 @@ def test_python_s_own_checkout_gets_the_compiler_worker_s_mode(repos, shared, ex
         **extra,
     )
     assert done.returncode == 0, done.stderr
-    assert oct(stat.S_IMODE(own.stat().st_mode)) == oct(0o2770 if shared else 0o700)
+    mode, kept = (stat.S_IMODE(d.stat().st_mode) for d in (own, probe))
+    assert oct(mode) == oct(stat.S_IMODE(control.stat().st_mode))
+    assert oct(mode) == oct(want if kept == want else want & 0o777)
     assert _git(own, "rev-parse", "HEAD") == repos["c2"]
