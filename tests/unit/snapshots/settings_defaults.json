@@ -787,6 +787,8 @@
  "knowledge_mode_advice_window_days": 30,
  "knowledge_noise_filter": true,
  "knowledge_orphan_chunk_min_age_seconds": 3600,
+ "knowledge_page_retries": 6,
+ "knowledge_page_size_floor": 1,
  "knowledge_query_history_enabled": false,
  "knowledge_query_history_interval_seconds": 3600,
  "knowledge_query_history_max_breakers": 1000,

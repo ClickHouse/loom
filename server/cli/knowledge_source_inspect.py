@@ -2,7 +2,9 @@
 (`knowledge.source.inspect`) or probed now (`knowledge.source.check`), as the token's
 principal. Each prints the answer's own field names as text, or the answer whole with
 `--json`. `inspect` names on standard error, in both forms, a held retirement and the
-files a required regression suite holds, as `list` does. The text form names on
+files a required regression suite holds, as `list` does, and each repository of a
+github source whose listing is stuck at a page with the command that syncs it again,
+which the text form's list of repositories marks `stuck`. The text form names on
 standard error the fields the server did not apply and what the answer is missing.
 `check` exits 0 only for an answer that says the source was reached. The server, the
 token and every refusal are `server.cli.knowledge_source._call`'s."""
@@ -45,6 +47,14 @@ SETTLE_UNMINED = (
     "for the mining notice is read either way, and none of its documents is mined until it "
     "is confirmed."
 )
+STUCK_STEP = (
+    "Loom retries this page every turn. If the code host reports an outage, wait for it to "
+    "end, then run: {command}. If it keeps failing, an operator can lower "
+    "knowledge_page_size_floor or raise knowledge_page_retries."
+)
+# How the list of a github source's repositories words the status of one whose listing is
+# stuck at a page: the wire's `no_access` there is an outage of the code host, not a refusal.
+STUCK = "stuck"
 # The states of a channel a confirmation takes: waiting for its notice, or offered by the
 # propose item. A read channel waiting for the mining notice is taken too, by its status.
 _CONFIRMABLE = ("pending_notice", "proposed")
@@ -99,6 +109,11 @@ INSPECT_SECTIONS = (
         ),
     ),
     ("resources", "worker", ()),
+    (
+        "repositories",
+        "sync",
+        ("repository", "status", "reason", "reset_at", "last_synced_at", "stamp", "documents"),
+    ),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
     ("pending_changes", "", ("id", "cause", "deletes_at", "documents")),
@@ -304,12 +319,13 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             + _suite_held_lines(args, listed)
             + _governance_lines(args, listed)
             + _waiting_lines(args, out)
+            + _stuck_lines(args, out)
         )
 
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+        for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
         for line in _deferred(out) + _retirements(out) + _profile_block(out):
             print(line)
@@ -370,6 +386,43 @@ def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     if len(awaiting) > CONFIRM_CHANNELS:
         lines.append(f"and {len(awaiting) - CONFIRM_CHANNELS} more confirmed")
     return lines
+
+
+def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
+    """The repositories of a github source's sync block whose listing is stuck at a page."""
+    sync = out.get(SYNC)
+    held = sync.get("repositories") if isinstance(sync, dict) else None
+    rows = held if isinstance(held, list) else []
+    return [r for r in rows if isinstance(r, dict) and r.get("stuck_since")]
+
+
+def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with each stuck repository's status worded STUCK; `out` itself when none is."""
+    if not _stuck_repositories(out):
+        return out
+    rows = [
+        {**r, "status": STUCK} if isinstance(r, dict) and r.get("stuck_since") else r
+        for r in out[SYNC]["repositories"]
+    ]
+    return {**out, SYNC: {**out[SYNC], "repositories": rows}}
+
+
+def _stuck_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """A line for each repository whose listing is stuck at a page: since when, the page
+    and the size it failed at; then, once, the step to take with the command that syncs
+    the source again."""
+    stuck = _stuck_repositories(out)
+    if not stuck:
+        return []
+    lines = []
+    for row in stuck:
+        name, since, page, size = (
+            _one_line(str(row.get(key) or ""))
+            for key in ("repository", "stuck_since", "stuck_page", "stuck_size")
+        )
+        lines.append(f"{name} stuck since {since}: page {page} fails at size {size}")
+    command = _again(args, "sync-now", ["--name", args.name], notified=False)
+    return [*lines, STUCK_STEP.format(command=command)]
 
 
 def _waiting_line(channel: dict[str, Any]) -> str:

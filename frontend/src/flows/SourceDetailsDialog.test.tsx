@@ -2,13 +2,14 @@ import { useState } from "react";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  AccessRule,
-  HeldDocument,
-  KnowledgeSourceDetail,
-  KnowledgeSourceExclusion,
-  RuleOut,
-  SourceCaller,
+import {
+  STUCK_HINT,
+  type AccessRule,
+  type HeldDocument,
+  type KnowledgeSourceDetail,
+  type KnowledgeSourceExclusion,
+  type RuleOut,
+  type SourceCaller,
 } from "../lib/knowledgeSources";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
@@ -628,6 +629,53 @@ describe("SourceDetailsDialog", () => {
       "Issues and their comments, Projects, Project updates, Project documents",
     );
     expect(screen.queryByText("File kinds")).toBeNull();
+  });
+
+  // Fails when a stuck repository reads "No access", loses its stuck line or the hint, or a
+  // repository refused for access stops reading "No access".
+  it("names a stuck repository Stuck, since when, and what to do, and a refused one No access", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "github",
+      config: {},
+      sync: {
+        ...DETAIL.sync,
+        repositories: [
+          {
+            repository: "acme/api",
+            status: "no_access",
+            reason: "http_502",
+            stuck_since: "2026-12-14T09:00:00+00:00",
+            stuck_page: 8,
+            stuck_size: 1,
+            reset_at: "",
+            documents: 694,
+          },
+          { repository: "acme/web", status: "no_access", reason: "http_403", reset_at: "", documents: 3 },
+        ],
+      },
+    });
+    const { baseElement } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="issues"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const stuck = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
+    expect(stuck).toHaveTextContent("acme/api: Stuck; http_502; 694 copies");
+    expect(stuck).not.toHaveTextContent("No access");
+    expect(within(stuck).getByText("Stuck since Dec 14, 2026, 09:00 UTC: page 8 fails at size 1")).toBeInTheDocument();
+    expect(within(stuck).getByText(STUCK_HINT)).toBeInTheDocument();
+    const refused = screen.getByText("acme/web").closest("li") as HTMLElement;
+    expect(refused).toHaveTextContent("acme/web: No access; http_403; 3 copies");
+    expect(within(refused).queryByText(STUCK_HINT)).toBeNull();
+    expect(screen.getAllByText(STUCK_HINT)).toHaveLength(1);
+    expect(await axeViolations(baseElement)).toEqual([]);
   });
 
   it("shows a recording source's config, which answers no items", async () => {

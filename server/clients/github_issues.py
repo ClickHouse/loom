@@ -10,8 +10,11 @@ caller's entry point opened before it is sent and reports its answer
 (`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
 anything else, so an exhausted budget never reads as a repository the installation cannot
 see. No redirect is followed, and a next link is used only on this host and on the path
-it continues. Errors carry the status, never a response body, and a permission refusal
-names a permission and its level only where each has its checked shape.
+it continues. A listing page that fails with a server error or no answer may be asked
+again in smaller pages before the listing is stuck there (`transient`,
+`server.clients.page_step`). Errors carry the status, never a response body, and a
+permission refusal names a permission and its level only where each has its checked
+shape.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from typing import Any, Literal
 
 import httpx
 
-from server.clients import _vendor, github_feed, upstream_draw
+from server.clients import _vendor, github_feed, page_step, upstream_draw
 from server.clients._http import get_client
 from server.clients._vendor import (
     CredentialRefused,
@@ -70,6 +73,8 @@ _LEVEL_WORD = re.compile(r"[a-z_]{1,16}")
 UNRECOGNISED_PERMISSION = "unrecognised_permission"
 # How a refusal names, after its permission, a level of any other shape: never echoed.
 UNRECOGNISED_LEVEL = "unrecognised_level"
+# The answers a smaller page may get past: a server error or a gateway's.
+_TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
 # Every request this client sends, each the method class it draws its budget as.
 METHOD_CLASSES = frozenset({"rest", "graphql", "token"})
 # not a setting: the upstream's published 5,000 requests an hour per installation.
@@ -241,6 +246,16 @@ def smaller_page(size: int) -> int:
     return next((n for n in PAGE_SIZES if n < size), 0)
 
 
+def transient(e: BaseException) -> bool:
+    """Whether a failed page may answer when asked again smaller: a server error (500, 502,
+    503, 504) or no answer read at all (`Unreachable`: a transport error, a body cut short
+    or the request's timeout). A refusal, a rate limit, a lookup's answer, an answer that
+    is no JSON and a page past PAGE_MAX_BYTES are not."""
+    if isinstance(e, Unreachable):
+        return True
+    return type(e) is VendorError and e.status in _TRANSIENT_STATUSES
+
+
 def _inside(url: str, path: re.Pattern[str], what: str) -> str:
     """`url`, a next link; VendorError when it leaves this host or the path it continues."""
     parsed = httpx.URL(url)
@@ -258,6 +273,30 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
     link = httpx.Response(200, headers={"link": headers.get("link", "")}).links.get("next")
     url = str((link or {}).get("url") or "")
     return _inside(url, path, what) if url else ""
+
+
+def _count(value: str | None) -> int:
+    """A positive whole number of a query parameter; 0 for anything else."""
+    return int(value) if value and value.isascii() and value.isdigit() else 0
+
+
+def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, int]:
+    """`url`, a next link inside the listing (`_inside`), asking `size` entries a page
+    from where it starts, and how many entries of its answer come before that place. A
+    link that pages by number starts after `(page - 1) * per_page` entries: it asks the
+    page of `size` that holds the next one, whose entries before it are skipped. One that
+    pages by cursor (no `page`) asks the same cursor. Only `per_page` and `page` change,
+    and a link that pages by number without naming its size is asked as it is."""
+    parsed = httpx.URL(_inside(url, path, what))
+    params = parsed.params
+    if "page" not in params:
+        return str(parsed.copy_set_param("per_page", size)), 0
+    page, per_page = _count(params.get("page")), _count(params.get("per_page"))
+    if not page or not per_page or per_page == size:
+        return url, 0
+    start = (page - 1) * per_page
+    resized = parsed.copy_merge_params({"per_page": size, "page": start // size + 1})
+    return str(resized), start % size
 
 
 async def installation(app: github_feed.Application) -> Installation:
@@ -327,36 +366,64 @@ def _installed(raw: Any) -> InstalledRepo | None:
         return None
 
 
+async def _repository_page(
+    inst: Installation, url: str, size: int
+) -> tuple[list[Any], int | None, str]:
+    """One page of the installation's list, `size` repositories from where `url` starts:
+    its entries, the total it states (None for none) and its next URL ('' on the last)."""
+    what = "github repositories"
+    url, skip = _sized(url, size, _REPOSITORIES_PATH, what)
+    data, headers = await _send("GET", url, inst.token, "rest", what)
+    if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
+        raise VendorError(f"{what}: unexpected answer")
+    total = data.get("total_count")
+    entries = data["repositories"][skip:]
+    return (
+        entries,
+        total if type(total) is int else None,
+        _next_url(headers, _REPOSITORIES_PATH, what),
+    )
+
+
 async def installed_repositories(
-    inst: Installation, wanted: Collection[str] | None = None, *, pages: int = MAX_REPOSITORY_PAGES
+    inst: Installation,
+    wanted: Collection[str] | None = None,
+    *,
+    pages: int = MAX_REPOSITORY_PAGES,
+    policy: page_step.StepPolicy = page_step.ONCE,
 ) -> tuple[list[InstalledRepo], bool]:
     """The repositories the installation can read, from at most `pages` of its pages, and
     whether that list is complete: every page answered. With `wanted` (lower-cased
     `owner/name`), it stops once it named each of them, or once more of its pages are left
     than names it has not reached, since a `repository` lookup of each of those costs fewer
-    requests. A rate limit and a refused token raise; any other failure ends the list
-    incomplete."""
+    requests. A page that fails with a server error or no answer is asked again smaller as
+    `policy` allows, and the pages after it keep that size. A rate limit and a refused
+    token raise; any other failure, a page stuck included, ends the list incomplete."""
     found: list[InstalledRepo] = []
     missing = set(wanted) if wanted is not None else None
     url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
+    size, listed = REPOSITORY_PAGE, 0  # the page size asked, and the entries read so far
     for read in range(1, pages + 1):
         try:
-            data, headers = await _send("GET", url, inst.token, "rest", "github repositories")
-            if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
-                raise VendorError("github repositories: unexpected answer")
-            url = _next_url(headers, _REPOSITORIES_PATH, "github repositories")
+            (entries, total, url), size = await page_step.fetch_stepping(
+                functools.partial(_repository_page, inst, url),
+                size=size,
+                policy=policy,
+                position=f"page {read}",
+                transient=transient,
+            )
         except (RateLimited, CredentialRefused):
             raise
-        except VendorError:
+        except (VendorError, page_step.PageStuck):
             return found, False
-        page = [r for r in map(_installed, data["repositories"]) if r is not None]
+        page = [r for r in map(_installed, entries) if r is not None]
         found.extend(page)
+        listed += len(entries)
         if not url:
             return found, True
         if missing is not None:
             missing.difference_update(r.full_name for r in page)
-            total = data.get("total_count")
-            left = math.ceil(total / REPOSITORY_PAGE) - read if type(total) is int else 0
+            left = math.ceil((total - listed) / size) if total is not None else 0
             if not missing or left > len(missing):
                 return found, False
     return found, False
@@ -383,12 +450,13 @@ async def issue_page(
     per_page: int = PAGE_SIZES[0],
 ) -> IssuePage:
     """One page of the repository's issues, oldest change first (`newest_first`: the
-    other way), `per_page` of them from `since` (inclusive) when set, or the page at
-    `url`, a next URL this listing gave."""
+    other way), `per_page` of them: from `since` (inclusive) when set, or from where
+    `url`, a next URL this listing gave, starts (`_sized`)."""
     what = "github issues"
     params: dict[str, Any] | None = None
+    skip = 0
     if url:
-        _inside(url, _NEXT_PATH, what)
+        url, skip = _sized(url, per_page, _NEXT_PATH, what)
     else:
         url = f"{API}/repos/{github_values.repository(full_name)}/issues"
         direction = "desc" if newest_first else "asc"
@@ -398,7 +466,7 @@ async def issue_page(
     data, headers = await _send("GET", url, inst.token, "rest", what, params=params)
     if not isinstance(data, list):
         raise VendorError(f"{what}: unexpected answer")
-    entries = [e for e in data if isinstance(e, dict)]
+    entries = [e for e in data[skip:] if isinstance(e, dict)]
     issues = [
         e
         for e in entries
@@ -411,33 +479,54 @@ async def issue_page(
     return IssuePage(issues, _next_url(headers, _NEXT_PATH, what), newest)
 
 
+async def _comment_page(
+    inst: Installation, owner: str, name: str, number: int, before: str | None, size: int
+) -> dict[str, Any]:
+    """The `comments` object of one page of the issue's comments: the `size` before the
+    cursor `before`, or the last `size` for None."""
+    what = "github comments"
+    variables = {"owner": owner, "name": name, "number": number, "last": size, "before": before}
+    data, _ = await _send(
+        "POST",
+        GRAPHQL,
+        inst.token,
+        "graphql",
+        what,
+        body={"query": _COMMENTS_QUERY, "variables": variables},
+    )
+    return _comments_of(data, what)
+
+
 async def comments(
-    inst: Installation, full_name: str, number: int, *, max_bytes: int
+    inst: Installation,
+    full_name: str,
+    number: int,
+    *,
+    max_bytes: int,
+    policy: page_step.StepPolicy = page_step.ONCE,
 ) -> tuple[list[dict[str, Any]], int]:
     """The issue's comments, oldest first, and how many it has. Read newest first, a page
     at a time, until the bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so
     the ones left out are the oldest; a page past PAGE_MAX_BYTES is asked again smaller,
-    and TooLarge only past the smallest."""
-    what = "github comments"
+    and TooLarge only past the smallest. A page that fails with a server error or no
+    answer is asked again smaller, from the same cursor, as `policy` allows, and the pages
+    after it keep that size; page_step.PageStuck once it still fails."""
     owner, name = github_values.repository(full_name).split("/")
     pages: list[list[dict[str, Any]]] = []
     total, read, before, size = 0, 0, None, PAGE_SIZES[0]
     while len(pages) < MAX_COMMENT_PAGES:
-        variables = {"owner": owner, "name": name, "number": number, "last": size, "before": before}
         try:
-            data, _ = await _send(
-                "POST",
-                GRAPHQL,
-                inst.token,
-                "graphql",
-                what,
-                body={"query": _COMMENTS_QUERY, "variables": variables},
+            found, size = await page_step.fetch_stepping(
+                functools.partial(_comment_page, inst, owner, name, number, before),
+                size=size,
+                policy=policy,
+                position=f"comment page {len(pages) + 1}",
+                transient=transient,
             )
         except TooLarge:
             if not (size := smaller_page(size)):
                 raise
             continue
-        found = _comments_of(data, what)
         nodes = [n for n in found.get("nodes") or () if isinstance(n, dict)]
         total = found["totalCount"] if isinstance(found.get("totalCount"), int) else len(nodes)
         pages.append(nodes)
@@ -583,4 +672,5 @@ __all__ = [
     "lookup",
     "repository",
     "smaller_page",
+    "transient",
 ]

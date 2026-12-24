@@ -1047,3 +1047,60 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert "optout_reaction: no_entry_sign" in shown
     unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
     assert not any(line.startswith("optout_reaction") for line in unset)
+
+
+def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli.knowledge_source_inspect import STUCK_STEP
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    since = "2026-12-14T09:00:00+00:00"
+    stuck = KnowledgeSourceRepositoryState(
+        repository="acme/api",
+        status="no_access",
+        reason="http_502",
+        stuck_since=since,
+        stuck_page=8,
+        stuck_size=1,
+        stamp="2026-12-14T08:00:00.000Z",
+        documents=694,
+    )
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/web", status="no_access", reason="http_403", documents=3
+    )
+    sync = KnowledgeSourceSync(status="failed", repositories=[stuck, refused])
+    entry = _plain(kind="github", name="issues", sync=sync)
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    _answers(monkeypatch, 200, entry)
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    lines = out.split("\n")
+    at = lines.index("repositories: 2")
+    # The wire's no_access is worded `stuck` for the stuck one alone.
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tstuck\thttp_502\t\t\t2026-12-14T08:00:00.000Z\t694",
+        "  acme/web\tno_access\thttp_403\t\t\t\t3",
+    ]
+    # The run's own server and org, then the namespace and the source.
+    command = (
+        "loom knowledge source sync-now --server-url http://x --org acme "
+        "--namespace team-a --name issues"
+    )
+    assert err.strip().split("\n") == [
+        f"acme/api stuck since {since}: page 8 fails at size 1",
+        STUCK_STEP.format(command=command),
+    ]
+    # The JSON form names it on standard error too.
+    _answers(monkeypatch, 200, entry)
+    assert _run([*argv, "--json"]) == 0
+    assert command in capsys.readouterr().err
+    # A repository that is not stuck prints neither line.
+    _answers(
+        monkeypatch,
+        200,
+        _plain(kind="github", name="issues", sync={"repositories": [refused.model_dump()]}),
+    )
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    assert "stuck" not in out and "stuck" not in err

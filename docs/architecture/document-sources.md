@@ -4400,6 +4400,41 @@ installation of a GitHub App that the deployment's operator creates and installs
   `ok` turn that ends a repository's full listing, once every repository has had one,
   reads the copies' fields for the card's examples (`TurnResult.listed_whole`), as a full
   listing of another kind does.
+- **A page that fails.** A page of issues, of an issue's comments or of the
+  installation's list that GitHub answers with a 500, 502, 503 or 504, or does not answer
+  (no connection, a cut body, the request's timeout), is asked again at half the size,
+  never below `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, after a pause of 1 s that doubles up to
+  16 s, `LOOM_KNOWLEDGE_PAGE_RETRIES` times at most (`page_step.fetch_stepping`): with the
+  defaults, at 100, 50, 25, 12, 6, 3, then 1. An upstream that times out on a page of
+  large entries can still serve a smaller one. No other failure is asked again: a rate
+  limit, a refusal or an answer that cannot be read is handled at once, as the other
+  bullets say. The page asked smaller starts where the failing one did: a next link that
+  pages by number is rewritten to the page of the new size that holds the first entry not
+  yet read, the entries before it on that page passed over, and one that pages by cursor
+  keeps its cursor and asks the new size. A listing keeps the size that answered for its
+  later pages on that turn.
+  - _A page of issues_ still failing after the last retry leaves the listing stuck there.
+    The repository is `no_access` with the page's last answer as its reason
+    (`http_<status>` or `unreachable`), its state's `stuck` records the page of the
+    listing, the size, the tries, the status and when the first turn stuck there (`at`,
+    kept while it stays stuck), and the turn fails
+    `listing_stuck: <owner>/<name> page <n> at size <s> after <t> tries (<reason>)`.
+    The issues of the pages before are written, and the stamp stays at the last whole
+    page, so the next turn asks the same page again. A stuck listing reaches no end, so it
+    records no full listing, starts no sweep and retires nothing of its repository, and
+    the repository's `ruled` waits as for any `no_access` one. A turn whose listings of the
+    repository pass, or fail another way, ends the stuck state, and so does one that does
+    not read the repository; a turn a rate limit or the pass bound stops keeps it. List
+    and inspect serve it as the repository's `stuck_since`, `stuck_page` and `stuck_size`
+    while it is `no_access`; `loom knowledge source inspect` prints the repository as
+    `stuck` with the command that syncs the source again, and the source details show it
+    as stuck at that page and size.
+  - _A comment page_ still failing makes its issue wait unwritten with reason
+    `comments_stuck`, since a copy with fewer comments would replace the stored one; the
+    stamp stays below the issue's change, as for any wait.
+  - _A page of the installation's list_ still failing leaves the list incomplete, which
+    is no evidence: each repository it did not name is looked up, and no withdrawal is
+    counted. The probe asks each page once, so a check never waits on the retries.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
   repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
   reason, the end of a rate limit's pause, the start of its last listing that reached its
@@ -4409,14 +4444,14 @@ installation of a GitHub App that the deployment's operator creates and installs
   whether the installation listed it (`in_installation`) and how many complete whole
   lists lacked it since (`withdrawn_listings`), the digest of its ignore lists, the
   stored issues they leave out that no turn retired yet, by number with the revision of
-  each one's copy (`ruled`), and its stored copies; keys this build does not write are
-  kept. The entry of a repository that is no longer an item stays while a copy of it is
-  left, then goes. List and inspect serve it as the sync block's `repositories`. The
-  source's `no_access` holds the names of the repositories that are `no_access` (20 at
-  most), which `ops.incidents` names beside the failing source. A turn logs one line per
-  repository with its counts and status, and one per retirement with its candidates by
-  rule, the copies retired and deferred and what the lookups answered, never a title or a
-  body.
+  each one's copy (`ruled`), where a page of its listing is stuck (`stuck`), and its
+  stored copies; keys this build does not write are kept. The entry of a repository that
+  is no longer an item stays while a copy of it is left, then goes. List and inspect serve
+  it as the sync block's `repositories`. The source's `no_access` holds the names of the
+  repositories that are `no_access` (20 at most), which `ops.incidents` names beside the
+  failing source. A turn logs one line per repository with its counts and status, and one
+  per retirement with its candidates by rule, the copies retired and deferred and what the
+  lookups answered, never a title or a body.
 - **Retirement.** A stored issue is retired only on evidence of its own, once a turn,
   after every repository was read, through `source_sync.retire_absent`, so a copy under a
   legal hold gets a `deferred` record instead and every removal records how it was
@@ -5339,6 +5374,8 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own               |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
+| `LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`                     | 1           | the smallest page a GitHub listing asks for after a page failed with a server error or no answer           |
+| `LOOM_KNOWLEDGE_PAGE_RETRIES`                        | 6           | times a failing listing page is asked again at half the size before the listing is stuck; 0: at once       |
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |

@@ -4600,6 +4600,20 @@
           "type": "integer",
           "description": "Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew."
         },
+        "knowledge_page_retries": {
+          "default": 6,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once."
+        },
+        "knowledge_page_size_floor": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size."
+        },
         "knowledge_query_history_enabled": {
           "default": false,
           "type": "boolean",

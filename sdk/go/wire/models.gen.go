@@ -13529,6 +13529,9 @@ type KnowledgeSourceRepositoryState struct {
 	Repository   string  `json:"repository"`
 	Status       *string `json:"status,omitempty"`
 	Reason       *string `json:"reason,omitempty"`
+	StuckSince   *string `json:"stuck_since,omitempty"`
+	StuckPage    *int64  `json:"stuck_page,omitempty"`
+	StuckSize    *int64  `json:"stuck_size,omitempty"`
 	ResetAt      *string `json:"reset_at,omitempty"`
 	LastSyncedAt *string `json:"last_synced_at,omitempty"`
 	Stamp        *string `json:"stamp,omitempty"`

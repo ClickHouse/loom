@@ -199,6 +199,8 @@
  "knowledge_mode_advice_rate_limited_share",
  "knowledge_mode_advice_window_days",
  "knowledge_noise_filter",
+ "knowledge_page_retries",
+ "knowledge_page_size_floor",
  "knowledge_query_history_max_drafts",
  "knowledge_query_history_max_groups",
  "knowledge_query_history_max_sources",
