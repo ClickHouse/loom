@@ -36,7 +36,7 @@ def test_every_page_field_list_is_a_subset_of_its_row_model() -> None:
         ),
         (
             "frontend/src/views/memoryListReads.ts",
-            "MEMORIES_LIST_FIELDS",
+            "WITH_RESTORE_FIELDS",
             memory_crud._MemoryListEntry,
         ),
     ]

@@ -120,8 +120,7 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     # The list asks for as many characters as a card shows (two lines at a 1400 px window);
     # the server ends a value it cut in "…".
     assert "export const CARD_VALUE_CHARS = 320;" in card
-    # Recently deleted and a search add `expires_at`, from which an expired row's restore
-    # countdown counts.
+    # Recently deleted and a search add what a deleted or expired row's footer reads.
     live_fields = {
         "memory_key",
         "memory_type",
@@ -140,7 +139,7 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     }
     pages = {
         "LIVE_LIST_FIELDS": live_fields,
-        "MEMORIES_LIST_FIELDS": live_fields | {"expires_at"},
+        "WITH_RESTORE_FIELDS": live_fields | {"expires_at", "source_trace"},
     }
     known = set(memory_crud._MemoryListEntry.model_fields)
     for name, expected in pages.items():
@@ -158,10 +157,26 @@ def test_the_memories_page_asks_for_the_fields_it_renders() -> None:
     assert "instruction_refs" in read_projection.LIST_ENTRY_ALWAYS
     # Nor `protected`, the badge of a memory only a person may change.
     assert "protected" in read_projection.LIST_ENTRY_ALWAYS
-    assert re.search(
-        r"fields: showDeleted \? MEMORIES_LIST_FIELDS : LIVE_LIST_FIELDS,\s*"
-        r"previewChars: CARD_VALUE_CHARS",
-        reads,
-    )
+    # Each read of the page names its list: the list by its Status, and every read of a
+    # search, which is not read again when the Status changes, the one with the footer's.
+    sites = {
+        "the list": r"fields: showDeleted \? WITH_RESTORE_FIELDS : LIVE_LIST_FIELDS,",
+        "a search hit's preview": r"prefix: hit\.memory_key,\s*fields: WITH_RESTORE_FIELDS,",
+        "the marker read": r"marker: rawQuery\.trim\(\),\s*fields: WITH_RESTORE_FIELDS,",
+        "the keyword read": (
+            r"contains: rawQuery\.trim\(\),\s*tags: filter\.tags,\s*"
+            r"agent: filter\.agent \|\| undefined,\s*fields: WITH_RESTORE_FIELDS,"
+        ),
+    }
+    for read, named in sites.items():
+        assert re.search(named + r"\s*previewChars: CARD_VALUE_CHARS", reads), read
+    # And no other read names a field list but the list at another time's.
+    assert re.findall(r"^\s*fields: ([^\n]+),$", reads, re.M) == [
+        "showDeleted ? WITH_RESTORE_FIELDS : LIVE_LIST_FIELDS",
+        "WITH_RESTORE_FIELDS",
+        "WITH_RESTORE_FIELDS",
+        "WITH_RESTORE_FIELDS",
+        "PAST_LIST_FIELDS",
+    ]
     api = (_ROOT / "frontend/src/api/memory.ts").read_text()
     assert "preview_chars: opts.previewChars" in api and "fields: opts.fields" in api
