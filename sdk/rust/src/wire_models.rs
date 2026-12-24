@@ -38408,6 +38408,8 @@ pub struct ConflictsListOutput {
     pub rows: Vec<ConflictRow>,
     #[serde(default = "default_conflicts_list_output_next_before_version")]
     pub next_before_version: Option<Integer>,
+    #[serde(default = "default_conflicts_list_output_next_version_cursor")]
+    pub next_version_cursor: Option<String>,
     #[serde(default = "default_conflicts_list_output_total")]
     pub total: Option<Integer>,
     #[serde(default = "default_conflicts_list_output_open_conflicts")]
@@ -155791,6 +155793,9 @@ fn default_conflicts_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_list_output_next_before_version() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_conflicts_list_output_next_version_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_list_output_total() -> Option<Integer> {

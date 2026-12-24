@@ -16301,6 +16301,7 @@ class ConflictsListOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     rows: Required[list["ConflictRow"]]
     next_before_version: NotRequired[Optional[int]]
+    next_version_cursor: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]

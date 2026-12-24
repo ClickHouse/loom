@@ -317,7 +317,7 @@ async def find_duplicate_clusters(
           AND {DUPLICATE_SQL}
           AND tombstoned_at IS NULL
         GROUP BY duplicate_of
-        ORDER BY dup_count DESC
+        ORDER BY dup_count DESC, canonical_id ASC
         LIMIT {{lim:UInt32}}
         """,
         params=params,

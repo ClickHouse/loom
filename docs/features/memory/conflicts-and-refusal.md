@@ -731,6 +731,8 @@ every row shows the usual view.
 Open either memory key on a conflict to inspect the memory under its writer, user and session.
 **Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
 the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
+For the next page of `conflicts.list`, pass its decimal `next_version_cursor` as
+`before_version` to preserve every digit even when the reader rounds large numbers.
 Only a flagged update of the same entity and attribute with both judged values still current
 is a candidate. A contradiction needs a person's decision. When the selected memory has no
 update suggestion, the queue also checks the pins and keys of its peers for a rule-based
@@ -929,7 +931,8 @@ loaded groups. Keep the canonical memory or choose the newest by first write tim
 (`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
 times for individual review. Only groups with a `bulk_revision` can be selected.
 These have an active canonical with a key the resolver accepts, every copy listed and
-no expired, pinned, locked or sensitive member.
+no expired, pinned, locked or sensitive member. Under Postgres, bulk review waits until
+the namespace's memory changes have reached ClickHouse and delivery is confirmed.
 The preview names each memory to keep and delete. After confirmation, the dashboard
 checks each member’s version and eligibility again and skips changed groups. It settles each pair
 with `memory.dedup_resolve`, replacing the canonical last. A failure

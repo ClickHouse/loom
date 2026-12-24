@@ -970,7 +970,7 @@ function ConflictsPanel() {
   const [rows, setRows] = useState<ConflictRow[] | null>(null);
   // The next older page (conflicts.list is keyed by version), and how many the namespace
   // holds in all.
-  const [next, setNext] = useState<number | null>(null);
+  const [next, setNext] = useState<number | string | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
@@ -1081,7 +1081,7 @@ function ConflictsPanel() {
         .then((r) => {
           if (live()) {
             setRows(r.rows.filter((c) => undecided(c) && !goneHere.has(c.memory_id)));
-            setNext(r.next_before_version);
+            setNext(r.next_version_cursor ?? r.next_before_version);
             setIndex(0);
             setReason("");
           }
@@ -1203,7 +1203,7 @@ function ConflictsPanel() {
       const had = new Set(before.map((q) => q.key));
       focusAdded.current = forSuggestions ? null : after.findIndex((q) => !had.has(q.key));
       setIndex((i) => follow(before, after, i));
-      setNext(r.next_before_version);
+      setNext(r.next_version_cursor ?? r.next_before_version);
       return joined(shown);
     } catch (e) {
       if (forSuggestions) throw e;
@@ -1755,7 +1755,7 @@ function ConflictsPanel() {
             restatement is kept or removed, not revised. */}
         {current.sensitivity !== "high" && !restate && (
           <RevisionHint
-            key={`${queueKey}/${current.memory_id}/${current.version}`}
+            key={`${queueKey}/${current.memory_id}/${current.version}/${suggestionsAsked}`}
             memoryId={current.memory_id}
             automatic={suggestionsAsked && !suggestions.has(selectedPair)}
           />

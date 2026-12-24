@@ -911,6 +911,11 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
     tenant.row("copy/b", "duplicate", duplicate_of=original)
     clusters = tenant.call("memory.dedup_list")["clusters"]
     assert len(clusters) == 6
+    ids = [c["canonical_id"] for c in clusters]
+    assert ids == sorted(ids)
+    assert [
+        c["canonical_id"] for c in tenant.call("memory.dedup_list", {"limit": 2})["clusters"]
+    ] == ids[:2]
     for group in clusters:
         assert group["dup_count"] == len(group["duplicates"]) == 2
         assert bool(group["bulk_revision"]) == (group["canonical_key"] == "plain")

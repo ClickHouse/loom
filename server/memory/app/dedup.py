@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any, Literal
 
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -54,7 +54,7 @@ from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
-from server.memory.store import protection_gate
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
@@ -294,6 +294,13 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     from server.core.ch import get_client
     from server.memory.store import conflicts as conflicts_repo
 
+    # A pending rewrite can leave a stale original in both reads of the preview.
+    current = True
+    if pg.enabled():
+        seen = await pg_memory.barrier(
+            input.org, [input.namespace], pg_memory.MEMORY_ROW, parked="history", marked=True
+        )
+        current = not (seen.behind or seen.parked or seen.marked)
     rows = await memory_repo.find_duplicate_clusters(
         input.org,
         input.namespace,
@@ -325,7 +332,8 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         ]
         revision = ""
         if (
-            whole
+            current
+            and whole
             and canon
             and 1 <= len(canon.memory_key) <= MAX_DEDUP_CONFIRM_KEY
             and not canon.held

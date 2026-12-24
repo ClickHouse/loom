@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from server.core.hashing import sha256_value
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import pg_memory
 from server.memory.store.dedup import DuplicateCluster
 from server.memory.store.rows import MemoryRow
 from tests.unit.ch_fake import RecordingCH
@@ -17,16 +18,36 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("key", "eligible"), [("k" * 256, True), ("k" * 257, False)])
+@pytest.mark.parametrize(
+    ("key", "projection", "eligible"),
+    [
+        ("k" * 256, None, True),
+        ("k" * 257, None, False),
+        ("ok", pg_memory.Barrier({}), True),
+        ("rewrite", pg_memory.Barrier({"finance": 2}), False),
+        ("parked", pg_memory.Barrier({}, parked=True), False),
+        ("unconfirmed", pg_memory.Barrier({}, marked=7), False),
+    ],
+)
 async def test_memory_dedup_list_enriches_with_canonical(
     monkeypatch: pytest.MonkeyPatch,
     key: str,
+    projection: pg_memory.Barrier | None,
     eligible: bool,
 ) -> None:
     from server.core import ch as ch_module
+    from server.core import pg
     from server.memory import store as memory_repo
     from server.memory.api.models_graph import MemoryDedupListInput
     from server.memory.app.dedup import handle_memory_dedup_list
+
+    async def barrier(org, namespaces, owed, *, parked, marked):
+        assert namespaces == ["finance"] and owed == pg_memory.MEMORY_ROW
+        assert parked == "history" and marked
+        return projection
+
+    monkeypatch.setattr(pg, "enabled", lambda: projection is not None)
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
 
     async def fake_clusters(*args, **kwargs):
         return [

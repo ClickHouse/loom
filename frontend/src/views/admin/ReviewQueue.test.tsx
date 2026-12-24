@@ -419,9 +419,17 @@ describe("ReviewQueue", () => {
 
   it("reads the missing peer and finds older judgements for just the loaded conflicts", async () => {
     const [a, b] = pairOf("a", "b", 10);
+    const cursor = "1780000000000000050";
     vi.mocked(listConflicts)
-      .mockResolvedValueOnce({ rows: [{ ...a, content_sha256: "a" }], next_before_version: 10 })
-      .mockResolvedValueOnce({ rows: [{ ...b, content_sha256: "b" }], next_before_version: null });
+      .mockResolvedValueOnce({
+        rows: [{ ...a, version: Number(cursor), content_sha256: "a" }],
+        next_before_version: Number(cursor),
+        next_version_cursor: cursor,
+      })
+      .mockResolvedValueOnce({
+        rows: [{ ...b, version: Number("1780000000000000049"), content_sha256: "b" }],
+        next_before_version: null,
+      });
     vi.mocked(listAuditLog)
       .mockResolvedValueOnce({ rows: [], next_cursor: "older" })
       .mockResolvedValueOnce({
@@ -460,6 +468,7 @@ describe("ReviewQueue", () => {
     expect(listAuditLog).not.toHaveBeenCalled();
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     expect(await screen.findByText("Resolver update suggestions")).toBeVisible();
+    expect(listConflicts).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ before_version: cursor }));
     expect(vi.mocked(listAuditLog).mock.calls[0][1]).toMatchObject({ resolver_memory_ids: [a.memory_id, b.memory_id] });
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
     expect(vi.mocked(listAuditLog).mock.calls[1][1]).toMatchObject({ cursor: "older", limit: 500 });
@@ -507,6 +516,25 @@ describe("ReviewQueue", () => {
     expect(screen.getByText(/The resolver found a contradiction/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
     expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
+  it("clears the automatic decision hint when more conflicts reset suggestions", async () => {
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairOf("a", "b", 30), next_before_version: 30 })
+      .mockResolvedValueOnce({ rows: pairOf("c", "d", 20), next_before_version: 20 })
+      .mockResolvedValueOnce({ rows: pairOf("e", "f", 10), next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+    vi.mocked(proposeRevision).mockResolvedValue({
+      found: true,
+      suggestions: [{ decision: "allow", rationale: "Different keys can both hold." }],
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
+    expect(await screen.findByText(/Rule-based suggestion/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("button", { name: "Show resolver suggestions" })).toBeVisible();
+    expect(screen.queryByText(/Rule-based suggestion/)).toBeNull();
   });
 
   it("stops when a server repeats a cursor and explains the incomplete search", async () => {
