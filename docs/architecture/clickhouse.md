@@ -432,13 +432,14 @@ After the identity prefix, a sort key serves the table's dominant read:
 | `task_events`       | `(org, inbox, seq)`                                                                | An inbox's events in order.                                                                         |
 
 A read of `memory` by a memory id or a key name alone narrows the sort key only to the
-namespace, so `FINAL` merges every head of the namespace. The `graph_relink` worker reads
-the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`), in
-its own reads and in the write path's judgement it calls on a page with candidates: the sort
-keys of the stored versions that match, without `FINAL`, then the heads of those keys under
-`FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
-can carry another id than an older version of that key, so a condition on ids is tested
-again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
+namespace, so `FINAL` merges every head of the namespace. `final_reads.keys_holding` and
+`heads_sql` in `server/memory/store/sql.py` read the heads behind a set of ids in two steps:
+the sort keys of the stored versions that match, without `FINAL`, then the heads of those
+keys under `FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. The
+first serves the canonicals behind duplicate ids (`dedup.canonical_rows_by_ids`); the
+second, the `graph_relink` worker's reads of a page of rows and the write path's judgement
+it calls on a page with candidates. A key's head can carry another id than an older version
+of that key, so a condition on ids is tested again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
 steps measured slower for them in a small namespace, the chain read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
