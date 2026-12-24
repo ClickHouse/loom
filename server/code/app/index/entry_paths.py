@@ -34,8 +34,12 @@ class Held:
 def held(paths: Iterable[str], *, inside: bool = False) -> Held:
     """The directories that go with `paths`: where each leads, the links on the way and
     every directory above one of those. With `inside`, only the directories above."""
+    return _held({w for p in paths if p for w in links_of(p)}, inside=inside)
+
+
+def _held(ways: Iterable[str], *, inside: bool) -> Held:
     found = Held(set(), set())
-    for way in {w for p in paths if p for w in links_of(p)}:
+    for way in ways:
         here = os.path.dirname(way) if inside else way
         while here not in found.names:
             found.names.add(here)
@@ -71,11 +75,16 @@ def configured_paths() -> Held:
 def holds_entry_path(cfg: RepoConfig, tree: str | os.PathLike[str]) -> bool:
     """Whether a checkout or a mirror of an entry, `cfg` included, or a link on the way to
     one lies inside `tree`: a forced checkout or a clean of `tree` could overwrite or remove
-    it. A tier's sibling checkout lies beside its entry's, so that one stands for both."""
+    it. A tier's sibling checkout lies beside its entry's, so that one stands for both. The
+    tree's own `.git`, which neither git command touches, may be a mirror."""
     from server.code.domain.index.repos import configured_repos, entry_checkout
 
     paths = {p for c in (cfg, *configured_repos()) for p in (c.git_dir, entry_checkout(c))}
-    return tree in held(paths, inside=True)
+    git = os.path.join(os.path.realpath(tree), ".git")
+    at = _inode(git)  # by its own place: a link to it elsewhere in the tree counts
+    ways = {w for p in paths if p for w in links_of(p)}
+    ways = {w for w in ways if w != git and (at is None or _inode(w) != at)}
+    return tree in _held(ways, inside=True)
 
 
 def _inode(path: str) -> tuple[int, int] | None:

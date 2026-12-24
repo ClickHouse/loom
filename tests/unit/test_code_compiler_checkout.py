@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import subprocess
 from pathlib import Path
@@ -363,6 +364,39 @@ def test_a_named_jvm_checkout_that_holds_another_entry_s_is_refused(
     with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
         tier_checkout.own_checkout(entries["a"], work, "jvm", fresh=False)
     tier_checkout.own_checkout(entries["b"], work / "b", "jvm", fresh=True)
+
+
+@pytest.mark.parametrize("shared", [False, True], ids=["one-entry", "two-entries"])
+def test_a_jvm_checkout_whose_git_directory_is_the_mirror_is_taken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool
+) -> None:
+    """An entry can name the `.git` of its derived checkout as its mirror. Neither a forced
+    checkout nor a clean touches a tree's own `.git`, so the tier takes the tree and moves it.
+    A link to it elsewhere in the tree would go with a clean."""
+    from server.settings import settings
+
+    bare, work = _packed_bare(tmp_path), tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", "--no-local", str(bare), str(work)], check=True)
+    monkeypatch.setattr(settings, "code_scip_checkout_dir", str(work))
+    jvm = {"git_dir": f"{work}/.git", "scip_checkout_dir": str(work), "scip_producer": "jvm"}
+    mirror_only = {"git_dir": f"{work}/.git", "scip_checkout_dir": str(tmp_path / "b")}
+    entries = _load(
+        monkeypatch, {**jvm, "namespace": "a"}, *([{**mirror_only, "namespace": "b"}] * shared)
+    )
+    tier_checkout.own_checkout(entries["a"], work, "jvm", fresh=False)
+    by_link = dataclasses.replace(entries["a"], git_dir=f"{work}/mirror")
+    (work / "mirror").symlink_to(".git", target_is_directory=True)
+    with pytest.raises(ToolOutputError, match="holds the checkout or the mirror of an entry"):
+        tier_checkout.own_checkout(by_link, work, "jvm", fresh=False)
+    (work / "mirror").unlink()
+    tree, mirror, missing = resolve_checkout(entries["a"], "jvm")
+    assert (tree, mirror, missing) == (work.resolve(), (work / ".git").resolve(), None)
+    (work / "left.class").touch()
+    asyncio.run(tier_checkout.move_checkout(tree, _head(work), timeout_s=30))
+    assert not (work / "left.class").exists() and _head(work)
+    work.rename(tmp_path / "gone")  # a new host: no mirror yet, so the pass skips the entry
+    tier_checkout.own_checkout(entries["a"], work, "jvm", fresh=True)
+    assert "bare clone missing" in str(resolve_checkout(entries["a"], "jvm")[2])
 
 
 def test_a_sibling_another_entry_names_is_refused_before_it_exists(
