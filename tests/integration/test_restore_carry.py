@@ -3909,3 +3909,140 @@ async def test_a_split_backup_s_chunks_of_a_version_it_lacks_go_under_an_older_h
         taken = restore_carry._ROW_ONLY
     kept = "skipped: redacted in the copy"
     assert statuses == [f"would issue, {taken}", f"issued, {taken}", kept]
+
+
+def _also_in_shadow(ch_sync: Any, org: str, ns: str, key: str, *, step: int) -> None:
+    """The live heads of `key` under `ns` copied under its derived shadow, each at its
+    version moved by `step`: the two live versions of a key under the two names that a
+    rollback can leave (docs/architecture/labels.md). The copy keeps its writer, which a
+    delete of its own row is served whatever label the row carries."""
+    from server.core import naming
+
+    ch_sync.command(
+        "INSERT INTO loom.memory SELECT * REPLACE ({shadow:String} AS namespace, "
+        "generateUUIDv4() AS memory_id, toUInt64(toInt64(version) + {step:Int64}) AS version, "
+        "[{entry:String}] AS input_namespaces) FROM (SELECT * FROM loom.memory FINAL "
+        "WHERE org = {o:String} AND namespace = {ns:String} AND memory_key = {k:String} "
+        "AND tombstoned_at IS NULL)",
+        parameters={
+            "o": org,
+            "ns": ns,
+            "k": key,
+            "shadow": naming.shadow_of(ns),
+            "step": step,
+            "entry": f"{ns}-source#0",
+        },
+        settings=_SEQUENTIAL,
+    )
+
+
+_SKIPPED = "skipped: deleted in the copy"
+
+
+def _live_names(ch_sync: Any, org: str, key: str) -> list[str]:
+    """The names `key` holds a live version under, sorted."""
+    rows = ch_sync.query(
+        "SELECT namespace FROM loom.memory FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL ORDER BY namespace",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "k": key},
+    ).result_rows
+    return [str(r[0]) for r in rows]
+
+
+@pytest.mark.parametrize("served", ["the shadow's", "the target's", "the target's, not copied"])
+async def test_a_delete_of_a_key_held_under_both_names_leaves_neither_live(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    served: str,
+) -> None:
+    """The backup holds a key live under a namespace and under its derived shadow, as a
+    rollback can leave it. After the backup a memory.delete tombstones the version it is
+    served, under the shadow or the target, and the one under the other name with it. Its
+    call, whose audit row is under the target, proves the served version's tombstone
+    under either name, and the apply leaves neither version live in the copy, nor does an
+    apply of a record of that applied copy to another restore of the backup. So too when
+    the backup copied the memory tables before the target's version was written, and its
+    search rows after: the copy holds the shadow's version alone."""
+    from server.cli import restore_carry
+    from server.core import instances, naming
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"paired-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    await o.set("u", key, _DELETED)
+    shadow = served == "the shadow's"
+    _also_in_shadow(ch_client, o.org, o.ns, key, step=1 if shadow else -1)
+    both = sorted([o.ns, naming.shadow_of(o.ns)])
+    assert _live_names(ch_client, o.org, key) == both
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    copied = both
+    if served.endswith("not copied"):
+        copied = [naming.shadow_of(o.ns)]
+        for t in ("memory", "memory_versions"):
+            cols = backup[t].column_names
+            at = (cols.index("namespace"), cols.index("memory_key"))
+            kept = [r for r in backup[t].result_rows if (r[at[0]], r[at[1]]) != (o.ns, key)]
+            backup[t] = SimpleNamespace(result_rows=kept, column_names=cols)
+    ended = datetime.now(UTC)
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    assert _live_names(ch_client, o.org, key) == []  # the store's delete took both
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+
+    def deletes(path: Path) -> list[dict[str, Any]]:
+        entries = [json.loads(x) for x in path.read_text().splitlines()[1:]]
+        return [e for e in entries if e["kind"] == "memory_delete" and e["memory_key"] == key]
+
+    async def applied(path: Path) -> list[list[str]]:
+        assert await restore_carry.export(store, path, orgs={o.org}) == 0
+        for t, rows in backup.items():
+            _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+        assert _live_names(ch_client, o.org, key) == copied
+        statuses = []
+        for apply in (False, True, True):
+            with pipeline_actor(cli_actor("restore-carry")):
+                rc = await restore_carry.apply_record(
+                    path, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+                )
+            out = capsys.readouterr().out
+            assert rc == 0, out
+            assert _live_names(ch_client, o.org, key) == ([] if apply else copied), out
+            # The target's version is served; the shadow's only to a reader of its label.
+            assert await o.served("u", key) is (not apply and copied == both), out
+            lines = [x for x in out.splitlines() if f"memory_delete {o.org}/" in x]
+            statuses.append([x.split(": ", 1)[1] for x in lines])
+        return statuses
+
+    first = await applied(tmp_path / "carry.jsonl")
+    named = naming.shadow_of(o.ns) if shadow else o.ns
+    (entry,) = deletes(tmp_path / "carry.jsonl")
+    assert (entry["namespace"], entry.get("unproven")) == (named, None), entry
+    paired = restore_carry._OTHER_NAME
+    if copied == both:
+        assert first == [[f"would issue, and {paired}"], [f"issued, and {paired}"], [_SKIPPED]]
+    else:  # the target's search rows go, as a delete of a key the copy lacks retires them
+        rows = f"{restore_carry._DERIVED_ROWS}, and {paired}"
+        done = "skipped: the copy does not hold the key"
+        assert first == [[f"would issue, {rows}"], [f"issued, {rows}"], [done]]
+    # The apply's tombstone under the other name is a delete of that key of its own.
+    again = await applied(tmp_path / "again.jsonl")
+    assert sorted(e["namespace"] for e in deletes(tmp_path / "again.jsonl")) == both
+    if copied == both:
+        assert again == [["would issue"] * 2, ["issued"] * 2, [_SKIPPED] * 2]

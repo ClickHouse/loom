@@ -674,7 +674,10 @@ class _Copy:
         self.ch = ch
         self.issued: list[tuple[str, Any]] = []
         self.audits: list[tuple[str, dict[str, Any]]] = []
+        # The copy's heads by key, under the record's namespaces, and under their derived
+        # shadows.
         self.heads: dict[str, Any] = {}
+        self.shadowed: dict[str, Any] = {}
         self.held: set[tuple[str, ...]] = set()
         self.fail: set[str] = set()
         self.open: list[dict[str, Any]] = []
@@ -727,7 +730,12 @@ class _Copy:
             return issue
 
         async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], Any]:
-            return {k: self.heads[k[5]] for k in keys if self.heads.get(k[5]) is not None}
+            from server.core.naming import is_shadow
+
+            def held(k: tuple[str, ...]) -> Any:
+                return (self.shadowed if is_shadow(k[1]) else self.heads).get(k[5])
+
+            return {k: held(k) for k in keys if held(k) is not None}
 
         def held_fingerprints(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             keys = [tuple(map(str, k)) for k in params["keys"]]
@@ -2816,6 +2824,49 @@ def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
     assert "issued: finished an earlier apply's tombstone" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("shadowed", "checked", "paired"), [(5, None, True), (11, None, False), (5, 8, False)]
+)
+def test_a_memory_delete_carries_the_key_s_version_under_the_other_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    shadowed: int,
+    checked: int | None,
+    paired: bool,
+) -> None:
+    """A memory.delete tombstones the key's version under the other name of a namespace
+    and its derived shadow with the one it is served (`handlers._retire_other_names`),
+    and the record holds no entry of it. The copy's live head of the key under the shadow,
+    below the delete's version, is tombstoned first, with the trace an apply's tombstone
+    of the key carries over it, and judges no summary: the carry of the key's own head
+    after it does. One above the delete's version is a later write's and stays, and so
+    does one beside a memory.delete_version, which tombstones its own row alone."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    main, shadow = _head(1), _head(shadowed)
+    written: list[tuple[Any, str, bool]] = []
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> None:
+        written.append((head, kwargs["trace"], kwargs["summaries"]))
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads, copy.shadowed = {"k1": main}, {"k1": shadow}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10) | {"checked": checked})
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert [head for head, _, _ in written] == ([shadow, main] if paired else [main]), out
+    if not paired:
+        assert f"v10 at {_iso(AFTER)}: issued\n" in out
+        return
+    trace = f"restore-carry:{_iso(NOW)}@10/{shadowed}/semantic:10:{DELETED_AT}/:{DELETED_AT}"
+    assert written[0][1:] == (trace, False)
+    assert written[1][2] is True
+    assert f"v10 at {_iso(AFTER)}: issued, and {restore_carry._OTHER_NAME}\n" in out
+    assert copy.history[0][0] == ("o", "n~derived", "a", "u1", "-", "k1")
+
+
 def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4805,6 +4856,7 @@ def test_a_batch_of_deletes_reads_the_copy_once_under_sequential_reads(
     tombstone the first wrote."""
     import server.memory.store as memory_repo
     from server.core.ch import sequential_reads_active
+    from server.core.naming import is_shadow
 
     copy = _Copy(monkeypatch, _copy())
     reads: list[tuple[int, bool]] = []
@@ -4812,12 +4864,13 @@ def test_a_batch_of_deletes_reads_the_copy_once_under_sequential_reads(
 
     async def heads(keys: list[tuple[str, ...]], **kwargs: Any) -> dict[tuple[str, ...], Any]:
         reads.append((len(keys), sequential_reads_active() and kwargs["sequential"]))
-        return {k: head for k in keys}
+        return {k: head for k in keys if not is_shadow(k[1])}
 
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     path = _record(tmp_path, _delete(AFTER, "k1", 10), _delete(AFTER, "k1", 20))
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert reads == [(2, True)]
+    # Each entry's key, and once the key under its derived shadow (`_other_name`).
+    assert reads == [(3, True)]
     assert copy.names() == ["memory.delete"]
     out = capsys.readouterr().out
     assert "v10 at " in out and out.count(": issued") == 1
@@ -6372,19 +6425,21 @@ def test_a_dry_run_of_more_than_one_batch_remembers_what_it_would_tombstone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import server.memory.store as memory_repo
+    from server.core.naming import is_shadow
 
     copy = _Copy(monkeypatch, _copy())
     reads: list[int] = []
 
     async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], Any]:
         reads.append(len(keys))
-        return {k: _head(1) for k in keys}
+        return {k: _head(1) for k in keys if not is_shadow(k[1])}
 
     monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
     deletes = [_delete(AFTER, f"k{n}", 10) for n in range(501)]
     path = _record(tmp_path, *deletes, _delete(AFTER, "k0", 20))
     assert _run(path, apply=False, ch=copy.ch) == 0
-    assert reads == [500, 2]
+    # Each entry's key, and each key once under its derived shadow (`_other_name`).
+    assert reads == [1000, 4]
     out = capsys.readouterr().out
     assert out.count(": would issue") == 501
     assert f"m-k0 v20 at {_iso(AFTER)}: skipped: deleted in the copy" in out
