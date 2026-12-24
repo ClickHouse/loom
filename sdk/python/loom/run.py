@@ -1311,13 +1311,14 @@ class RunScope:
             status = "cancelled" if issubclass(exc_type, asyncio.CancelledError) else "failed"
         # A key named both ways is misled only, as the server counts it.
         misled = {k.strip() for k in self.misled_keys}
-        used, credited = [k for k in self.used_keys if k.strip() not in misled], None
+        used = [k for k in self.used_keys if k.strip() not in misled]
         outcome = self.outcome
         if not outcome:
             if status == "failed":
                 outcome = "negative"
             elif status == "completed" and used:
                 outcome = "positive"
+        credited: list[str] | None = None
         if self.delivered_keys is not None:
             # Only the used keys among the delivered ones earn credit. Sending just those
             # as memories_used keeps the list within run.complete's bound and needs no
