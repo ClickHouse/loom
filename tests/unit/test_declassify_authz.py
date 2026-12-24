@@ -91,16 +91,16 @@ async def test_a_bot_is_refused(world: dict[str, Any]) -> None:
 async def test_an_implied_drop_with_no_role_answers_empty(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core.label_scope import GrantFacts, SummaryEntry
+    from server.core.label_scope import Primitives, SummaryEntry
 
     async def entries_of(org: str, targets: Any) -> tuple[SummaryEntry, ...]:
         return (SummaryEntry(target="team", namespace="legal", incarnation=0, rule="public"),)
 
-    async def grant_facts(org: str, target: str, names: Any) -> GrantFacts:
-        return GrantFacts(target=target)
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives()  # nothing granted: the entry lapsed
 
     monkeypatch.setattr(declassify.namespace_labels, "entries_of", entries_of)
-    monkeypatch.setattr(declassify.namespace_labels, "grant_facts", grant_facts)
+    monkeypatch.setattr(declassify.namespace_labels, "primitives", primitives)
     out = await HANDLE(_body(filter={"lapsed": True}))
     assert (out.count, out.titles, out.unreadable, out.dropped_namespaces) == (0, [], [], [])
     assert len(out.preview_sha256) == 64

@@ -2525,11 +2525,14 @@ async def relabel_in_place(live: DocumentRow, label: Mapping[str, Any]) -> bool:
     """Store `live` again with the label columns `label` in its own namespace, its
     revision's chunks relabelled at the new version, under the source's claim: a
     declassified document whose label still names a namespace. False, writing nothing,
-    when the head moved since `live` was read. The target's regression suites admit the
-    unchanged text first; a held document refuses."""
+    when another write has the source's claim, taken without waiting as a move takes its
+    claims, or when the head moved since `live` was read. The target's regression suites
+    admit the unchanged text first; a document they hold refuses."""
     # not served: a relabel copies rows; it serves no text
     org, ns, uri = live.org, live.namespace, live.source_uri
-    async with source_claims.holding_source(org, ns, uri):
+    async with source_claims.claim_source(org, ns, uri, wait_s=0) as held:
+        if not held:
+            return False
         heads = await source_claims.heads_under_claim(org, ns, {uri: live})
         now = heads.rows[uri]
         if now is None or now.superseded_at is not None or now.version != live.version:

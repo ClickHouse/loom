@@ -1132,12 +1132,12 @@ checkpoints chain the log. See [audit](../observability/audit.md).
 
 A row written from reads of other namespaces is labelled with them and hidden from
 readers who do not read them ([labels](../../architecture/labels.md)). A read that serves
-a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `knowledge.get`) answers
-its `label`: the label namespaces, whether the label holds a person's entry, and the
-removals that lapsed whose namespace the reader reads, each with why. A holder of a label
-namespace's declassify role removes it from the labels of selected rows after a dry run,
-and reviews the labelled outputs of the namespaces it answers for
-([declassify](../../architecture/labels.md#declassify)).
+a labelled row (`memory.get`, `memory.get_by_id`, `memory.list`, `memory.bulk_get`,
+`knowledge.get`) answers its `label`: the label namespaces, whether the label holds a
+person's entry, and the removals that lapsed whose namespace the reader reads, each with
+why. A holder of a label namespace's declassify role removes it from the labels of
+selected rows after a dry run, and reviews the labelled outputs of the namespaces it
+answers for ([declassify](../../architecture/labels.md#declassify)).
 
 ## Where to use it
 

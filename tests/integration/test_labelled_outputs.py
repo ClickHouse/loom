@@ -32,7 +32,7 @@ import pytest
 from server.auth import namespace_labels
 from server.auth.jwt import authenticate_token, mint_token
 from server.auth.namespace_labels import NamespaceLabelFacts
-from server.memory.app import run_reads
+from server.memory.app import declassify, run_reads
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
     World,
@@ -239,7 +239,11 @@ async def test_external_content_is_counted_by_writer_and_day_with_a_drill_down(
 
 async def test_a_declared_complete_write_waits_for_its_targets_review(
     world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # On one server a write's audit row lands within its flush window, before the review
+    # that follows reads it: the review need not leave out the last minute's writes.
+    monkeypatch.setattr(declassify, "LANDED_S", 0)
     w = world
     flags = {"declares_derivation": True}
     declares = mint_token("sa:d", w.org, [NS], ["writer"], ttl_seconds=600, bot_flags=flags)

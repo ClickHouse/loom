@@ -289,7 +289,12 @@ async def test_the_target_counts_add_up_every_clickhouse_table(
     counts = await store.target_counts("acme", "team", readable=[7], unheld=["legal#0"])
     assert counts == (2 * len(store.TABLES), len(store.TABLES))
     assert {p["shadow"] for _, p in client.statements} == {"team~derived"}
+    assert {tuple(p["names"]) for _, p in client.statements} == {("team", "team~derived")}
     assert client.sent == [(None, False)] * len(store.TABLES)  # a list decides nothing
+    # With no entry unheld, only the shadow's rows can count: the target is not read.
+    client.statements.clear()
+    await store.target_counts("acme", "team", readable=[7], unheld=[])
+    assert {tuple(p["names"]) for _, p in client.statements} == {("team~derived",)}
 
 
 @pytest.mark.asyncio
@@ -379,11 +384,11 @@ async def test_a_lapsed_rule_narrows_the_entries(
     async def entries_of(org: str, targets: Any) -> tuple[SummaryEntry, ...]:
         return entries
 
-    async def grant_facts(org: str, target: str, names: Any) -> label_scope.GrantFacts:
-        return label_scope.GrantFacts(target=target)  # nothing granted: every entry lapsed
+    async def primitives(org: str, names: Any) -> label_scope.Primitives:
+        return label_scope.Primitives()  # nothing granted: every entry lapsed
 
     monkeypatch.setattr(declassify.namespace_labels, "entries_of", entries_of)
-    monkeypatch.setattr(declassify.namespace_labels, "grant_facts", grant_facts)
+    monkeypatch.setattr(declassify.namespace_labels, "primitives", primitives)
     body = GovernanceDeclassifyInput(
         org="acme",
         namespace="team",

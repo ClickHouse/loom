@@ -24,14 +24,13 @@ from typing import Any, Final
 
 from server.auth import authz, namespace_labels
 from server.core import label_scope, naming
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.core.label_scope import Removal
+from server.core.label_scope import LapseReason, Removal
 from server.core.logging_config import log_value
 from server.memory.api.models_declassify import (
     LIST_LIMIT_MAX,
     LISTS_DAYS_DEFAULT,
-    LISTS_DAYS_MAX,
     DeclaredRow,
     DerivedItem,
     ExternalCount,
@@ -49,6 +48,7 @@ from server.memory.app.declassify import (
     declassifies,
     is_bot,
     label_names,
+    lists_bound,
     note_read,
     refuse_bots,
 )
@@ -81,12 +81,9 @@ def _refused_target(namespace: str) -> AuthInsufficientError:
 
 def _since(at: datetime | None) -> datetime:
     """A list's time bound: `at`, 30 days back by default, never past 90 days back."""
-    now = datetime.now(UTC)
-    floor = now - timedelta(days=LISTS_DAYS_MAX)
     if at is None:
-        return now - timedelta(days=LISTS_DAYS_DEFAULT)
-    aware = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
-    return max(aware, floor)
+        return datetime.now(UTC) - timedelta(days=LISTS_DAYS_DEFAULT)
+    return max(as_aware_utc(at), lists_bound())
 
 
 def _encode(parts: Sequence[Any]) -> str:
@@ -114,26 +111,11 @@ class _Lapses:
     removal it names and why it lapsed: an entry that lapsed in one target may still hold
     in another, as a default label narrowed there alone."""
 
-    reasons: Mapping[tuple[str, str], tuple[Removal, str]]
+    reasons: Mapping[tuple[str, str], tuple[Removal, LapseReason]]
 
     @classmethod
     async def of(cls, org: str, entries: Sequence[Removal]) -> _Lapses:
-        by_target: dict[str, list[Removal]] = {}
-        for r in entries:
-            if not r.cleared:
-                by_target.setdefault(r.target, []).append(r)
-        if not by_target:
-            return cls({})
-        names = set(by_target) | {r.namespace for rs in by_target.values() for r in rs}
-        p = await namespace_labels.primitives(org, names)
-        out: dict[tuple[str, str], tuple[Removal, str]] = {}
-        for target, rs in by_target.items():
-            facts = label_scope.grant_facts(target, {r.namespace for r in rs}, p)
-            gone = label_scope.lapsed(rs, facts)
-            for r in rs:
-                if r.entry in gone:
-                    out[(target, r.entry)] = (r, label_scope.lapse_reason(r, facts, p))
-        return cls(out)
+        return cls(await namespace_labels.lapsed_of(org, entries))
 
     async def of_row(self, row: store.Selected, reader: Reader) -> list[LapsedEntry]:
         """The row's entries that lapsed in its own target, whose namespace the caller
@@ -143,7 +125,7 @@ class _Lapses:
         for e in sorted(set(row.reach_removed)):
             held = self.reasons.get((target, e))
             if held is not None and await reader.viewer(held[0].namespace):
-                out.append(LapsedEntry(namespace=held[0].namespace, reason=held[1]))  # type: ignore[arg-type]
+                out.append(LapsedEntry(namespace=held[0].namespace, reason=held[1]))
         return out
 
 
@@ -325,7 +307,7 @@ async def _cited(
     found there, from the oldest first write of what they hold, which no later version (a
     declassify, a lock, neither writing such an audit row) moves. Neither read reaches past
     the lists' bound, so a write before it shows none."""
-    bound = to_naive_utc(_bound())
+    bound = to_naive_utc(lists_bound())
     since = max(min(to_naive_utc(r.written_at) for r in rows), bound)
     found = await _writes_since(org, rows, since)
     left = [r for r in rows if _write_of(r) not in found]
@@ -478,10 +460,6 @@ async def _declared(
 # --- The worklist kind and the backlog ------------------------------------------------
 
 
-def _bound() -> datetime:
-    return datetime.now(UTC) - timedelta(days=LISTS_DAYS_MAX)
-
-
 async def labelled_outputs_waiting(
     org: str, namespace: str, limit: int, caller: Caller | None
 ) -> tuple[int, bool, list[Entry]]:
@@ -568,7 +546,7 @@ async def _declared_entries(
     """The Declared complete items of each of `targets`: one per run with a Declared
     complete write since the run's last review, in one statement, and whether a target
     had more than the read takes."""
-    runs, capped = await store.declared_runs(org, targets, bound=_bound(), cap=LIST_LIMIT_MAX)
+    runs, capped = await store.declared_runs(org, targets, bound=lists_bound(), cap=LIST_LIMIT_MAX)
     out: dict[str, list[Entry]] = {}
     for target, run, since in runs:
         out.setdefault(target, []).append(_entry("declared_complete", target, run, since))
@@ -601,7 +579,9 @@ async def backlog(org: str) -> tuple[int, datetime | None]:
     if not names.review:
         return 0, None
     labelled, capped = await _labelled_items(org, names.label_namespaces, names.review, None)
-    runs, cut = await store.declared_runs(org, names.review, bound=_bound(), cap=LIST_LIMIT_MAX)
+    runs, cut = await store.declared_runs(
+        org, names.review, bound=lists_bound(), cap=LIST_LIMIT_MAX
+    )
     if names.cut or capped or cut:
         log.info("labelled backlog of %s counted to its read bound", log_value(org))
     since = [*labelled.values(), *(to_naive_utc(at) for _, _, at in runs)]

@@ -2,9 +2,10 @@
 (`label_upkeep.backlog_pass`): every org whose namespaces ask for review is counted and
 the oldest item's age published once the whole sweep of the orgs is counted; an org whose
 backlog read fails is read once more while the count has room, and one still not counted
-is a failed leg of the pass and leaves its sweep unpublished; the count takes at most half
-of the pass's time, and a sweep it does not finish publishes nothing and goes on
-in the next pass after the last org counted; a sweep left for over an hour starts again;
+is a failed leg of the pass and ends its sweep unpublished, the next pass starting a new
+one; the count takes at most half of the pass's time, and a sweep it does not finish
+publishes nothing and goes on in the next pass after the last org counted; a sweep left
+for over an hour starts again;
 a stopped pass stops the count, and the count runs before the recount, whose outcome
 records the backlog of a whole sweep alone."""
 
@@ -98,14 +99,28 @@ async def test_an_org_not_counted_is_a_failed_leg_and_publishes_no_sweep(
     assert await label_upkeep.backlog_pass() == (3, False)
 
 
+async def test_an_org_not_counted_ends_the_sweep_and_the_next_pass_starts_anew(
+    world: dict[str, Any],
+) -> None:
+    """The orgs after it are not counted for a sweep that cannot publish; the next pass
+    reads every org from the first."""
+    now = naive_utc_now()
+    down = RuntimeError("down")
+    world["backlog"] = {"acme": (2, now), "globex": [down, down, (3, now)]}
+    assert await label_upkeep.backlog_pass() == (None, False)
+    assert (world["read"], world["published"]) == (["acme", "globex", "globex"], [])
+    assert await label_upkeep.backlog_pass() == (5, False)
+    assert world["read"][3:] == ["acme", "globex", "initech"]
+
+
 async def test_a_failed_org_is_not_read_again_past_the_counts_share(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With 300 s left at its start, the count reads no org once 180 s are left: the retry
     neither."""
-    _room(monkeypatch, 300.0, 290.0, 170.0, 170.0)
+    _room(monkeypatch, 300.0, 290.0, 170.0)
     world["backlog"] = {"acme": RuntimeError("down")}
-    assert await label_upkeep.backlog_pass() == (None, True)
+    assert await label_upkeep.backlog_pass() == (None, False)
     assert (world["read"], world["failed"]) == (["acme"], [("RuntimeError", "labelled backlog")])
 
 

@@ -1225,12 +1225,16 @@ alert has no data.
 Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
 label namespace's declassify role, or the target's admin, sees Waiting for review.
 
-Any of these clears it:
+What clears an item depends on its kind:
 
-- declassify the rows (Declassify, or `loom compliance declassify`);
-- mark a Declared complete run reviewed (Mark reviewed, or `--run <run> --reviewed`);
-- delete the rows;
-- turn `declassify_review` off on the target in Namespace settings → Governance.
+- a run's labelled rows: declassify them (Declassify, or `loom compliance declassify`), or
+  delete them;
+- a run's Declared complete writes: mark the run reviewed (Mark reviewed, or
+  `loom compliance declassify` with `--run <run> --reviewed`). The item counts the
+  writes, not the rows they stored, so declassifying or deleting those rows leaves it
+  waiting until its writes are more than 90 days old;
+- either kind: turn `declassify_review` off on the target in Namespace settings →
+  Governance.
 
 ## Related
 

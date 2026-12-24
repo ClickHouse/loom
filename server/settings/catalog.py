@@ -8764,7 +8764,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "governance.declassify": 30000,
     # A page of at most 200 rows over the rewritten tables, with at most two audit reads for
     # their cited items, the second only for rows a later version wrote, and two title
-    # reads. Not measured.
+    # reads. A page and the target counts each read the whole target: on one of 1,000,000
+    # memory rows and 200,000 documents, half in its shadow, each took about 0.2 s. The
+    # audit reads are not measured.
     "governance.labelled_list": 800,
     "grants.accept_invite": 150,
     "grants.approve": 80,

@@ -37,7 +37,7 @@ from typing import Any, Final, get_args
 from server.auth import authz, namespace_labels
 from server.auth.context import current_auth
 from server.core import ch, governance_journal, label_scope, naming, request_work
-from server.core.datetimes import iso_utc_ms
+from server.core.datetimes import as_aware_utc, iso_utc_ms, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -73,6 +73,11 @@ EVENT: Final = "governance.declassified"
 # not a setting: a page
 DRY_RUN_TITLES_MAX: Final = 50
 RULES: Final[tuple[RemovalRule, ...]] = get_args(RemovalRule)
+# How long after its time stamp a write's audit row has surely landed: an op's audit row
+# is an unawaited insert, flushed within `ch_batched_insert_wait_max_ms` (at most 1 s), and
+# the replica that stamped it may run ahead of this one's clock.
+# not a setting: the flush bound plus a margin for clock skew
+LANDED_S: Final = 60
 
 BOT_TEXT: Final = (
     "Declassifying is a person's decision; a bot or service token cannot hold the declassify role."
@@ -263,11 +268,11 @@ def drop_terms(incarnations: Mapping[str, int]) -> tuple[list[str], list[str]]:
 
 
 async def _lapsed_entries(org: str, target: str, rule: str | None) -> list[label_scope.Removal]:
-    """The target's removal entries that lapsed, of `rule` when named."""
+    """The target's removal entries that lapsed, of `rule` when named, from its entries as
+    stored now."""
     entries = await namespace_labels.entries_of(org, [target])
-    facts = await namespace_labels.grant_facts(org, target, {e.namespace for e in entries})
-    gone = label_scope.lapsed(entries, facts)
-    return [e for e in entries if e.entry in gone and (rule is None or e.rule == rule)]
+    lapsed = await namespace_labels.lapsed_of(org, entries)
+    return [r for r, _ in lapsed.values() if rule is None or r.rule == rule]
 
 
 async def _drop_set(input: GovernanceDeclassifyInput) -> tuple[list[str], list[str] | None]:
@@ -462,17 +467,31 @@ def _answer(
     )
 
 
+def lists_bound() -> datetime:
+    """The oldest time the lists and a review read the audit log from: 90 days back."""
+    return datetime.now(UTC) - timedelta(days=LISTS_DAYS_MAX)
+
+
 async def reviewed_writes(org: str, target: str, run: str, *, cap: int) -> list[store.Declared]:
     """`target`'s Declared complete writes of `run` ('' for none) since the run's last
-    review, at most `cap`: what a reviewed confirm marks, read as a decision with
-    sequential consistency."""
-    bound = datetime.now(UTC) - timedelta(days=LISTS_DAYS_MAX)
+    review, stamped at least `LANDED_S` before the read, at most `cap`: what a reviewed
+    confirm marks, read as a decision with sequential consistency. Every write stamped
+    that early has landed, so the newest one marked covers no write the read missed; a
+    later one waits for the next review."""
+    bound = lists_bound()
+    landed = to_naive_utc(datetime.now(UTC) - timedelta(seconds=LANDED_S))
     with ch.sequential_reads(), ch.decision_reads():
-        since = _aware(await store.last_review(org, target, run, bound=bound))
+        since = as_aware_utc(await store.last_review(org, target, run, bound=bound))
         writes = await store.declared(
-            org, target, "complete", since=max(since, bound), cap=cap, run=run
+            org,
+            target,
+            "complete",
+            since=max(since, bound),
+            cap=cap,
+            run=run,
+            before=(landed, "", ""),  # a cursor at `landed`: the writes stamped before it
         )
-    return [w for w in writes if _aware(w.ts) > since]
+    return [w for w in writes if as_aware_utc(w.ts) > since]
 
 
 async def _reviewed(input: GovernanceDeclassifyInput) -> GovernanceDeclassifyOutput:
@@ -499,18 +518,14 @@ async def _reviewed(input: GovernanceDeclassifyInput) -> GovernanceDeclassifyOut
         return _answer(input, count=len(writes), preview=preview)
     if input.preview_sha256 != preview:
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
-    # The review marks the writes up to the newest one it hashed, never up to its own time
-    # (`store.last_review`): a write stamped earlier whose audit row had not landed when the
-    # writes were read still waits. Its audit row alone settles the run, so a failure to
+    # The review hashes only writes that have surely landed (`reviewed_writes`) and marks
+    # them up to the newest one it hashed, never up to its own time (`store.last_review`):
+    # a later write still waits. Its audit row alone settles the run, so a failure to
     # write it answers an error.
     body = _body(input, preview, drop=[], count=len(writes), moved=0)
     body["reviewed_through"] = iso_utc_ms(max((w.ts for w in writes), default=None))
     await _audit(input, body, strict=True)
     return _answer(input, count=len(writes), preview=preview)
-
-
-def _aware(at: datetime) -> datetime:
-    return at if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
 # --- The confirm ----------------------------------------------------------------------
@@ -662,6 +677,7 @@ __all__ = [
     "CHANGED_TEXT",
     "DRY_RUN_TITLES_MAX",
     "EVENT",
+    "LANDED_S",
     "Reader",
     "answers_for_target",
     "authorize_drop",
@@ -671,6 +687,7 @@ __all__ = [
     "holds_role",
     "is_bot",
     "label_names",
+    "lists_bound",
     "note_read",
     "preview_hash",
     "refuse_bots",

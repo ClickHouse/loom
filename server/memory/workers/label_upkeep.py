@@ -95,29 +95,21 @@ _resting: TtlCache[tuple[str, str], bool] = TtlCache(
 @dataclass(slots=True)
 class _Sweep:
     """The count of every review org's backlog under way in this process: when it began
-    (monotonic seconds), the last org read, the items and the oldest wait so far, and
-    whether every org read so far was counted (`whole`)."""
+    (monotonic seconds), the last org counted, and the items and the oldest wait so far."""
 
     began: float = field(default_factory=time.monotonic)
     last: str = ""
     items: int = 0
     oldest: datetime | None = None
-    whole: bool = True
 
-    def add(self, org: str, counted: tuple[int, datetime | None] | None) -> None:
-        """The org's backlog, None for an org not counted."""
+    def add(self, org: str, items: int, oldest: datetime | None) -> None:
         self.last = org
-        if counted is None:
-            self.whole = False
-            return
-        items, oldest = counted
         self.items += items
         if oldest is not None:
             self.oldest = oldest if self.oldest is None else min(self.oldest, oldest)
 
     def restart(self) -> None:
         self.began, self.last, self.items, self.oldest = time.monotonic(), "", 0, None
-        self.whole = True
 
 
 _sweep = _Sweep()
@@ -147,9 +139,10 @@ async def backlog_pass() -> tuple[int | None, bool]:
     left to the next pass, which goes on after the last org counted, and the gauges keep
     the last whole sweep's figures, reported for an hour after it, until then. An org whose
     backlog cannot be read (`_org_backlog`) is a failed leg of the pass, so an org that
-    keeps failing shows in the worker's failures, and the sweep that missed it publishes
-    nothing, as it would read as a smaller backlog. Returns the items it published (None
-    when it published none), and whether orgs were left for the next pass."""
+    keeps failing shows in the worker's failures, and it ends the sweep, which publishes
+    nothing, as it would read as a smaller backlog: the next pass starts a new sweep that
+    reads the org again. Returns the items it published (None when it published none),
+    and whether orgs were left for the next pass."""
     set_query_tag("label_upkeep.backlog")
     try:
         orgs = sorted(await declassify.review_orgs())
@@ -172,12 +165,14 @@ async def backlog_pass() -> tuple[int | None, bool]:
                 len(orgs),
             )
             return None, True
-        sweep.add(org, await _org_backlog(org, stop_at))
-    items, oldest, whole = sweep.items, sweep.oldest, sweep.whole
+        counted = await _org_backlog(org, stop_at)
+        if counted is None:
+            sweep.restart()
+            log.info("labelled backlog: an org was not counted; the gauges keep their figures")
+            return None, False
+        sweep.add(org, *counted)
+    items, oldest = sweep.items, sweep.oldest
     sweep.restart()
-    if not whole:
-        log.info("labelled backlog: an org was not counted; the gauges keep their figures")
-        return None, False
     age = 0.0 if oldest is None else max(0.0, (naive_utc_now() - oldest).total_seconds())
     metrics_gauges.set_labelled_backlog(items, age)
     return items, False

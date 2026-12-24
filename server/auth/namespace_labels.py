@@ -342,37 +342,47 @@ async def _removals(org: str) -> tuple[Removal, ...]:
     return removals
 
 
-async def lapsed_targets(org: str) -> frozenset[str]:
-    """The targets whose removal summary, as this process holds it, holds an entry that
-    no longer holds (`label_scope.lapsed`). Raises `LabelStateUnavailable` when the
-    summary or the label state cannot be read."""
+# A lapsed removal entry by (target, entry): its removal and why it lapsed.
+Lapsed = dict[tuple[str, str], tuple[Removal, LapseReason]]
+
+
+async def lapsed_of(org: str, removals: Iterable[Removal]) -> Lapsed:
+    """The entries of `removals` not cleared that no longer hold (`label_scope.lapsed`),
+    each under its own target's facts, with its removal and why it lapsed
+    (`label_scope.lapse_reason`): one entry can lapse in one target, where a default label
+    was narrowed, and hold in another. Raises `LabelStateUnavailable` when the label state
+    cannot be read."""
     by_target: dict[str, list[Removal]] = {}
-    for r in await _removals(org):
+    for r in removals:
         if not r.cleared:
             by_target.setdefault(r.target, []).append(r)
     if not by_target:
-        return frozenset()
-    names = set(by_target) | {r.namespace for rs in by_target.values() for r in rs}
+        return {}
+    names = {*by_target, *(r.namespace for rs in by_target.values() for r in rs)}
     p = await primitives(org, names)
-    return frozenset(
-        t
-        for t, rs in by_target.items()
-        if label_scope.lapsed(rs, label_scope.grant_facts(t, {r.namespace for r in rs}, p))
-    )
+    out: Lapsed = {}
+    for target, rs in by_target.items():
+        facts = label_scope.grant_facts(target, {r.namespace for r in rs}, p)
+        gone = label_scope.lapsed(rs, facts)
+        for r in rs:
+            if r.entry in gone:
+                out[(target, r.entry)] = (r, label_scope.lapse_reason(r, facts, p))
+    return out
+
+
+async def lapsed_targets(org: str) -> frozenset[str]:
+    """The targets whose removal summary, as this process holds it, holds an entry that
+    no longer holds (`lapsed_of`). Raises `LabelStateUnavailable` when the summary or the
+    label state cannot be read."""
+    return frozenset(t for t, _ in await lapsed_of(org, await _removals(org)))
 
 
 async def lapses(org: str, target: str) -> dict[str, tuple[Removal, LapseReason]]:
-    """The removal entries of `target` that no longer hold, each with its removal and why
-    it lapsed (`label_scope.lapse_reason`), from the summary this process holds. Raises
+    """The removal entries of `target` that no longer hold, by entry, each with its removal
+    and why it lapsed (`lapsed_of`), from the summary this process holds. Raises
     `LabelStateUnavailable` when the summary or the label state cannot be read."""
-    held = [r for r in await _removals(org) if r.target == target and not r.cleared]
-    if not held:
-        return {}
-    names = {r.namespace for r in held}
-    p = await primitives(org, {target, *names})
-    facts = label_scope.grant_facts(target, names, p)
-    gone = label_scope.lapsed(held, facts)
-    return {r.entry: (r, label_scope.lapse_reason(r, facts, p)) for r in held if r.entry in gone}
+    held = [r for r in await _removals(org) if r.target == target]
+    return {entry: lapse for (_, entry), lapse in (await lapsed_of(org, held)).items()}
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:

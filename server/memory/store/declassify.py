@@ -946,8 +946,9 @@ async def target_counts(
     org: str, target: str, *, readable: Sequence[int], unheld: Sequence[str]
 ) -> tuple[int, int]:
     """Of `target`'s live rows: the shadow rows whose label set is not among `readable`,
-    and the rows carrying one of `unheld`."""
+    and the rows carrying one of `unheld`. With no `unheld`, only the shadow is read."""
     shadow = naming.shadow_of(target)
+    names = [target, shadow] if unheld else [shadow]
     unreadable = lapsed = 0
     for t in TABLES.values():
         if not _in_clickhouse(t):
@@ -957,7 +958,7 @@ async def target_counts(
                 " count(*) FILTER (WHERE reach_removed && $5::text[]) AS lapsed"
                 " FROM loom.working_memory WHERE org = $1 AND namespace = ANY($2::text[])",
                 org,
-                [target, shadow],
+                names,
                 shadow,
                 [set_ids.pg_int64(i) for i in readable],
                 list(unheld),
@@ -965,7 +966,7 @@ async def target_counts(
         else:
             params = {
                 "org": org,
-                "names": [target, shadow],
+                "names": names,
                 "shadow": shadow,
                 "readable": list(readable),
                 "unheld": list(unheld),
@@ -1050,9 +1051,9 @@ async def waiting_runs(
 
 
 # What a review marked: the Declared complete writes up to the newest one its preview hashed
-# (`reviewed_through`), never up to the review's own time, so a write stamped before the
-# review whose audit row had not landed when the review read the writes still waits. A
-# review that hashed none marks nothing.
+# (`reviewed_through`), never up to the review's own time. A review hashes only the writes
+# stamped long enough before its read to have landed (`app.declassify.reviewed_writes`), so
+# a later write, landed or not, still waits. A review that hashed none marks nothing.
 _REVIEWED_THROUGH: Final = (
     "parseDateTime64BestEffortOrZero(JSONExtractString(subject, 'reviewed_through'), 3, 'UTC')"
 )

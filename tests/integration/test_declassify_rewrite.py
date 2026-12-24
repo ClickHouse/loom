@@ -31,7 +31,7 @@ from server.auth.jwt import mint_token
 from server.core import governance_journal
 from server.core.ch import sequential_reads
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.memory.app import run_reads
+from server.memory.app import declassify, run_reads
 from server.memory.store import declassify as declassify_store
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
@@ -242,7 +242,11 @@ async def test_a_drop_that_leaves_a_namespace_rewrites_in_place(
 
 async def test_a_reviewed_confirm_settles_the_writes_of_no_run_until_the_next(
     world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # On one server a write's audit row lands within its flush window, before the review
+    # that follows reads it: the review need not leave out the last minute's writes.
+    monkeypatch.setattr(declassify, "LANDED_S", 0)
     w = world
     flags = {"declares_derivation": True}
     declares = mint_token("sa:d", w.org, [NS], ["writer"], ttl_seconds=600, bot_flags=flags)

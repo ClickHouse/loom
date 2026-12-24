@@ -5,21 +5,28 @@ names the rows written by kind and id, its journal record counts them; a
 refusal part-way still writes the audit row and the journal
 record of the rows already widened, then answers; the audit row is written before the
 removal estimates are lowered, and a failure of those neither loses it nor hides a
-refusal; a reviewed confirm of the writes of no run writes its audit row alone, marking
-the newest write it hashed, and answers an error when that row is not written; and a row
-whose title an answer carries is recorded read by its whole key and its revision."""
+refusal; a document another write holds is left at once, and the rows after it are still
+rewritten; a reviewed confirm of the writes of no run writes its audit row alone, marking
+the newest write it hashed, and answers an error when that row is not written; a review
+hashes no write whose audit row may not have landed, so one that lands after it with an
+earlier time stamp still waits; and a row whose title an answer carries is recorded read
+by its whole key and its revision."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core.datetimes import iso_utc_ms, to_naive_utc
 from server.core.errors import ValidationError
+from server.knowledge.app import move, writes
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts
 from server.memory.domain.labels import LabelSet
@@ -239,6 +246,67 @@ async def test_a_refusal_before_any_row_writes_no_audit_row(world: dict[str, Any
     assert (world["audit"], world["journal"]) == ([], [])
 
 
+async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relabel in place takes the source's claim without waiting, as a move does: a
+    held claim leaves that document, never a 503 that stops the confirm part-way."""
+    monkeypatch.setattr(declassify_places, "place", _REAL_PLACE)
+    world["rows"] = [
+        replace(
+            _row(i),
+            table="loom.documents",
+            key=("team~derived", f"notes/{i}.md"),
+            id=f"d{i}",
+            input_namespaces=("hr#0", "legal#0"),
+        )
+        for i in (1, 2, 3)
+    ]
+    stored: list[str] = []
+
+    async def get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        version = int(uri.split("/")[1].removesuffix(".md"))
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            version=version,
+            superseded_at=None,
+            title=uri,
+            content="text",
+        )
+
+    @asynccontextmanager
+    async def claim_source(org: str, ns: str, uri: str, *, wait_s: float) -> AsyncIterator[bool]:
+        assert wait_s == 0
+        yield uri != "notes/2.md"
+
+    async def heads_under_claim(org: str, ns: str, lives: dict[str, Any]) -> Any:
+        return SimpleNamespace(rows=lives)
+
+    async def admit(*a: Any, **kw: Any) -> Any:
+        return SimpleNamespace(held=False)
+
+    async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
+        stored.append(now.source_uri)
+
+    async def record_write(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(declassify.labels, "record_write", record_write)
+    monkeypatch.setattr(move.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(move.documents_repo, "version_past", lambda v: v + 1)
+    monkeypatch.setattr(move.documents_repo, "build_document_row", lambda now, **kw: kw)
+    monkeypatch.setattr(writes.source_claims, "claim_source", claim_source)
+    monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
+    monkeypatch.setattr(writes.document_gate, "admit", admit)
+    monkeypatch.setattr(writes, "_store_edit", store_edit)
+    out = await _confirm()
+    assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    ((_, subject),) = world["audit"]
+    assert subject["rows"] == {"document": ["d1", "d3"]}
+
+
 async def test_a_reviewed_confirm_of_no_run_writes_its_audit_row_alone(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,6 +364,50 @@ async def test_a_reviewed_confirm_whose_audit_row_fails_answers_the_error(
     with pytest.raises(RuntimeError, match="cannot be written"):
         await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
     assert world["audit"] == []
+
+
+async def test_a_write_that_lands_after_a_review_with_an_earlier_stamp_still_waits(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An op's audit row lands after its time stamp, so of two writes of one run the newer
+    may land first. The review hashes only writes stamped `LANDED_S` before its read: the
+    newest it marks is older than any write still in flight, which waits for the next
+    review."""
+    now = to_naive_utc(datetime.now(UTC))
+
+    def write(at: datetime, memory_id: str) -> store.Declared:
+        return store.Declared(at, "memory.set", "bot", memory_id, memory_id, "", "", "r1", ())
+
+    old = write(now - timedelta(minutes=10), "m0")
+    landed = [old, write(now - timedelta(seconds=1), "m2")]
+    in_flight = write(now - timedelta(seconds=2), "m1")
+    reviews: list[datetime] = []
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return reviews[-1] if reviews else datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        since, before = to_naive_utc(kw["since"]), kw["before"][0]
+        return sorted(
+            (w for w in landed if since <= w.ts < before), key=lambda w: w.ts, reverse=True
+        )
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    body = {"org": "acme", "namespace": "team", "run": "r1", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    out = await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    ((_, subject),) = world["audit"]
+    assert (out.count, subject["reviewed_through"]) == (1, iso_utc_ms(old.ts))
+    reviews.append(old.ts)
+    landed.append(in_flight)
+    # By the next review both later writes have landed, and both wait for it.
+    monkeypatch.setattr(declassify, "LANDED_S", 0)
+    assert (await HANDLE(GovernanceDeclassifyInput(**body))).count == 2
 
 
 async def test_a_reviewed_preview_hashes_each_writes_revision(
