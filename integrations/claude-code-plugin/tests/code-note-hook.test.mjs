@@ -101,13 +101,14 @@ async function session(t, serve) {
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
 }
 
-/** The environment of a git that runs `first` before each `git status` and `search` before
- *  each `git grep`, and the file that lists what it was called with. */
-function slowGit(t, first, search = ":") {
+/** The environment of a git that runs `first` before each `git status`, `search` before each
+ *  `git grep` and `remote` before each `git remote`, and the file that lists what it was
+ *  called with. */
+function slowGit(t, first, search = ":", remote = ":") {
   const bin = temp(t, "loom-note-bin-");
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const calls = path.join(bin, "calls");
-  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; *" grep "*) ${search} ;; esac\nexec "${real}" "$@"\n`;
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; *" grep "*) ${search} ;; *" remote "*) ${remote} ;; esac\nexec "${real}" "$@"\n`;
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
 }
@@ -462,15 +463,26 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
   assert.equal(requests.length, 4, "no request is repeated");
 });
 
+test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const { dir, ask } = await session(t, () => new Promise(() => {}));
+  write(dir, "a.py", "a = 2\n");
+  const env = { ...SEND, ...slowGit(t, ":", ":", "sleep 0.6").env };
+  assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+});
+
 test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
   skip: process.platform === "win32",
 }, async (t) => {
-  // The commit of the answer comes after a second, the list of what changed since not at all.
-  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) =>
-    as_of ? new Promise(() => {}) : new Promise((r) => setTimeout(r, 1_000, { as_of: NOWHERE })),
-  );
+  // The list of what changed never comes, and once the server is asked `git status` does not
+  // end: only a comparison made before that has a line.
+  const { dir, tmp, requests, ask } = await session(t, (_, { as_of }) => {
+    fs.writeFileSync(path.join(tmp, "asked"), "");
+    return as_of ? new Promise(() => {}) : { as_of: NOWHERE };
+  });
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, "sleep 0.4").env };
+  const env = { ...SEND, ...slowGit(t, `[ ! -e "${path.join(tmp, "asked")}" ] || exec sleep 20`).env };
   const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
   assert.equal(await ask(["a.py"], { body, env }), `${NEWER("a.py")}\n${CANNOT_COMPARE}`);
   assert.deepEqual(
