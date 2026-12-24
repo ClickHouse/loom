@@ -378,8 +378,9 @@ async def evidence_recorded_by(
     The buffer is read first, since an event only moves from it to the table; one that a
     flush has taken and not yet stored is in neither. The statement reads the granules
     that hold its ids' events, found by the leading columns of the table's sort key,
-    whether or not `agent` holds one: its `LIMIT` is no bound on the read. No statement is
-    sent when the buffer answers for every id. A failed read raises."""
+    whether or not `agent` holds one; only the skip indexes on `credited_at` and `actor`
+    can leave a granule out. Its `LIMIT` is no bound on the read. No statement is sent
+    when the buffer answers for every id. A failed read raises."""
     wanted = {str(i) for i in memory_ids if i}
     buffered = wanted & {
         str(e["memory_id"])
