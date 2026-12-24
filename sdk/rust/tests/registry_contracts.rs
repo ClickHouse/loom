@@ -15828,6 +15828,11 @@ fn run_complete() {
         "run.complete:used_applied"
     );
     assert_eq!(
+        encoded["private_used"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:private_used"
+    );
+    assert_eq!(
         encoded["undelivered"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:undelivered"
@@ -16293,6 +16298,11 @@ fn run_retract_credit() {
         encoded["likely_used_retracted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.retract_credit:likely_used_retracted"
+    );
+    assert_eq!(
+        encoded["private_retracted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.retract_credit:private_retracted"
     );
     assert_eq!(
         encoded["events_written"],

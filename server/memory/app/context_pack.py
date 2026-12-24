@@ -18,8 +18,9 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from server.auth import reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
@@ -68,6 +69,7 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.api.models_trust import QuoteOut
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
+from server.memory.app import private_notes
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
@@ -1182,19 +1184,17 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
     return item[:kept].rstrip() + pointer if kept >= len(escape_data(label)) else ""
 
 
-def _other_pins(
-    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
-) -> PackedEvidence:
-    """Another namespace's pinned rows as evidence lines of at most `room` characters,
-    in the order listed (newest first), each with its use guidance and its label (out of
-    date, upstream changed, its scope, or an unconfirmed meeting or chat decision), from
-    `listed`, the guidance read of `pins`. Every line names its writer: none of them is
-    in the `memories` section, where a line with no `by=` is the reader's own."""
-    evidence = [
+def _listed_evidence(namespace: str, rows: list[Any], listed: RecallGuidance) -> list[EvidenceItem]:
+    """Another namespace's rows (its pins, or a person's private notes) as evidence, in the
+    order listed, each with its use guidance and its label (out of date, upstream changed,
+    its scope, or an unconfirmed meeting or chat decision), from `listed`, the guidance read
+    of `rows`. Every line names its writer: none of them is in the `memories` section, where
+    a line with no `by=` is the reader's own."""
+    return [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event, an upstream change, its scope or an
+            # A listed row is decided: only an event, an upstream change, its scope or an
             # unconfirmed meeting or chat decision labels it. Listed as the startup recall
             # lists, with no refuted or set-aside row.
             served_label=served_label.line_label(
@@ -1224,9 +1224,17 @@ def _other_pins(
             copied=_copied(r),
         )
         for r, use_guidance, flag, changed, t in zip(
-            pins, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
+            rows, listed.guidance, listed.flags, listed.upstream, listed.trust, strict=True
         )
     ]
+
+
+def _other_pins(
+    namespace: str, pins: list[Any], listed: RecallGuidance, room: int
+) -> PackedEvidence:
+    """Another namespace's pinned rows as evidence lines of at most `room` characters, in
+    the order listed (newest first)."""
+    evidence = _listed_evidence(namespace, pins, listed)
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
 
@@ -1333,6 +1341,133 @@ async def _pack_other_namespaces(st: _PackState) -> None:
         extra_meta={"namespaces": shown, "pins_cut": pins_cut},
         extra_chars=guides_chars,
         copied=copied,
+    )
+
+
+_PRIVATE_NOTES: Final = "private_notes"
+_PRIVATE_LISTED = 5  # not a setting: the section's token budget is the caller's knob
+# The section's default tokens in a pack with a query, whatever its mode: three lines at most.
+_PRIVATE_HITS_TOKENS = 150
+
+
+def _wants_private_notes(st: _PackState) -> bool:
+    """Whether the pack serves the caller's private notes: the request wants their section
+    or `memories`, which brings it, so a client that asks for `memories` alone gets them. No
+    other person can have reviewed one."""
+    asked = st.wanted(_PRIVATE_NOTES) or st.wanted("memories")
+    return asked and not st.input.reviewed_only
+
+
+async def _pack_private_notes(st: _PackState) -> None:
+    """The caller's own private notes about the pack's namespace, at a session start with no
+    query: the pinned ones, then the newest. A pack with a query prints the ones its memory
+    search found (`_put_private_hits`)."""
+    input = st.input
+    if input.query or input.mode != "startup" or not _wants_private_notes(st):
+        return
+    read = await private_notes.beside("context.pack", partial(_listed_private_notes, input), None)
+    if read is None:
+        return
+    home, rows, listed = read
+    # Shaped as a search's hits, for the call that reads a cut note whole (`_get_call`).
+    notes = [
+        SimpleNamespace(
+            row=r,
+            namespace=home,
+            memory_key=r.memory_key,
+            _row_identity=(r.agent, r.user_id, r.session_id),
+        )
+        for r in rows
+    ]
+    packed, printed, cut = _cut_lines(
+        input,
+        _PRIVATE_NOTES,
+        _listed_evidence(home, rows, listed),
+        notes,
+        st.default_section_tokens[_PRIVATE_NOTES],
+    )
+    for note in printed:
+        note_row(note.row)  # the revision this section read
+    _put_private_notes(
+        st, packed, [hit_row(n) for n in printed], extra_meta={"evidence_truncated": cut}
+    )
+
+
+async def _listed_private_notes(
+    input: ContextPackInput,
+) -> tuple[str, list[Any], RecallGuidance] | None:
+    """The caller's home, the notes about the pack's namespace it lists there and the use
+    guidance of each; None for a caller who has none. Listed as the namespace's own startup
+    recall lists (`_startup_listing`)."""
+    import server.memory.store as memory_repo
+
+    to = await private_notes.held(input.org, input.namespace)
+    if to is None:
+        return None
+    ident, shape = _startup_listing(
+        input, to.home, await current_serve_line(input.org, input.namespace)
+    )
+    shape |= {"private_tag": private_notes.tag(to.team), "limit": _PRIVATE_LISTED}
+    pinned, newest = await gather_or_cancel(
+        memory_repo.list_by_namespace(ident, pinned_only=True, **shape),
+        memory_repo.list_by_namespace(ident, **shape),
+    )
+    by_key: dict[str, Any] = {}
+    for r in [*pinned, *newest]:
+        by_key.setdefault(r.memory_key, r)
+    rows = list(by_key.values())[:_PRIVATE_LISTED]
+    return (to.home, rows, await _listed_guidance(input.org, rows)) if rows else None
+
+
+def _put_private_hits(st: _PackState, out: MemorySearchOutput) -> None:
+    """The private notes the pack's search found, with that search's own verdict: the team's
+    search can abstain beside them, and they beside it."""
+    input = st.input
+    hits = _without_transcript_rows(out.private_results)
+    if input.mode == "startup":
+        hits = _standing_only(hits)
+    if not hits:
+        return
+    abstain, confidence = out._private_verdict
+    packed, printed, cut = _hit_lines(input, _PRIVATE_NOTES, hits, _PRIVATE_HITS_TOKENS)
+    _put_private_notes(
+        st,
+        packed,
+        [hit_row(h, input.namespace) for h in printed],
+        receipts=[hit_item(h, input.namespace) for h in printed],
+        extra_meta={
+            "abstain": abstain,
+            "retrieval_confidence": confidence,
+            "evidence_truncated": cut,
+        },
+    )
+
+
+def _put_private_notes(
+    st: _PackState,
+    packed: PackedEvidence,
+    rows: list[tuple[str, str] | None],
+    *,
+    receipts: list[Item | None] | None = None,
+    extra_meta: dict[str, Any],
+) -> None:
+    """The `private_notes` section: `packed`'s lines, under the head line that names the one
+    person they are for, served beside the section's budget."""
+    if not packed.rendered:
+        return
+    head = f"{private_notes.head_line()}\n"
+    st.put(
+        _PRIVATE_NOTES,
+        head + packed.rendered,
+        citations=packed.citations,
+        rows=rows,
+        receipts=receipts,
+        guidance=[item.use_guidance for item in packed.kept],
+        kinds=[item.kind_state for item in packed.kept],
+        source_count=packed.source_count,
+        copied=_any_copied(packed.kept),
+        extra_chars=len(escape_data(head)),
+        extra_meta=extra_meta,
     )
 
 
@@ -1856,23 +1991,9 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     fills its share is left out and `evidence_truncated` is true; with every hit left
     out there is no section."""
     input = st.input
-    whole = [
-        _hit_evidence(
-            h,
-            input.namespace,
-            group=f"taken_up:{h.namespace}",
-            score=float(h.similarity or 0.0),
-            author=author_label([getattr(h, "author", "")]),
-        )
-        for h in taken
-    ]
-    budget = _section_budget(
-        input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
-    ) - _fence_reserve("taken_up_memories", whole)
-    evidence = cut_to_fit(whole, [_get_call(h, input) for h in taken], char_budget=budget)
-    packed = pack_evidence(evidence, char_budget=budget)
-    hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
-    printed = [hit_behind[id(item)] for item in packed.kept]
+    packed, printed, cut = _hit_lines(
+        input, "taken_up_memories", taken, st.default_section_tokens["taken_up_memories"]
+    )
     st.put(
         "taken_up_memories",
         packed.rendered,
@@ -1886,10 +2007,41 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
             "namespaces_skipped": list(out.namespaces_skipped),
-            # also when a hit's label filled its share and the hit has no line
-            "evidence_truncated": packed.truncated or not all(item.text for item in evidence),
+            "evidence_truncated": cut,
         },
     )
+
+
+def _hit_lines(
+    input: ContextPackInput, name: str, hits: list[Any], tokens: int
+) -> tuple[PackedEvidence, list[Any], bool]:
+    """`_cut_lines` of hits of namespaces other than the pack's, each line naming its
+    writer."""
+    whole = [
+        _hit_evidence(
+            h,
+            input.namespace,
+            group=f"{name}:{h.namespace}",
+            score=float(h.similarity or 0.0),
+            author=author_label([getattr(h, "author", "")]),
+        )
+        for h in hits
+    ]
+    return _cut_lines(input, name, whole, hits, tokens)
+
+
+def _cut_lines(
+    input: ContextPackInput, name: str, whole: list[EvidenceItem], hits: list[Any], tokens: int
+) -> tuple[PackedEvidence, list[Any], bool]:
+    """`whole`, the evidence of `hits`, as the lines of section `name`, `tokens` its default
+    budget, each cut to its share of it; the hits printed; and whether one was left out, also
+    when its label filled its share and it has no line."""
+    budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
+    evidence = cut_to_fit(whole, [_get_call(h, input) for h in hits], char_budget=budget)
+    packed = pack_evidence(evidence, char_budget=budget)
+    hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
+    printed = [hit_behind[id(item)] for item in packed.kept]
+    return packed, printed, packed.truncated or not all(item.text for item in evidence)
 
 
 def _standing_only(hits: list[Any]) -> list[Any]:
@@ -1901,7 +2053,9 @@ def _standing_only(hits: list[Any]) -> list[Any]:
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
     default_section_tokens = st.default_section_tokens
-    if not _runs(st.wanted, input, "memories"):
+    memories = _runs(st.wanted, input, "memories")
+    notes = _wants_private_notes(st)
+    if not memories and not (notes and input.query):
         return
     if not input.query:
         # Zero-query startup pack: opinionated pins+recency recall so a
@@ -1965,11 +2119,13 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # Marks a pack's search: it drops the undecided hits before its verdict, and a taken-up
-    # hit off the line before it cuts those.
+    # Marks a pack's search: its legs leave the caller's private notes to `private_results`,
+    # and it drops the undecided hits before its verdict, and a taken-up hit off the line
+    # before it cuts those.
     search_input._serve_line = line = await current_serve_line(input.org, input.namespace)
     # A row of another repository leaves in each leg's statement, whatever its rank.
     search_input._repo_tags = repo_tags = current_request_repos()
+    search_input._private_notes = notes
     # The search reads the list this pack resolved: one take-up read a pack. Its wait
     # for the taken-up hits ends while the sections have time left, so a home answer
     # that came in time is this section's whatever a taken-up namespace does.
@@ -1980,7 +2136,10 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
-    found = list(out.results or [])
+    _put_private_hits(st, out)
+    if not memories:
+        return
+    found = list(out.results)
     taken_up_found = list(out.taken_up_results)
     if input.mode == "startup":
         # A refuted or set-aside memory answers queries, never the primer: the memories and
@@ -2504,7 +2663,7 @@ def _section_work(
     st: _PackState, request: SearchRequest | None, plan: ReadPlan
 ) -> dict[str, Awaitable[Any]]:
     """The producer of every section but `decisions` and `taken_up_memories`, which the
-    memories section writes from its hits."""
+    memories section writes from its hits, as it does `private_notes` for a query."""
     input = st.input
     return {
         "skills": _pack_skills(st),
@@ -2520,6 +2679,7 @@ def _section_work(
         "knowledge": _pack_knowledge(st, request, plan),
         "conversations": _pack_conversations(st),
         "runs": _pack_runs(st),
+        _PRIVATE_NOTES: _pack_private_notes(st),
     }
 
 
@@ -2538,7 +2698,8 @@ async def _pack_scoped_ended(st: _PackState) -> None:
         st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
-# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs.
+# The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No
+# leg names `private_notes`: every caller's pack would say something of them.
 _PACK_SECTIONS: tuple[str, ...] = (
     "skills",
     "other_namespaces",
@@ -2605,8 +2766,9 @@ async def _gather_sections(
     else:
         cut: list[str] = []
         answers = await _sections_by(until, sections, cut)
-        # an unfinished count leaves no section out: the pack answers no count
-        st.cut.extend(name for name in cut if name != _SCOPED_ENDED)
+        # an unfinished count leaves no section out: the pack answers no count. Nor do the
+        # private notes, whose read runs, and is cut, for a caller who has none too.
+        st.cut.extend(name for name in cut if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
@@ -2698,6 +2860,14 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         governed_served=dict(prefix.governed_served),
         governed_at=dict(prefix.governed_at),
     )
+
+
+def _without_private_notes(prefix: _PackState) -> _PackState:
+    """The pack of `prefix` as the team's rows alone make it."""
+    st = _clone_pack(prefix)
+    for held in (st.sections, st.section_meta, st.item_rows, st.item_receipts, st.item_guidance):
+        held.pop(_PRIVATE_NOTES)
+    return st
 
 
 def _put_optional(
@@ -2939,6 +3109,8 @@ def _render_checked_pack(
         if receipt is not None and item is not None
         for other in other_claims(item.use_guidance, receipt.namespace)
     ]
+    if _PRIVATE_NOTES in st.sections:
+        out._team_part = _render_checked_pack(_without_private_notes(prefix), stack, hits)
     return out
 
 

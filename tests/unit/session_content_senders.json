@@ -669,7 +669,7 @@
     "sdk/python/loom/integrations/llamaindex.py": "d06590460615b3a0a97b397dfd0eb73430f70f10c0761dd37499ca04a94dcdf2",
     "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
     "sdk/python/loom/memory.py": "b01ad9db16907838753f24c1cb7707587a6773e6fd17c1604dbb33d604927aeb",
-    "sdk/python/loom/run.py": "5c81372c423802b8ca27d98e4526271c4a829750b712537cfabd538aed79739c",
+    "sdk/python/loom/run.py": "e242f7cceb0df990bb1cc0e85fafe6059fcb15ca4f1a397fd255995899c67f1f",
     "sdk/python/loom/session.py": "2f09ea7fe5dbc7f3b78ce50006c197a3271d939baeb310fe43c7e322906a72ba",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "26035863d6a81630e1a10c2045128b4483151ad9e4d13e9202d9c90054cf62d6",

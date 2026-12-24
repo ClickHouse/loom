@@ -21,7 +21,7 @@ session memories it wrote (captures, `server.memory.domain.capture_review`): its
 attests nothing and its audit rows say `self_review` (`Decider`). The namespace's
 automatic policy only rejects proposals at `reject_after_fails` fails (0 = never). Pass
 thresholds mark a proposal ready for review. A decision writes a full version and
-mirrors its status and tags onto embeddings.
+mirrors its status, its tags and whether it is attested onto embeddings.
 
 Where the regression suite that covers a proposal's key is required, an acceptance
 also needs the suite's checks satisfied for the exact content accepted, at the suite's
@@ -476,8 +476,10 @@ async def decide(
         await webhooks.announce([("memory.written", r) for r in to_write])
     # Every decided row, `active` included: write_versions_by_ids mirrors only
     # non-active flips, and an accepted proposal's mirror still says proposed. A keep of a
-    # capture changes its tags too, which a search filters on.
-    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags",))
+    # capture changes its tags too, which a search filters on. An acceptance writes or
+    # removes the attestation, carried as `verified`: the drift repair reaches the row
+    # only a grace period later.
+    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
     await _audit_decisions(
         org,
         namespace,

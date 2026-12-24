@@ -214,7 +214,8 @@ The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
 `procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
 the request asked for it. The `vocabulary` section has no leg: it reads the namespace's
-own terms, not a search. A request narrowed to one user or session does not run
+own terms, not a search. Neither has `private_notes`: a leg would tell every caller of a
+section only one person is served. A request narrowed to one user or session does not run
 `skills`, `other_namespaces`, `namespace_health` or `mentor`, which are not listed, nor
 `conversations` or `runs`, which are listed `skipped` with `identity`. A section without
 the words it searches by is listed `skipped` with `no_query`: `memories` outside a startup

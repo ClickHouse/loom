@@ -5105,6 +5105,9 @@ type PreviewMatch = wire.PreviewMatch
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
+// PrivateSignal is a model used by Loom operations.
+type PrivateSignal = wire.PrivateSignal
+
 // ProbeOut is a model used by Loom operations.
 type ProbeOut = wire.ProbeOut
 

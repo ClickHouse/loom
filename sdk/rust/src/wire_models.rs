@@ -5615,6 +5615,8 @@ pub enum ContextPackInputOnlySectionsItem {
     Skills,
     #[serde(rename = "vocabulary")]
     Vocabulary,
+    #[serde(rename = "private_notes")]
+    PrivateNotes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129320,6 +129322,8 @@ pub struct RunCompleteOutput {
     pub already_closed: bool,
     #[serde(default = "default_run_complete_output_used_applied")]
     pub used_applied: Integer,
+    #[serde(default = "default_run_complete_output_private_used")]
+    pub private_used: Integer,
     #[serde(default = "default_run_complete_output_undelivered")]
     pub undelivered: Integer,
     #[serde(default = "default_run_complete_output_evidence_applied")]
@@ -130049,6 +130053,25 @@ pub enum RunRowStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PrivateSignalSignal {
+    #[serde(rename = "used")]
+    Used,
+    #[serde(rename = "misled")]
+    Misled,
+    #[serde(rename = "likely_used")]
+    LikelyUsed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PrivateSignal {
+    pub memory_key: String,
+    pub signal: PrivateSignalSignal,
+    pub at: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRow {
@@ -130202,6 +130225,12 @@ pub struct RunRow {
         deserialize_with = "present_value"
     )]
     pub likely_used: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub private_signals: Option<Vec<PrivateSignal>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -132049,6 +132078,8 @@ pub struct RunRetractCreditOutput {
     pub misled_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_likely_used_retracted")]
     pub likely_used_retracted: Integer,
+    #[serde(default = "default_run_retract_credit_output_private_retracted")]
+    pub private_retracted: Integer,
     #[serde(default = "default_run_retract_credit_output_events_written")]
     pub events_written: Integer,
     #[serde(default = "default_run_retract_credit_output_more")]
@@ -165666,6 +165697,9 @@ fn default_run_complete_output_already_closed() -> bool {
 fn default_run_complete_output_used_applied() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_complete_output_private_used() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_run_complete_output_undelivered() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -166111,6 +166145,9 @@ fn default_run_retract_credit_output_misled_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_likely_used_retracted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_run_retract_credit_output_private_retracted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_retract_credit_output_events_written() -> Integer {

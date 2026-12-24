@@ -355,22 +355,11 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
     assert resp["result"]["instructions"] == "PRIMER"
 
 
-@pytest.mark.parametrize(
-    ("method", "params", "toolset"),
-    [
-        ("initialize", {}, None),
-        ("server/discover", {}, None),
-        ("resources/read", {"uri": "loom://primer"}, None),
-        ("prompts/get", {"name": "loom"}, "assistant"),
-    ],
-    ids=["initialize", "discover", "primer_resource", "assistant_prompt"],
-)
-def test_a_primer_render_reads_as_the_callers_token(
-    monkeypatch: pytest.MonkeyPatch, method: str, params: dict[str, Any], toolset: str | None
-) -> None:
-    """`initialize`, `server/discover`, the `loom://primer` resource and the assistant's
-    `loom` prompt read the caller's defaults with its token bound and its ClickHouse quota
-    key set, sent alone."""
+@pytest.fixture
+def defaults_read_as(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The subject of the bound token and the ClickHouse quota key, each time the caller's
+    defaults are read; the profile, the workspace line, the mentor line and the repository
+    read nothing."""
     from server.auth.context import current_auth
     from server.core.ch import quota_key_var
 
@@ -392,11 +381,49 @@ def test_a_primer_render_reads_as_the_callers_token(
         monkeypatch.setattr(mcp_primer, unread, _nothing)
     monkeypatch.setattr(mcp, "_code_connection", _no_repository)
     monkeypatch.setattr(mcp_primer, "_emit_mcp_event", lambda **_k: None)
+    return seen
 
+
+@pytest.mark.parametrize(
+    ("method", "params", "toolset"),
+    [
+        ("initialize", {}, None),
+        ("server/discover", {}, None),
+        ("resources/read", {"uri": "loom://primer"}, None),
+        ("prompts/get", {"name": "loom"}, "assistant"),
+    ],
+    ids=["initialize", "discover", "primer_resource", "assistant_prompt"],
+)
+def test_a_primer_render_reads_as_the_callers_token(
+    defaults_read_as: list[tuple[str, str]],
+    method: str,
+    params: dict[str, Any],
+    toolset: str | None,
+) -> None:
+    """`initialize`, `server/discover`, the `loom://primer` resource and the assistant's
+    `loom` prompt read the caller's defaults with its token bound and its ClickHouse quota
+    key set, sent alone."""
     req = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     out = asyncio.run(handle_request(req, auth=_VERIFIED, toolset=toolset))
     assert out is not None and "result" in out, out
-    assert seen and set(seen) == {("sa:client", "o:sa:client")}
+    assert defaults_read_as and set(defaults_read_as) == {("sa:client", "o:sa:client")}
+
+
+def test_an_anonymous_discover_reads_with_no_quota_key(
+    defaults_read_as: list[tuple[str, str]],
+) -> None:
+    """A `server/discover` with no token reads with no principal bound and sends no
+    ClickHouse quota key, though the task held a verified caller's."""
+    from server.auth.context import set_current_auth
+
+    async def after_a_verified_caller() -> dict[str, Any] | None:
+        set_current_auth(_VERIFIED)
+        req = {"jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {}}
+        return await handle_request(req, auth=None)
+
+    out = asyncio.run(after_a_verified_caller())
+    assert out is not None and "result" in out, out
+    assert defaults_read_as and set(defaults_read_as) == {("", "")}
 
 
 # ---- Server-assigned Mcp-Session-Id ----
@@ -669,9 +696,7 @@ def test_coding_toolset_initialize_instructions_are_the_compact_form() -> None:
 # ---- the startup recall ----
 
 RECALLED = "<memories>\n- [memory:ns/db/units] amounts are in cents\n</memories>"
-CALLER = AuthInfo(
-    subject="sa:bot", org="acme", namespaces=("n",), roles=(), is_service_account=True
-)
+CALLER = principal(org="acme", namespaces=("n",), subject="sa:bot")
 DEFAULTS = {"org": "acme", "namespace": "n", "agent": "bot"}
 
 
