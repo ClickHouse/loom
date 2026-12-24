@@ -229,7 +229,8 @@ server/knowledge/app/ingest.py::_queue_media::timeout::1                        
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
-server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
+server/knowledge/app/ingest_run.py::_write_source::1                                   logged_only_nonanswer  # the ingest worker's source write stage; the job ends in a state (_after_failure)
+server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other counts against the item's revision alone (a program's own error on an unmirrored source is also logged), and the page goes on
 server/knowledge/app/item_derive.py::_Page.unstamped::1                                logged_only_nonanswer  # the derive worker's check for items a build derived from the stored text: a failed check waits its hour as one that ended, from where it was (logged for an unmirrored source), and the repair still runs
 server/knowledge/app/item_derive.py::_alias_round::1                                   logged_only_nonanswer  # the derive worker's alias catch-up: one org's failure is noted on the pass and logged, and a later pass takes the org up again
@@ -256,6 +257,7 @@ server/knowledge/app/mcp_worker_authorize.py::finish::1                         
 server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
 server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
+server/knowledge/app/media_projection.py::project::timeout::1                          deadline  # cut at what the probe's bound left, or at a rate limit; the projection answers cut, its hours a floor
 server/knowledge/app/mode_advice.py::clear::1                                          write  # clearing the moves a committed mode change applied or dismissed from the source's advice: the change stands, and the daily run recomputes the advice
 server/knowledge/app/mode_advice.py::run_pass::1                                       logged_only_nonanswer  # the daily mode advice pass: one namespace's failure is noted on the pass, and its advice waits for a later pass
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
@@ -619,8 +621,8 @@ server/memory/app/entity_suggest_pass.py::_attempted::1                         
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/evidence_turns.py::_reach::1                                         noted_by_caller  # returns the error: evidence_rows notes memory.evidence: turn_links_unread through _unlinked if a row names a thread
 server/memory/app/expiry.py::_after_expiry::1                                          write
-server/memory/app/expiry.py::_record_mirror_failures::1                                write
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
+server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry

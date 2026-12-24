@@ -2279,6 +2279,9 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
+    # Match a literal part of the document address in any case. Empty matches
+    # every address. Not with delimiter or deleted_only.
+    uri_contains: str = Field(default="", max_length=2048)
     # Also list soft-deleted and superseded documents (their `superseded` is True). A
     # replaced document is live and listed whatever this says; see `exclude_replaced`.
     include_superseded: bool = False

@@ -625,10 +625,13 @@ class TurnResult:
     links_behind: list[str] = field(default_factory=list)
     # A rolling source's clock, once every replica keeps the window (`rolling_turn`);
     # None for any other source. The addresses the turn wrote, whose older versions
-    # `purge_replaced` purges, and the copies it derived again before their window ended.
+    # `purge_replaced` purges, and the copies it derived again before their window ended;
+    # and the media copies it handed to transcription again, whose jobs write them later,
+    # so `rederived` never counts them.
     rolling: rolling.Clock | None = None
     rolling_written: list[str] = field(default_factory=list)
     rederived: int = 0
+    rederive_queued: int = 0
     # {reason, action, at}, as the sync state records it: set by `end_disabled`, with
     # the status `upstream_disabled`, and only then.
     disabled: dict[str, str] | None = None
@@ -2221,7 +2224,9 @@ async def rederive_unlisted(
     """The due copies an incremental listing left out (`listed`, by file id), earliest due
     first, `ROLLING_LOOKUPS_PER_TURN` at most: each file read on its own (`look_up`) and
     handled by `sync_file`. A file given up on at its stored revision takes no lookup,
-    since `sync_file` would not fetch it. A file that is gone, trashed or reached by none
+    since `sync_file` would not fetch it, and neither does a media file whose job at that
+    revision is still open (`media_sources.job_open`, a job the daily quota holds), since
+    the job writes its copy. A file that is gone, trashed or reached by none
     of the source's items is not derived again, and is counted: the next full listing
     retires its copy. A failed lookup leaves the file to the next sweep. The sweep is
     recorded (`rolling.SWEPT_KEY`) once every due copy it took was looked up: a rate
@@ -2232,10 +2237,13 @@ async def rederive_unlisted(
         return
     due: list[tuple[datetime, str]] = []
     for file_id, d in stored.items():
-        if file_id in listed or _given_up(turn, file_id, d["source_revision"]):
+        revision = d["source_revision"]
+        if file_id in listed or _given_up(turn, file_id, revision):
             continue
         derived_at, uri = parse_iso_aware(d.get("derived_at")), d["source_uri"]
-        if clock.due(derived_at, uri) != "keep":
+        if clock.due(derived_at, uri) != "keep" and not await media_sources.job_open(
+            src, turn, uri, revision
+        ):
             due.append((clock.due_at(derived_at, uri), file_id))
     due.sort()
     gone = 0
@@ -3332,8 +3340,9 @@ async def sync_file(
 
     async def fetch_and_write() -> str:
         if fmt := media_kind_of(str(f.get("mimeType") or "")):
-            # Transcribed, never fetched here: the job reads the file and its access again.
-            return await _queue_media(src, f, uri, fmt, run, turn)
+            # Transcribed, never fetched here: the job reads the file and its access again,
+            # and a due copy is transcribed again the same way.
+            return await _queue_media(src, f, uri, fmt, run, turn, rederive=rederive)
         # Read last, once the pass bound let the fetch go ahead.
         permissions = await read_access() if read_access else access_list.UNREAD
         outcome = await _fetch_and_write(
@@ -3365,12 +3374,20 @@ async def sync_file(
 
 
 async def _queue_media(
-    src: KnowledgeSource, f: dict[str, Any], uri: str, fmt: str, run: Pass, turn: TurnResult
+    src: KnowledgeSource,
+    f: dict[str, Any],
+    uri: str,
+    fmt: str,
+    run: Pass,
+    turn: TurnResult,
+    *,
+    rederive: bool = False,
 ) -> str:
     """A listed audio or video file handed to transcription (`media_sources.queue_item`)
     under the route `_servable` found for it: its job streams the file at its listed
-    revision and writes the transcript at `uri`, the copy keeping the file's revision. A
-    source whose credential a job does not open (a crawl's) gives the file up."""
+    revision and writes the transcript at `uri`, the copy keeping the file's revision.
+    `rederive`: the file's copy is due before its rolling window ends, so the job derives
+    it again. A source whose credential a job does not open (a crawl's) gives the file up."""
     if src.credential_mode not in media_sources.DRIVE_MODES:
         return give_up(f, turn, media.transcription_failed("unsupported_source"))
     ref = MediaSourceRef(
@@ -3386,7 +3403,7 @@ async def _queue_media(
     # `sync_item` runs `_servable` before the fetch, which stored the route it found.
     route = run.routes[(fmt, extractors.endpoint_for(fmt, media_type))]
     return await media_sources.queue_item(
-        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=turn
+        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=turn, rederive=rederive
     )
 
 
@@ -4446,9 +4463,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         detail.pop("dependency_hold", None)
     _count_extractors(detail, turn)
     detail.update(turn.kind_state)
-    if turn.rederived:
-        prior = detail.get(rolling.REDERIVED_KEY)
-        detail[rolling.REDERIVED_KEY] = (prior if type(prior) is int else 0) + turn.rederived
+    _add_count(detail, rolling.REDERIVED_KEY, turn.rederived)
+    _add_count(detail, rolling.REDERIVE_QUEUED_KEY, turn.rederive_queued)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
         detail["blocked"] = blocked
@@ -4487,6 +4503,14 @@ def _record_pending(detail: dict[str, Any], turn: TurnResult, *, transcribing: b
         detail["pending_transcription"] = turn.pending_transcription
     elif not transcribing:
         detail.pop("pending_transcription", None)
+
+
+def _add_count(detail: dict[str, Any], key: str, n: int) -> None:
+    """Add `n` to the running count `key` of the sync state `detail` (0 when it holds none
+    or not a whole number); nothing for none."""
+    if n:
+        prior = detail.get(key)
+        detail[key] = (prior if type(prior) is int else 0) + n
 
 
 def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:

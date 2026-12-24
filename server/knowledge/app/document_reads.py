@@ -667,6 +667,7 @@ async def _ordinary_rows(
         tags_none=input.tags_none,
         dated=date_range(input.since, input.until),
         uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+        uri_contains=input.uri_contains,
         order=input.order,
         cursor=request.cursor,
         limit=input.limit + 1,

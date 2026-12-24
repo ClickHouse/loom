@@ -2115,10 +2115,12 @@ SYNC_FIELDS: dict[str, type] = {
     "facets_written": int,
     "facets_dropped": int,
     "facet_rules": dict,
-    # A rolling source's: the copies derived again since it began rolling, and when its
-    # window began to apply ('' while it is not rolling); the age of its oldest live copy
-    # and the copies the governance pass removed at their window's end, none derived again.
+    # A rolling source's: the copies derived again since it began rolling, and the media
+    # copies handed to transcription again, whose jobs write them later; when its window
+    # began to apply ('' while it is not rolling); the age of its oldest live copy and the
+    # copies the governance pass removed at their window's end, none derived again.
     "rederived_total": int,
+    "rederive_queued": int,
     "rolling_since": str,
     "max_derived_age_s": int,
     "purged_unrederived": int,

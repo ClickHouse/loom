@@ -180,7 +180,7 @@ def test_memory_get_and_list_read_consistently(monkeypatch: pytest.MonkeyPatch) 
 
     seen: list[bool] = []
 
-    async def _get(inp: Any) -> Any:
+    async def _get(inp: Any, **_: Any) -> Any:
         seen.append(sequential_reads_active())
         return MemoryGetOutput(found=False)
 
