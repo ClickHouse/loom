@@ -459,7 +459,7 @@ def test_the_journal_files() -> None:
         "375_memory_change_requests.sql",
         "376_github_retention_gate.sql",
         "377_private_notes_gate.sql",
-        "377_entity_pairs.sql",
+        "378_entity_pairs.sql",
     ]
 
 
