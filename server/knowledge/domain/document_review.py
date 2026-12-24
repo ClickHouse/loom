@@ -268,6 +268,10 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
     ),
+    "knowledge.source.worker.put_identities": (
+        "stores a page of a worker source's users and groups, which decide who reads the "
+        "source's documents, and the turn's state; it writes no document"
+    ),
 }
 
 # writers whose act is never refused: they own the text they write

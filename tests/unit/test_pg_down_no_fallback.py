@@ -271,6 +271,10 @@ _SIGNED_IN = (
     "writes its rows"
 )
 _STATIC = "answers from the deployment's configuration"
+_NO_WORKER = (
+    "proves its turn before it reads or writes a row, and refuses a caller that is no "
+    "service account, as the test's is, with CLAIM_LOST"
+)
 _DOCUMENTS_DROPPED = (
     "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
     "head of one (a row found is kept only by its Postgres head, and the read answers 503); "
@@ -439,6 +443,7 @@ EXEMPT: dict[str, str] = {
         _SIGNED_IN,
     ),
     "knowledge.formats": _STATIC,
+    "knowledge.source.worker.put_identities": _NO_WORKER,
     "memory.for_file": _DOCUMENTS_DROPPED,
 }
 
@@ -649,6 +654,18 @@ def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, A
     noted = answer.get("degraded", [])
     assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
     assert down["attempts"], "the documents part answered without trying Postgres"
+    assert _writes(down["ch"].calls) == []
+
+
+def test_an_identity_page_of_no_worker_is_refused_before_any_row(down: dict[str, Any]) -> None:
+    # Fails when knowledge.source.worker.put_identities reads the registry or the turn's
+    # state, Postgres's under its authority, or writes a ClickHouse row, before it has
+    # refused a caller that is no service account.
+    body = {"org": "o", "namespace": "n", "name": "src", "claim": "c", "seq": 1}
+    r = down["client"].post("/v1/knowledge.source.worker.put_identities", json=body)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "CLAIM_LOST", r.text
+    assert down["attempts"] == []
     assert _writes(down["ch"].calls) == []
 
 
