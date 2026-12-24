@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CONTAINER_STATE_WORDS,
   STUCK_HINT,
   type AccessRule,
   type HeldDocument,
@@ -23,6 +24,7 @@ import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
+import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -629,6 +631,46 @@ describe("SourceDetailsDialog", () => {
       "Issues and their comments, Projects, Project updates, Project documents",
     );
     expect(screen.queryByText("File kinds")).toBeNull();
+  });
+
+  // Fails when a private team loses its lock, a public one gains it, or the read of a team's
+  // members shows as its code rather than in words.
+  it("locks a private team and words how its members were read, to a caller shown it in full", async () => {
+    const team = { status: "ok", documents: 2 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      kind: "linear",
+      config: {},
+      items: [{ type: "workspace" }],
+      teams: [
+        { ...team, id: "t1", key: "ENG", name: "Engineering", private: false },
+        { ...team, id: "t2", key: "SEC", name: "Security", private: true, acl_state: "members_over_limit" },
+        // As a namespace admin the team does not admit is shown it: its name and state alone.
+        { id: "t3", key: "OPS", name: "Operations", status: "ok", private: true, listing_state: "fresh" },
+      ],
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const security = (await screen.findByText("Security")).closest("li") as HTMLElement;
+    expect(within(security).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    expect(security).toHaveTextContent(CONTAINER_STATE_WORDS.members_over_limit);
+    expect(security).not.toHaveTextContent("members_over_limit");
+    const operations = screen.getByText("Operations").closest("li") as HTMLElement;
+    expect(within(operations).getByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeInTheDocument();
+    for (const code of ["ok", "unread", "members_over_limit"])
+      expect(operations).not.toHaveTextContent(CONTAINER_STATE_WORDS[code] ?? code);
+    const engineering = screen.getByText("Engineering").closest("li") as HTMLElement;
+    expect(within(engineering).queryByRole("img", { name: PRIVATE_TEAM_LABEL })).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 
   // Fails when a stuck repository reads "No access", loses its stuck line or the hint, or a

@@ -1200,7 +1200,9 @@ the second path above: it reads the consent, admits its person, an org admin who
 reaches a namespace the consent names, or an admin of one of those namespaces
 (`authz.row_reach`), and answers anyone else as for an unknown id. None of the three notes
 a row's namespace, so a call of one is filed under no namespace and judged by no
-namespace's history rules.
+namespace's history rules. None of the three keeps a stored answer, so a repeat of a
+keyed call is decided again: `delegation.list` is read-only, and `credentials.list` and
+`delegation.revoke` declare `replays=False`.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
@@ -4055,9 +4057,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   and `memory.cross_promote` read a `high` row by key and copy it to another namespace
   with its label; each writes its own audit row (both are `audit=True` ops), which
   records the copy.
-  `memory.get` (with or without `as_of`), `memory.get_by_id` and `memory.bulk_get` never
-  serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
-  do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
+  `memory.get` (with or without a time field), `memory.get_by_id`, `memory.bulk_get` and
+  `memory.history` never serve a `high` row past its retention window, and a key labelled
+  `high` in any version is `high` over its whole history
+  ([past-time reads](../features/memory/past-time-reads.md#what-a-past-time-read-never-returns));
+  `memory.evidence` still does until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
   A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
   `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,

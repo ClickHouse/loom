@@ -559,7 +559,21 @@ strong links first, and counts the rest as capped.
 | derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
 | unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
 | retraction | every class and every alias                                            | when a document is deleted or retired                               |
-| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links` and `assert_aliases`; no op calls them yet           |
+| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
+
+`assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
+is given and tombstones the owned keys it names, touching no other row of the owner, so
+one person's assertion is written or retracted beside another person's of the same
+class. Each assertion passes the registry as above; the per-item cap does not apply. An
+agent's finding, a record of a schema that declares `link`
+([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
+record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
+link with `assert_links` over the `agent:` class and retracts with `assert_exact` the
+confirmations of a link it moved or of another user's record; `knowledge.links.confirm`
+writes one person's decided assertion with `assert_exact`. Both hold one lease per
+finding and read the record's head under it (`server/knowledge/app/findings.py`). A
+write whose record is no longer the key's newest active one asserts nothing: a later
+write of the key links it, and a record erased or retired since needs no link.
 
 A derive reads each written source item's stored row, never a fetch: its contributors
 (`Contributor`) read the text an agent's read serves of it, tags and fields with the
@@ -1396,6 +1410,20 @@ that serves a copy's links without the link that reached the copy still holds it
 proof. The answer retains their proof (`source_publication`), which checks each copy
 again before the answer is sent, so access that ends between the read and the answer
 refuses it, as for every other read that serves a copy.
+
+A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
+than a document head, as an owner and as an other end (`findings.resolve_records`): one
+keyed head read of the records for every finding address of the batch and one schema read
+per distinct schema, gathered, and neither when the batch holds no finding address. The
+record is a live node of kind `record` in its own namespace, titled with its title
+field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
+namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
+whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
+record's own label columns are not read), only for a token not bounded to one user, since
+records are keyed with no user, and only while the record is active. Otherwise, and when either read fails, the finding's links
+are dropped and the read still answers. A row a finding owns is kept when its record
+resolves in the row's namespace, which then counts as the namespace of an item asserting
+the link the reader may read.
 
 ### Joining, order and cursors
 
@@ -2647,7 +2675,7 @@ build writes is erased by this one.
   `pending_items`, `holds_items`, `retract_source_rows`, `mark_source_pending` and the
   inserts; `end_rows`, `alias_rows`, `owned_alias_addresses`.
 - `server/knowledge/app/item_links_write.py`: `links_open`, `may_hold_rows`, `plan`,
-  `assert_links`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
+  `assert_links`, `assert_exact`, `assert_aliases`, `on_wave`, `unsourced`, `retract_source`,
   `retract_late`, `holds_items`, `behind`, `catch_up`, `carry_on_move`, `record_move`,
   `preview_plan`.
 - `server/knowledge/domain/source_profile.py`: `SourceProfile`, `LinkFieldRule`,
@@ -2686,6 +2714,10 @@ build writes is erased by this one.
   `downgrade_for`, `due_versions`, `fill_serving`, `below_floor_count`.
 - `server/knowledge/app/links_expand.py`: `prepare`, `following`, `decorate` and
   `shed_linked`, a search's `expand.links`.
+- `server/knowledge/domain/findings.py`: `SchemaLink`, `parse_link`, `loads_link`,
+  `link_relation`, `finding_address`, `parse_finding_address`, `finding_title`; and
+  `server/knowledge/app/findings.py`: `check_link`, `prepare`, `record_written`,
+  `handle_knowledge_links_confirm`, `resolve_records`, an agent's finding.
 - `server/knowledge/api/models_links.py`: `LinksRequest`, `ExpandRequest`, the `graph`
   models and `LinkedItem`.
 - `server/erasure/store/steps_item_links.py`: the namespace and user erasure steps.

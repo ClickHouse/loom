@@ -4716,6 +4716,11 @@ fn memory_record_write() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.record.write:conflicts"
     );
+    assert_eq!(
+        encoded["finding"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.record.write:finding"
+    );
 }
 #[test]
 fn memory_record_query() {
@@ -6636,6 +6641,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:slack_private_channels"
     );
     assert_eq!(
+        encoded["linear_private_team_members"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.list:linear_private_team_members"
+    );
+    assert_eq!(
         encoded["revoked_sources"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:revoked_sources"
@@ -8198,6 +8208,20 @@ fn knowledge_source_held() {
         encoded["revision"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.held:revision"
+    );
+}
+#[test]
+fn knowledge_links_confirm() {
+    let value: clickhouse_loom::KnowledgeLinksConfirmInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"finding\":\"sample\",\"from_address\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeLinksConfirmOutput = serde_json::from_str("{\"finding\":\"sample\",\"relation\":\"sample\",\"from_address\":\"sample\",\"to_address\":\"sample\",\"authority\":\"strong\",\"asserters\":[],\"written\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["basis"],
+        serde_json::from_str::<serde_json::Value>("\"decided\"").unwrap(),
+        "knowledge.links.confirm:basis"
     );
 }
 #[test]
@@ -12561,6 +12585,11 @@ fn namespace_get() {
         encoded["attribution_opt_out"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:attribution_opt_out"
+    );
+    assert_eq!(
+        encoded["facet_person_grouping"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:facet_person_grouping"
     );
     assert_eq!(
         encoded["created_at"],

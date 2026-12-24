@@ -346,6 +346,7 @@ function memoryLine(key: string, agent: string | undefined, identity: Identity):
 interface InspectorProps {
   identity: Identity;
   verifyWriter?: boolean;
+  expectedId?: string;
   memoryKey: string;
   onClose: () => void;
   onChanged: () => void;
@@ -382,6 +383,32 @@ function parsesAsJson(text: string) {
   }
 }
 
+/** The app drawer reads a selected memory under the identity that wrote it. */
+export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "identity" | "memoryKey">) {
+  const agent = useStore((s) => s.inspectedAgent);
+  const owner = useStore((s) => s.inspectedOwner);
+  const scope = useStore((s) => s.inspectedScope);
+  const writer = useMemo(
+    () => ({
+      ...identity,
+      namespace: scope?.namespace ?? identity.namespace,
+      agent: agent || identity.agent,
+      ...owner,
+    }),
+    [identity, agent, owner, scope],
+  );
+  return (
+    <MemoryInspector
+      identity={writer}
+      verifyWriter={scope?.exact}
+      expectedId={scope?.memoryId}
+      memoryKey={memoryKey}
+      onClose={() => useStore.getState().inspect(null)}
+      onChanged={() => useStore.getState().bumpMemoriesVersion()}
+    />
+  );
+}
+
 /**
  * Right-edge drawer showing one memory: value, metadata, tags, provenance,
  * related rows, history and lineage. The footer holds Edit, Ask about this, a More menu with
@@ -398,6 +425,7 @@ function parsesAsJson(text: string) {
 export function MemoryInspector({
   identity,
   verifyWriter,
+  expectedId,
   memoryKey,
   onClose,
   onChanged,
@@ -564,6 +592,8 @@ export function MemoryInspector({
   };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
     const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    // The same writer can save the key again after a deletion.
+    if (expectedId && row.memory_id !== expectedId) return NOT_FOUND;
     // The namespace holds no such key and the reader has a private note under it, which is
     // read and written in the namespace it names, never here.
     if (row.namespace && row.namespace !== identity.namespace) {
@@ -579,7 +609,7 @@ export function MemoryInspector({
       return NOT_FOUND;
     }
     return row;
-  }, [identity, memoryKey, verifyWriter]);
+  }, [identity, memoryKey, verifyWriter, expectedId]);
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.

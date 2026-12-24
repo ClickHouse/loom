@@ -27,6 +27,12 @@ UNTRUSTED_CLASSES: Final = frozenset({"imported", "external"})
 EvidenceClass = Literal["", "firsthand", "reported", "inferred"]
 
 
+def copied_class(source_class: str) -> str:
+    """`source_class` when it is a class of text copied from outside Loom
+    (`UNTRUSTED_CLASSES`), else '': what a record serves so that a reader fences its text."""
+    return source_class if source_class in UNTRUSTED_CLASSES else ""
+
+
 def machine_authored(*author_kinds: str) -> bool:
     """True when any stored author kind is a bot or an agent; '' (unknown) is False."""
     return any(k in MACHINE_AUTHOR_KINDS for k in author_kinds)

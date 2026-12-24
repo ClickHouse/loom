@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -72,7 +72,7 @@ import {
 } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
-import { LoadingSkeleton, PageHeader, SectionHeading, TabTrigger, Unavailable } from "../../components/ui";
+import { LoadingSkeleton, PageHeader, SectionHeading, Summary, TabTrigger, Unavailable } from "../../components/ui";
 import { Skeleton, TableSkeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -82,6 +82,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
+import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -151,7 +152,7 @@ const SchemaChecksPanel = lazy(() => import("./SchemaChecks").then((m) => ({ def
 const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
 // The Definitions tab's code loads the same way, with the client the memory drawer shares.
 const DefinitionsPanel = lazy(() => import("./Definitions").then((m) => ({ default: m.DefinitionsPanel })));
-// The Corrections tab's code loads the same way, with its client and the correction's view.
+// The Corrections view's code loads the same way, with its client and the correction's view.
 const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ default: m.CorrectionsPanel })));
 // The Upstream changes tab's code loads the same way, with its client and Compare.
 const UpstreamChangesPanel = lazy(() =>
@@ -190,9 +191,8 @@ const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default
  *                  content, and the repairs
  *   - Definitions: the names whose definitions differ, then the shared definitions, each with
  *                  whether it is governed
- *   - Reports:     the problem reports filed about the namespace's knowledge
- *   - Corrections: the recorded investigations of doubtful shared knowledge, each opened in
- *                  place of the list with its stages, evidence and cost
+ *   - Reports:     the problems people flagged and the Corrections view, where an
+ *                  investigation opens with its stages, evidence and cost
  *   - Upstream changes: the memories that rest on a memory that changed, one group per
  *                  changed upstream, each settled by edge
  *   - Entity suggestions: the pairs of entity addresses that may name one entity, each
@@ -209,7 +209,7 @@ const LinkAuditsPanel = lazy(() => import("./LinkAudits").then((m) => ({ default
  * Browse: what a person reads, each tab there for a role that reads it.
  *   - Auto-resolved: memories Loom retired on its own (`memory.auto_supersede`), each
  *                  with an Undo (`memory.restore`)
- *   - Exceptions:  pairs an admin said may coexist, of conflicting memories or of definitions
+ *   - Conflicts: includes the pairs an admin allowed to coexist, even with none pending
  *   - Stewardship: who answers for each shared memory, and what keeps a steward from acting
  *   - Schema checks: every schema check attached in the namespace, by state, each opened
  *                  on its document or its memory
@@ -238,7 +238,30 @@ type QueueTab =
   | "link_audits"
   | "entity_suggestions"
   | "other";
-// One name per tab, for its trigger and the document title.
+const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
+  conflicts:
+    "Compare memories that disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
+  exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
+  stewardship:
+    "Choose who checks a shared memory or document and how often. For example, ask the support team to review the refund policy every 90 days.",
+  schema_checks:
+    "Catch outdated database instructions. If a saved query uses orders.total and the column changes, a schema check flags the memory or document that mentions it.",
+  curator:
+    "Choose what to review next. Curator checks this namespace when you open the page. Opening a finding leaves the memory unchanged.",
+  definitions:
+    "Agree on what a term means when agents answer questions. If Sales counts active customers over 30 days and Finance uses 90, label each definition with its team.",
+  reports:
+    "Track problems people flag in memories and documents. Take a report to investigate it, ask for evidence or record a resolution. See Corrections for agent investigations.",
+  corrections:
+    "Review what an agent investigated and which changes it proposes. A correction can start from a report or from other evidence, such as a run.",
+};
+
+// A direct link names the exact view. Both views share one tab and one place in the worklist.
+function parentTab(view: QueueTab | null): QueueTab | null {
+  return view === "exceptions" ? "conflicts" : view === "corrections" ? "reports" : view;
+}
+
 const QUEUE_TABS: Record<QueueTab, string> = {
   conflicts: "Conflicts",
   meetings_chat: "Meetings and chat",
@@ -261,6 +284,64 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   entity_suggestions: "Entity suggestions",
   other: "Other",
 };
+
+const HOW_TO: Partial<Record<QueueTab, { title: string; steps: string[] }>> = {
+  stewardship: {
+    title: "Who can review an item?",
+    steps: [
+      "An admin opens a shared memory’s More actions menu or a document’s row menu and chooses Stewardship.",
+      "Choose a person with direct writer or admin access who can sign in, or an active group with members. Set a review interval of 30 to 730 days. The fallback steward covers existing assignments.",
+      "A signed-in writer can choose Review from the item’s actions here. Confirm the content, ask for evidence or request a correction. A later edit calls for another review.",
+    ],
+  },
+  schema_checks: {
+    title: "How to check a saved query",
+    steps: [
+      "Open the shared memory or document preview and expand Schema check. An admin chooses Attach check and selects a registered ClickHouse source.",
+      "Name the database, table and column the instructions rely on. Add the expected type if it matters. Loom reads the schema without running the saved query.",
+      "A writer or admin can choose Run check. Drift means something no longer matches. Open the result, check the query and update the instructions or the check.",
+    ],
+  },
+  definitions: {
+    title: "How agents use definitions",
+    steps: [
+      "Ask your agent to save each meaning as a definition for the whole namespace. Give each one a separate key, such as definition/active-sales and definition/active-finance, and the same term, such as active customer.",
+      "Choose Applies to for each meaning to specify its team, product or dates. If the difference is a mistake, open the memory and correct it.",
+      "An admin can choose Share with every agent here from the memory’s menu. When an agent searches memory for the term or one of its aliases, the approved definition comes first.",
+    ],
+  },
+  reports: {
+    title: "How to report a problem",
+    steps: [
+      "With writer access, open the memory or document that gave the wrong answer and choose Report a problem. Explain what is wrong and include the correct source if you know it.",
+      "For a missing answer, choose Report missing knowledge. For example, ask the team to add the return window for online orders.",
+      "An admin takes the report and records the outcome. If an agent investigates, open the report to see its linked corrections. Filing a report leaves the original content unchanged.",
+    ],
+  },
+  corrections: {
+    title: "When to review a correction",
+    steps: [
+      "Use Awaiting review to find changes proposed by an agent. Open a correction to check its inputs, evidence and proposed edits.",
+      "Compare the proposed text with the source before approving or rejecting the plan. An investigation can also end without proposing changes.",
+      "Use Reports for the original problem and its resolution. A report can be handled directly, without an agent investigation.",
+    ],
+  },
+};
+
+function ReviewGuide({ view }: { view: QueueTab }) {
+  const guide = HOW_TO[view];
+  if (!guide) return null;
+  return (
+    <details className="mb-4 text-sm">
+      <Summary>{guide.title}</Summary>
+      <ol className="mt-2 mb-0 max-w-2xl list-decimal space-y-2 pl-5 text-text-muted">
+        {guide.steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+    </details>
+  );
+}
 
 /** The worklist kinds with no tab of their own, which the Other tab lists. */
 export const OTHER_KINDS = [
@@ -312,8 +393,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
-  { tab: "reports", kinds: ["report"], icon: "flag" },
-  { tab: "corrections", kinds: ["correction"], icon: "pencil", own: "knowledge.corrections.cancel" },
+  { tab: "reports", kinds: ["report", "correction"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
@@ -321,22 +401,21 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "link_audits", kinds: ["extractor_audit_due"], icon: "check-in-circle" },
   { tab: "other", kinds: OTHER_KINDS, icon: "list-bulleted" },
 ];
-/** The To decide tabs that hold more than what waits (the Duplicates tab's repairs and merges,
+/** The To decide tabs that also show history (exceptions, duplicate repairs and merges,
  *  the Definitions list, the Reports history, the Corrections history, the decisions marked
  *  wrong, every extractor's audit): with nothing waiting they are under Browse, with no
  *  count. Meetings and chat is there once a decision is marked wrong, or while it is open. */
 const ALSO_BROWSED: readonly QueueTab[] = [
+  "conflicts",
   "duplicates",
   "definitions",
   "reports",
-  "corrections",
   "meetings_chat",
   "link_audits",
 ];
 /** The Browse tabs in order. */
 const BROWSE: readonly { tab: QueueTab; icon: IconName }[] = [
   { tab: "auto", icon: "flash" },
-  { tab: "exceptions", icon: "line-in-circle" },
   { tab: "stewardship", icon: "user" },
   { tab: "schema_checks", icon: "database" },
   { tab: "curator", icon: "light-bulb" },
@@ -350,7 +429,7 @@ const GROUPS = [
 type Work = ReviewWork | "failed" | null;
 
 /** What a To decide tab holds by `work`: `hidden` when the caller's role is shown none of
- *  its kinds, `unknown` when a count of them is not known, or is a floor of 0 (a read cut
+ *  its kinds, `unknown` when no count is known, or the total is a floor of 0 (a read cut
  *  short before it found any), else its count and whether that is a floor; null until the
  *  answer is read. */
 export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unknown" | KindCount | null {
@@ -358,16 +437,20 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   if (work === "failed") return "unknown";
   const shown = kinds.filter((k) => !work.hidden.includes(k));
   if (shown.length === 0) return "hidden";
-  if (shown.some((k) => !work.counts[k])) return "unknown";
-  const counted = shown.map((k) => work.counts[k]);
+  // A known positive count is still a lower bound when another kind could not be counted.
+  const counted = shown.map((k) => work.counts[k]).filter(Boolean);
   const n = counted.reduce((sum, k) => sum + k.n, 0);
-  const capped = counted.some((k) => k.capped);
+  const capped = counted.length < shown.length || counted.some((k) => k.capped);
   return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
 }
 
 /** Whether a To decide tab's count says something waits in it. */
 const waits = (w: ReturnType<typeof tabWork> | undefined): w is KindCount =>
   w !== null && typeof w === "object" && w.n > 0;
+
+function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
+  return waits(count) ? `${label} (${fmtInt(count.n)}${count.capped ? "+" : ""})` : label;
+}
 
 /** Who decides a tab's kinds, for a role that reads them and settles none; null otherwise.
  *  Where the role still decides some of them (`own`), it names who decides the rest. */
@@ -484,15 +567,17 @@ export function ReviewQueue() {
   // What the role reads of each queue the page knows a gate for: a queue whose count is not
   // known is offered only to a role not known to be refused it, and one that holds more
   // than what waits is under Browse for a role that reads it.
+  const canReadReports = callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null;
+  const canReadCorrections = callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null;
   const reads: Partial<Record<QueueTab, boolean>> = {
+    conflicts: true,
     proposals: proposalsReason === null,
     suggestions: callReason("memory.suggestions", queueRole, whoami, identity.namespace) === null,
     duplicates: duplicatesReason === null,
     definitions:
       definitionsReason === null ||
       callReason("memory.definitions.disputes", queueRole, whoami, identity.namespace) === null,
-    reports: callReason("knowledge.reports.list", queueRole, whoami, identity.namespace) === null,
-    corrections: callReason("knowledge.corrections.list", queueRole, whoami, identity.namespace) === null,
+    reports: canReadReports || canReadCorrections,
     meetings_chat: callReason("decision.review_queue", queueRole, whoami, identity.namespace) === null,
     link_audits: linkAuditsReason === null,
     entity_suggestions: entityAdmin,
@@ -508,7 +593,8 @@ export function ReviewQueue() {
   // The tab picked or asked for by the address (`?tab=`), so a link, a reload and Back
   // reopen it. With none, the page opens the first To decide tab that holds something once
   // the counts are read (`choose`), and null says nothing waits.
-  const [tab, setTab] = useState<QueueTab | null>(readTab);
+  const [view, setTab] = useState<QueueTab | null>(readTab);
+  const tab = parentTab(view);
   const [choose, setChoose] = useState(() => readTab() === null);
   // A link or browser history can change the tab without remounting the page. An address
   // that asks for none leaves the tab as it is.
@@ -592,7 +678,17 @@ export function ReviewQueue() {
   // count is not known (a count cut short before it found any is not known), so a
   // namespace switch does not keep the previous namespace's tab. It waits for the role, so
   // a queue whose count is not known is not opened for a role refused it.
-  const first = (DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null;
+  const reports = tabWork(work, ["report"]);
+  const corrections = tabWork(work, ["correction"]);
+  // Prefer a known positive count, then a view whose count failed. Its list loads independently.
+  const entryView = (t: QueueTab | null) => {
+    if (t !== "reports" || !canReadCorrections) return t;
+    if (!canReadReports) return "corrections";
+    if (waits(reports)) return "reports";
+    if (waits(corrections)) return "corrections";
+    return corrections === "unknown" && reports !== "unknown" ? "corrections" : "reports";
+  };
+  const first = entryView((DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null);
   const counted = !wholeNamespace || readFor === scopeKey;
   useEffect(() => {
     if (!choose || work === null || !counted || queueRole.loading) return;
@@ -640,7 +736,7 @@ export function ReviewQueue() {
   const pick = (t: QueueTab | null) => {
     setChoose(false);
     setTab(t);
-    setMarkedFirst(t === "meetings_chat" && group === "browse");
+    setMarkedFirst(t === "meetings_chat" && browse.some((b) => b.tab === t));
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
     // An item's key belongs to the two tabs that read it: Proposals opens the pending
@@ -655,7 +751,7 @@ export function ReviewQueue() {
     // A review candidate belongs to the Learnings tab, which opens its review.
     if (t !== "learnings") setViewParam("candidate", null);
     // A correction, and the report the corrections are filtered to, belong to the
-    // Corrections tab.
+    // Corrections view.
     if (t !== "corrections") for (const key of ["correction", "for_report"]) setViewParam(key, null);
     // The name the differing definitions are filtered to belongs to Definitions.
     if (t !== "definitions") setViewParam("term", null);
@@ -666,20 +762,30 @@ export function ReviewQueue() {
     // The extractor picked belongs to Link audits.
     if (t !== "link_audits") for (const key of ["audit_source", "audit_extractor"]) setViewParam(key, null);
   };
-  const decides = tab ? DECIDE.find((d) => d.tab === tab && d.tab !== "other") : undefined;
+  const decides =
+    view === "corrections"
+      ? { kinds: ["correction"], own: "knowledge.corrections.cancel" as const }
+      : view === "reports"
+        ? { kinds: ["report"], own: undefined }
+        : DECIDE.find((d) => d.tab === view && d.tab !== "other");
   const decidesOwn =
     decides?.own !== undefined && callReason(decides.own, queueRole, whoami, identity.namespace) === null;
   const decider = decides ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
+  const help = view && TAB_HELP[view];
 
   return (
     <PageContainer>
       <PageHeader
         title="Review queue"
-        tab={tab ? QUEUE_TABS[tab] : undefined}
-        description="Decide what waits for a person in this namespace, and browse what Loom resolved, who answers for each shared memory and the schema checks."
+        tab={view ? QUEUE_TABS[view] : undefined}
+        description={
+          help
+            ? undefined
+            : "Use To decide for pending decisions. Browse shows past decisions, review assignments and checks on shared knowledge."
+        }
       >
         <ScopeBadge kind="namespace" value={identity.namespace} />
       </PageHeader>
@@ -700,12 +806,30 @@ export function ReviewQueue() {
         choose || work === null ? (
           <TableSkeleton label="Loading the review queue" />
         ) : (
-          <p className="m-0 text-sm text-text-muted" role="status">
-            Nothing waits for a decision in {identity.namespace}.
-          </p>
+          <>
+            <p className="m-0 text-sm text-text-muted" role="status">
+              Nothing waits for a decision in {identity.namespace}.
+            </p>
+            <nav aria-label="Browse the review queue" className="mt-4 flex flex-wrap gap-x-4 gap-y-2">
+              {browse.map(({ tab: destination }) => (
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  key={destination}
+                  onClick={() => {
+                    pick(destination);
+                    focusViewHeading();
+                  }}
+                >
+                  {QUEUE_TABS[destination]}
+                </Link>
+              ))}
+            </nav>
+          </>
         )
       ) : (
-        <Tabs value={tab} onValueChange={(t) => pick(t as QueueTab)}>
+        <Tabs value={tab} onValueChange={(t) => pick(entryView(t as QueueTab))}>
           <div ref={strip}>
             <Tabs.TriggersList className="mb-5" aria-label={group === "browse" ? "Browse" : "To decide"}>
               {group === "decide"
@@ -727,13 +851,36 @@ export function ReviewQueue() {
                   ))}
             </Tabs.TriggersList>
           </div>
+          {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
           {decider && (
             <p id={deciderId} className="mt-0 mb-4 text-sm text-text-muted">
               {decider}
             </p>
           )}
           <Tabs.Content value="conflicts" aria-describedby={describedBy}>
-            <ConflictsPanel />
+            <div className="mb-4">
+              <ButtonGroup
+                aria-label="Conflict views"
+                options={[
+                  { value: "conflicts", label: "Open conflicts" },
+                  { value: "exceptions", label: "Exceptions" },
+                ]}
+                selected={view === "exceptions" ? "exceptions" : "conflicts"}
+                onClick={(v) => {
+                  if (v !== view) pick(v === "exceptions" ? "exceptions" : "conflicts");
+                }}
+              />
+            </div>
+            {view === "exceptions" ? (
+              <AllowlistPanel
+                onDefinitions={() => {
+                  pick("definitions");
+                  focusViewHeading();
+                }}
+              />
+            ) : (
+              <ConflictsPanel />
+            )}
           </Tabs.Content>
           <Tabs.Content value="meetings_chat" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's decisions are a new panel. */}
@@ -761,12 +908,9 @@ export function ReviewQueue() {
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
               {/* Keyed by namespace: another namespace's rows are a new panel. */}
-              <AutoResolvedPanel key={scopeKey} />
+              <AutoResolvedPanel key={scopeKey} active={tab === "auto"} />
             </Tabs.Content>
           )}
-          <Tabs.Content value="exceptions">
-            <AllowlistPanel />
-          </Tabs.Content>
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
             {proposalsReason ? (
@@ -806,6 +950,7 @@ export function ReviewQueue() {
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
+            <ReviewGuide view="definitions" />
             {/* Keyed by namespace: another namespace's definitions are a new panel. Always
                 mounted while the tab is open: the panel shows the reason itself. */}
             <Suspense fallback={<TableSkeleton label="Loading definitions" />}>
@@ -822,6 +967,7 @@ export function ReviewQueue() {
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="stewardship">
+            <ReviewGuide view="stewardship" />
             {/* Keyed by namespace: another namespace's stewards are a new panel. It reads each
                 time the tab opens. */}
             <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
@@ -829,6 +975,7 @@ export function ReviewQueue() {
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="schema_checks">
+            <ReviewGuide view="schema_checks" />
             {/* Keyed by namespace: another namespace's checks are a new panel. It reads each
                 time the tab opens. */}
             <Suspense fallback={<TableSkeleton label="Loading schema checks" />}>
@@ -836,23 +983,44 @@ export function ReviewQueue() {
             </Suspense>
           </Tabs.Content>
           <Tabs.Content value="reports" aria-describedby={describedBy}>
-            {/* Keyed by namespace: another namespace's reports are a new panel. The panel reads
-                for a role that reaches the list, and tells any other what it needs. */}
-            <Suspense fallback={<TableSkeleton label="Loading reports" />}>
-              <ReportsPanel key={scopeKey} />
-            </Suspense>
+            <div className="mb-4">
+              <ButtonGroup
+                aria-label="Report views"
+                options={[
+                  { value: "reports", label: viewLabel("Reports", reports) },
+                  { value: "corrections", label: viewLabel("Corrections", corrections) },
+                ]}
+                selected={view === "corrections" ? "corrections" : "reports"}
+                onClick={(v) => {
+                  if (v !== view) pick(v === "corrections" ? "corrections" : "reports");
+                }}
+              />
+            </div>
+            {view === "reports" && canReadCorrections && corrections === "unknown" && (
+              <p className="mt-0 mb-3 text-sm text-text-muted">
+                The correction count is unavailable. Open Corrections to check the list.
+              </p>
+            )}
+            {view === "corrections" && canReadReports && reports === "unknown" && (
+              <p className="mt-0 mb-3 text-sm text-text-muted">
+                The report count is unavailable. Open Reports to check the list.
+              </p>
+            )}
+            <ReviewGuide key={view} view={view === "corrections" ? "corrections" : "reports"} />
+            {view === "corrections" ? (
+              <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
+                <CorrectionsPanel key={scopeKey} />
+              </Suspense>
+            ) : (
+              <Suspense fallback={<TableSkeleton label="Loading reports" />}>
+                <ReportsPanel key={scopeKey} />
+              </Suspense>
+            )}
           </Tabs.Content>
           <Tabs.Content value="curator">
             {/* Keyed by namespace: another namespace's findings are a new panel. It reads each
                 time the tab opens, and tells a role that cannot read the report what it needs. */}
             <CuratorPanel key={scopeKey} />
-          </Tabs.Content>
-          <Tabs.Content value="corrections" aria-describedby={describedBy}>
-            {/* Keyed by namespace: another namespace's corrections are a new panel. The panel
-                reads for a role that reaches the list, and tells any other what it needs. */}
-            <Suspense fallback={<TableSkeleton label="Loading corrections" />}>
-              <CorrectionsPanel key={scopeKey} />
-            </Suspense>
           </Tabs.Content>
           <Tabs.Content value="upstream" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's notes are a new panel. It reads each
@@ -2420,7 +2588,15 @@ function mergeUndone(a: Map<string, string>, b: Map<string, string>): Map<string
   return out;
 }
 
-function AutoResolvedPanel() {
+function AutoResolvedPanel({ active }: { active: boolean }) {
+  // Pages survive a tab switch. A request to open a drawer belongs only to the latest selection on this visit.
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), [active]);
+  const beginLookup = () => {
+    lookup.current?.abort();
+    lookup.current = new AbortController();
+    return lookup.current.signal;
+  };
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -2443,8 +2619,7 @@ function AutoResolvedPanel() {
   // The panel is keyed by namespace, so a reply that lands after it goes is dropped.
   const mounted = useRef(true);
   const loadingRef = useRef(false);
-  // The last page removes Load more, which held the focus: it goes to the first Undo that
-  // page added, else the last one in the list.
+  // The last page removes Load more, so the first added action takes focus.
   const listBox = useRef<HTMLDivElement>(null);
   const focusAdded = useRef<number | null>(null);
   const oldest = (rows ?? []).map((r) => r.ts).reduce(earlierTime, "");
@@ -2459,7 +2634,7 @@ function AutoResolvedPanel() {
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
@@ -2472,14 +2647,75 @@ function AutoResolvedPanel() {
     [identity.org, identity.namespace, reload],
   );
 
+  // Both a status refresh and Undo can replace the focused action. Check focus when the
+  // reply arrives so moving away during the request keeps the user's new selection.
+  const beforeUpdate = useRef<HTMLElement | null>(null);
+  const rememberFocus = () => {
+    const focused = document.activeElement;
+    beforeUpdate.current = focused instanceof HTMLElement && listBox.current?.contains(focused) ? focused : null;
+  };
+  useLayoutEffect(() => {
+    const previous = beforeUpdate.current;
+    beforeUpdate.current = null;
+    if (active && previous && !previous.isConnected && document.activeElement === document.body) {
+      const key = previous.dataset.focusKey;
+      if (key) keyedTarget(key)?.focus();
+    }
+  }, [rows, active, outcome, undone]);
+
+  // A drawer write can restore a retired memory or delete its replacement. Keep the loaded pages and cursor.
+  const memoriesVersion = useStore((s) => s.memoriesVersion);
+  const [checkedVersion, setCheckedVersion] = useState(memoriesVersion);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!active || !rows?.length || loadingMore || checkedVersion === memoriesVersion) return;
+      try {
+        const refreshed: AutoResolvedRow[] = [];
+        // Each row names at most two of the 5,000 IDs accepted in one status read.
+        const batch = 2500;
+        for (let i = 0; i < rows.length && live(); i += batch) {
+          const part = await autoResolvedNow(
+            { org: identity.org, namespace: identity.namespace },
+            rows.slice(i, i + batch),
+            { signal: queueReadSignal(signal) },
+          );
+          refreshed.push(...part);
+        }
+        if (!live()) return;
+        rememberFocus();
+        setRows(refreshed);
+        setCheckedVersion(memoriesVersion);
+        // Keep local Undo results unless the memory has since been retired or removed again.
+        setOutcome((current) => {
+          const next = new Map(current);
+          for (const r of refreshed) {
+            const key = entryKey(r);
+            if (outcome.get(key) !== "restored" || current.get(key) !== "restored") continue;
+            // Only an automatic cleanup undo cleared the expiry in the first place.
+            const expiredAgain = r.current?.expired && CLEAN_UP_REASONS.includes(r.reason);
+            if (expiredAgain || r.current?.status === "deleted" || r.current?.status === "superseded") next.delete(key);
+          }
+          return next;
+        });
+      } catch (error) {
+        if (live()) toastError("Couldn't refresh retired memories", error, { read: true });
+      }
+    },
+    [active, rows, loadingMore, memoriesVersion, checkedVersion],
+  );
+
   useAbortableEffect(
     (signal, live) => {
       if (!oldest) return;
       // Re-reads from the oldest row on show up to now (audit.list has no upper bound);
       // capped at UNSUPERSEDED_MAX_PAGES, and what is known stays on screen meanwhile.
-      listUnsuperseded({ org: identity.org, namespace: identity.namespace }, { since: oldest, signal })
+      listUnsuperseded(
+        { org: identity.org, namespace: identity.namespace },
+        { since: oldest, signal: queueReadSignal(signal) },
+      )
         .then((m) => {
           if (!live()) return;
+          rememberFocus();
           setUndone((prev) => mergeUndone(prev, m));
           setUndoneSince(oldest);
         })
@@ -2489,7 +2725,7 @@ function AutoResolvedPanel() {
           if (live()) setUndoneSince(oldest);
         });
     },
-    [identity.org, identity.namespace, oldest],
+    [identity.org, identity.namespace, oldest, checkedVersion],
   );
 
   // A row retired again after an undo is retired, so the undo must be the later event, and
@@ -2572,6 +2808,7 @@ function AutoResolvedPanel() {
       const became = await runUndo(r);
       if (!mounted.current) return;
       const restored = became === "restored";
+      rememberFocus();
       setOutcome((m) => new Map(m).set(k, became));
       const said = restored
         ? `Restored ${r.memory_key}`
@@ -2589,39 +2826,111 @@ function AutoResolvedPanel() {
     }
   };
 
+  // A memory can be the replacement in one record and retired in another.
+  const unavailable = useMemo(() => {
+    const states = new Map<string, AutoResolvedRow["current"]>();
+    for (const r of rows ?? []) {
+      if (r.current) states.set(r.memory_id, r.current);
+      if (r.replacement) states.set(r.superseded_by, r.replacement);
+    }
+    // Undoing a replacement leaves any independent expiry in force.
+    for (const r of rows ?? []) {
+      if (CLEAN_UP_REASONS.includes(r.reason) && outcome.get(entryKey(r)) === "restored") states.delete(r.memory_id);
+    }
+    return (id: string) => {
+      const state = states.get(id);
+      return state?.status === "deleted" ? "Deleted" : state?.expired ? "Expired" : null;
+    };
+  }, [rows, outcome]);
+  const undoState = (r: AutoResolvedRow) => {
+    const state = outcome.get(entryKey(r)) ?? (CLEAN_UP_REASONS.includes(r.reason) ? cleanUpState(r) : null);
+    if (state === "gone" || state === "too_late") return state;
+    if (state === "restored" || undoneBefore(r)) return "restored";
+    if (state === "undo") return "undo";
+    // Without the row it retired behind, an Undo could only be an unguarded restore.
+    if (!r.superseded_by) return null;
+    // A guarded restore cannot undo a later deletion or a different retirement.
+    if (
+      r.current?.status === "deleted" ||
+      (r.current?.status === "superseded" && r.current.superseded_by !== r.superseded_by)
+    )
+      return "gone";
+    return known(r) ? "undo" : "checking";
+  };
+  const opensMemory = (r: AutoResolvedRow) =>
+    !unavailable(r.memory_id) ||
+    (r.superseded_by && r.superseded_by_key && !CLEAN_UP_REASONS.includes(r.reason) && !unavailable(r.superseded_by));
+  const inspected = useStore((s) => s.inspectedMemoryKey);
+  const nav = useRowNav({
+    enabled: active && !inspected && !!rows?.some((r) => opensMemory(r) || undoState(r) === "undo"),
+  });
+  // Both links return to the first action left on the same retirement if their opener disappears.
+  const rowFocusKey = (r: AutoResolvedRow) => `retirement:${identity.namespace}:${entryKey(r)}`;
+  const memoryLink = (
+    r: AutoResolvedRow,
+    kind: "retired" | "replacement",
+    id: string,
+    key: string,
+    primary: boolean,
+  ) => {
+    const focusKey = rowFocusKey(r);
+    const reason = unavailable(id);
+    if (reason) {
+      const lastTarget = kind === "retired" && !opensMemory(r) && undoState(r) !== "undo";
+      return (
+        <div
+          className="text-sm text-text-muted"
+          data-focus-key={lastTarget ? focusKey : undefined}
+          tabIndex={lastTarget ? -1 : undefined}
+        >
+          <span className="block break-all font-mono text-xs">{key}</span>
+          <span>{reason}</span>
+        </div>
+      );
+    }
+    return (
+      <MemoryKey
+        focusKey={focusKey}
+        primary={primary}
+        kind={kind}
+        beginLookup={beginLookup}
+        memoryId={id}
+        memKey={key}
+      />
+    );
+  };
+
   const status = (r: AutoResolvedRow) => {
-    const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
-    const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
+    const o = undoState(r);
     if (o === "gone") {
       return <span className="text-sm text-text-muted">Changed since</span>;
     }
     if (o === "too_late") {
       return <span className="text-sm text-text-muted">Can no longer be restored</span>;
     }
-    if (o === "restored" || undoneBefore(r)) {
+    if (o === "restored") {
       return (
         <span className="inline-flex items-center gap-1 text-sm text-success">
           <Icon name="check" size="sm" aria-hidden="true" /> Restored
         </span>
       );
     }
-    if (o !== "undo") {
-      // Without the row it retired behind, an Undo could only be an unguarded restore.
-      if (!r.superseded_by) return null;
-      if (!known(r)) return <span className="text-sm text-text-muted">Checking…</span>;
-    }
+    if (o === null) return null;
+    if (o === "checking") return <span className="text-sm text-text-muted">Checking…</span>;
     return (
       <Unavailable reason={restoreReason}>
-        <Button
+        <BusyButton
           type="secondary"
           htmlType="button"
           iconLeft="history"
+          data-focus-key={rowFocusKey(r)}
+          data-row-open={opensMemory(r) ? undefined : ""}
           onClick={() => undo(r)}
-          disabled={busy.has(entryKey(r))}
+          busy={busy.has(entryKey(r))}
           aria-label={`Undo retirement of ${r.memory_key}`}
         >
           Undo
-        </Button>
+        </BusyButton>
       </Unavailable>
     );
   };
@@ -2637,15 +2946,15 @@ function AutoResolvedPanel() {
         kind="empty"
         icon="secure"
         title="Nothing retired automatically"
-        description="Memories Loom retires on its own in the last 30 days show here, each with an Undo."
+        description="No automatic retirements were recorded in the last 30 days. Pending disagreements appear in Conflicts."
       />
     );
   }
   return (
-    <div>
+    <div ref={nav}>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
-        Memories Loom retired on its own in the last 30 days. They no longer come back in recall, but history keeps
-        them. Undo brings one back. An expired memory can be brought back for 14 days.
+        The last 30 days of automatic retirements. Retired memories stay in history and leave normal searches. Undo
+        brings a memory back. An expired memory can be restored for 14 days.
       </p>
       <p className="sr-only" aria-live="polite">
         {announcement}
@@ -2660,14 +2969,14 @@ function AutoResolvedPanel() {
           headers={[
             { label: "Key" },
             { label: "Why" },
-            { label: "Behind" },
+            { label: "Replaced by" },
             { label: "Retired", width: "120px" },
             { label: <span className="sr-only">Undo</span>, width: "140px" },
           ]}
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: <span className="block min-w-0 truncate font-mono text-xs">{r.memory_key}</span> },
+              { label: memoryLink(r, "retired", r.memory_id, r.memory_key, true) },
               {
                 label: (
                   <span className="text-sm">
@@ -2679,6 +2988,8 @@ function AutoResolvedPanel() {
               {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
+                ) : r.superseded_by && r.superseded_by_key ? (
+                  memoryLink(r, "replacement", r.superseded_by, r.superseded_by_key, !!unavailable(r.memory_id))
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
@@ -2711,7 +3022,7 @@ function AutoResolvedPanel() {
 
 // ─── Exceptions (allowlist) panel ──────────────────────────────────────
 
-function AllowlistPanel() {
+function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const identity = useIdentity();
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
@@ -2734,7 +3045,7 @@ function AllowlistPanel() {
     (signal, live) => {
       setRefreshing(true);
       setError(null);
-      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal })
+      listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (live()) setRows(r.rows || []);
         })
@@ -2763,6 +3074,7 @@ function AllowlistPanel() {
     try {
       await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
       toast("Removed", "ok");
+      reviewDecided();
       setReload((n) => n + 1);
     } catch (e) {
       toastError("Failed", e);
@@ -2778,7 +3090,8 @@ function AllowlistPanel() {
         kind="empty"
         icon="line-in-circle"
         title="No allowed exceptions"
-        description="Pairs of memories or of definitions that an admin said may coexist. A pair is added by Allow both, on a conflict or on a name whose two definitions differ."
+        description="An admin creates an exception by choosing Allow both on a conflict or on two definitions that disagree. Unresolved conflicts have no exception yet."
+        action={{ label: "Open Definitions", onClick: onDefinitions }}
       />
     );
   }
@@ -2894,16 +3207,34 @@ function PeerSide({
 }
 
 /** A key can belong to several writers. Resolve the exact identity on demand. */
-function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
+function MemoryKey({
+  focusKey,
+  memoryId,
+  memKey,
+  beginLookup,
+  kind,
+  primary,
+}: {
+  focusKey?: string;
+  primary?: boolean;
+  kind?: "retired" | "replacement";
+  memoryId: string;
+  memKey: string;
+  beginLookup?: () => AbortSignal;
+}) {
   const { org, namespace } = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
   const open = async () => {
+    const signal = beginLookup?.();
     setOpening(true);
     try {
-      const row = await getMemoryById(org, memoryId, { omit_high_value: true });
-      if (!mounted.current) return;
+      const row = await getMemoryById(org, memoryId, {
+        omit_high_value: true,
+        signal: signal && queueReadSignal(signal),
+      });
+      if (!mounted.current || signal?.aborted) return;
       if (
         !row.found ||
         row.namespace !== namespace ||
@@ -2914,9 +3245,16 @@ function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
         toast("This memory is no longer available here.", "error");
         return;
       }
-      inspect(memKey, { agent: row.agent, userId: row.user_id, sessionId: row.session_id, namespace, exact: true });
+      inspect(memKey, {
+        memoryId,
+        agent: row.agent,
+        userId: row.user_id,
+        sessionId: row.session_id,
+        namespace,
+        exact: true,
+      });
     } catch (e) {
-      if (mounted.current) toastError("Couldn't open the memory", e, { read: true });
+      if (mounted.current && !signal?.aborted) toastError("Couldn't open the memory", e, { read: true });
     } finally {
       if (mounted.current) setOpening(false);
     }
@@ -2927,10 +3265,14 @@ function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
       type="button"
       size="sm"
       weight="mono"
-      aria-label={`Open memory ${memKey}`}
-      disabled={opening}
+      data-focus-key={focusKey}
+      data-row-open={primary ? "" : undefined}
+      aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
+      aria-disabled={opening || undefined}
       className="max-w-full break-all text-left underline"
-      onClick={() => void open()}
+      onClick={() => {
+        if (!opening) void open();
+      }}
     >
       {memKey}
     </Link>

@@ -8,6 +8,8 @@ test_knowledge_source_slack and the API of `tests.unit.linear_fake`."""
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,9 +18,16 @@ from server.core.errors import BadConfigError
 from server.core.hashing import sha256_text
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
+    KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import mirrors, source_gates, source_probes, source_sync
+from server.knowledge.app import (
+    mirrors,
+    source_controls,
+    source_gates,
+    source_probes,
+    source_sync,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds
 from server.knowledge.domain import sources as domain
@@ -32,6 +41,7 @@ from tests.unit.test_knowledge_sources import NS, ORG
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 KEY = "lin_api_unit-test-key"
+DASHBOARD_SOURCES = Path(__file__).resolve().parents[2] / "frontend/src/lib/knowledgeSources.ts"
 MIRROR = "acl-0123456789abcdef01234567"
 MEMBERS = {"private_teams": {"access": "members"}}
 NAMESPACE = {"private_teams": {"access": "namespace"}, "private_teams_attested": True}
@@ -64,6 +74,15 @@ def test_the_attestation_is_stored_as_its_time_and_statement_hash_and_answered_a
     answered = kinds.entry_options(src)
     assert answered is not None and answered["private_teams_attested"] is True
     assert answered["archived"] == "keep"  # the default
+
+
+def test_the_dashboard_shows_the_statement_whose_hash_is_stored() -> None:
+    """Fails when the attestation the add form asks a person to tick differs from the
+    statement whose SHA-256 the stored attestation holds."""
+    text = DASHBOARD_SOURCES.read_text(encoding="utf-8")
+    shown = re.search(r'export const PRIVATE_TEAMS_ATTESTATION =\s*"([^"]*)";', text)
+    assert shown is not None, f"PRIVATE_TEAMS_ATTESTATION not found in {DASHBOARD_SOURCES.name}"
+    assert shown.group(1) == kind.PRIVATE_TEAMS_ATTESTATION
 
 
 def test_a_source_of_project_items_answers_none_of_the_team_options() -> None:
@@ -182,6 +201,52 @@ def test_member_access_needs_sign_in_and_mirrored_sources(
     assert tracker.requests == [] and world.store.rows == {}
 
 
+@pytest.mark.parametrize(
+    ("auth", "mirrored", "admin", "self_service", "offered", "reason"),
+    [
+        (True, True, True, True, True, None),
+        (False, True, True, True, False, "members_need_auth"),
+        (True, False, True, True, False, domain.REASON_MIRRORED_SOURCES_OFF),
+        (True, True, False, True, False, None),  # a caller who may not add sources
+        (True, True, True, False, False, None),  # add answers on no one's call
+    ],
+)
+def test_the_list_offers_member_access_where_the_add_check_takes_it(
+    world: _World,
+    tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+    auth: bool,
+    mirrored: bool,
+    admin: bool,
+    self_service: bool,
+    offered: bool,
+    reason: str | None,
+) -> None:
+    """Fails when `linear_private_team_members` offers member access where an add of it
+    is refused, withholds it where the add takes it, or answers a caller who may not add
+    sources: the dashboard shows the members choice by it."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", mirrored)
+    monkeypatch.setattr(settings, "knowledge_source_self_service_enabled", self_service)
+
+    async def is_admin(org: str, namespace: str) -> bool:
+        return admin
+
+    monkeypatch.setattr(source_controls, "is_admin", is_admin)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert listed.linear_private_team_members is offered
+    if admin and self_service:
+        tracker.team(1, "ENG")
+        added = app.handle_knowledge_source_add(_add(MEMBERS).model_copy(update={"dry_run": True}))
+        if offered:
+            assert asyncio.run(added).dry_run
+        else:
+            refused = _refusal(added)
+            assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", reason)
+
+
 def test_namespace_access_and_its_attestation_go_together(
     world: _World, tracker: FakeTracker
 ) -> None:
@@ -189,6 +254,7 @@ def test_namespace_access_and_its_attestation_go_together(
     refused = _refusal(app.handle_knowledge_source_add(_add(unattested)))
     assert refused["reason"] == "private_teams_not_attested"
     assert "--private-teams-attested" in refused["message"]
+    assert "the dashboard (Add a source, Private teams)" in refused["message"]
     refused = _refusal(
         app.handle_knowledge_source_add(_add({**MEMBERS, "private_teams_attested": True}))
     )

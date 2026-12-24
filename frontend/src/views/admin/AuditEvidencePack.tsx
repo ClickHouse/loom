@@ -26,8 +26,8 @@ import {
   utcMinute,
   windowOf,
 } from "../../lib/compliance";
-import { ApiError, errorRequestId } from "../../lib/errors";
-import { humanizeError, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
+import { ApiError } from "../../lib/errors";
+import { errorLine, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { openFileSink, SinkTooLarge, type FileSink } from "../../lib/fileSink";
 import { isOpAbsent } from "../../lib/opAbsent";
 
@@ -62,14 +62,12 @@ type Export =
   | { state: "done"; written: number; filename: string }
   | { state: "failed"; message: string };
 
-/** The line a refused Check shows: the upgrade line for a server that does not serve the op
- *  yet, the server's words with each file's size for a pack too large, else the error with
- *  its request id. */
-function refusalLine(error: unknown): string {
+/** The line a refused Check or Export shows: the upgrade line for a server that does not
+ *  serve the op yet, else the error with its request id. Check only estimates, so its line
+ *  is a read's; a Check refused as too large adds each file's size under it. */
+function checkOrExportLine(error: unknown, action: "check" | "export"): string {
   if (isRolloutIncomplete(error) || isOpAbsent(error)) return ROLLOUT_LINE;
-  const line = humanizeError(error);
-  const rid = errorRequestId(error);
-  return rid && !line.includes(rid) ? `${line} Request id ${rid}.` : line;
+  return errorLine(error, { bare: false, read: action === "check" });
 }
 
 function sizesOf(error: unknown): [string, number][] {
@@ -177,7 +175,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
       if (cancelled) setExported({ state: "idle" });
       else if (error instanceof SinkTooLarge)
         setExported({ state: "failed", message: `This pack is larger than this browser can hold; run ${command}` });
-      else setExported({ state: "failed", message: started ? INCOMPLETE : refusalLine(error) });
+      else setExported({ state: "failed", message: started ? INCOMPLETE : checkOrExportLine(error, "export") });
     } finally {
       if (writing.current === ctrl) writing.current = null;
     }
@@ -265,7 +263,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
           showIcon={false}
           text={
             <>
-              {refusalLine(check.error)}
+              {checkOrExportLine(check.error, "check")}
               {sizesOf(check.error).length > 0 && (
                 <ul className="m-0 pl-4">
                   {sizesOf(check.error).map(([s, n]) => (

@@ -281,8 +281,9 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`). A read-only op stores no answer whatever it declares, and neither
-    # does a call that kept a publication proof (`request_tail.retains_publication`).
+    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
+    # repeat could be checked on. A read-only op stores no answer whatever it declares, and
+    # neither does a call that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,
