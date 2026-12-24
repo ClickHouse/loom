@@ -895,19 +895,27 @@ refuses a bound shorter than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`
 a dry run of `loom knowledge source assign` prints as `permission_lag_bound_min_s`, so
 `permission_lag_s` is at least that floor, and the assignment's bound lies between the
 floor and `permission_lag_s`. A profile with a shorter lag is served by no assignment:
-each of its turns ends `blocked` with `tool_not_allowed`. A row whose `acl_checked_at`
-is `NULL`, or whose access columns hold another type, is counted `access_missing`; a row
-whose list is older than the lag is counted `acl_stale`. A namespace admin's source list
-shows both as `access_missing`, the documents not stored for want of a usable list.
-Nothing of either row is sent: its copy keeps the list it holds, which the server stops
-serving once that list passes its bound, and the source list then counts that copy in
-`access_stale` too. A stale row that has a copy is in both counts at once, since its copy's
-list is no newer than the row's. Empty lists with `acl_anyone` 0 are a list that
-admits nobody: such a row is sent, and its copy loses its earlier readers at once. A row
-whose list alone was read again has a new revision, so its copy gets the new list at the
-next turn. The job that fills the table therefore reads each row's list again, and moves
-its `acl_checked_at`, well within the lag; a copy whose list is past half the bound is
-read again at each turn until then.
+each of its turns ends `blocked` with `tool_not_allowed`. A row the turn reads whose
+`acl_checked_at` is `NULL`, or whose access columns hold another type, is counted
+`access_missing`; one whose list is older than the lag is counted `acl_stale`. A
+namespace admin's source list shows both as `access_missing`, the documents not stored
+for want of a usable list. Nothing of either row is sent: its copy keeps the list it
+holds, which the server stops serving once that list passes its bound, and the source
+list then counts that copy in `access_stale` too. Such a stale row that has a copy is in
+both counts at once, since its copy's list is no newer than the row's. Empty lists with
+`acl_anyone` 0 are a list that admits nobody: such a row is sent, and its copy loses its
+earlier readers at once. A row's revision carries its `acl_checked_at`, so a row whose
+list alone was read again is read and sent with the new list at the next turn, and a row
+whose copy holds its revision is not read again: that copy has the newest list the table
+holds, and once that list passes the bound only `access_stale` counts it. The job that
+fills the table therefore reads each row's list again, and moves its `acl_checked_at`,
+well within the lag.
+
+A server of an older build than the worker drops the `acl_stale` count: it shows a
+stale row in no count, and a full turn after a change of the profile's `fields` can
+clear `sync.profile_changed` while a stale row's copy still holds what the earlier field
+profile let through. No reader is shown that copy, as its list is past the bound too.
+Upgrade the server before you change a per-document profile's `fields`.
 
 **How a document leaves the table (`deletion_mode`).**
 
@@ -1034,7 +1042,7 @@ does not hold.
 | A row whose body is `NULL`                                                                                                                                                                         | The row is counted in `sync.unconverted`, and the turn goes on.                                                         |
 | A row whose title, link, date or revision is `NULL`                                                                                                                                                | The row is imported without that value.                                                                                 |
 | A per-document row whose list is `NULL` or of another type                                                                                                                                         | The row is counted `access_missing`, nothing of it is sent, and the turn goes on.                                       |
-| A per-document row whose list is older than the lag                                                                                                                                                | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                            |
+| A per-document row read with a list older than the lag                                                                                                                                             | The row is counted `acl_stale`, nothing of it is sent, and the turn goes on.                                            |
 | A row whose `body_format` is not `text`, `markdown` or `html`                                                                                                                                      | The row is counted in `sync.unconverted`, the worker's log names the format's length once a turn, and the turn goes on. |
 | An `html` row whose Markdown is over 4,000,000 bytes                                                                                                                                               | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                                       |
 | A snapshot table whose rows changed while it was listed                                                                                                                                            | The turn retires nothing by absence, and the next full listing reads the table again.                                   |

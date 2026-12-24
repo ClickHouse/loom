@@ -318,15 +318,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     access_missing: int = Field(
         default=0,
         ge=0,
-        description="Documents not stored: a mirrored source's upload had no usable access list.",
+        description="Documents of a mirrored source not stored for want of a usable access "
+        "list: the worker read none, or the server refused the one uploaded.",
     )
     acl_stale: int = Field(
         default=0,
         ge=0,
-        description="Documents the worker sent nothing of: their access list was read "
-        "upstream longer ago than the source's permission lag. It counts the turn's "
-        "upstream documents; a stored copy whose list is past the bound is the read path's "
-        "`acl_stale` withheld reason instead.",
+        description="Documents the worker sent nothing of because their access list was "
+        "read upstream longer ago than the source's permission lag.",
     )
     withheld_n1: int = Field(
         default=0,

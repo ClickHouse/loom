@@ -11915,9 +11915,9 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
-  /** Documents not stored: a mirrored source's upload had no usable access list. */
+  /** Documents of a mirrored source not stored for want of a usable access list: the worker read none, or the server refused the one uploaded. */
   access_missing?: number;
-  /** Documents the worker sent nothing of: their access list was read upstream longer ago than the source's permission lag. It counts the turn's upstream documents;  */
+  /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
   withheld_n1?: number;

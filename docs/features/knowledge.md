@@ -1324,9 +1324,10 @@ assigned source. Every other caller gets none of the three keys:
 
 - `access_stale`: copies whose access list is past the source's bound now, so no reader is
   shown them (0 for a namespace source, left out when they could not be counted).
-- `access_missing`: documents the last turn could not store because their upload had no
-  usable list, or whose list the worker found older than the source's lag, so that it
-  sent nothing of them (`acl_stale` in its turn's counts).
+- `access_missing`: documents the last turn did not store for want of a usable list,
+  because the worker read none, the server refused the one uploaded, or the worker found
+  the list older than the source's lag and sent nothing of the document (`acl_stale` in
+  its turn's counts).
 - `withheld_n1`: documents the worker kept back because the server stored no lists.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both

@@ -676,7 +676,9 @@ ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
 A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
 it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
 again is fetched and uploaded with its new list. A mirrored source's every turn is full,
-so each listing reads every row's check time.
+so each listing reads every row's check time. The reader's `revision_carries_access` is
+true, so the engine does not fetch a row whose copy holds its revision to read its list
+again: that copy has the newest list the table holds.
 
 The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
 pair, so rows that share one time are each listed once. Its time is sent as seconds
@@ -696,7 +698,10 @@ unless its checkpoint is an unfinished listing that began there, which it goes o
 with. Any other call goes on with an unfinished listing, or starts 60 seconds before
 the time of a finished one. The last page is `complete` only when one call read the
 listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
-pages at most and leaves `more` true on its last page when rows are left.
+pages at most and leaves `more` true on its last page when rows are left. A row that
+sorts before the cursor, as a time column finer than a millisecond causes, raises
+`protocol`: the cursor holds milliseconds, so no later page would name that row. A
+full page that does not move the cursor raises `protocol` too.
 
 A `snapshot` profile's listing from the table's start reads the item's row count, as
 the listing bounds its rows, with its first page, as a scalar subquery of that page's
@@ -709,10 +714,7 @@ as it ended. Two rows of one key and one time are named once and counted twice, 
 a listing is never complete: it fails closed, and retires nothing by absence. A `column`
 profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
 for `column`, and the engine reports no copy absent for a reader whose absence retires
-nothing ([the engine's turn](#the-engines-turn)). A row that
-sorts before the cursor, as a time column finer than a millisecond causes, raises
-`protocol`: the cursor holds milliseconds, so no later page would name that row. A
-full page that does not move the cursor raises `protocol` too.
+nothing ([the engine's turn](#the-engines-turn)).
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
 reads the deleted and private marks again: no row, a row that is marked and a row whose
@@ -961,7 +963,9 @@ document is fetched and sent again, and the server writes the new list to the co
 alone and answers `unchanged`. On a mirrored turn such an answer spends none of
 `documents_per_turn`, so refreshing the lists of a large source is bounded by the turn's
 time and not by its upload count. A namespace turn skips a copy at the listed revision
-whatever its list's age.
+whatever its list's age, and so does a turn of a reader whose listed revision names when
+the list was read (`RevisionCarriesAccess`, a `per_document` table): a list read again
+upstream is a new revision, so a copy at the listed one holds the newest list there is.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against

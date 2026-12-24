@@ -203,6 +203,16 @@ class Profiled(Protocol):
 
 
 @runtime_checkable
+class RevisionCarriesAccess(Protocol):
+    """A reader whose listed revision names when each document's access list was read
+    upstream, when `revision_carries_access` is True: a list read again is a new
+    revision, so a copy at the listed revision holds the newest list the upstream has,
+    and a mirrored turn never fetches it again only to read its list."""
+
+    revision_carries_access: bool
+
+
+@runtime_checkable
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document

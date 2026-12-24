@@ -300,9 +300,9 @@ class _Statements:
         # listing reads the count with its first page, as a scalar of that statement, and
         # again after its last page.
         scope = f"FROM {table} WHERE length({key}) BETWEEN 1 AND {{id_bytes:UInt32}}{inside}"
-        self.count = f"SELECT count() AS total {scope} FORMAT JSON"
-        counted = [*listed, f"(SELECT count() {scope}) AS total"]
-        self.counted = f"SELECT {', '.join(counted)} FROM {table} {after}{order}"
+        self.end_count = f"SELECT count() AS total {scope} FORMAT JSON"
+        first_page = [*listed, f"(SELECT count() {scope}) AS total"]
+        self.first_page = f"SELECT {', '.join(first_page)} FROM {table} {after}{order}"
         if config.fields is None:
             self.kept: tuple[str, ...] = ()
             over = f"length({body}) > {{text_bytes:UInt64}}"
@@ -660,6 +660,8 @@ class TableReader:
         # longer: a copy is retired only for a row marked deleted.
         self.absence_retires = config.deletion_mode == "snapshot"
         self._lag_s, self._wall = lag_s, wall
+        # A per-document row's revision names when its list was read (`_listed_revision`).
+        self.revision_carries_access = lag_s is not None
         # Whether a row with a body format the contract does not name was logged.
         self._format_logged = False
         # Whether this reader's listing read a page: without one, nothing shows that
@@ -727,7 +729,7 @@ class TableReader:
                 **self._item,
             }
             first = counted and page == 0
-            statement = self._statements.counted if first else self._statements.listing
+            statement = self._statements.first_page if first else self._statements.listing
             found = await self._session.rows(
                 statement, values, most=self._config.page_rows, deadline=deadline
             )
@@ -779,7 +781,9 @@ class TableReader:
         removed both past the cursor change neither, and the listing then named the
         table as it ended."""
         values = {"id_bytes": str(MAX_ID_BYTES), **self._item}
-        found = await self._session.rows(self._statements.count, values, most=1, deadline=deadline)
+        found = await self._session.rows(
+            self._statements.end_count, values, most=1, deadline=deadline
+        )
         ended = _count(found[0].get("total")) if len(found) == 1 else None
         if total is not None and ended == total == seen:
             return True

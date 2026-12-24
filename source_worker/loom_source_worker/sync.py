@@ -22,9 +22,12 @@ each put carries the document's list, and one without a list is answered
 every reader of the namespace. A mirrored turn sends a document again when the list its
 copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
 is read again before readers stop trusting it, and a put answered `unchanged` spends
-none of the turn's uploads. A reader that finds no list it can read for a document, or
-one read upstream too long ago, sends none of it: the document counts `access_missing`
-or `acl_stale`, and its copy keeps the list it holds until that one is too old to read.
+none of the turn's uploads. A reader whose listed revision names when the list was read
+(`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
+new revision, so a copy at the listed revision holds the newest list there is. A reader
+that finds no list it can read for a document, or one read upstream too long ago, sends
+none of it: the document counts `access_missing` or `acl_stale`, and its copy keeps the
+list it holds until that one is too old to read.
 
 A document a complete full listing no longer names loses its copy, unless the reader
 says absence retires nothing (`absence_retires`): such an upstream marks each document
@@ -91,6 +94,7 @@ from .sync_types import (
     Profiled,
     ReaderError,
     ReportsOptions,
+    RevisionCarriesAccess,
     SourceReader,
     SyncDocument,
 )
@@ -535,7 +539,7 @@ class _Turn:
         self._qualification: dict[str, Any] | None = None
         self._mirrored = self._binding.access == "mirrored"
         # A mirrored copy's list is read again once it is older than half the bound the
-        # server trusts it for.
+        # server trusts it for, unless the bound reader's revision carries the list.
         self._refresh_after_s = self._binding.permission_lag_bound_s // 2
         # The turn's share of the upstream budget, from a server that answers one.
         self.pacer = pacer
@@ -586,6 +590,9 @@ class _Turn:
             self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
+            if isinstance(reader, RevisionCarriesAccess) and reader.revision_carries_access:
+                # A copy at the listed revision holds the newest list the upstream has.
+                self._refresh_after_s = 0
             if self._qualify:
                 await self._qualify_spec()
             listing = await self._sync(reader)
@@ -989,7 +996,8 @@ class _Turn:
 
     def _list_due(self, held: _Copy) -> bool:
         """Whether a mirrored turn reads the list of the copy `held` again: it is older
-        than half the turn's bound, by the wall clock, or has no time it was read."""
+        than half the turn's bound, by the wall clock, or has no time it was read, and
+        the reader's revision does not name when it was read."""
         if not self._mirrored or not self._refresh_after_s:
             return False
         at = _epoch(held.access_checked_at)
