@@ -219,8 +219,11 @@ class ValidationError(LoomServerError):
     version, `facet_type_conflict` for a range over a field the sources declare as two
     types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
     `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
-    for more counted fields than that setting allows. `knowledge.query` answers it for a
-    `facets` dataset, before any statement over its items, with `reason`
+    for more counted fields than that setting allows, and with `reason`
+    `person_grouping_denied`, `fields` and `denied_in` for a count over a person-typed
+    field while a namespace the search reads denies person grouping (each such namespace
+    gets an audit row `knowledge.person_grouping_refused`). `knowledge.query` answers it
+    for a `facets` dataset, before any statement over its items, with `reason`
     `facet_dataset_alone` for a plan that reads it beside another dataset, a join or a
     select, `unknown_source` with `field` `sources`, `index` and `nearest` for a name that
     is no live source of the namespace, of one of `kinds` when it names any,
@@ -228,8 +231,9 @@ class ValidationError(LoomServerError):
     field the dataset's sources declare as two types, `facet_filter_op` with `field` for a
     filter other than `eq`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` and `not_null`,
     `aggregate_type` with `field` and `fn` for an aggregate the field's type does not
-    take, and `facet_value_invalid` or `facet_range_type` for a filter value as a search
-    does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
+    take, `facet_value_invalid` or `facet_range_type` for a filter value as a search
+    does, and `person_grouping_denied` for a `group_by` over a person-typed field as a
+    search does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
     `facets` dataset, which `knowledge.query` reads; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
@@ -1948,6 +1952,8 @@ class OverloadedError(LoomServerError):
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
+    facet count or a facets `group_by` over a person-typed field while a namespace's person
+    grouping setting cannot be read (`retry_after_s` 1; nothing was counted); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); every speaker erasure while a live replica runs a build before
     the one that judges a decision at the revision it was mined from and reads the scope's
@@ -2018,10 +2024,11 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
-    changes the attribution opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
-    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
+    `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
+    changes the attribution opt-out list (its dry run too) or changes
+    `facet_person_grouping`, a `namespace.register_ontology` that sends a relation field,
+    a derived rule or an entity kind's spec, a `memory_schema.register` or `.propose`
+    that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,

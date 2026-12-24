@@ -1,4 +1,5 @@
-import { useId, useState, type MouseEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
 import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
@@ -262,7 +263,7 @@ const STATES: Record<
     badge: "Not running",
     tone: "neutral",
     say: () =>
-      "An operator has not turned the curator on for this deployment, so no scheduled pass runs. The findings on this page refresh whenever you open it.",
+      "Scheduled reviews cannot run on this deployment yet. The findings on this page refresh whenever you open it.",
   },
   waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
   overdue: {
@@ -986,42 +987,118 @@ function FindingsCard({
   );
 }
 
-function CurrentFindings({ status }: { status: CuratorStatus }) {
-  const links: { title: string; count: string }[] = [];
-  if (status.proposals && !status.proposals.unavailable && status.proposals.pending > 0)
-    links.push({ title: "Proposals", count: fmtInt(status.proposals.pending) });
-  for (const [title, section] of [
-    ["Needs a second look", status.flagged],
-    ["Out of date", status.stale],
-    ["Worth pinning", status.pin],
-    ["Pins to remove", status.unpin],
-  ] as const) {
-    if (!section || section.unavailable || !section.items.length) continue;
-    const n = section.items.length;
-    links.push({ title, count: fmtInt(n) + (n >= CURATOR_FINDINGS_MAX ? "+" : "") });
+const REVIEW_ACTIONS = {
+  "Needs a second look": "Open a flagged memory or report. Check the evidence before correcting the answer.",
+  "Out of date": "Compare the memory with its linked code or document. Update it if the advice changed.",
+  Proposals: "Review suggested memories. Accept the ones agents should use and reject the rest.",
+  "Drafted answers": "Check each draft against its source before sharing it with agents.",
+  Stewardship: "Check which reviews are due and who can confirm the content is still accurate.",
+  "Startup budget":
+    "The guide or pinned facts exceed the space available at startup. Shorten the guide or unpin less useful facts.",
+  "Worth pinning": "Agents use these memories often. Pin one only if it belongs at the start of every session.",
+  "Pins to remove": "Check whether each pinned memory is still useful. Unpin it to free up space without deleting it.",
+};
+type ActionTitle = keyof typeof REVIEW_ACTIONS;
+type CuratorView = "overview" | "all" | ActionTitle;
+const MODES = [
+  { value: "overview", label: "Overview" },
+  { value: "all", label: "Full report" },
+];
+
+function CurrentFindings({
+  status,
+  selected,
+  onShow,
+}: {
+  status: CuratorStatus;
+  selected: CuratorView;
+  onShow: (title: ActionTitle) => void;
+}) {
+  const actions: { title: ActionTitle; count?: string }[] = [];
+  const add = (title: ActionTitle, n: number, capped = false) => {
+    if (n > 0) actions.push({ title, count: fmtInt(n) + (capped ? "+" : "") });
+  };
+  const { proposals, drafts, stewardship, primer, flagged, stale, pin, unpin } = status;
+  const reports = flagged?.reports;
+  const missing =
+    [proposals, drafts, stewardship, primer, flagged, stale, pin, unpin, reports].some((s) => s?.unavailable) ||
+    !!(
+      status.degraded?.length ||
+      stale?.citing_unavailable ||
+      flagged?.corrections_unavailable ||
+      [flagged, stale, pin, unpin].some((s) => s?.partial)
+    );
+  // Reports can refer to the same memories as flags. Do not add the two counts.
+  const finding = (title: ActionTitle, section?: CuratorFindings | null) => {
+    if (section && !section.unavailable) add(title, section.items.length, section.items.length >= CURATOR_FINDINGS_MAX);
+  };
+  finding("Needs a second look", flagged);
+  if (
+    reports &&
+    (!reports.unavailable || reports.unavailable === "too_large") &&
+    openCount(reports) > 0 &&
+    (!flagged?.items.length || flagged.unavailable)
+  )
+    actions.push({ title: "Needs a second look" });
+  finding("Out of date", stale);
+  if (proposals && !proposals.unavailable) add("Proposals", proposals.pending);
+  if (drafts && !drafts.unavailable) add("Drafted answers", drafts.open);
+  if (stewardship && !stewardship.unavailable) {
+    const n = Object.entries(stewardship.by_state ?? {}).reduce(
+      (sum, [key, count]) => (key === "current" ? sum : sum + count),
+      0,
+    );
+    if (n > 0 || stewardship.nobody_to_act) actions.push({ title: "Stewardship" });
   }
-  if (!links.length) return null;
+  // A pin count beyond the scan limit always exceeds the budget.
+  if (primer?.over) actions.push({ title: "Startup budget" });
+  finding("Worth pinning", pin);
+  finding("Pins to remove", unpin);
+  const schedule = status.state && STATES[status.state];
   return (
-    <nav aria-label="Current findings" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-      <span className="font-medium">Current findings</span>
-      {links.map(({ title, count }) => (
-        <Link
-          key={title}
-          component="button"
-          type="button"
-          size="sm"
-          onClick={() => {
-            const target = document.getElementById(sectionId(title));
-            // The first row becomes the keyboard stop across all finding lists.
-            const first = openButtonRows(target)[0]?.[1];
-            (first ?? target)?.focus({ preventScroll: true });
-            target?.scrollIntoView?.({ block: "start" });
-          }}
-        >
-          {title} ({count})
-        </Link>
-      ))}
-    </nav>
+    <div className="space-y-3">
+      <nav aria-label="Current findings">
+        <Panel>
+          <SectionHeading label="What to review" level={2} />
+          {actions.length ? (
+            <ul className="m-0 list-none p-0 divide-y divide-border">
+              {actions.map(({ title, count }) => (
+                <li key={title} className="grid gap-1 py-3 sm:grid-cols-[13rem_1fr] sm:gap-4">
+                  <div>
+                    <Link
+                      component="button"
+                      type="button"
+                      size="sm"
+                      aria-pressed={selected === title}
+                      onClick={() => onShow(title)}
+                    >
+                      {title}
+                      {count ? ` (${count})` : ""}
+                    </Link>
+                  </div>
+                  <Line>{REVIEW_ACTIONS[title]}</Line>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Line>{missing ? "No findings in the checks that finished." : "No findings to review right now."}</Line>
+          )}
+          {actions.some((a) => a.count?.endsWith("+")) && (
+            <Line>A plus sign means more memories may match than this page can list.</Line>
+          )}
+          {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
+        </Panel>
+      </nav>
+      <div className="flex flex-wrap items-center gap-2">
+        {schedule && (
+          <>
+            <span className="text-sm">Scheduled reviews</span>
+            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
+          </>
+        )}
+        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
+      </div>
+    </div>
   );
 }
 
@@ -1059,6 +1136,24 @@ export function CuratorPanel() {
   const listsRuns = useOpReason("run.list", identity.namespace) === null;
   const [newest, setNewest] = useState<PassFacts | null>(null);
   const [status, setStatus] = useState<CuratorStatus | null>(null);
+  const [view, setView] = useState<CuratorView>("overview");
+  const focusSection = useRef<ActionTitle | null>(null);
+  const show = (next: CuratorView) => {
+    if (view === next) return;
+    setAsked(null);
+    setUnopened(null);
+    setView(next);
+    focusSection.current = next === "overview" || next === "all" ? null : next;
+  };
+  useLayoutEffect(() => {
+    const title = focusSection.current;
+    if (!title) return;
+    focusSection.current = null;
+    const target = document.getElementById(sectionId(title));
+    const first = openButtonRows(target)[0]?.[1];
+    (first ?? target)?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  }, [view]);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The finding whose key was pressed last, in a new object at each press: its fact's
@@ -1069,15 +1164,20 @@ export function CuratorPanel() {
   // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
   // A reported document is a row of that list too. With no row drawn the arrow keys stay
   // the page's.
+  const visible = (title: ActionTitle) => view === "all" || view === title;
+  const hasRows = (section?: CuratorFindings | null) => !section?.unavailable && !!section?.items.length;
   const anyFinding =
-    [status?.flagged, status?.stale, status?.pin, status?.unpin].some((s) => s?.items.length) ||
-    !!status?.flagged?.reports?.documents.length;
+    (visible("Needs a second look") && (hasRows(status?.flagged) || !!status?.flagged?.reports?.documents.length)) ||
+    (visible("Out of date") && hasRows(status?.stale)) ||
+    (visible("Worth pinning") && hasRows(status?.pin)) ||
+    (visible("Pins to remove") && hasRows(status?.unpin));
   const nav = useRowNav({ enabled: !inspectedMemoryKey && anyFinding });
 
   useAbortableEffect(
     (signal, live) => {
       // What is held may be another role's answer, or a failed read's.
       setStatus(null);
+      setView("overview");
       setError(null);
       setAsked(null);
       setUnopened(null);
@@ -1180,29 +1280,47 @@ export function CuratorPanel() {
   };
   const list = { onOpen: open, unopened };
   return (
-    <div ref={nav} className="space-y-4">
-      <CurrentFindings status={status} />
-      <ScheduledPass status={status} />
-      {status.proposals && <ProposalsCard proposals={status.proposals} />}
-      {status.drafts && <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />}
-      {status.stewardship && <StewardshipCard section={status.stewardship} />}
-      <FindingsCard
-        title="Needs a second look"
-        section={status.flagged}
-        reports={status.flagged?.reports}
-        corrections={{ assist: status.mode === "assist", unread: !!status.flagged?.corrections_unavailable }}
-        onServed={(finding) => open(finding, "served")}
-        {...list}
+    <section ref={nav} aria-label="Curator" className="space-y-4">
+      <ButtonGroup
+        aria-label="Curator view"
+        options={MODES}
+        selected={view === "all" ? "all" : "overview"}
+        onClick={(v) => show(v === "all" ? "all" : "overview")}
       />
-      <FindingsCard
-        title="Out of date"
-        section={status.stale}
-        note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
-        {...list}
-      />
-      {status.primer && <PrimerCard primer={status.primer} />}
-      <FindingsCard title="Worth pinning" section={status.pin} {...list} />
-      <PinsToRemoveCard section={status.unpin} {...list} />
-    </div>
+      {view !== "all" && (
+        <CurrentFindings
+          status={status}
+          selected={view}
+          onShow={(title) => show(view === title ? "overview" : title)}
+        />
+      )}
+      {view === "all" && <ScheduledPass status={status} />}
+      {visible("Proposals") && status.proposals && <ProposalsCard proposals={status.proposals} />}
+      {visible("Drafted answers") && status.drafts && (
+        <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />
+      )}
+      {visible("Stewardship") && status.stewardship && <StewardshipCard section={status.stewardship} />}
+      {visible("Needs a second look") && (
+        <FindingsCard
+          title="Needs a second look"
+          section={status.flagged}
+          reports={status.flagged?.reports}
+          corrections={{ assist: status.mode === "assist", unread: !!status.flagged?.corrections_unavailable }}
+          onServed={(finding) => open(finding, "served")}
+          {...list}
+        />
+      )}
+      {visible("Out of date") && (
+        <FindingsCard
+          title="Out of date"
+          section={status.stale}
+          note={<CitingNote code={status.stale?.citing_unavailable ?? ""} />}
+          {...list}
+        />
+      )}
+      {visible("Startup budget") && status.primer && <PrimerCard primer={status.primer} />}
+      {visible("Worth pinning") && <FindingsCard title="Worth pinning" section={status.pin} {...list} />}
+      {visible("Pins to remove") && <PinsToRemoveCard section={status.unpin} {...list} />}
+    </section>
   );
 }

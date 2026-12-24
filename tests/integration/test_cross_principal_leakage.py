@@ -22167,3 +22167,89 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
     assert [a for a in confirmed.json()["asserters"] if a.startswith("person:")] == [
         f"person:human:ada-{tag}@example.com"
     ]
+
+
+async def test_person_grouping_denied_where_the_caller_cannot_read_is_never_named(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when a namespace the caller cannot read takes part in its person-grouping
+    check. A namespace of the org denies grouping by person facets; a reader of another
+    namespace counts its own items by a person field and is answered the counts, the
+    denying namespace named nowhere in the answer. Naming the denying namespace in
+    `namespaces` is answered as naming one that does not exist, with no refusal row
+    written there. The control: a caller who reads both and names the denying one is
+    refused with `person_grouping_denied`, `denied_in` naming it alone, and that refusal
+    is the denying namespace's one row."""
+    from tests.integration._consolidation import process_stores
+    from tests.integration._facet_app import facet, synced
+    from tests.integration._resources import seed_namespaces
+
+    org, tag = unique_org("leak-person-grouping"), uuid.uuid4().hex[:6]
+    pub, restricted = f"pub-{tag}", f"restricted-{tag}"
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": restricted,
+                "owner_email": "owner@example.com",
+                "active": 1,
+                "facet_person_grouping": "deny",
+            }
+        ],
+    )
+    at = datetime.now(UTC).replace(microsecond=0)
+    items = {
+        f"{pub}/{n}": {"assignee": who, "modified": (at - timedelta(minutes=n)).isoformat()}
+        for n, who in enumerate(("u-ana", "u-bo", "u-ana"), start=1)
+    }
+    async with process_stores(control_plane_url):
+        await synced(ch_client, org, pub, [facet("assignee", "person")], items)
+    count = {"facet_counts": ["assignee"]}
+
+    def reader_of(*namespaces: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=list(namespaces),
+            roles=["viewer"],
+            subject=f"reader-{len(namespaces)}-{tag}",
+        )
+
+    outsider, asked = reader_of(pub), {"org": org, "namespace": pub, "query": "checkout", **count}
+    answer = _past_own_pace(control_plane_url, outsider, "knowledge.search", {**asked, "top_k": 10})
+    assert answer.status_code == 200, answer.text[:300]
+    assert [v["count"] for v in answer.json()["facet_counts"]["assignee"]["values"]] == [2, 1]
+    assert restricted not in answer.text
+
+    def naming(namespace: str) -> tuple[int, Any]:
+        """The outsider's answer for a search that names `namespace`: status and code."""
+        r = _past_own_pace(
+            control_plane_url, outsider, "knowledge.search", {**asked, "namespaces": [namespace]}
+        )
+        assert "person_grouping_denied" not in r.text, r.text[:300]
+        return r.status_code, r.json().get("detail", {}).get("code")
+
+    assert naming(restricted) == naming(f"absent-{tag}")
+
+    insider = _past_own_pace(
+        control_plane_url,
+        reader_of(pub, restricted),
+        "knowledge.search",
+        {**asked, "namespaces": [restricted]},
+    )
+    assert insider.status_code == 422, insider.text[:300]
+    detail = insider.json()["detail"]
+    assert (detail["reason"], detail["denied_in"]) == ("person_grouping_denied", [restricted])
+    ch_client.command("SYSTEM FLUSH ASYNC INSERT QUEUE loom.audit_log")
+    admin = mint_test_token(
+        org=org, namespaces=[restricted], roles=["admin"], subject=f"admin-{tag}@example.com"
+    )
+    rows = _past_own_pace(
+        control_plane_url,
+        admin,
+        "audit.list",
+        {"org": org, "namespace": restricted, "event_type": "knowledge.person_grouping_refused"},
+    )
+    assert rows.status_code == 200, rows.text[:300]
+    [row] = rows.json()["rows"]
+    assert row["actor"].endswith(f":reader-2-{tag}"), rows.text[:300]

@@ -2008,6 +2008,7 @@ jobs:
           tests/integration/test_required_suite_batches.py
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
+          tests/integration/test_facet_person_grouping.py::test_the_policy_holds_under_the_postgres_authority
           tests/integration/test_memory_by_id.py
           tests/integration/test_label_lapse_reads.py
           tests/integration/test_memory_bulk.py

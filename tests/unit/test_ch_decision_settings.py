@@ -105,6 +105,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
+from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
@@ -113,6 +114,7 @@ from server.knowledge.app import (
     copy_freshness,
     findings,
     item_links_write,
+    restore_reconcile,
     revocation_purge,
     source_access,
     source_search,
@@ -1456,6 +1458,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["doc://held"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # A user's runner also reads the user's uploads and jobs not yet stored as a version.
+    "hold release keys of a user": lambda c: steps_held.release_keys(
+        "acme",
+        "legal",
+        ["doc://held"],
+        user_id="ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "hold release vectors": lambda c: steps_held.released_have_vectors(
         "acme",
         "legal",
@@ -1502,6 +1512,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
     "ceiling people or groups granted": lambda c: (
         ceiling_access.namespaces_granted_to_people_or_groups("acme", ["team"])
+    ),
+    # A namespace's person grouping decides whether a facet count is refused.
+    "person grouping": lambda c: namespaces_repo.person_grouping(
+        "acme",
+        ["team"],
+        ch=c,  # type: ignore[arg-type]
     ),
     # The spellings naming a person, verified aliases too, whether one admits them, and the
     # check an alias write runs.
@@ -1659,6 +1675,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         source_name="notes",
         since=_REVOCATION.learned_at,
         ch=c,  # type: ignore[arg-type]
+    ),
+    # The purged records that decide which restored heads a reconcile deletes or leaves
+    # unpublished.
+    "purged removal records": lambda c: document_removals.purged_at(
+        [("acme", "docs", "a" * 64)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether ClickHouse holds a row at or above a head committed before a purge: a row
+    # the read misses makes a published head the head of a purged document.
+    "heads a purged record matches by time": lambda c: restore_reconcile._unpublished(
+        c, {("acme", "docs", "kb://a"): 3}
     ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
