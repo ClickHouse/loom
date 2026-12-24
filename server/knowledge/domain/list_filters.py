@@ -2,8 +2,8 @@
 
 `delimiter` lists one folder in path order. A filter that orders the list another way or
 selects by marks, the decisions a document rests on, drafts, protection, properties or
-hidden text does not combine with it; every other filter combines with every other one
-and with the cursor. `deleted_only` lists one namespace's deleted documents by deletion
+hidden text or an address fragment does not combine with it. The other filters combine
+with each other and with the cursor. `deleted_only` lists deleted documents by deletion
 time, so only the scope, the page, the projection and `uri_prefix` combine with it."""
 
 from __future__ import annotations

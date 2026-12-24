@@ -1691,7 +1691,7 @@ def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str], *, contains: s
     where = f" AND {term}" if term else ""
     if contains:
         params["uri_contains"] = contains
-        where += " AND position(lowerUTF8(source_uri), lowerUTF8({uri_contains:String})) > 0"
+        where += " AND position(caseFoldUTF8(source_uri), caseFoldUTF8({uri_contains:String})) > 0"
     return where
 
 

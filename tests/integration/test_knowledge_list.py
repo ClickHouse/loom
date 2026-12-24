@@ -102,7 +102,7 @@ async def test_path_fragments_apply_before_paging_and_preserve_the_original_addr
     from loom import Agent
 
     ns = f"paths-{uuid.uuid4().hex[:6]}"
-    wanted = ["Runbooks/Bücher/Alpha.md", "Runbooks/bücher/Beta.md"]
+    wanted = ["Runbooks/Bücher/ΚΟΣΜΟΣ.md", "Runbooks/bücher/Beta.md"]
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
         for i, uri in enumerate([*wanted, "Elsewhere/Bücher.md", "Runbooks/Draft_1%.md"]):
             await a.knowledge.add(content=f"Check the service at {i}.", source_uri=uri)
@@ -114,6 +114,10 @@ async def test_path_fragments_apply_before_paging_and_preserve_the_original_addr
             assert not last.get("next_cursor")
             assert sorted(r["source_uri"] for r in first["rows"] + last["rows"]) == wanted
         assert not (await a.knowledge.list(uri_prefix=["runbooks/"], uri_contains="Bücher"))["rows"]
+        # A final sigma at the end of the query is medial in the filename.
+        for fragment in ("ΚΟΣ", "κος"):
+            part = await a.knowledge.list(uri_contains=fragment)
+            assert [r["source_uri"] for r in part["rows"]] == [wanted[0]]
         exact = await a.knowledge.list(uri_contains="_1%")
         assert [r["source_uri"] for r in exact["rows"]] == ["Runbooks/Draft_1%.md"]
         assert not (await a.knowledge.list(uri_contains="service"))["rows"]
