@@ -92,8 +92,8 @@ describe("Settings identity", () => {
     seed(["org_admin"]);
     render(<Setup />);
     expect(await screen.findByText("it / directory", undefined, WAIT)).toBeInTheDocument();
-    expect(screen.getByText("2 nested group paths past the depth bound")).toBeInTheDocument();
-    expect(screen.queryByText(/held back into their own path/)).toBeNull();
+    expect(screen.getByText("2 links between nested groups cut at the depth bound")).toBeInTheDocument();
+    expect(screen.queryByText(/cycles of nested groups cut/)).toBeNull();
     expect(api.getOrgIdentitySource).toHaveBeenCalledWith("acme", expect.anything());
   });
 

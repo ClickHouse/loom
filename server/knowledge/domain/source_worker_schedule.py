@@ -720,9 +720,9 @@ class IdentityState:
     # source's designation unreadable and wrote nothing, so it cannot end whole.
     unread: bool = False
     # The org identity source's turn so far, or the last turn in all: the addresses of its
-    # directory's people an erasure or a keep-out entry held out, and the paths its
-    # flattening cut past the depth bound and the edges it cut back into a path
-    # (`org_identity.flatten`).
+    # directory's people an erasure or a keep-out entry held out, and the edges between
+    # its groups its flattening cut past the depth bound and back into a cycle, each once
+    # (`org_identity.cut_edges`).
     kept_out: int = 0
     depth_cut: int = 0
     cycle_cut: int = 0

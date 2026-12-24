@@ -3922,8 +3922,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
-    # group, and the cut path is counted for a group that admits someone. 1 reads the groups
-    # a group holds directly.
+    # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
+    # the groups a group holds directly.
     knowledge_identity_nesting_max_depth: Annotated[int, LIVE] = Field(default=10, ge=1, le=32)
     # Groups of one person counted for an audience that names them; past it no group grant
     # counts, only what the person's own grants and everyone's admit. Also the groups of one

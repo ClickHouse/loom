@@ -1514,15 +1514,15 @@ class KnowledgeSourceIdentities(BaseModel):
     )
     depth_cut: int | None = Field(
         default=None,
-        description="The org's identity source only: paths of groups held by groups the last "
-        "complete turn cut past knowledge_identity_nesting_max_depth, counted for the groups "
-        "that admit someone; null for any other source.",
+        description="The org's identity source only: edges between groups held by groups "
+        "that the last complete turn cut past knowledge_identity_nesting_max_depth, each "
+        "counted once; null for any other source.",
     )
     cycle_cut: int | None = Field(
         default=None,
-        description="The org's identity source only: groups held back into their own path "
-        "the last complete turn cut, counted for the groups that admit someone; null for any "
-        "other source.",
+        description="The org's identity source only: edges back into a cycle of groups held "
+        "by groups that the last complete turn cut, one for each cycle it broke; null for "
+        "any other source.",
     )
 
 

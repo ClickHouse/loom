@@ -12,7 +12,6 @@ groups it holds (`ORG_SOURCE_ID`), which a group entry of a source declaring
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -51,55 +50,51 @@ def address_hash(org: str, address: str) -> str:
     return person_hash(org, "email", address)
 
 
-@dataclass(frozen=True)
-class Flat:
-    """One group flattened: the groups whose own members are its members (itself first,
-    then each group it holds within the depth bound), and the edges the walk cut."""
-
-    groups: tuple[str, ...]
-    # Edges from a group at the depth bound to a group not yet reached: the members only
-    # that path reaches are not this group's.
-    depth_cut: int = 0
-    # Edges back to a group on the path that reached their start: a cycle, walked once.
-    cycle_cut: int = 0
-
-
-def _on_path(parent: Mapping[str, str | None], start: str, target: str) -> bool:
-    """Whether `target` is `start` or one of the groups the walk passed to reach it."""
-    at: str | None = start
-    while at is not None:
-        if at == target:
-            return True
-        at = parent[at]
-    return False
-
-
-def flatten(edges: Mapping[str, Sequence[str]], root: str, max_depth: int) -> Flat:
-    """The groups `root` holds, walked breadth first through `edges` (a group's id to the
-    ids of the groups it holds) at most `max_depth` levels down. A group reached twice
-    counts once; an edge back to a group on its own path is a cycle, cut and counted; an
-    edge from a group `max_depth` levels down to a group not yet reached is cut and
-    counted. A held group `edges` does not name holds nothing more."""
-    parent: dict[str, str | None] = {root: None}
-    order = [root]
-    depth_cut = cycle_cut = 0
-    frontier: deque[str] = deque([root])
-    for depth in range(max_depth + 1):
-        if not frontier:
-            break
-        nxt: deque[str] = deque()
-        for group in frontier:
-            for child in edges.get(group, ()):
-                if child in parent:
-                    cycle_cut += _on_path(parent, group, child)
-                elif depth == max_depth:
-                    depth_cut += 1
-                else:
-                    parent[child] = group
-                    order.append(child)
-                    nxt.append(child)
-        frontier = nxt
-    return Flat(tuple(order), depth_cut, cycle_cut)
+def cut_edges(edges: Mapping[str, Sequence[str]], max_depth: int) -> tuple[int, int]:
+    """The edges between the groups of `edges` (a group's id to the ids of the groups it
+    holds) that the flattening cuts, each counted once however many groups' walks cross
+    it: (depth cuts, cycle cuts). A cycle cut is an edge back to a group on a depth-first
+    walk's path, one for each cycle the walk breaks. A depth cut is any other edge to a
+    group `edges` names from a group at least `max_depth` levels below another, by the
+    longest run of held groups that closes no cycle: the walk of that other group stops
+    before it, so members reached only through it are not that group's. An edge to a
+    group `edges` does not name cuts no member and is not counted. One walk, each edge
+    once."""
+    cycle_cut = 0
+    on_path: set[str] = set()
+    acyclic: dict[str, list[str]] = {}  # each group's edges that close no cycle
+    finished: list[str] = []  # each group after every group it holds through those edges
+    for start in edges:
+        if start in acyclic:
+            continue
+        on_path.add(start)
+        acyclic[start] = []
+        stack = [(start, iter(edges[start]))]
+        while stack:
+            group, below = stack[-1]
+            for child in below:
+                if child in on_path:
+                    cycle_cut += 1
+                elif child in edges:
+                    acyclic[group].append(child)
+                    if child not in acyclic:
+                        on_path.add(child)
+                        acyclic[child] = []
+                        stack.append((child, iter(edges[child])))
+                        break
+            else:
+                stack.pop()
+                on_path.discard(group)
+                finished.append(group)
+    # The longest run above each group, up to the bound: holders before the groups they hold.
+    above = dict.fromkeys(edges, 0)
+    depth_cut = 0
+    for group in reversed(finished):
+        level = above[group]
+        for child in acyclic[group]:
+            depth_cut += level >= max_depth
+            above[child] = max(above[child], min(max_depth, level + 1))
+    return depth_cut, cycle_cut
 
 
 Key = tuple[str, int]
@@ -109,8 +104,8 @@ def heights(edges: Mapping[str, Sequence[str]], max_depth: int) -> dict[str, int
     """Each group of `edges` with the longest run of held groups below it, at most
     `max_depth + 1`, which also stands for a group that reaches a cycle. A group within
     `max_depth` reaches every group below it within the bound and closes no cycle, so its
-    walk (`flatten`) cuts nothing. A held group `edges` does not name is one level that
-    holds nothing more. One depth-first walk, each edge once."""
+    walk cuts nothing. A held group `edges` does not name is one level that holds nothing
+    more. One depth-first walk, each edge once."""
     deep = max_depth + 1
     out: dict[str, int] = {}
     path: dict[str, int] = {}  # the groups on the walk's path, each with its height so far
@@ -148,10 +143,11 @@ class Nesting:
 
     A walk of a group `d` levels down holds its own members and those of the walk of each
     group it holds `d - 1` levels down; a walk 0 levels down holds its own alone. Its
-    members are those of the groups `flatten` reaches. A walk is named by a `Key`, (group,
-    levels): a group whose height (`heights`) is within the levels left has one walk at
-    every depth that reaches it, keyed by its height, so a group many groups hold is joined
-    once. Only a group past the bound or reaching a cycle has a walk per depth."""
+    members are those of the groups at most `d` levels below it. A walk is named by a
+    `Key`, (group, levels): a group whose height (`heights`) is within the levels left has
+    one walk at every depth that reaches it, keyed by its height, so a group many groups
+    hold is joined once. Only a group past the bound or reaching a cycle has a walk per
+    depth."""
 
     edges: Mapping[str, Sequence[str]]
     max_depth: int
@@ -167,10 +163,6 @@ class Nesting:
     def root(self, group: str) -> Key:
         """The walk that is the group's own flattened membership."""
         return self.key(group, self.max_depth)
-
-    def shallow(self, group: str) -> bool:
-        """Whether the group's walk cuts nothing (`heights`)."""
-        return self.height[group] <= self.max_depth
 
     def held(self, key: Key) -> list[Key]:
         """The walks whose members join `key`'s: each group it holds, a level down. A held
@@ -280,15 +272,14 @@ __all__ = [
     "PAGE",
     "REMOVED",
     "TOP_VERSION",
-    "Flat",
     "Key",
     "Nesting",
     "SourceKey",
     "Triple",
     "address_hash",
     "as_declared",
+    "cut_edges",
     "evidence_routes",
-    "flatten",
     "heights",
     "join_members",
 ]

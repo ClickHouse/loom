@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import math
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -99,9 +100,11 @@ async def handle_knowledge_source_worker_put_identities(
     claimed_at = to_millis(turn.claimed_at)
     written = identity_stream.Written()
     set_query_tag("knowledge.identity.users")
-    await identity_stream.write_users(turn.src, input.users, written)
+    refused = await identity_stream.write_users(turn.src, input.users, written)
     set_query_tag("knowledge.identity.groups")
-    done = await _groups(input, turn, name, state if same else None, claimed_at, written)
+    done = await _groups(
+        input, turn, name, state if same else None, claimed_at, written, refused=refused
+    )
     async with source_ops.sources_lease(input.org, input.namespace):
         turn = await current(input.org, input.namespace, name, input.claim, kind=IDENTITIES)
         now = utc_now()
@@ -170,10 +173,13 @@ async def _groups(
     state: schedule.IdentityState | None,
     claimed_at: datetime,
     written: identity_stream.Written,
+    *,
+    refused: Collection[int],
 ) -> _Groups:
     """Write the page's groups, under the source's own key or, for the org's designated
     identity source, the org's, and end the turn on its last page. `state` is the turn's
-    identity state when an earlier page of the same turn landed."""
+    identity state when an earlier page of the same turn landed; `refused`, the positions
+    of the page's users whose entity records were refused, already counted."""
     room = identity_stream.IDENTITY_GROUPS_PER_SOURCE - (state.groups if state else 0)
     # Whether the source row held the designation at the claim this proof read it under.
     designated = turn.src.org_identity
@@ -185,7 +191,14 @@ async def _groups(
 
     if designated:
         page = await org_identity.write_page(
-            turn.src, input.users, input.groups, claimed_at, written, room=room, prove=prove
+            turn.src,
+            input.users,
+            input.groups,
+            claimed_at,
+            written,
+            room=room,
+            prove=prove,
+            counted=refused,
         )
         fit = page.fit
     else:

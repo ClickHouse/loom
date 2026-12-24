@@ -589,15 +589,19 @@ async def persons_of(org: str, addresses: Collection[str]) -> dict[str, str]:
 
 
 def directory_changes(
-    held: Sequence[AliasRow], wanted: Mapping[str, Collection[str]]
-) -> tuple[list[AliasClaim], list[tuple[str, str]]]:
-    """What a directory page changes for the persons of `wanted` (a person's login handle to
-    the addresses their record lists beyond its primary), given their aliases not `removed`
-    (`own`): a claim of each address the person holds no alias of, and the (person,
-    address) of each `directory` alias of theirs the record no longer lists. An alias an
-    admin entered stays as the admin wrote it, `pending` included, so the directory never
-    takes it over or later removes it. Nothing when the page changes no alias, so it takes
-    no lease."""
+    held: Sequence[AliasRow], wanted: Mapping[str, Collection[str]], at: datetime
+) -> tuple[list[AliasClaim], list[tuple[str, str]], list[tuple[str, str]]]:
+    """What a directory page of the turn claimed at `at` changes for the persons of `wanted`
+    (a person's login handle to the addresses their record lists beyond its primary), given
+    their aliases not `removed` (`own`): a claim of each address the person holds no alias
+    of; the (person, address) of each `directory` alias of theirs the record no longer
+    lists; and of each one it lists again that no page proved since `at`, which the page
+    proves again. The turn's retirement removes every `directory` alias no page proved
+    since its claim, so it keeps exactly the pairs the turn's records list, whoever lists
+    the address now. An alias an admin entered stays as the admin wrote it, `pending`
+    included, so the directory never takes it over or later removes it. Nothing when the
+    page changes no alias, so it takes no lease."""
+    since = to_naive_utc(at)
     mine = {(r.person, r.address) for r in held}
     claims = [
         AliasClaim(person, address, DIRECTORY, VERIFIED)
@@ -605,32 +609,43 @@ def directory_changes(
         for address in sorted(set(addresses))
         if (person, address) not in mine
     ]
-    removals = [
-        (r.person, r.address)
-        for r in held
-        if r.person in wanted and r.origin == DIRECTORY and r.address not in wanted[r.person]
-    ]
-    return claims, removals
+    removals: list[tuple[str, str]] = []
+    confirms: list[tuple[str, str]] = []
+    for r in held:
+        if r.person not in wanted or r.origin != DIRECTORY:
+            continue
+        if r.address not in wanted[r.person]:
+            removals.append((r.person, r.address))
+        elif r.proved_at is None or r.proved_at < since:
+            confirms.append((r.person, r.address))
+    return claims, removals, confirms
 
 
 async def directory_rows(
-    org: str, claims: Sequence[AliasClaim], removals: Collection[tuple[str, str]]
-) -> tuple[list[AliasRow], int]:
-    """The rows a directory page writes, under the org's alias lease the caller holds until
-    it writes them: `removed` over each of `removals` still a `directory` alias not
-    `removed`, then each claim that passes the claim check (`check`), `verified` with origin
-    `directory`; and the count of claims refused. A claim whose person holds its address by
-    now, an admin's `pending` alias entered since the page read `own` included, is dropped
-    as `directory_changes` leaves it. Two statements, however many claims."""
+    org: str,
+    claims: Sequence[AliasClaim],
+    removals: Collection[tuple[str, str]],
+    confirms: Collection[tuple[str, str]],
+    at: datetime,
+) -> tuple[list[AliasRow], set[str]]:
+    """The rows a directory page of the turn claimed at `at` writes, under the org's alias
+    lease the caller holds until it writes them: `removed` over each of `removals` still a
+    `directory` alias not `removed`; `at` as the proof time of each of `confirms` still a
+    `verified` `directory` alias; then each claim that passes the claim check (`check`),
+    `verified` with origin `directory`, proved at `at`; and the persons of the claims
+    refused. A claim whose person holds its address by now, an admin's `pending` alias
+    entered since the page read `own` included, is dropped as `directory_changes` leaves
+    it. Two statements, however many claims."""
     stored, accounts = await _read_for_check(
         org,
         {c.address for c in claims} | {address for _, address in removals},
-        {c.person for c in claims} | {person for person, _ in removals},
+        {c.person for c in claims} | {person for person, _ in (*removals, *confirms)},
     )
     held = {(r.person, r.address) for r in stored if r.state != REMOVED}
     claims = [c for c in claims if (c.person.lower(), c.address) not in held]
     limit = settings.knowledge_identity_alias_max_per_person
     verdicts = judge(claims, stored, accounts, removals, limit)
+    proved = to_naive_utc(at)
     out = [
         replace(row, **_next(row, state=REMOVED))
         for person, address in removals
@@ -638,14 +653,22 @@ async def directory_rows(
         and row.origin == DIRECTORY
         and row.state != REMOVED
     ]
-    proved = naive_utc_now_ms()
+    out += [
+        replace(row, **_next(row, proved_at=proved))
+        for person, address in confirms
+        if (row := _row_of(stored, person, address)) is not None
+        and row.origin == DIRECTORY
+        and row.state == VERIFIED
+    ]
+    refused: set[str] = set()
     for c, why in zip(claims, verdicts, strict=True):
         if why is not None:
+            refused.add(c.person)
             continue
         row = _row_of(stored, c.person, c.address)
         stamp = _next(row, origin=DIRECTORY, state=VERIFIED, entered_by="", proved_at=proved)
         out.append(AliasRow(org=org, person=c.person, address=c.address, **stamp))
-    return out, sum(why is not None for why in verdicts)
+    return out, refused
 
 
 async def directory_aliases(org: str, *, after: tuple[str, str], limit: int) -> list[AliasRow]:

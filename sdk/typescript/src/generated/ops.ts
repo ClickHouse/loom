@@ -13694,9 +13694,9 @@ export interface KnowledgeSourceIdentities {
   org_identity?: boolean;
   /** The org's identity source only: addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null for  */
   kept_out?: number | null;
-  /** The org's identity source only: paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth, counted for the groups that */
+  /** The org's identity source only: edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once */
   depth_cut?: number | null;
-  /** The org's identity source only: groups held back into their own path the last complete turn cut, counted for the groups that admit someone; null for any other s */
+  /** The org's identity source only: edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null for any othe */
   cycle_cut?: number | null;
 }
 
@@ -24134,9 +24134,9 @@ export interface OrgIdentitySourceOutput {
   last_complete_turn_at?: string | null;
   /** Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. */
   kept_out?: number | null;
-  /** Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth, counted for the groups that admit someone: members only suc */
+  /** Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once: members reached only through s */
   depth_cut?: number | null;
-  /** Groups held back into their own path the last complete turn cut, counted for the groups that admit someone; null when none is designated. */
+  /** Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. */
   cycle_cut?: number | null;
 }
 

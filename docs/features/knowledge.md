@@ -3515,10 +3515,12 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
 
 - Its turns load the directory: each group's members, with the members of the groups it
   holds, flattened at most `LOOM_KNOWLEDGE_IDENTITY_NESTING_MAX_DEPTH` levels (default
-  10); a member reached only through a deeper path, or a group held back into its own
-  path, is cut, and counted for a group that admits someone. A record's addresses beyond
-  its primary become `verified` aliases of the person whose account holds the primary,
-  under the claim check above.
+  10); a member reached only through a deeper path is cut, and so is a group held back
+  into a cycle. Each edge between groups that a turn cuts is counted once (`depth_cut`,
+  `cycle_cut`). A record's addresses beyond its primary become `verified` aliases of the
+  person whose account holds the primary, under the claim check above; an alias whose
+  person's record no longer lists it is removed by the next complete turn, even when
+  another record lists the address now.
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
   dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists each group the source's copies

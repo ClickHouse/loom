@@ -90,12 +90,12 @@ export function IdentitySourceTab() {
               {!!state.kept_out && <MetaRow label="Kept out">{state.kept_out} addresses an erasure keeps out</MetaRow>}
               {!!state.depth_cut && (
                 <MetaRow label="Cut by depth" tone="warn">
-                  {state.depth_cut} nested group paths past the depth bound
+                  {state.depth_cut} links between nested groups cut at the depth bound
                 </MetaRow>
               )}
               {!!state.cycle_cut && (
                 <MetaRow label="Cut as cycles" tone="warn">
-                  {state.cycle_cut} groups held back into their own path
+                  {state.cycle_cut} cycles of nested groups cut
                 </MetaRow>
               )}
             </MetaList>

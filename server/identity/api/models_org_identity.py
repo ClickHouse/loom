@@ -62,12 +62,12 @@ class OrgIdentitySourceOutput(BaseModel):
     )
     depth_cut: int | None = Field(
         default=None,
-        description="Paths of groups held by groups the last complete turn cut past "
-        "knowledge_identity_nesting_max_depth, counted for the groups that admit someone: "
-        "members only such a path reaches are not members. Null when none is designated.",
+        description="Edges between groups held by groups that the last complete turn cut "
+        "past knowledge_identity_nesting_max_depth, each counted once: members reached only "
+        "through such an edge are not members. Null when none is designated.",
     )
     cycle_cut: int | None = Field(
         default=None,
-        description="Groups held back into their own path the last complete turn cut, "
-        "counted for the groups that admit someone; null when none is designated.",
+        description="Edges back into a cycle of groups held by groups that the last "
+        "complete turn cut, one for each cycle it broke; null when none is designated.",
     )

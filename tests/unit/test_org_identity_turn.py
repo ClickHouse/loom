@@ -95,6 +95,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         keyed={},
         aliases=[],
         under_lease={},
+        taken=set(),
     )
 
     async def suppressor(org: str, namespace: str) -> Any:
@@ -110,12 +111,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.keyed.setdefault(key.source_id, {}).update(groups)
         return len(groups)
 
-    async def directory_rows(org: str, claims: Any, removals: Any) -> Any:
+    async def directory_rows(org: str, claims: Any, removals: Any, confirms: Any, at: Any) -> Any:
         rows = [
-            alias_rows.AliasRow(org, c.person, c.address, c.origin, c.state, "", None, 1)
+            alias_rows.AliasRow(org, c.person, c.address, c.origin, c.state, "", at, 1)
             for c in claims
+            if c.address not in w.taken
         ]
-        return rows, 0
+        return rows, {c.person for c in claims if c.address in w.taken}
 
     @asynccontextmanager
     async def claim_lease(org: str) -> AsyncIterator[None]:
@@ -151,7 +153,9 @@ async def _prove() -> KnowledgeSource:
     return SRC
 
 
-async def _page(world: World) -> tuple[app.Page, identity_stream.Written]:
+async def _page(
+    world: World, *, counted: tuple[int, ...] = ()
+) -> tuple[app.Page, identity_stream.Written]:
     written = identity_stream.Written()
     page = await app.write_page(
         SRC,
@@ -161,13 +165,14 @@ async def _page(world: World) -> tuple[app.Page, identity_stream.Written]:
         written,
         room=10,
         prove=_prove,
+        counted=counted,
     )
     return page, written
 
 
 async def test_a_page_holds_an_erased_person_out_of_every_row(world: World) -> None:
     """Fails when an erased person is a member, gets an alias or a people row, or when the
-    count misses their addresses."""
+    count misses their addresses or counts the person more than once."""
     world.erased = {_hash(ANN), _hash(ANN2)}
     page, written = await _page(world)
     assert world.keyed["org-identity-direct"] == {"g-eng": [BOB, CAL]}
@@ -177,7 +182,31 @@ async def test_a_page_holds_an_erased_person_out_of_every_row(world: World) -> N
         _hash("bob.k@example.com"),
         _hash(CAL),
     }
-    assert (page.kept_out, written.users_refused, page.unread) == (2, 2, False)
+    assert (page.kept_out, written.users_refused, page.unread) == (2, 1, False)
+
+
+@pytest.mark.parametrize(
+    ("counted", "refused"),
+    [
+        # Ann held out and Bob's alias refused: one each, however many addresses.
+        ((), 2),
+        # Ann's entity record was refused for the same keep-out entry, counted already.
+        ((0,), 1),
+        # Cal's entity record was refused, and the page refuses him nothing.
+        ((0, 2), 1),
+    ],
+)
+async def test_a_page_counts_each_user_it_refuses_once(
+    world: World, counted: tuple[int, ...], refused: int
+) -> None:
+    """Fails when `users_refused` counts a user once per address held out or per alias
+    refused, so it can pass the users the page sent, or counts again a user whose entity
+    record was refused."""
+    world.suppressed = {_hash(ANN), _hash(ANN2)}
+    world.taken = {"bob.k@example.com"}
+    page, written = await _page(world, counted=counted)
+    assert (page.kept_out, written.users_refused) == (2, refused)
+    assert world.aliases == []
 
 
 async def test_a_page_holds_a_kept_out_person_out_of_memberships_and_aliases(
@@ -314,16 +343,16 @@ async def test_a_group_holding_a_walk_past_the_bound_admits_nobody(
     assert [sorted(c.args[1]) for c in read.await_args_list] == reads
 
 
-@pytest.mark.parametrize(("bound", "cycle_cut"), [(10, 2), (1, 0)])
-async def test_the_cuts_are_counted_for_the_groups_that_admit_someone(
-    world: World, monkeypatch: pytest.MonkeyPatch, bound: int, cycle_cut: int
+@pytest.mark.parametrize("bound", [10, 1])
+async def test_a_cut_edge_is_counted_once_whatever_its_groups_admit(
+    world: World, monkeypatch: pytest.MonkeyPatch, bound: int
 ) -> None:
-    """Two groups that hold each other: each walk cuts the cycle once. Past the members
-    bound neither admits anyone, and a cut changes no member, so none is counted."""
+    """Two groups that hold each other: the cycle is cut once, not once for each group
+    whose walk crosses it, whether or not they admit anyone past the members bound."""
     monkeypatch.setattr(app, "GROUP_MEMBERS_MAX", bound)
     _listed(monkeypatch, {"a": ["b"], "b": ["a"], "c": []})
     ended = await app.end_turn(SRC, AT, whole=False, prove=_prove)
-    assert (ended.cycle_cut, ended.depth_cut) == (cycle_cut, 0)
+    assert (ended.cycle_cut, ended.depth_cut) == (1, 0)
     assert world.keyed["org-identity"]["a"] == (
         ["a@example.com", "b@example.com"] if bound == 10 else None
     )
@@ -558,23 +587,72 @@ async def test_the_stale_count_reads_every_designated_source(
     assert await app.stale_sources() == 3
 
 
+def _alias(
+    address: str,
+    origin: str = alias_rows.DIRECTORY,
+    state: str = alias_rows.VERIFIED,
+    proved_at: datetime | None = None,
+) -> alias_rows.AliasRow:
+    return alias_rows.AliasRow(ORG, "ann", address, origin, state, "ops", proved_at, 1)
+
+
 def test_a_directory_page_leaves_an_admins_alias_as_the_admin_wrote_it() -> None:
     """Fails when the directory claims an address an admin entered for the person, pending
     or verified, which would later let a directory turn remove the admin's alias."""
-
-    def row(address: str, origin: str, state: str) -> alias_rows.AliasRow:
-        return alias_rows.AliasRow(ORG, "ann", address, origin, state, "ops", None, 1)
-
     held = [
-        row("a1@example.com", alias_rows.ADMIN, alias_rows.PENDING),
-        row("a2@example.com", alias_rows.ADMIN, alias_rows.VERIFIED),
-        row("d1@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED),
-        row("d2@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED),
+        _alias("a1@example.com", alias_rows.ADMIN, alias_rows.PENDING),
+        _alias("a2@example.com", alias_rows.ADMIN),
+        _alias("d1@example.com"),
+        _alias("d2@example.com"),
     ]
     wanted = {"ann": {"a1@example.com", "a2@example.com", "d1@example.com", "new@example.com"}}
-    claims, removals = alias_rows.directory_changes(held, wanted)
+    claims, removals, confirms = alias_rows.directory_changes(held, wanted, AT)
     assert [c.address for c in claims] == ["new@example.com"]
     assert removals == [("ann", "d2@example.com")]
+    assert confirms == [("ann", "d1@example.com")]
+
+
+def test_a_page_proves_again_each_directory_alias_its_record_lists() -> None:
+    """Fails when a page leaves unproved a directory alias its record still lists, which
+    the turn's retirement would remove, or proves again one a page of the same turn proved
+    already, which takes the alias lease for nothing."""
+    naive = AT.replace(tzinfo=None)
+    held = [
+        _alias("old@example.com", proved_at=naive - timedelta(hours=1)),
+        _alias("this-turn@example.com", proved_at=naive),
+        _alias("never@example.com"),
+    ]
+    wanted = {"ann": {a.address for a in held}}
+    claims, removals, confirms = alias_rows.directory_changes(held, wanted, AT)
+    assert (claims, removals) == ([], [])
+    assert confirms == [("ann", "old@example.com"), ("ann", "never@example.com")]
+    proved = {"ann": {"this-turn@example.com"}}
+    assert alias_rows.directory_changes(held[1:2], proved, AT) == ([], [], [])
+
+
+async def test_a_page_proves_an_alias_only_while_it_stands_as_the_directorys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page's proof writes over an alias an admin took over or a removal
+    landed on since the page read the person's aliases, or proves one at another time than
+    its turn's claim."""
+    stored = [
+        _alias("kept@example.com", proved_at=AT.replace(tzinfo=None) - timedelta(days=1)),
+        _alias("admin@example.com", alias_rows.ADMIN, alias_rows.PENDING),
+        _alias("gone@example.com", state=alias_rows.REMOVED),
+    ]
+
+    async def read_for_check(org: str, addresses: Any, persons: Any) -> Any:
+        assert persons == {"ann"}
+        return stored, []
+
+    monkeypatch.setattr(alias_rows, "_read_for_check", read_for_check)
+    confirms = [("ann", a.address) for a in stored]
+    rows, refused = await alias_rows.directory_rows(ORG, [], [], confirms, AT)
+    assert [(r.address, r.state, r.proved_at) for r in rows] == [
+        ("kept@example.com", alias_rows.VERIFIED, AT.replace(tzinfo=None))
+    ]
+    assert rows[0].version > stored[0].version and refused == set()
 
 
 async def test_an_admins_alias_entered_after_the_page_read_stays_the_admins(
@@ -583,21 +661,20 @@ async def test_an_admins_alias_entered_after_the_page_read_stays_the_admins(
     """Fails when an alias an admin enters between the page's read of the person's aliases
     and its alias lease is taken over by the directory: the page claimed the address as
     new, and only the read under the lease finds the admin's `pending` row."""
-    claims, _ = alias_rows.directory_changes([], {"ann": {"a1@example.com", "new@example.com"}})
-    admin = alias_rows.AliasRow(
-        ORG, "ann", "a1@example.com", alias_rows.ADMIN, alias_rows.PENDING, "ops", None, 5
-    )
+    wanted = {"ann": {"a1@example.com", "new@example.com"}}
+    claims, _, _ = alias_rows.directory_changes([], wanted, AT)
+    admin = _alias("a1@example.com", alias_rows.ADMIN, alias_rows.PENDING)
     account = {"owner_email": "ann", "contact_email": ANN, "verified": True, "active": True}
 
     async def read_for_check(org: str, addresses: Any, persons: Any) -> Any:
         return [admin], [account]
 
     monkeypatch.setattr(alias_rows, "_read_for_check", read_for_check)
-    rows, refused = await alias_rows.directory_rows(ORG, claims, [])
-    assert [(r.address, r.origin, r.state) for r in rows] == [
-        ("new@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED)
+    rows, refused = await alias_rows.directory_rows(ORG, claims, [], [], AT)
+    assert [(r.address, r.origin, r.state, r.proved_at) for r in rows] == [
+        ("new@example.com", alias_rows.DIRECTORY, alias_rows.VERIFIED, AT.replace(tzinfo=None))
     ]
-    assert refused == 0
+    assert refused == set()
 
 
 # -- a group entry of a source that declares the org's evidence ---------------------------

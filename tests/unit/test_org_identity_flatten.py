@@ -4,6 +4,7 @@ the sources that read them (`server.knowledge.domain.org_identity`)."""
 from __future__ import annotations
 
 import random
+from collections import deque
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,38 +15,51 @@ from server.knowledge.domain.group_cap import CAP_GROUP
 from server.knowledge.domain.org_identity import (
     ORG_NAMESPACE,
     ORG_SOURCE_ID,
-    Flat,
     Nesting,
     as_declared,
+    cut_edges,
     evidence_routes,
-    flatten,
     heights,
     join_members,
 )
 
 
-def test_a_group_holds_the_groups_within_the_depth_bound_breadth_first() -> None:
+@pytest.mark.parametrize(("bound", "depth_cut"), [(3, 0), (2, 1), (1, 2)])
+def test_each_edge_past_the_depth_bound_below_some_group_is_counted_once(
+    bound: int, depth_cut: int
+) -> None:
+    """Fails when an edge the bound cuts below some group goes uncounted, or is counted
+    for each group whose walk crosses it: at a bound of 1, eng's walk cuts backend to db
+    and backend's walk cuts db to oncall."""
     edges = {"eng": ["backend", "frontend"], "backend": ["db"], "db": ["oncall"]}
-    assert flatten(edges, "eng", 2) == Flat(("eng", "backend", "frontend", "db"), depth_cut=1)
-    assert flatten(edges, "eng", 3) == Flat(("eng", "backend", "frontend", "db", "oncall"))
-    assert flatten(edges, "eng", 1) == Flat(("eng", "backend", "frontend"), depth_cut=1)
+    edges |= {"frontend": [], "oncall": []}
+    assert cut_edges(edges, bound) == (depth_cut, 0)
 
 
-def test_a_cycle_is_walked_once_and_counted() -> None:
-    edges = {"a": ["b"], "b": ["c"], "c": ["a"]}
-    assert flatten(edges, "a", 10) == Flat(("a", "b", "c"), cycle_cut=1)
+def test_a_cycle_is_counted_once_and_is_no_depth_cut() -> None:
+    assert cut_edges({"a": ["b"], "b": ["c"], "c": ["a"]}, 10) == (0, 1)
+    assert cut_edges({"a": ["b"], "b": ["c"], "c": ["a"]}, 1) == (1, 1)
     # A group holding itself.
-    assert flatten({"a": ["a"]}, "a", 10) == Flat(("a",), cycle_cut=1)
+    assert cut_edges({"a": ["a"]}, 10) == (0, 1)
 
 
-def test_a_group_reached_twice_counts_once_and_is_no_cycle() -> None:
-    edges = {"a": ["b", "c"], "b": ["d"], "c": ["d"]}
-    assert flatten(edges, "a", 10) == Flat(("a", "b", "c", "d"))
+def test_a_group_reached_twice_is_no_cycle() -> None:
+    assert cut_edges({"a": ["b", "c"], "b": ["d"], "c": ["d"], "d": []}, 10) == (0, 0)
 
 
-def test_a_held_group_the_directory_does_not_name_holds_nothing_more() -> None:
-    assert flatten({"a": ["gone"]}, "a", 10) == Flat(("a", "gone"))
-    assert flatten({}, "solo", 10) == Flat(("solo",))
+def test_an_edge_to_a_group_the_turn_did_not_list_cuts_nothing() -> None:
+    assert cut_edges({"a": ["gone"]}, 1) == (0, 0)
+    assert cut_edges({}, 10) == (0, 0)
+
+
+def test_many_holders_of_one_group_count_its_cuts_once() -> None:
+    """Fails when a cycle or a path past the bound below a group many groups hold is
+    counted, or walked, once for each holder: 10,000 holders of a group whose subtree
+    holds one cycle and one path past the bound."""
+    edges: dict[str, list[str]] = {f"h{i}": ["all"] for i in range(10_000)}
+    edges |= {"all": ["t0", "loop"], "loop": ["all"]}
+    edges |= {f"t{i}": [f"t{i + 1}"] for i in range(9)} | {"t9": []}
+    assert cut_edges(edges, 10) == (1, 1)
 
 
 def test_a_height_is_the_longest_run_below_and_a_cycle_passes_the_bound() -> None:
@@ -67,7 +81,6 @@ def test_a_group_many_hold_is_one_walk_and_a_cycle_a_walk_per_depth() -> None:
     ]
     cycle = Nesting.of({"a": ["b"], "b": ["a"]}, 2)
     assert cycle.order(["a"]) == [("a", 0), ("b", 1), ("a", 2)]
-    assert not cycle.shallow("a") and hub.shallow("h1")
 
 
 def test_a_walk_joins_its_own_members_and_its_held_walks_within_the_bound() -> None:
@@ -94,6 +107,38 @@ def _directory(rng: random.Random) -> tuple[dict[str, list[str]], dict[str, bool
     return edges, complete, own
 
 
+def _reached(edges: dict[str, list[str]], root: str, depth: int) -> list[str]:
+    """The groups a breadth-first walk from `root` reaches within `depth` levels, each
+    once, `root` first."""
+    seen = {root: 0}
+    queue = deque([root])
+    while queue:
+        group = queue.popleft()
+        if seen[group] < depth:
+            for child in edges.get(group, ()):
+                if child not in seen:
+                    seen[child] = seen[group] + 1
+                    queue.append(child)
+    return list(seen)
+
+
+def _acyclic(edges: dict[str, list[str]]) -> bool:
+    """Whether no group of `edges` holds itself through the groups `edges` names."""
+    holders = {g: 0 for g in edges}
+    for children in edges.values():
+        for child in children:
+            if child in holders:
+                holders[child] += 1
+    ready = [g for g, n in holders.items() if not n]
+    for group in ready:
+        for child in edges[group]:
+            if child in holders:
+                holders[child] -= 1
+                if not holders[child]:
+                    ready.append(child)
+    return len(ready) == len(edges)
+
+
 def _breadth_first(
     edges: dict[str, list[str]], complete: dict[str, bool], own: dict[str, Any], depth: int
 ) -> dict[str, list[str] | None]:
@@ -101,7 +146,7 @@ def _breadth_first(
     read whole or with no stored row, or names more than `GROUP_MEMBERS_MAX`."""
     out: dict[str, list[str] | None] = {}
     for root in edges:
-        listed = [g for g in flatten(edges, root, depth).groups if g in edges]
+        listed = [g for g in _reached(edges, root, depth) if g in edges]
         if not all(complete[g] and g in own for g in listed):
             out[root] = None
             continue
@@ -116,7 +161,8 @@ async def test_each_walk_admits_what_its_breadth_first_walk_does(
 ) -> None:
     """Fails when a group's joined walks name other members than the groups its
     breadth-first walk reaches within the bound, when a group read again across pages
-    loses its members, or when a group whose walk is within its height cuts a path."""
+    loses its members, or when the cuts count a cycle in a directory with none, or a
+    depth cut where every group's walk reaches every group below it."""
     rng = random.Random(seed)
     edges, complete, own = _directory(rng)
     depth = rng.randint(1, 4)
@@ -136,10 +182,10 @@ async def test_each_walk_admits_what_its_breadth_first_walk_does(
         found |= await walks.page(walks.order[at : at + page])
     assert found == _breadth_first(edges, complete, own, depth)
     assert len(reads) == len(set(reads))
-    for group in edges:
-        if nesting.shallow(group):
-            flat = flatten(edges, group, depth)
-            assert (flat.depth_cut, flat.cycle_cut) == (0, 0)
+    depth_cut, cycle_cut = cut_edges(edges, depth)
+    assert (cycle_cut == 0) == _acyclic(edges)
+    if all(h <= depth for h in nesting.height.values()):
+        assert (depth_cut, cycle_cut) == (0, 0)
 
 
 def test_an_entry_reads_its_id_and_for_an_authoritative_source_its_addresses() -> None:

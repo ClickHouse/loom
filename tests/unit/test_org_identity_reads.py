@@ -16,7 +16,7 @@ from server.core.ch import sequential_reads_active
 from server.core.ch_writes import committed_insert_settings
 from server.knowledge.app import identity_stream
 from server.knowledge.app import org_identity as app
-from server.knowledge.domain.org_identity import ACTIVE, ERASED, REMOVED, address_hash
+from server.knowledge.domain.org_identity import ACTIVE, ERASED, REMOVED
 from server.knowledge.store import group_members as group_store
 from server.knowledge.store import org_identity as store
 from tests.unit.ch_fake import RecordingCH
@@ -178,23 +178,32 @@ async def test_a_people_retirement_stops_after_the_page_its_budget_runs_out_on(
     assert aliases.await_count == (1 if spent_after is None else 0)
 
 
-async def test_an_alias_whose_person_no_turn_listed_since_is_removed(
+async def test_an_alias_no_page_proved_since_is_removed_whoever_lists_its_address(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Alias:
-        def __init__(self, person: str, address: str) -> None:
-            self.person, self.address = person, address
+    """Fails when an alias outlives the turn because some record lists its address, which
+    keeps a person whose record no longer lists it holding an address the directory now
+    gives someone else, or when one a page of the turn proved is removed."""
 
-    kept, gone = Alias("ann", "ann@example.com"), Alias("bob", "bob@example.com")
+    def alias(person: str, proved_at: datetime | None) -> alias_rows.AliasRow:
+        naive = None if proved_at is None else proved_at.replace(tzinfo=None)
+        return alias_rows.AliasRow(
+            "acme", person, f"{person}@example.com", alias_rows.DIRECTORY, "verified", "", naive, 1
+        )
+
+    kept, moved, unproved = alias("ann", AT), alias("bob", EARLIER), alias("cal", None)
     monkeypatch.setattr(app.store, "unlisted_groups", AsyncMock(return_value=[]))
     monkeypatch.setattr(app.store, "unlisted_people", AsyncMock(return_value=[]))
-    monkeypatch.setattr(app.alias_rows, "directory_aliases", AsyncMock(return_value=[kept, gone]))
-    listed = {address_hash("acme", "ann@example.com"): _person("x", synced_at=AT)}
-    monkeypatch.setattr(app.store, "people_of", AsyncMock(return_value=listed))
-    remove = AsyncMock(return_value=1)
+    monkeypatch.setattr(
+        app.alias_rows, "directory_aliases", AsyncMock(return_value=[kept, moved, unproved])
+    )
+    people_of = AsyncMock()
+    monkeypatch.setattr(app.store, "people_of", people_of)
+    remove = AsyncMock(return_value=2)
     monkeypatch.setattr(app.alias_rows, "remove_unchanged", remove)
-    assert await app.retire("acme", AT) == 1
-    remove.assert_awaited_once_with("acme", [gone])
+    assert await app.retire("acme", AT) == 2
+    remove.assert_awaited_once_with("acme", [moved, unproved])
+    people_of.assert_not_awaited()
 
 
 def _group(gid: str, synced_at: datetime = EARLIER) -> dict[str, Any]:

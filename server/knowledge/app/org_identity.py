@@ -5,19 +5,21 @@ A designated source's turn writes, under the org's key instead of its own, each 
 own members and the groups it holds (`DIRECT_SOURCE_ID`, `loom.org_identity_groups`), a
 people row per address a directory record lists (`loom.org_identity_people`, the address
 kept only as its hash) and the record's other addresses as verified aliases of the person
-whose account holds its primary (`alias_rows.directory_rows`). At the turn's end it
-flattens each group through the groups it holds, within
-`knowledge_identity_nesting_max_depth`, into the memberships a group entry of a source
-declaring `group_evidence: org` reads (`ORG_SOURCE_ID`), reading each group's own members
-once and joining the members of a group many hold once (`Nesting`), and a complete turn
-retires what it did not list.
+whose account holds its primary (`alias_rows.directory_rows`), each proved again by every
+turn whose record of that person lists it. At the turn's end it flattens each group
+through the groups it holds, within `knowledge_identity_nesting_max_depth`, into the
+memberships a group entry of a source declaring `group_evidence: org` reads
+(`ORG_SOURCE_ID`), reading each group's own members once and joining the members of a
+group many hold once (`Nesting`), and a complete turn retires what it did not list and
+every directory alias it did not prove.
 
 Every write of a turn holds its source's sources lease from its proof of the turn (the row
 still designated and active) and its read of the two keep-out lists (an erasure's keep-out
 entries of the source's namespace, and the people rows an erasure wrote `erased`) to its
 insert, so a clear or a removal, which write the source row under the same lease, lands
-either before the write's proof or after its insert. A page that changes an alias first
-takes the org's alias lease and runs the claim check, never inside a sources lease.
+either before the write's proof or after its insert. A page that claims, removes or
+proves an alias first takes the org's alias lease and runs the claim check, never inside
+a sources lease.
 
 Nothing here names a person in a log line, a metric or an answer.
 """
@@ -47,7 +49,7 @@ from server.auth.oauth_store import token_id
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases
 from server.core.ch import get_client, query_tag, set_query_tag
-from server.core.datetimes import as_aware_utc, to_millis, utc_now
+from server.core.datetimes import as_aware_utc, to_millis, to_naive_utc, utc_now
 from server.core.errors import ClaimLostError, OverloadedError, ValidationError
 from server.identity.domain import widening
 from server.knowledge.api.models_source_worker import IDENTITY_MEMBERS_MAX
@@ -76,7 +78,7 @@ from server.knowledge.domain.org_identity import (
     Key,
     Nesting,
     address_hash,
-    flatten,
+    cut_edges,
     join_members,
 )
 from server.knowledge.domain.sources import (
@@ -329,13 +331,18 @@ class Page:
 
 @dataclass
 class _Record:
-    """A directory user with a verified primary address: its person, when one account
-    holds the primary, and its other addresses."""
+    """A directory user with a verified primary address: its position in the page, its
+    person, when one account holds the primary, and its other addresses."""
 
+    at: int
     primary: str
     others: tuple[str, ...]
     active: bool
     person: str = ""
+
+    @property
+    def addresses(self) -> tuple[str, ...]:
+        return self.primary, *self.others
 
 
 @dataclass
@@ -350,12 +357,12 @@ class _DirGroup:
 
 def _records(users: Sequence[_User]) -> list[_Record]:
     out = []
-    for user in users:
+    for at, user in enumerate(users):
         primary = identity_stream.email(user.email) if user.email_verified else ""
         if not primary:
             continue
         others = sorted({identity_stream.email(a) for a in user.emails} - {"", primary})
-        out.append(_Record(primary, tuple(others), user.active))
+        out.append(_Record(at, primary, tuple(others), user.active))
     return out
 
 
@@ -403,13 +410,17 @@ async def write_page(
     *,
     room: int,
     prove: Prove,
+    counted: Collection[int] = (),
 ) -> Page:
     """Write one page of the designated source's turn read at `read_at`: its people rows,
-    its groups' own members and edges, and its records' directory aliases. A page that
-    changes an alias takes the org's alias lease and checks every alias it claims first;
-    then, under the source's sources lease, it proves the turn again, reads the keep-out
-    lists and inserts, holding out every address they hold. A keep-out list that cannot be
-    read inserts nothing and leaves the turn incomplete."""
+    its groups' own members and edges, and its records' directory aliases, proving again
+    each one a record still lists. A page that claims, removes or proves an alias takes
+    the org's alias lease and checks every alias it claims first; then, under the source's
+    sources lease, it proves the turn again, reads the keep-out lists and inserts, holding
+    out every address they hold. A keep-out list that cannot be read inserts nothing and
+    leaves the turn incomplete. Each user the page holds out or refuses an alias is
+    counted once in `users_refused`, unless its position is in `counted`: the users whose
+    entity records were refused, counted already."""
     org = src.org
     page = Page()
     records = _records(users)
@@ -422,16 +433,18 @@ async def write_page(
         if r.person:
             wanted.setdefault(r.person, set()).update(r.others)
     held = await alias_rows.own(org, wanted)
-    claims, removals = alias_rows.directory_changes(held, wanted)
-    listed = {a for r in records for a in (r.primary, *r.others)}
+    claims, removals, confirms = alias_rows.directory_changes(held, wanted, read_at)
+    listed = {a for r in records for a in r.addresses}
     # Hashed before the sources lease, whose hold is bounded for a few statements.
     hashes = {a: address_hash(org, a) for a in listed.union(*(g.members or () for g in kept))}
     async with AsyncExitStack() as stack:
         aliases: list[alias_rows.AliasRow] = []
-        if claims or removals:
+        refused_persons: set[str] = set()
+        if claims or removals or confirms:
             await stack.enter_async_context(alias_rows.claim_lease(org))
-            aliases, refused = await alias_rows.directory_rows(org, claims, removals)
-            out.users_refused += refused
+            aliases, refused_persons = await alias_rows.directory_rows(
+                org, claims, removals, confirms, read_at
+            )
         async with source_ops.sources_lease(org, src.namespace):
             await _proved(prove)
             try:
@@ -445,7 +458,13 @@ async def write_page(
             # Each directory person is on one page of a turn, so the turn's sum counts an
             # address once; a group's members are held out without being counted.
             page.kept_out = len(listed & out_of)
-            out.users_refused += page.kept_out
+            # A user counts once whatever holds it out or refuses its aliases.
+            refused = {
+                r.at
+                for r in records
+                if r.person in refused_persons or not out_of.isdisjoint(r.addresses)
+            }
+            out.users_refused += len(refused.difference(counted))
             await _insert_page(src, records, kept, aliases, read_at, keep, hashes, out_of)
             out.groups_written += len(kept)
     return page
@@ -464,7 +483,7 @@ async def _insert_page(
     org = src.org
     people: dict[str, dict[str, Any]] = {}
     for r in records:
-        for address in (r.primary, *r.others):
+        for address in r.addresses:
             h = hashes[address]
             if h in keep.erased:
                 continue
@@ -479,6 +498,7 @@ async def _insert_page(
             if h not in people or row["state"] == ACTIVE:
                 people[h] = row
     blocked = {r.person for r in records if r.person and r.primary in out_of}
+    # An alias held out is neither claimed nor proved again, so a whole turn retires it.
     written = [
         a
         for a in aliases
@@ -644,10 +664,9 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     time (`_Walks`) and each write within a page's members (`_runs`), under the sources
     lease with the keep-out lists read again; then, for a `whole` turn, retire the groups,
     people and directory aliases it did not list; and count the readers past the
-    per-reader cap into the org key's over-cap row. The paths and cycles a group's
-    breadth-first walk (`flatten`) cuts are counted for each group that admits someone: a
-    group within its height cuts nothing (`Nesting.shallow`), and a cut changes no member
-    of a group that admits nobody.
+    per-reader cap into the org key's over-cap row. The edges between the listed groups
+    that the walks cut are counted once each (`cut_edges`), not once for each group whose
+    walk crosses them, so a group many groups hold is counted once too.
 
     The retirement and the count run after the turn is proved again, outside the sources
     lease, whose hold is bounded for a few statements: they write no member, and a
@@ -660,14 +679,10 @@ async def end_turn(src: KnowledgeSource, read_at: datetime, *, whole: bool, prov
     edges = {str(r["group_id"]): [str(g) for g in r["member_groups"]] for r in listed}
     complete = {str(r["group_id"]): bool(r["complete"]) for r in listed}
     nesting = Nesting.of(edges, int(settings.knowledge_identity_nesting_max_depth))
+    ended.depth_cut, ended.cycle_cut = cut_edges(edges, nesting.max_depth)
     walks = _Walks(org, read_at, nesting, complete)
     for at in range(0, len(walks.order), PAGE):
         found = await walks.page(walks.order[at : at + PAGE])
-        for group, members in found.items():
-            if members is not None and not nesting.shallow(group):
-                flat = flatten(edges, group, nesting.max_depth)
-                ended.depth_cut += flat.depth_cut
-                ended.cycle_cut += flat.cycle_cut
         for run in _runs(dict(sorted(found.items()))):
             if not await _write_flat(src, run, read_at, prove):
                 ended.unread, ended.whole = True, False
@@ -696,11 +711,12 @@ async def retire(
 ) -> int:
     """Retire what no turn listed since `before`, in pages of `PAGE`: empty the addresses
     and held groups of each such group row, then write `removed` over each such `active`
-    or `deactivated` people row and over each `directory` alias whose address no people
-    row listed since holds. Each page reads its rows again right before its write and
-    leaves one a turn listed, or an admin or a person changed, since its page picked it.
-    Takes no alias lease: a removal makes no person hold an address. Stops after the page
-    that `spent` answers true for. How many rows it wrote."""
+    or `deactivated` people row and over each `directory` alias no page proved since: one
+    whose person's record no longer lists its address, whoever lists the address now
+    (`alias_rows.directory_changes`). Each page reads its rows again right before its write
+    and leaves one a turn listed, or an admin or a person changed, since its page picked
+    it. Takes no alias lease: a removal makes no person hold an address. Stops after the
+    page that `spent` answers true for. How many rows it wrote."""
     done = 0
     for phase in (_retire_groups, _retire_people, _retire_aliases):
         written, finished = await phase(org, before, spent)
@@ -757,13 +773,10 @@ async def _retire_people(org: str, before: datetime, spent: Callable[[], bool]) 
 
 async def _retire_aliases(org: str, before: datetime, spent: Callable[[], bool]) -> Phase:
     """`retire`'s directory aliases."""
-    at = as_aware_utc(before)
+    since = to_naive_utc(before)
     done, after = 0, ("", "")
     while page := await alias_rows.directory_aliases(org, after=after, limit=PAGE):
-        hashes = {a.address: address_hash(org, a.address) for a in page}
-        people = await store.people_of(org, set(hashes.values()))
-        listed_since = {h for h, row in people.items() if as_aware_utc(row["synced_at"]) >= at}
-        stale = [a for a in page if hashes[a.address] not in listed_since]
+        stale = [a for a in page if a.proved_at is None or a.proved_at < since]
         done += await alias_rows.remove_unchanged(org, stale)
         after = (page[-1].person, page[-1].address)
         if len(page) < PAGE:

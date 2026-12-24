@@ -99,28 +99,31 @@ def origin(src: KnowledgeSource) -> str:
     return f"stream:{src.name}"
 
 
-async def write_users(src: KnowledgeSource, users: Sequence[_User], out: Written) -> None:
+async def write_users(src: KnowledgeSource, users: Sequence[_User], out: Written) -> set[int]:
     """Record `users` as entity records of the source's identity kind in its namespace.
     Only an address the upstream verified becomes the record's contact match value. A
     namespace with no such kind records nobody (`kind_unknown`); records that cannot be
-    written now (`records_pending`) are sent again by the next turn."""
+    written now (`records_pending`) are sent again by the next turn. The positions in
+    `users` of the users it refused, each counted once in `users_refused`."""
     if not users:
-        return
+        return set()
     verified = [email(user.email) if user.email_verified else "" for user in users]
     out.users_unverified += verified.count("")
     spec = await entity_kind(src.org, src.namespace, src.identity_kind)
     if spec is None:
         out.users_status = "kind_unknown"
-        return
+        return set()
     try:
         # A contact is kept only as its keyed hashes, which the key must be loaded for.
         await entity_key.ensure()
     except EntityKeyUnavailable:
         out.users_status = "records_pending"
-        return
+        return set()
     contact = next((key.name for key in spec.match_keys if key.contact), "")
     rows: list[RecordInput] = []
-    for user, address in zip(users, verified, strict=True):
+    sent: list[int] = []  # each row's position in `users`
+    refused: set[int] = set()
+    for at, (user, address) in enumerate(zip(users, verified, strict=True)):
         try:
             rows.append(
                 record_input(
@@ -132,10 +135,12 @@ async def write_users(src: KnowledgeSource, users: Sequence[_User], out: Written
                     match_values={contact: [address]} if contact and address else None,
                 )
             )
+            sent.append(at)
         except RecordRefused:
-            out.users_refused += 1
+            refused.add(at)
+    out.users_refused += len(refused)
     if not rows:
-        return
+        return refused
     try:
         result = await put_records(
             src.org,
@@ -150,17 +155,18 @@ async def write_users(src: KnowledgeSource, users: Sequence[_User], out: Written
         # A rollout in progress, another write of the kind, or a keep-out list that
         # cannot be read: nothing was written.
         out.users_status = "records_pending"
-        return
+        return refused
     except ValidationError as e:
         if e.extra.get("reason") != "kind_unknown":
             raise
         out.users_status = "kind_unknown"
-        return
+        return refused
     out.users_written += result.written
     out.users_unchanged += result.unchanged
     # Every reason counts as one, a person an erasure keeps out among them, so the answer
     # never says which user that is.
     out.users_refused += sum(result.refused.values())
+    return refused | {sent[row] for row in result.refused_rows}
 
 
 def mirrored(src: KnowledgeSource) -> bool:

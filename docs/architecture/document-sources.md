@@ -3192,24 +3192,33 @@ A designated source's turn writes under the org's key (namespace `''` of
 (`org-identity-direct`) and, at the turn's end, each group's members flattened through the
 groups it holds, breadth first, at most `knowledge_identity_nesting_max_depth` levels
 (`org-identity`). A path deeper than that is cut and its members are not admitted through
-that group; a group held back into its own path is cut once; both are counted for each
-group that admits someone (`depth_cut`, `cycle_cut`, on `org.identity_source` and on the
-source's `inspect`), since a cut changes no member of a group that admits nobody. A
-group flattened through one whose members were not read whole admits nobody. The
-flattening reads each group's own members once and joins the members of a group several
-groups hold once, so a directory where many groups hold one large group costs the size
-of the directory, not the holders times the large group; a group whose nesting stays
-within the bound and closes no cycle cuts nothing and is not walked again to count. The
-turn also writes a row per address a directory record lists, kept only as
+that group; a group held back into a cycle is cut once. The cuts are counted as edges
+between groups, each once per turn however many groups' walks cross it (`depth_cut`,
+`cycle_cut`, on `org.identity_source` and on the source's `inspect`): one depth-first walk
+over the turn's groups counts an edge back into its path as a cycle cut, and any other
+edge from a group at least the bound below another as a depth cut, so the count costs the
+size of the directory, not each group's walk again. A group flattened through one whose
+members were not read whole admits nobody. The flattening reads each group's own members
+once and joins the members of a group several groups hold once, so a directory where many
+groups hold one large group costs the size of the directory, not the holders times the
+large group. The turn also writes a row per address a directory record lists, kept only as
 `person_hash(org, "email", address)` with a state (`loom.org_identity_people`), and the
 record's other addresses as `verified` aliases, `origin: directory`, of the person whose
 account holds its primary, through the org's alias claim check; an address the person
-already holds as an alias an admin entered, `pending` included, stays the admin's. A
-complete turn retires the groups, people and directory aliases it did not list, and a
-directory group it did not list keeps no address or held group, so it matches no group
-entry. That retirement, and the count of readers past the per-reader cap, run after the
-turn is proved again but outside the sources lease, whose hold is bounded for a few
-statements: they admit no one, and remove only what the turn did not list.
+already holds as an alias an admin entered, `pending` included, stays the admin's. A page
+proves again each directory alias its records still list for the alias's person, setting
+`proved_at` to the turn's claim time under the org's alias lease, so a page whose records
+list an alias takes that lease even when it claims none. A complete turn retires the
+groups and people it did not list, and every directory alias no page of it proved. The
+proof is of the (person, address) pair, not of the address: an address another record
+lists now keeps no alias of a person whose record no longer lists it, as when that person
+left the directory or no longer maps to one active account, and the other person's claim,
+refused while the alias stood, passes at the next turn. An alias the turn holds out is not
+proved again, so the turn retires it too. A directory group it did not list keeps no
+address or held group, so it matches no group entry. That retirement, and the count of
+readers past the per-reader cap, run after the turn is proved again but outside the
+sources lease, whose hold is bounded for a few statements: they admit no one, and remove
+only what the turn did not list.
 
 Each write of the turn holds its source's sources lease from its proof that the source is
 still designated and active, and its read of two keep-out lists, to its insert: the erasure

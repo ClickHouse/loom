@@ -8,7 +8,8 @@ erasure's `erased` rows outrank a turn's and its rewrite leaves no membership na
 user; a page of thousands of addresses loads whole; a page and a turn's end after a clear
 are refused by their proof; a replace keeps the old directory until the new source's first
 complete turn; a page claims its directory aliases under the org's alias lease and then the
-sources lease, in one check of two statements; a retirement leaves an alias rewritten since
+sources lease, in one check of two statements; an address another record lists now leaves
+the person whose record no longer lists it; a retirement leaves an alias rewritten since
 its pick; and the group evidence dry run's statements count the copies and members the
 directory adds. The Postgres authority's case runs the designated source's turn and its
 removal on that authority's source and alias rows."""
@@ -652,10 +653,10 @@ async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
     checks: list[int] = []
     real_rows = alias_rows.directory_rows
 
-    async def directory_rows(org: str, claims: Any, removals: Any) -> Any:
+    async def directory_rows(*args: Any) -> Any:
         start = len(statements)
         try:
-            return await real_rows(org, claims, removals)
+            return await real_rows(*args)
         finally:
             checks.append(len(statements) - start)
 
@@ -687,6 +688,36 @@ async def test_a_page_claims_its_aliases_under_two_leases_in_one_check(
     states = await _alias_states(org)
     assert states[("cal", cal[9])] == (alias_rows.DIRECTORY, alias_rows.REMOVED)
     assert ("ann", shared) not in states and ("bob", shared) not in states
+
+
+async def test_an_address_another_record_lists_now_leaves_its_old_holder(
+    ch: Any, worker_source_org: Any
+) -> None:
+    """Fails when a person whose record left the directory keeps a directory alias because
+    another record lists its address now: the address's people row is keyed by address
+    alone, so only a page's proof of the (person, address) pair keeps the alias. The
+    other record's claim, refused while the alias stood, passes at the next turn."""
+    from server.auth import alias_rows
+    from server.core.datetimes import to_millis, utc_now
+    from server.knowledge.store import sources as source_store
+
+    org = worker_source_org(unique_org("org-identity-moved"))
+    src = _source(org)
+    await source_store.insert_assigned_source(src)
+    await _accounts(ch, org, "ann", "bob")
+    moved = "team@example.com"
+    now = utc_now()
+    await _whole_turn(src, to_millis(now - timedelta(minutes=10)), [_user(ANN, moved)], [])
+    assert (await _alias_states(org))[("ann", moved)] == (alias_rows.DIRECTORY, alias_rows.VERIFIED)
+
+    # Ann leaves the directory, her account still active, and Bob's record lists the address.
+    await _whole_turn(src, to_millis(now - timedelta(minutes=5)), [_user(BOB, moved)], [])
+    states = await _alias_states(org)
+    assert states[("ann", moved)] == (alias_rows.DIRECTORY, alias_rows.REMOVED)
+    assert ("bob", moved) not in states
+
+    await _whole_turn(src, to_millis(now), [_user(BOB, moved)], [])
+    assert (await _alias_states(org))[("bob", moved)] == (alias_rows.DIRECTORY, alias_rows.VERIFIED)
 
 
 async def test_a_retirement_leaves_an_alias_rewritten_since_its_pick(ch: Any) -> None:
