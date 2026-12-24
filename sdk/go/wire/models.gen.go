@@ -1183,6 +1183,14 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CaptureRule is a model used by Loom operations.
+type CaptureRule struct {
+	Kind    string  `json:"kind"`
+	Pattern string  `json:"pattern"`
+	Input   *string `json:"input,omitempty"`
+	First   *bool   `json:"first,omitempty"`
+}
+
 // CardExample is a model used by Loom operations.
 type CardExample struct {
 	Query            string                     `json:"query"`
@@ -8202,6 +8210,13 @@ type DerivedIntoOut struct {
 	State     string `json:"state"`
 }
 
+// DerivedRule is a model used by Loom operations.
+type DerivedRule struct {
+	Kind   string   `json:"kind"`
+	Op     string   `json:"op"`
+	Inputs []string `json:"inputs"`
+}
+
 // DiagramNode is a model used by Loom operations.
 type DiagramNode struct {
 	ID       string  `json:"id"`
@@ -9226,6 +9241,16 @@ type ExtractorRoute struct {
 	HiddenText Optional[bool] `json:"hidden_text,omitempty"`
 }
 
+// FacetRule is a model used by Loom operations.
+type FacetRule struct {
+	ID     string             `json:"id"`
+	Field  string             `json:"field"`
+	Type   string             `json:"type"`
+	Values Optional[[]string] `json:"values,omitempty"`
+	Multi  *bool              `json:"multi,omitempty"`
+	Rule   json.RawMessage    `json:"rule"`
+}
+
 // FactCounts is a model used by Loom operations.
 type FactCounts struct {
 	Triples *int64 `json:"triples,omitempty"`
@@ -9508,7 +9533,15 @@ type FetchItemOut struct {
 	SetChanged       Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold           Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds          Optional[[]string]                   `json:"hold_ids,omitempty"`
+	Facets           Optional[map[string][]string]        `json:"facets,omitempty"`
+	FacetExplain     Optional[[]KnowledgeFacetExplain]    `json:"facet_explain,omitempty"`
 	Deferred         *bool                                `json:"deferred,omitempty"`
+}
+
+// FieldRule is a model used by Loom operations.
+type FieldRule struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
 }
 
 // FindingEvidence is a model used by Loom operations.
@@ -11549,6 +11582,20 @@ type KnowledgeEntryRefusal struct {
 	Declared      *string `json:"declared,omitempty"`
 }
 
+// KnowledgeFacetExplain is a model used by Loom operations.
+type KnowledgeFacetExplain struct {
+	Field      string             `json:"field"`
+	Value      string             `json:"value"`
+	Type       string             `json:"type"`
+	RuleID     string             `json:"rule_id"`
+	Input      string             `json:"input"`
+	Span       Optional[[2]int64] `json:"span,omitempty"`
+	Excerpt    Optional[string]   `json:"excerpt,omitempty"`
+	Entry      Optional[int64]    `json:"entry,omitempty"`
+	Generation Optional[string]   `json:"generation,omitempty"`
+	Inputs     Optional[[]string] `json:"inputs,omitempty"`
+}
+
 // KnowledgeFormat is a model used by Loom operations.
 type KnowledgeFormat struct {
 	Format          string          `json:"format"`
@@ -11654,6 +11701,7 @@ type KnowledgeGetInput struct {
 	Draft             Optional[string]       `json:"draft,omitempty"`
 	DraftID           Optional[string]       `json:"draft_id,omitempty"`
 	Links             Optional[LinksRequest] `json:"links,omitempty"`
+	Explain           Optional[string]       `json:"explain,omitempty"`
 	IncludePerItem    json.RawMessage        `json:"include_per_item,omitempty"`
 }
 
@@ -11732,6 +11780,8 @@ type KnowledgeGetOutput struct {
 	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold                Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds               Optional[[]string]                   `json:"hold_ids,omitempty"`
+	Facets                Optional[map[string][]string]        `json:"facets,omitempty"`
+	FacetExplain          Optional[[]KnowledgeFacetExplain]    `json:"facet_explain,omitempty"`
 	Items                 Optional[[]FetchItemOut]             `json:"items,omitempty"`
 	Graph                 Optional[Graph]                      `json:"graph,omitempty"`
 	Applied               *[]Applied                           `json:"applied,omitempty"`
@@ -13641,6 +13691,9 @@ type KnowledgeSourceSync struct {
 	LinksInvalid                  *int64                              `json:"links_invalid,omitempty"`
 	LinksCapped                   *int64                              `json:"links_capped,omitempty"`
 	LinksRefused                  *map[string]int64                   `json:"links_refused,omitempty"`
+	FacetsWritten                 *int64                              `json:"facets_written,omitempty"`
+	FacetsDropped                 *int64                              `json:"facets_dropped,omitempty"`
+	FacetRules                    *map[string]map[string]int64        `json:"facet_rules,omitempty"`
 	Skipped                       *int64                              `json:"skipped,omitempty"`
 	Error                         *string                             `json:"error,omitempty"`
 	ChecksHeld                    *[]DocumentChecksHeld               `json:"checks_held,omitempty"`
@@ -14590,6 +14643,13 @@ type KnownSet struct {
 	CaseSensitive *bool    `json:"case_sensitive,omitempty"`
 }
 
+// LabelMapRule is a model used by Loom operations.
+type LabelMapRule struct {
+	Kind    string     `json:"kind"`
+	Path    *string    `json:"path,omitempty"`
+	Entries []MapEntry `json:"entries"`
+}
+
 // LagBoundsInput is a model used by Loom operations.
 type LagBoundsInput struct {
 	ContentS         Optional[int64] `json:"content_s,omitempty"`
@@ -15448,6 +15508,13 @@ type MCPUse struct {
 	Followed          *int64 `json:"followed,omitempty"`
 	FellBack          *int64 `json:"fell_back,omitempty"`
 	UnattributedCalls *int64 `json:"unattributed_calls,omitempty"`
+}
+
+// MapEntry is a model used by Loom operations.
+type MapEntry struct {
+	Match  []string `json:"match"`
+	Value  string   `json:"value"`
+	Prefix *bool    `json:"prefix,omitempty"`
 }
 
 // MarkOut is a model used by Loom operations.
@@ -22057,6 +22124,26 @@ type PathEdge struct {
 	RelationStored Optional[string] `json:"relation_stored,omitempty"`
 }
 
+// PathEntry is a model used by Loom operations.
+type PathEntry struct {
+	Match []string `json:"match"`
+	Value string   `json:"value"`
+}
+
+// PathInput is a model used by Loom operations.
+type PathInput struct {
+	Source  string           `json:"source"`
+	Path    Optional[string] `json:"path,omitempty"`
+	Heading Optional[string] `json:"heading,omitempty"`
+}
+
+// PathMapRule is a model used by Loom operations.
+type PathMapRule struct {
+	Kind    string      `json:"kind"`
+	Input   PathInput   `json:"input"`
+	Entries []PathEntry `json:"entries"`
+}
+
 // PathsHeader is a model used by Loom operations.
 type PathsHeader struct {
 	FormatVersion  int64              `json:"format_version"`
@@ -22403,6 +22490,15 @@ type PreviewBackfill struct {
 	Classes *[]string `json:"classes,omitempty"`
 }
 
+// PreviewFacet is a model used by Loom operations.
+type PreviewFacet struct {
+	Field  string `json:"field"`
+	Value  string `json:"value"`
+	Type   string `json:"type"`
+	RuleID string `json:"rule_id"`
+	Change string `json:"change"`
+}
+
 // PreviewItem is a model used by Loom operations.
 type PreviewItem struct {
 	SourceURI    string                   `json:"source_uri"`
@@ -22418,6 +22514,7 @@ type PreviewItem struct {
 	MatchesTotal Optional[int64]          `json:"matches_total,omitempty"`
 	Keys         Optional[[]PreviewKey]   `json:"keys,omitempty"`
 	KeysTotal    Optional[int64]          `json:"keys_total,omitempty"`
+	Facets       Optional[[]PreviewFacet] `json:"facets,omitempty"`
 }
 
 // PreviewKey is a model used by Loom operations.
@@ -25449,6 +25546,14 @@ type SectionEstimate struct {
 	Bytes   int64  `json:"bytes"`
 }
 
+// SectionRule is a model used by Loom operations.
+type SectionRule struct {
+	Kind     string           `json:"kind"`
+	Take     string           `json:"take"`
+	Headings []string         `json:"headings"`
+	Pattern  Optional[string] `json:"pattern,omitempty"`
+}
+
 // SeenDecision is a model used by Loom operations.
 type SeenDecision struct {
 	Namespace string `json:"namespace"`
@@ -26388,6 +26493,7 @@ type SourceProfile struct {
 	Trust       *[]TrustEntry           `json:"trust,omitempty"`
 	Extractors  *[]json.RawMessage      `json:"extractors,omitempty"`
 	Container   Optional[ContainerRule] `json:"container,omitempty"`
+	Facets      *[]FacetRule            `json:"facets,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.
@@ -27535,6 +27641,13 @@ type TaxonomyEntry struct {
 	Count int64  `json:"count"`
 }
 
+// TemplateGeneration is a model used by Loom operations.
+type TemplateGeneration struct {
+	ID      string   `json:"id"`
+	Detect  []string `json:"detect"`
+	Heading string   `json:"heading"`
+}
+
 // TemplateReadiness is a model used by Loom operations.
 type TemplateReadiness struct {
 	Template         string               `json:"template"`
@@ -27544,6 +27657,12 @@ type TemplateReadiness struct {
 	PartsNotProvided *map[string][]string `json:"parts_not_provided,omitempty"`
 	WhenNotProvided  *map[string][]string `json:"when_not_provided,omitempty"`
 	Inputs           *[]string            `json:"inputs,omitempty"`
+}
+
+// TemplateRule is a model used by Loom operations.
+type TemplateRule struct {
+	Kind        string               `json:"kind"`
+	Generations []TemplateGeneration `json:"generations"`
 }
 
 // TermsInput is a model used by Loom operations.
@@ -27626,6 +27745,13 @@ type TimelineStep struct {
 	Outcome       *string   `json:"outcome,omitempty"`
 	OnlyHere      *bool     `json:"only_here,omitempty"`
 	Redacted      *bool     `json:"redacted,omitempty"`
+}
+
+// TitleTagRule is a model used by Loom operations.
+type TitleTagRule struct {
+	Kind         string               `json:"kind"`
+	Entries      Optional[[]MapEntry] `json:"entries,omitempty"`
+	KeepUnmapped *bool                `json:"keep_unmapped,omitempty"`
 }
 
 // TopPath is a model used by Loom operations.

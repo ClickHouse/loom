@@ -1012,9 +1012,12 @@ test("this session's recall", async () => {
     JSON.parse(await statusProcess("claude-code-plugin", config, env, {}, {}, setup)).checks.find(
       (c) => c.name === "recall",
     );
-  // The session is the one SessionStart published for the client's process: here, this test's.
+  // The session is the one SessionStart published for the client's process: here, this test's,
+  // under the home the status gets (on Windows the file's name holds it).
   const publish = (home) =>
-    publishProject({ cwd: home, session_id: "s1" }, { client: processIdentity(process.pid), tmp: home });
+    withEnv({ HOME: home, USERPROFILE: home }, () =>
+      publishProject({ cwd: home, session_id: "s1" }, { client: processIdentity(process.pid), tmp: home }),
+    );
   const recalled = (home) =>
     withTmpdir(home, () => {
       noteCall("s1", { kind: "prompt", answered: true });

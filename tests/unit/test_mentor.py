@@ -584,6 +584,26 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_writes_length_is_read_from_its_withheld_entry_or_an_earlier_builds_digest() -> None:
+    """Fails when the large and huge `memory.set` counts miss a value the ledger withheld,
+    whose length is its `value=<chars>` entry under `_withheld`, or a value a row an
+    earlier build wrote keeps as `sha256:<hex>/<chars>`, or count a row that holds
+    neither."""
+    call = _ledger_call
+    rows = [
+        call("memory.set", "team/withheld", _withheld="value=390"),
+        call("memory.set", "team/related", _withheld="value=21000,relations=91"),
+        call("memory.set", "team/earlier", value="sha256:8195821edab0060c/390"),
+        call("memory.set", "team/neither"),
+        call("memory.set", "team/short", _withheld="value=12"),
+    ]
+    reads = _ledger_reads(rows, sets=mentor_rules.SETS)
+    reads.params.update(large=300, huge=20_000)
+    counted = asyncio.run(reads.outcomes())
+    assert (counted["large_sets"], counted["huge_sets"]) == (3, 1)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_hooks_reads_of_its_rows_are_not_among_the_agents_exact_key_reads() -> None:
     call = _ledger_call
     cost = "repo:315f533aed/test-cost/pytest"

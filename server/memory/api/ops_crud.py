@@ -295,7 +295,7 @@ memory_amend = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
-    # The key, the span, the reason, both versions and the hash: never the text.
+    # The key, the span, the reason and both versions: never the text.
     audit_subject=amend_audit_subject,
 )
 

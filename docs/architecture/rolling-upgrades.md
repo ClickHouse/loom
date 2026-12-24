@@ -16453,13 +16453,15 @@ in ClickHouse as before.
      `tests/unit/test_usage_fold_worker.py` and `tests/integration/test_rank_by_use.py`
      check N's side; the mixed-version gate does not check this rule.
 
-712. **The ledger's digest of a call leaves out a value its op holds only as a keyed
-     hash** (no migration, no statement; the stored form is `args['_sha256']` of a
+712. **The ledger's digest of a call leaves out a field its op marks `LEDGER_HIDDEN`** (no
+     migration, no statement; the stored form is `args['_sha256']` of a
      `loom.agent_events` row): N builds the `args` map of a call and its digest without
      every input field its op marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`,
      the `cases` of `knowledge.suites.publish`, the `case` of
      `knowledge.suites.add_draft`, and the `crawl_options` of `knowledge.source.add` and
-     `knowledge.source.update`) and without every argument such an op does not declare
+     `knowledge.source.update`) and without every argument such an op does not declare,
+     except a key the transports read and the mark of a restricted namespace, which stay
+     with a value the server reads there, as rule 662 keeps them
      (`event_args.read_args`); the row of a `policy.check` call reads the call it judges
      the same way. N-1 digests them, so its digest of a call that sends such a field, or
      an argument such an op does not declare, is another value; for every other call both
@@ -17245,6 +17247,77 @@ in ClickHouse as before.
      `tests/unit/test_held_statements.py`, `tests/unit/test_legal_holds_local_ch.py` and
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
+
+740. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
+     screen or the `high` tier withholds** (no migration, no statement; the stored forms
+     are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
+     the `loom.audit_log` rows named below): N builds the map and its digest without each
+     field whose `LedgerWithheld` mark withholds the text sent there, and keeps the text's
+     length under `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark
+     withholds every text where the call cannot tell what the store keeps from a reader: a
+     document's text, title, description and bytes (`knowledge.add`, `knowledge.upsert`,
+     `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`); the texts of a
+     call whose handler writes a memory row or a decision record (reaches
+     `handle_memory_set`, `handle_decision_record`, a memory row's builder or insert, a
+     redaction of a stored version, or the Postgres commit of a revision: `memory.set`,
+     `memory.pin`, `memory.move`, `memory.import_curated`, `memory.lock`, `memory.touch`,
+     `memory.apply`, `memory.link`, `observe.record`, the record, profile, procedure and
+     promotion ops, `learnings.review`, `question.answer`, `run.complete`, `run.grade` and
+     the correction ops among them), but an amend's reason, which its audit row keeps as
+     sent and no row holds, and a redaction's reason and redactor, which `memory.history`
+     serves as written; a revision's, a batch's, a merge's or a restore's value and
+     `relations` (`memory.update`, `memory.update_by_id`, `memory.amend`,
+     `memory.bulk_set`, `memory.append_batch`, `memory.import`, `memory.consolidate_apply`,
+     `namespace.restore`), whose tier can carry over from a stored row or reads a statement
+     the server composes; a run's requirements (`run.begin`), what its progress reports it
+     doing, its last action, checks and commits (`run.progress`) and a declared intent's
+     summary (`run.intent`), which the run stores masked and the namespace's blacklist can
+     empty; a question's texts, which the store keeps masked (`question.ask`); and the text
+     and reason of a change an agent asks a person for (`memory.suggest_change`), which a
+     request refuses for a `high` memory. It withholds a text that reads as high elsewhere:
+     a conversation's text, a capture's messages, a correction's reason and sources and a
+     set-aside note; and, unread, any such text over 4 KiB. N also leaves an argument named
+     for a SHA-256 out of every call, at any depth, keeps an answer's `content_sha256` on a
+     `skill.get` row alone, digests a caller's `outcome` text where the op declares no
+     fixed words, and keeps no `out_extract_prompt_keys` where it withholds a capture's
+     text or a restricted namespace's redaction left out a text the mark would withhold.
+     N's audit subject built from an op's input keeps a marked field, and an argument named
+     for a SHA-256 at any depth, as lengths alone; its `memory.set`, `memory.update`,
+     `memory.update_by_id`, `memory.bulk_set`, `memory.append_batch` and `memory.revision`
+     receipts of a `high` row leave `content_sha256` out (`''` in a bulk row's list); its
+     `memory.amend`, `decision.review` and `knowledge.suites.submit_results` rows keep no
+     content hash; and its `memory.user_corrections.undecline` row keeps a subject's
+     length, and its `memory.cross_promote`, `memory.copy_to` and proposal rows a
+     rationale's or a reason's, in place of a digest. N-1 keeps all of these. So the two
+     builds store another map and `_sha256` for a call that sends a field N withholds,
+     every `memory.set`, `memory.pin`, `memory.lock` and `memory.apply` among them, an
+     argument named for a SHA-256, a record's text or a free-text `outcome`, a conditional
+     text over 4 KiB included, and for an answer that holds a `content_sha256` but on
+     `skill.get`; they store the same map only for a call with none of these. Each build
+     writes its own rows and no build rewrites one, so a row N-1 wrote, or a build before
+     it, keeps its hash of such a text, which a reader can test a guess against, until the
+     ledger's retention removes it (the window of rule 712) or, for an audit row, the audit
+     retention. Readers change while both builds serve. A history rule whose leaf names
+     `_sha256` in `args_equal` matches such a call only against the rows of the build that
+     judges it, until every replica runs N and the leaf's window has passed. A leaf whose
+     `args_equal` reads such a key from the judged call (`"value": "$args.value"`: a
+     withheld field, `memory.set`'s `value` among them, or an argument named for a SHA-256)
+     does not hold on N (`skipped: args reference unresolved`); on N-1 it resolves to the
+     digest N-1 computes, which no row N writes holds, so there it matches only the rows
+     N-1 wrote. One that compares such a key, or `out_content_sha256` on another op than
+     `skill.get`, with a literal (`"value": "sha256:…"`) is compiled to a comparison
+     (`policy_rules.compile_leaf`): it matches none of the rows N writes, and still matches
+     the rows N-1 wrote while they are in its window. N's mentor counts large and huge
+     `memory.set` values from `_withheld` and from the digest of a row N-1 wrote
+     (`server/insights/store/mentor.py`). N-1's mentor reads the digest alone and finds
+     `''` in every `memory.set` row N writes, so while both builds serve and after a
+     rollback it counts none of N's large or huge sets. No server reader reads an answer
+     hash N drops or an audit hash N leaves out: `skill.get`'s fetch count reads the hash
+     its own row keeps on both builds. Rolled back, N-1 reads the rows N wrote for such a
+     call as rows of another call, and digests the text again in the rows it writes.
+     `tests/unit/test_ledger_withheld_text.py` checks N's side, and holds each field of an
+     op that reaches one of those writers to a mark or to a reason it holds no such text;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

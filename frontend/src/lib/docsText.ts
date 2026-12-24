@@ -321,6 +321,18 @@ export const DOCS_TEXT = {
   "ui.links.value": "Value",
   // After a text write: the frontmatter values not served as properties, each `key: why`.
   "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  // The Properties panel's Facets block, and where each value came from with Explain on.
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
   "ui.links.replaced_by": "Replaced by {title}",
   "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
   "ui.links.replaces": "Replaces…",

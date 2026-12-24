@@ -56,7 +56,8 @@ async function fixture(t, response = pack(), switches = {}) {
   t.after(async () => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(tmp, { recursive: true, force: true });
+    // On Windows the capture process can still hold the directory.
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
   const env = hostEnv({
     PATH: process.env.PATH,
