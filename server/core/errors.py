@@ -273,10 +273,66 @@ class ValidationError(LoomServerError):
     `enforce`.
     `run.begin` answers it with `reason` `parent_is_self` for a `parent_run` that names
     the run it opens, and `parent_chain_too_long` for a begin whose chain of runs, with
-    this run and the runs it already continues, would pass 16."""
+    this run and the runs it already continues, would pass 16.
+    `memory.set`, `memory.pin` and `knowledge.upsert` answer it when the write's label cannot
+    be computed or stored, with `namespaces` naming what the writer read or declared:
+    `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
+    `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
+    a person's label entry (`user:`), `label_alias` for `@me` from a writer with no
+    personal collection, and `declares_derivation_required` for `derived_from_complete`.
+    Nothing was written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
+
+
+class DerivationRequiredError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
+    derivation while its run recorded no read, or that declares content from outside Loom
+    (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
+    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
+    lists."""
+
+    def __init__(
+        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+    ) -> None:
+        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        self.mcp_message = mcp_message
+
+
+class DerivationUnknownError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derivation_unknown`: `derived_from_run` names no run
+    the writer may cite. An unknown run, another org's, one past retention and another
+    writer's share one body, `namespaces: []`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="derivation_unknown", namespaces=[])
+
+
+class DerivedFromMirrorError(ValidationError):
+    """422 VALIDATION_FAILED, reason `derived_from_mirror`: the write's label would name an
+    access-mirrored namespace (`namespaces`), whose items each have their own readers."""
+
+    def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
+        super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
+
+
+class LabelTooWideError(ValidationError):
+    """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
+    `cause` says why: `width`, more namespaces after the removals than `limit`
+    (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
+    label is computed from; `unstored`, a label this build does not store (`limit` 0).
+    Not retryable."""
+
+    def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
+        super().__init__(
+            message,
+            reason="label_too_wide",
+            namespaces=list(namespaces),
+            limit=limit,
+            cause=cause,
+        )
 
 
 class AudienceRequestError(ValidationError):
@@ -322,6 +378,17 @@ class ScopeUnknownError(ValidationError):
     everywhere."""
 
     code = "SCOPE_UNKNOWN"
+    status_code = 422
+
+
+class RetentionAppliesError(ValidationError):
+    """422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a
+    namespace that removes memories by age (its own `retention_days`, its org's default or
+    `retention_memory_days`), where Loom does not expire single ones on its own. Nothing was
+    changed; set the namespace's retention to 0 where it is its own, or leave the clean-up
+    off."""
+
+    code = "RETENTION_APPLIES"
     status_code = 422
 
 
@@ -2231,6 +2298,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
     "refused and nothing it found was sent. Retry; if it persists, `loom doctor` names "
     "the cause."
 )
+
+
+class DerivationPendingError(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
+    or the label state of a namespace the write read, could not be read, so the write's
+    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, retry_after_s=5, reason="derivation_pending")
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

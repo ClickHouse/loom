@@ -15,6 +15,15 @@ audience sent, and an answer without the echo as not applied. The generators' ta
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
 takes `ReplyResume`: a server a release behind serves a continuation from the start."""
 
+# The fields a labelled write declares its derivation with, and the answer field a server
+# that applies them sends.
+_LABEL_FIELDS: dict[str, str] = {
+    "derived_from": "label_checked",
+    "derived_from_complete": "label_checked",
+    "derived_from_run": "label_checked",
+    "labels": "label_checked",
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
@@ -90,13 +99,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
-    # one that does not keep the memory protection names it.
+    # one that does not keep the memory protection or the automatic clean-up names it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "classification": "classification",
+        "clean_up_auto": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -332,13 +342,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "protected": "protected",
     },
     # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
-    # every answer: `ignored_args` alone tells.
+    # every answer: `ignored_args` alone tells. A server that labels writes answers
+    # `label_checked` for the label fields; one a release behind names them in
+    # `ignored_args` and stores the write unlabelled.
     "knowledge.upsert": {
         "change_note": "",
         "decisions": "",
         "derived_from": "",
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
         "expected_draft_sha256": "",
         "expected_revision": "outcome",
+        "labels": "label_checked",
         "replaces": "",
     },
     # A server a release behind sets the documents method of the whole namespace in place
@@ -372,9 +387,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     # A server a release behind stores a one-off as a rule that applies everywhere, an
     # open idea as decided and a private note in the team's namespace, and names the fields
-    # in `ignored_args`. Python raises `PrivateNotKept` for the note.
-    "memory.pin": {"only_for": "", "private": "", "stage": ""},
-    "memory.set": {"only_for": "", "private": "", "stage": ""},
+    # in `ignored_args`. Python raises `PrivateNotKept` for the note. A server that labels
+    # writes answers `label_checked` (true, or false with the reason); one a release behind
+    # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
+    # takes memory.set's fields.
+    "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

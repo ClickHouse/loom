@@ -334,6 +334,7 @@ adding its row.
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |
 | `entity_extractor` | Entity extraction worker. | `LOOM_ENTITY_EXTRACT_ENABLED` | True | `LOOM_ENTITY_EXTRACT_INTERVAL_SECONDS` | 60 |
 | `entity_redecide` | The one-time identity pass (`server.memory.app.entity_redecide`): keys every stored name, repairs graph rows written under joins the map no longer agrees with, then flattens the map, heals the joins… | always on |  | fixed | 60 |
+| `entity_resolution` | The entity suggestion pass: pairs name-only mentions and records that share a name or a reused key with candidate records, as suggestions for a namespace admin. | always on |  | `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS` | 300 |
 | `erasure_reclaim` | Erasure compaction pass: the bytes of rows a lightweight delete masked leave the active parts, and each erasure's receipt records when its rows had gone (`storage_clear_at`). | `LOOM_ERASURE_RECLAIM_ENABLED` | True | fixed | 600 |
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
@@ -364,6 +365,7 @@ adding its row.
 | `link_suggestions` | Make the link and kind suggestions the coding captures' jobs owe: one model call per job, up to `memory_link_suggestions_concurrency` at once (`server.memory.app.link_suggestions.run_job`). | always on; needs a server-side LLM |  | `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | 15.0 |
 | `live_registration_check` | Probe each approved operation of a ready live source with its golden parameters every `source_probe_interval_seconds`, then run each live source's checklist again every `live_registration_recheck_s`… | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | True | fixed | 60 |
 | `mcp_session_run_sweep` | Idle run sweeper: completes an MCP session's implicit run, and a run its client opened and never completed, once no request reaches it within its idle window. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
+| `memory_clean_up` | The automatic clean-up worker: once a day, one pass over the namespaces that turned it on (`server.memory.app.clean_up_pass`). | always on |  | `LOOM_MEMORY_CLEAN_UP_INTERVAL_S` | 86400 |
 | `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before) and keep the PRs and issues… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
 | `memory_vector_index` | Build, verify and drop the memory vector index of each namespace whose method is `hnsw`. | always on |  | fixed | 60 |

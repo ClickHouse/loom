@@ -4,15 +4,33 @@ import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
 /** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, because
- *  a person kept a session memory in review that replaces it (`kept_in_review`), or because
- *  a decision.record named it in `supersedes` (`decision_supersedes`). */
+ *  a person kept a session memory in review that replaces it (`kept_in_review`), because
+ *  a decision.record named it in `supersedes` (`decision_supersedes`), or because the
+ *  namespace's automatic clean-up expired it (`clean_up_misleading`, `clean_up_unused`). */
 export type AutoResolveReason =
   | "conflict_resolver"
   | "same_key_newest_wins"
   | "newest_wins_contradiction"
   | "value_update"
   | "kept_in_review"
-  | "decision_supersedes";
+  | "decision_supersedes"
+  | "clean_up_misleading"
+  | "clean_up_unused";
+
+/** The reasons of the automatic clean-up: it expires a memory, and nothing replaces it. */
+export const CLEAN_UP_REASONS: readonly string[] = [
+  "clean_up_misleading",
+  "clean_up_unused",
+] satisfies AutoResolveReason[];
+
+/** A memory's state now (`memory.statuses`). */
+export interface MemoryState {
+  status: string;
+  /** The memory it is retired behind. */
+  superseded_by: string;
+  /** Its expiry has passed and its deletion is not written yet: no read serves it. */
+  expired?: boolean;
+}
 
 /** One retired row of a `memory.auto_supersede` audit row: ids, keys and identity, no value. */
 export interface AutoResolvedRow {
@@ -27,29 +45,31 @@ export interface AutoResolvedRow {
   label?: string;
   /** The re-read after the write could not confirm the retirement took effect. */
   unconfirmed?: boolean;
+  /** What the automatic clean-up found: its group's words and counts. */
+  detail?: string;
   reason: AutoResolveReason | string;
   /** When the retirement was recorded (the audit row's `ts`). */
   ts: string;
-  /** The retired row's status now, and the memory it is retired behind now
-   *  (`memory.statuses`); absent when that read failed or did not return the id. */
-  current?: { status: string; superseded_by: string };
+  /** The retired row's state now (`memory.statuses`); absent when that read failed or did
+   *  not return the id. */
+  current?: MemoryState;
 }
 
-/** memory_id -> its current status and the memory it is retired behind
- *  (`memory.statuses`), for ids in the namespace. */
+/** memory_id -> its state now, for ids in the namespace. */
 export async function memoryStatuses(
   id: Pick<Identity, "org" | "namespace">,
   memoryIds: string[],
   opts: RequestOpts = {},
-): Promise<Map<string, { status: string; superseded_by: string }>> {
-  const out = new Map<string, { status: string; superseded_by: string }>();
+): Promise<Map<string, MemoryState>> {
+  const out = new Map<string, MemoryState>();
   if (memoryIds.length === 0) return out;
-  const res: { rows?: { memory_id: string; status: string; superseded_by?: string }[] } = await post(
+  const res: { rows?: (Partial<MemoryState> & { memory_id: string; status: string })[] } = await post(
     "/v1/memory.statuses",
     { org: id.org, namespace: id.namespace, memory_ids: memoryIds },
     opts.signal,
   );
-  for (const r of res.rows || []) out.set(r.memory_id, { status: r.status, superseded_by: r.superseded_by ?? "" });
+  for (const r of res.rows || [])
+    out.set(r.memory_id, { status: r.status, superseded_by: r.superseded_by ?? "", expired: r.expired });
   return out;
 }
 
@@ -84,6 +104,7 @@ export async function listAutoResolved(
     superseded_by_key: r.superseded_by_key || undefined,
     label: r.label || undefined,
     unconfirmed: r.unconfirmed || undefined,
+    detail: r.detail || undefined,
   }));
   if (opts.withCurrent !== false && out.length > 0) {
     try {

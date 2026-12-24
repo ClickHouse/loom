@@ -396,6 +396,88 @@ async def entity_aliases_by_key(
     return out
 
 
+# The entity mention addresses of a namespace's live links, each with its newest version
+# up to `upto`, past the position `(version, address)` in that order: the entity suggestion
+# pass's window. One write gives its links one version, so the position names the last
+# address read and not its version alone; the version is bound apart too, so
+# `idx_version` prunes.
+MENTION_FORMS_SINCE: Final = (
+    f"SELECT to_address, max(version) AS v FROM {LINK_TABLE} FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND relation = 'mentions' "
+    "AND removed = 0 AND version >= {v:UInt64} AND version <= {upto:UInt64} "
+    "AND startsWith(to_address, 'entity:') "
+    "GROUP BY to_address HAVING (v, to_address) > ({v:UInt64}, {address:String}) "
+    "ORDER BY v, to_address LIMIT {limit:UInt32}"
+)
+CO_MENTIONS_MAX: Final = 1_000  # not a setting: a pair's co-mentions are counted up to it
+# The items of a namespace that mention both ends of each pair, read by `end_key`, the
+# key's prefix after `org`: `ends` holds (pair, side 1 or 2, address key) for every key
+# of every pair, `keys` their distinct set. A pair with no common item is absent.
+CO_MENTIONS: Final = (
+    f"SELECT p, least(count(), {CO_MENTIONS_MAX}) AS n FROM ("
+    "SELECT q.p AS p, l.owner_uri AS owner_uri, groupBitOr(q.side) AS sides FROM ("
+    f"SELECT owner_uri, end_key FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND relation = 'mentions' "
+    "AND direction = 'in' AND namespace = {ns:String} AND removed = 0) AS l "
+    "INNER JOIN (SELECT e.1 AS p, e.2 AS side, e.3 AS k "
+    "FROM (SELECT arrayJoin({ends:Array(Tuple(UInt32, UInt8, UInt64))}) AS e)) AS q "
+    "ON q.k = l.end_key GROUP BY p, owner_uri HAVING sides = 3) "
+    "GROUP BY p LIMIT {n:UInt32}"
+)
+
+
+async def mention_forms_since(
+    org: str,
+    namespace: str,
+    after: tuple[int, str],
+    *,
+    upto: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """`(to_address, newest version)` of the namespace's live `mentions` links to entity
+    addresses, the version at most `upto`, past `after`, a `(version, address)` position,
+    by position, at most `limit`."""
+    v, address = after
+    rows = await (ch or _default_client()).query_all(
+        MENTION_FORMS_SINCE,
+        params={
+            "org": org,
+            "ns": namespace,
+            "v": v,
+            "address": address,
+            "upto": upto,
+            "limit": limit,
+        },
+    )
+    return [(str(r["to_address"]), int(r["v"])) for r in rows]
+
+
+async def co_mentions(
+    org: str,
+    namespace: str,
+    ends: Sequence[tuple[int, int, int]],
+    *,
+    pairs: int,
+    ch: _CHClient | None = None,
+) -> dict[int, int]:
+    """Pair index -> the namespace's items mentioning both of its ends, capped at
+    CO_MENTIONS_MAX; `ends` as `CO_MENTIONS` binds them, for `pairs` pairs."""
+    if not ends:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        CO_MENTIONS,
+        params={
+            "org": org,
+            "ns": namespace,
+            "keys": sorted({k for _, _, k in ends}),
+            "ends": list(ends),
+            "n": pairs,
+        },
+    )
+    return {int(r["p"]): int(r["n"]) for r in rows}
+
+
 async def insert_links(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """One statement of link rows (`item_links.statements` packed it): one part of
     `item_links`, one block of its end rows."""

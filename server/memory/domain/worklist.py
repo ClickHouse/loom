@@ -34,6 +34,9 @@ class Kind:
     rule_version: int = 1
 
 
+# The kind of the memories agents reported as misleading more often than used, the first
+# group of the clean-up report (`server.memory.app.clean_up`).
+MISLEADING_MEMORY = "misleading_memory"
 # The kind of the served facts whose cited document changed or is gone. Its rows are not
 # found by a predicate over the row: the citing rule names them
 # (`server.memory.app.curator_citing.stale_citing`), and the ranking statement lists
@@ -111,6 +114,17 @@ KINDS: tuple[Kind, ...] = (
             "it is wrong, and it still holds the text they saw. A writer revises it, which "
             "clears the mark; if it still holds, an admin dismisses the corrections with "
             "memory.user_corrections.dismiss."
+        ),
+        settle_op="memory.update_by_id",
+        settle_role="writer",
+        row=False,
+    ),
+    Kind(
+        kind=MISLEADING_MEMORY,
+        reason=(
+            "Agents reported more than once that this memory misled them, and more often than "
+            "it helped. A writer corrects it, expires it or, when it is right, verifies it; "
+            "each takes it off this list."
         ),
         settle_op="memory.update_by_id",
         settle_role="writer",
