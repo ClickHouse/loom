@@ -1589,7 +1589,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `375_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `377_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1741,13 +1741,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 374 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 376 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 374 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 376 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 374 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `375_erasure_receipts.sql` was
+  process of any build to 376 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `377_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
