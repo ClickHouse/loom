@@ -72,24 +72,24 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
         )
     if input.role != "viewer":
         raise ValidationError("public holds viewer only", reason="public_grant_role")
-    # The first grant to `public` waits for every replica to read it: one opens only its
-    # own collection, never the children an older build would serve under it.
+    # Refused until every replica reads public grants: one opens only its own collection,
+    # never the children an older build would serve under it.
     await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)
     actor = writer_actor()
     # Counted before the claim: the confirm checks no count, and counting a large
     # collection could outlast the claim's bound.
-    counts = await count(org, ns)
+    counted = await counts(org, ns)
     async with account_change(org, ns):
         preview_sha256 = await decision_hash(org, ns)
         if input.dry_run or not input.preview_sha256:
-            await record_preview(org, ns, counts, preview_sha256, actor)
+            await record_preview(org, ns, counted, preview_sha256, actor)
             return GrantsCreateOutput(
                 org=org,
                 namespace=ns,
                 subject=PUBLIC,
                 role="viewer",
                 granted=False,
-                preview=PublicGrantPreview(**dict(counts), preview_sha256=preview_sha256),
+                preview=PublicGrantPreview(**dict(counted), preview_sha256=preview_sha256),
             )
         if input.preview_sha256 != preview_sha256:
             raise PreconditionFailedError(
@@ -114,11 +114,11 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
         role="viewer",
         granted_at=granted_at,
         previewed=previewed,
-        applied=counts,
+        applied=counted,
     )
 
 
-async def count(org: str, namespace: str) -> PublicGrantCounts:
+async def counts(org: str, namespace: str) -> PublicGrantCounts:
     """What a grant of `namespace` to `public` opens and leaves withheld, counted over what
     the request reads."""
     change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
@@ -143,14 +143,16 @@ async def decision_hash(org: str, namespace: str) -> str:
     collection's live grants, its label settings and the removal entries the grant
     lapses, never a count."""
     change = label_scope.GrantChange("grant", namespace, subject=PUBLIC)
-    facts = (await namespace_labels.facts(org, [namespace]))[namespace]
+    # Read past this process's copy, so a change of the settings that another replica
+    # committed just before the confirm refuses it.
+    stored = await namespace_labels.stored_settings(org, namespace)
     grants = await grants_repo.active_on(org, namespace)
     return widening.decision_hash(
         {"org": org, "namespace": namespace, "grant": {"subject": PUBLIC, "role": "viewer"}},
         grants=[(str(g["subject"]), str(g["role"])) for g in grants],
         labels={
-            "default_label": list(facts.default_label),
-            "working_for": list(facts.working_for),
+            "default_label": list(stored.default_label),
+            "working_for": list(stored.working_for),
         },
         removals=await namespace_labels.lapse_entries(org, change),
     )

@@ -171,6 +171,12 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
+- a grant of a collection to `public` is refused by a base build without its write path
+  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+  while a base build without the audience gate serves, N refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
+  N grants the collection after its dry run, and the base build serves it, and never its
+  child, to a read for the audience `public`;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -750,6 +756,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.revoke_dry_run_across()
         self.removal_lapse_across()
+        self.public_grant_across()
         self.qualification_across()
         self.put_dates_across()
         self.links_by_fact_maintained()
@@ -3184,6 +3191,113 @@ class Scenario:
                 served(label, holding) is True,
                 f"{label} still serves the row to a reader of the collection",
             )
+
+    def public_grant_across(self) -> None:
+        """A grant of the collection `p` to `public`. A base build without its write path
+        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
+        run with a 422, and writes no grant; one that answers the dry run itself is
+        printed, not judged. While a base build without the audience gate serves, N refuses
+        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
+        a child of a collection granted to `public` under it. Beside a base build that
+        carries the gate, N grants `p` after its dry run, and a read for the audience
+        `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
+        `c`."""
+        tag = uuid.uuid4().hex[:6]
+        p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
+        owner = mint(
+            self.org, "*", role=["admin", "org_admin"], subject=f"gate-owner-{tag}", person=True
+        )
+        uris = {p: f"gate://public-{tag}/p", c: f"gate://public-{tag}/c"}
+        grant = {"org": self.org, "namespace": p, "subject": "public", "role": "viewer"}
+
+        def post(build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            """The status `build` answers `op` with for the owner, and its JSON body."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {owner}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: Any = None
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            return r.status_code, answer if isinstance(answer, dict) else {}
+
+        def refusal(answer: dict[str, Any]) -> dict[str, Any]:
+            detail = answer.get("detail")
+            return detail if isinstance(detail, dict) else {}
+
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
+            child = {"org": self.org, "namespace": c, "parent": p}
+            self.call("N", "collection.create", child, owner)
+            for namespace, uri in uris.items():
+                text = "The harbour master posts the tide table at dawn."
+                document = {"org": self.org, "namespace": namespace, "source_uri": uri}
+                self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N makes a collection and its child, each with a document")
+            return
+        status, answer = post("N-1", "grants.create", grant)
+        if status == 200 and answer.get("granted") is False:
+            print("  skip  public grant: N-1 answers a grant to public with its dry run")
+            return
+        reason = refusal(answer).get("reason")
+        self.check(
+            (status, reason) == (422, "public_reserved"),
+            f"N-1 refuses a grant to public as the reserved subject ({status} {reason})",
+        )
+        status, answer = post("N-1", "grants.create", {**grant, "dry_run": True})
+        self.check(
+            status == 422,
+            f"N-1 refuses a dry run of a grant to public ({status} {refusal(answer).get('code')})",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_audience_gate.sql")):
+            status, answer = post("N", "grants.create", {**grant, "dry_run": True})
+            detail = refusal(answer)
+            got = (status, detail.get("reason"), detail.get("retry_after_s"))
+            self.check(
+                got == (503, "rollout_incomplete", 30),
+                f"N refuses a grant to public while N-1 serves {got}",
+            )
+            return
+        try:
+            preview = self.call("N", "grants.create", {**grant, "dry_run": True}, owner)
+            confirm = {**grant, "preview_sha256": preview["preview"]["preview_sha256"]}
+            self.call("N", "grants.create", confirm, owner)
+        except (AssertionError, KeyError, TypeError) as e:
+            print(f"  {e}")
+            self.check(False, "N grants the collection to public after its dry run")
+            return
+
+        def served(namespace: str) -> bool | None:
+            """Whether N-1 serves the namespace's document to a read for the audience
+            `public`; None for an answer that is neither a result list nor a refusal."""
+            body = {
+                "org": self.org,
+                "namespace": namespace,
+                "query": "harbour tide table",
+                "search_mode": "lexical",
+                "namespace_scope": "this",
+                "audience": "public",
+            }
+            status, answer = post("N-1", "knowledge.search", body)
+            if status in (403, 404):
+                return False
+            if status != 200:
+                return None
+            return uris[namespace] in {hit.get("source_uri") for hit in answer.get("results") or []}
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while (opened := served(p)) is not True and time.monotonic() < deadline:
+            time.sleep(1)
+        self.check(opened is True, "N-1 serves a collection N granted to public to its audience")
+        self.check(
+            served(c) is False,
+            "N-1 does not serve the child of a collection N granted to public to its audience",
+        )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source

@@ -17854,7 +17854,7 @@ class WithheldTarget(TypedDict, total=False):
 
 
 class PublicGrantCounts(TypedDict, total=False):
-    "What a grant of a collection to `public` opens and what stays withheld from it,"
+    "What a grant of a collection to `public` opens, and what stays withheld from it."
 
     items_readable: Required[int]
     rows_readable: Required[int]

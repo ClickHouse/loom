@@ -636,11 +636,12 @@ async def shadow_rows_withheld(org: str, namespace: str) -> int:
         if i in admitted
     ]
     named = set().union(*(names for _, names in sets))
-    granted = label_scope.with_change(
-        await namespace_labels.primitives(org, named),
-        label_scope.GrantChange("grant", namespace, subject=PUBLIC),
+    public = label_scope.public_reach(
+        label_scope.with_change(
+            await namespace_labels.primitives(org, named),
+            label_scope.GrantChange("grant", namespace, subject=PUBLIC),
+        )
     )
-    public = granted.public_direct | granted.audience_public
     return await shadow_rows(org, shadow, [i for i, names in sets if not names <= public])
 
 

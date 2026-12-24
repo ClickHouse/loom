@@ -39,11 +39,13 @@ class GrantsCreateInput(BaseModel):
     # need it.
     replace: bool = False
     # For the subject `public`: answer what the grant would open (`preview`) and grant
-    # nothing. A grant to `public` sent without `preview_sha256` answers the same.
+    # nothing. A grant to `public` sent without `preview_sha256` answers the same. Any
+    # other subject refuses it, 422 `nothing_to_preview`.
     dry_run: bool = False
     # For the subject `public`: the `preview.preview_sha256` of the caller's own dry run
     # within the last 24 hours, which grants once the collection's grants and lapsing
-    # removals are still what that dry run saw.
+    # removals are still what that dry run saw. Any other subject refuses it, 422
+    # `nothing_to_preview`.
     preview_sha256: str = Field(default="", max_length=64)
 
 
@@ -77,8 +79,9 @@ class FeedingSource(BaseModel):
 
 
 class PublicGrantCounts(BaseModel):
-    """What a grant of a collection to `public` opens and what stays withheld from it,
-    counted over what the caller reads."""
+    """What a grant of a collection to `public` opens, and what stays withheld from it.
+
+    Each count is taken over what the caller reads."""
 
     # The collection's current documents written for no one user.
     items_readable: int = Field(ge=0)

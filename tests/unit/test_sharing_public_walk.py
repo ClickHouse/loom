@@ -181,3 +181,53 @@ def test_a_lineage_s_reach_reads_the_postgres_head(monkeypatch: pytest.MonkeyPat
     ((sql, args),) = calls
     assert "namespace = ANY($2::text[])" in sql
     assert args == (ORG, [CHILD, PARENT])
+
+
+def test_a_move_journals_no_reach_of_the_public_under_a_public_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the reach `collection.move` journals for each parent counts the public's
+    grant on the parent toward the moved collection, or leaves out the collection's own
+    grants: a move under a collection granted to the public would then record the public
+    reaching the moved one, which the read rule never serves it, and a detach would miss
+    what the collection keeps of its own."""
+    from server.core import governance_fields
+    from server.identity.app import collections
+
+    q, d, open_only = "col-q", "col-d", "col-open"
+    rows = [
+        {"namespace": q, "subject": PUBLIC, "rank": VIEWER},
+        {"namespace": q, "subject": EVERYONE, "rank": VIEWER},
+        {"namespace": open_only, "subject": PUBLIC, "rank": VIEWER},
+        {"namespace": d, "subject": "group:g", "rank": ADMIN},
+    ]
+    tree = sharing.Tree(parent={q: "", open_only: "", d: ""})
+
+    async def load_tree(org: str) -> sharing.Tree:
+        return tree
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [r for r in rows if r["namespace"] in params["lineage"]]
+
+    monkeypatch.setattr(sharing, "load_tree", load_tree)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    RecordingCH().on("loom.namespace_grants", answer).install(monkeypatch)
+    rule = governance_fields.GOVERNED_FIELDS[("loom.collections", "parent")]
+
+    def moved(old: str, new: str) -> tuple[Any, Any, set[str]]:
+        stored, row = asyncio.run(
+            collections._moved(
+                ORG, {"namespace": d, "parent": old}, {"namespace": d, "parent": new}
+            )
+        )
+        effects, _ = governance_fields.effect_of(rule, stored["parent"], row["parent"])
+        return stored["parent"], row["parent"], effects
+
+    own = {"group:g": ADMIN}
+    assert moved("", q) == (("", own), (q, {**own, EVERYONE: VIEWER}), {"widening"})
+    assert moved(q, "") == ((q, {**own, EVERYONE: VIEWER}), ("", own), {"restrictive"})
+    assert moved("", open_only) == (("", own), (open_only, own), set())
+    # The collection's own public grant stands, the same, on both sides.
+    rows.append({"namespace": d, "subject": PUBLIC, "rank": VIEWER})
+    before, after, effects = moved("", q)
+    assert before[1][PUBLIC] == after[1][PUBLIC] == VIEWER and effects == {"widening"}

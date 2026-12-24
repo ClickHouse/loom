@@ -593,10 +593,10 @@ _PUBLIC_GRANT = (
     "opens and its preview_sha256, then the same call with `preview_sha256=<hash>` in place "
     f"of `dry_run:=true` grants it. Tell the user which collection to open. {_NO_WORKAROUND}"
 )
-# What to do instead of giving a field only a person may give (`Operation.person_fields`).
+# What to do instead of giving a field only a person may give (`Operation.person_fields`):
+# by (op, field) for a field whose name other ops use too, else by field.
+_OP_PERSON_FIELD_INSTEAD = {("grants.create", "subject"): _PUBLIC_GRANT}
 _PERSON_FIELD_INSTEAD = {
-    # The subject `public` of `grants.create`, the one op whose person field is named so.
-    "subject": _PUBLIC_GRANT,
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
@@ -645,7 +645,8 @@ def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": _OP_PERSON_FIELD_INSTEAD.get((name, fields[0]))
+        or _PERSON_FIELD_INSTEAD[fields[0]],
     }
 
 

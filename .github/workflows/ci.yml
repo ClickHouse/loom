@@ -1353,6 +1353,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
+          tests/integration/test_public_grant.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
           tests/integration/test_ops_incidents.py

@@ -159,25 +159,55 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     assert ([w.target for w in listed], cut) == (names[:200], True)
 
 
-async def test_the_entries_a_confirm_hashes_are_those_counted_uncut(world: Any) -> None:
+async def test_the_entries_a_confirm_hashes_are_every_lapsing_one_uncut(world: Any) -> None:
     """Fails when `lapse_entries` leaves out an entry the dry run counts past its cut of
-    200 places, or names one of a place the caller does not read or one a count cleared:
-    the hash would then miss an entry that starts to lapse, or tell its absence."""
+    200 places, or one a count cleared, which still lapses, or names one of a place the
+    caller does not read: the hash would then miss an entry that starts to lapse, or tell
+    its absence."""
     summary, reach = world
     names = [f"t{i:03}" for i in range(202)]
     reach.update(dict.fromkeys(names, True))
     reach["t000"] = False
     summary.entries = [
         *(Removal(t, "n", 0, "everyone", est_rows=1) for t in names),
+        Removal("t000", "n2", 0, "everyone", cleared=True),
         Removal("t001", "n2", 0, "everyone"),
         Removal("t002", "n2", 0, "everyone", est_rows=7, cleared=True),
+        Removal("t203", "n2", 0, "everyone", cleared=True),
     ]
+    reach["t203"] = True
     _, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
     entries = await namespace_labels.lapse_entries(ORG, REVOKE)
     assert cut is True
     assert sorted(entries) == sorted(
-        [*((f"{t}:n#0", "everyone") for t in names[1:]), ("t001:n2#0", "everyone")]
+        [
+            *((f"{t}:n#0", "everyone") for t in names[1:]),
+            ("t001:n2#0", "everyone"),
+            ("t002:n2#0", "everyone"),
+            ("t203:n2#0", "everyone"),
+        ]
     )
+
+
+async def test_a_count_that_clears_an_entry_leaves_the_hashed_entries_as_they_were(
+    world: Any,
+) -> None:
+    """Fails when the entries a confirm hashes follow a count: a recount that clears an
+    entry, or a labelled write that stores it again uncleared, would refuse a confirm
+    though nothing the decision rested on changed."""
+    summary, _ = world
+    summary.entries = [
+        Removal("t1", "n", 0, "everyone", est_rows=4),
+        Removal("t1", "n2", 0, "everyone", est_rows=3),
+    ]
+    before = sorted(await namespace_labels.lapse_entries(ORG, REVOKE))
+    assert before == [("t1:n#0", "everyone"), ("t1:n2#0", "everyone")]
+    summary.entries = [
+        Removal("t1", "n", 0, "everyone", cleared=True),
+        Removal("t1", "n2", 0, "everyone", est_rows=3, cleared=True),
+    ]
+    assert sorted(await namespace_labels.lapse_entries(ORG, REVOKE)) == before
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([], False)
 
 
 class _Directory:

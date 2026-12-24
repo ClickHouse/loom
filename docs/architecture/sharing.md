@@ -223,9 +223,10 @@ member takes effect within the consistency window below.
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It
 is refused unless the collection is shared and not restricted, the role is `viewer`, and
 the caller is an admin of the collection (the op's role) and an org admin
-(`authz.org_wide_admin`); then it waits for every live replica to read public grants
-(`machines.require_fleet` at the audience migration), so no older build serves a child of
-the collection under `public`. A dry run counts what the grant opens and what stays
+(`authz.org_wide_admin`); then, until every live replica runs the audience migration,
+it refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
+(`machines.require_fleet`), so no older build serves a child of the collection under
+`public`. A dry run counts what the grant opens and what stays
 withheld, over what the caller reads, and writes those counts in an audit row of its own
 (`grants.public_preview`), waited for. The confirm sends back the dry run's hash, which
 covers the collection's live grants, its label settings and the removal entries the grant

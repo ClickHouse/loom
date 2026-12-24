@@ -4,9 +4,10 @@ The person `ana`, an org admin, makes each case's collection P and its child C, 
 with a document of a word of its own. A dry run counts what the grant opens and grants
 nothing; the confirm with the dry run's hash grants, answering the dry run's counts and
 those taken again; a new grant on P or another admin's dry run refuses the confirm. The
-grant opens P alone to a read for the audience `public`. An admin of a collection who is
-not an org admin is refused, and an org admin with no grant on P is answered as for a
-missing collection.
+grant opens P alone to a read for the audience `public`, and a collection moved under P
+stays closed to it. An admin of a collection who is not an org admin is refused, and an
+org admin with no grant on P is answered as for a missing collection. What a move
+journals is in `test_governance_routes.py`, which reads the journal in its own process.
 """
 
 from __future__ import annotations
@@ -23,18 +24,18 @@ import pytest
 
 from tests.integration._audience_world import without_request_id
 from tests.integration._eventually import ACL_OPS, acl_change_adopted
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import auth_on_sync, past_rate_limit_sync, unique_org
 
 PHRASE = "quarterly renewal plan"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """Who may grant public is checked only where a call needs a bearer, so the file skips
+    on a server that admits one without (the numbered integration parts run with auth
+    off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @dataclass
@@ -44,7 +45,8 @@ class Org:
     mint: Callable[..., str]
 
     def token(self, subject: str, *roles: str) -> str:
-        """A signed-in session of the person `subject`, pinned to no user."""
+        """A dashboard session of the person `subject`, pinned to no user: a first-party
+        one, so an org admin's own authority (`authz.org_wide_admin`) holds on it."""
         return self.mint(
             org=self.org,
             namespaces=["*"],
@@ -52,6 +54,7 @@ class Org:
             subject=subject,
             is_service_account=False,
             session_id=uuid.uuid4().hex,
+            first_party=True,
             ttl_seconds=1800,
         )
 
@@ -240,3 +243,30 @@ def test_an_org_admin_with_no_grant_is_answered_as_for_a_missing_collection(
     shown = json.dumps(without_request_id(held)).replace(case.p, "<ns>")
     unknown = json.dumps(without_request_id(missing)).replace(absent, "<ns>")
     assert shown == unknown
+
+
+def test_a_collection_moved_under_a_public_one_stays_closed_to_the_public(
+    org: Org, ana: str
+) -> None:
+    """Fails when a collection moved under one granted to `public` and `everyone` is served
+    to a read for the audience `public`, which reads only the collection it was granted,
+    or not to an org member, who reads it through `everyone` on its new parent."""
+    case = _case(org, ana)
+    preview = _dry_run(org, ana, case)
+    org.ok(ana, "grants.create", _public(case, preview_sha256=preview["preview_sha256"]))
+    org.ok(ana, "grants.create", {"namespace": case.p, "subject": "everyone", "role": "viewer"})
+    moved = f"col-d-{uuid.uuid4().hex[:6]}"
+    word = f"zqpub{uuid.uuid4().hex[:10]}"
+    org.ok(ana, "collection.create", {"namespace": moved})
+    org.ok(
+        ana,
+        "knowledge.upsert",
+        {"namespace": moved, "source_uri": "doc/moved", "content": f"{word} {PHRASE}"},
+    )
+    case.words[moved] = word
+    org.ok(ana, "collection.move", {"namespace": moved, "parent": case.p})
+    assert _served_to_public(org, ana, case) == {case.p}
+    eve = org.token("eve", "writer")
+    body = {"namespace": moved, "namespace_scope": "this", "query": PHRASE, "top_k": 10}
+    read = org.post(eve, "knowledge.search", body)
+    assert read.status_code == 200 and word in read.text, read.text[:400]

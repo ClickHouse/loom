@@ -328,7 +328,9 @@ public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomple
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
-what stays withheld, counted over what the caller reads.
+what stays withheld, counted over what the caller reads. A grant to any other subject has
+no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
+`reason: "nothing_to_preview"` and grants nothing.
 
 | Field                  | Holds                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

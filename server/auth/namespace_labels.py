@@ -30,7 +30,7 @@ setting change hides the rows in place within a grant poll.
 A change that would lapse removals is previewed before it is made (`lapse_preview`,
 `newly_lapsing`): the entries whose rule holds now and would not after it, with their
 estimated rows, per target the caller reads; the hash its confirm checks covers those
-entries (`lapse_entries`).
+entries, with the ones a count cleared, which still lapse (`lapse_entries`).
 
 A labelled write waits for every live build to run the label-write migration
 (`label_writes_ready`), and a write whose label drops a namespace for every reader of its
@@ -926,7 +926,9 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
     or its absence."""
-    lapsing = await _readable_lapsing(org, change, limit=LAPSE_PREVIEW_TARGETS_MAX + 1)
+    lapsing = await _readable_lapsing(
+        org, change, cleared=False, limit=LAPSE_PREVIEW_TARGETS_MAX + 1
+    )
     out = [
         Withheld(
             target,
@@ -940,18 +942,21 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
 
 
 async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
-    """Every entry `lapse_preview` counts, uncut, as (`<target>:<namespace>#<incarnation>`,
-    rule): what the hash of a confirmed change covers, so an entry that starts to lapse
-    between a dry run and its confirm refuses the confirm."""
-    lapsing = await _readable_lapsing(org, change)
-    return [(f"{target}:{r.holder}", r.rule) for target, live in lapsing for r in live]
+    """Every entry `change` would lapse in a target the caller reads, uncut and cleared
+    ones included, as (`<target>:<namespace>#<incarnation>`, rule): what the hash of a
+    confirmed change covers, so an entry that starts to lapse between a dry run and its
+    confirm refuses the confirm, and a count that clears an entry, or a write that
+    stores it again, does not."""
+    lapsing = await _readable_lapsing(org, change, cleared=True)
+    return [(f"{target}:{r.holder}", r.rule) for target, entries in lapsing for r in entries]
 
 
 async def _readable_lapsing(
-    org: str, change: GrantChange, *, limit: int | None = None
+    org: str, change: GrantChange, *, cleared: bool, limit: int | None = None
 ) -> list[tuple[str, list[Removal]]]:
     """Each target whose removals `change` would lapse and the caller reads, sorted, with
-    those entries a count did not clear, at most `limit` targets."""
+    those entries (the ones a count cleared only with `cleared`), at most `limit`
+    targets; a target left with no entry is not listed."""
     from server.auth import authz
     from server.operations.base import Role
 
@@ -959,9 +964,9 @@ async def _readable_lapsing(
     out: list[tuple[str, list[Removal]]] = []
     for target in sorted(newly):
         # A cleared entry still lapses, and a count found it on no row.
-        live = [r for r in newly[target] if not r.cleared]
-        if live and await authz.row_reach(org, target, Role.VIEWER) is True:
-            out.append((target, live))
+        entries = newly[target] if cleared else [r for r in newly[target] if not r.cleared]
+        if entries and await authz.row_reach(org, target, Role.VIEWER) is True:
+            out.append((target, entries))
             if limit is not None and len(out) >= limit:
                 break
     return out

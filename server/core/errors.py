@@ -147,6 +147,10 @@ class ValidationError(LoomServerError):
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
+    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
+    and with `public_grant_restricted` or `public_grant_role` for a grant to `public` of a
+    restricted collection or of a role above viewer; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its

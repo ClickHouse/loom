@@ -2023,3 +2023,103 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     scenario.removal_lapse_across()
     assert revoked == [True]
     assert len(scenario.failures) == failures, scenario.failures
+
+
+_AUDIENCE_GATE = "325_audience_gate.sql"
+_RESERVED = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "public_reserved"}})
+_UNKNOWN_ARGUMENT = (422, {"detail": {"code": "UNKNOWN_ARGUMENT"}})
+_GATED = (
+    503,
+    {"detail": {"code": "OVERLOADED", "reason": "rollout_incomplete", "retry_after_s": 30}},
+)
+_PREVIEW = (200, {"granted": False, "preview": {"preview_sha256": "a" * 64}})
+
+
+@pytest.mark.parametrize(
+    ("carried", "base", "head", "child_served", "failures", "confirmed"),
+    [
+        pytest.param(
+            (_AUDIENCE_GATE,), (_RESERVED, _UNKNOWN_ARGUMENT), None, False, 0, True, id="gated"
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,), (_RESERVED, _RESERVED), None, True, 1, True, id="child-served"
+        ),
+        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _GATED, False, 0, False, id="waits"),
+        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _PREVIEW, False, 1, False, id="no-wait"),
+        pytest.param(
+            (),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            (503, {"detail": {**_GATED[1]["detail"], "retry_after_s": 1}}),  # type: ignore[dict-item]
+            False,
+            1,
+            False,
+            id="retry",
+        ),
+        pytest.param(
+            (), ((200, {"granted_at": "now"}), (200, {})), _GATED, False, 2, False, id="granted"
+        ),
+        pytest.param((), (_PREVIEW, _PREVIEW), None, False, 0, False, id="base-has-the-path"),
+    ],
+)
+def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    base: tuple[tuple[int, dict[str, object]], tuple[int, dict[str, object]]],
+    head: tuple[int, dict[str, object]] | None,
+    child_served: bool,
+    failures: int,
+    confirmed: bool,
+) -> None:
+    """Fails when the base build answers a grant to public, or its dry run, with anything
+    but a refusal, when N answers the dry run beside a base build without the audience
+    gate with anything but the 30-second `rollout_incomplete` refusal, or when the base
+    build serves the child of a collection N granted to public to that audience."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    confirms: list[dict[str, object]] = []
+
+    def post(url: str, *, json: dict, **_: object) -> SimpleNamespace:
+        op = url.rsplit("/", 1)[1]
+        if op == "knowledge.search":
+            assert url.startswith("http://base") and json["audience"] == "public"
+            namespace = str(json["namespace"])
+            child = namespace.endswith("-child")
+            tag = namespace.removeprefix("col-mixed-public-").removesuffix("-child")
+            if child and not child_served:
+                status, body = 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+            else:
+                hit = {"source_uri": f"gate://public-{tag}/{'c' if child else 'p'}"}
+                status, body = 200, {"results": [hit]}
+        else:
+            assert op == "grants.create" and json["subject"] == "public"
+            if url.startswith("http://base"):
+                status, body = base[1] if json.get("dry_run") else base[0]
+            else:
+                assert head is not None and json.get("dry_run") is True
+                status, body = head
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url, self.tree = url, tmp_path
+
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            assert self.url == "http://head"
+            if op == "grants.create":
+                if body.get("dry_run"):
+                    return dict(_PREVIEW[1])
+                confirms.append(body)
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.public_grant_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])

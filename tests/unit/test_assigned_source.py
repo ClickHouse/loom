@@ -23,7 +23,7 @@ from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
 from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
-from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
+from server.identity.api.models_grants import GrantsShareAgentInput
 from server.identity.app import agent_shares
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -880,15 +880,9 @@ def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
 def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def create_grant(input: Any, may_replace: Any = None) -> GrantsCreateOutput:
+    async def store_grant(input: Any, may_replace: Any = None) -> tuple[datetime, str]:
         registry.granted.append(input.subject)
-        return GrantsCreateOutput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=input.subject,
-            role=input.role,
-            granted_at=_CREATED,
-        )
+        return _CREATED, input.subject
 
     async def unrestricted(org: str, namespace: str) -> bool:
         return False
@@ -899,7 +893,7 @@ def test_an_agent_share_is_refused_while_an_assigned_source_is_active(
     async def nothing_granted(org: str, subject: str) -> dict[str, str]:
         return {}
 
-    monkeypatch.setattr(agent_shares, "create_grant", create_grant)
+    monkeypatch.setattr(agent_shares, "store_grant", store_grant)
     monkeypatch.setattr("server.auth.authz.may_be_restricted", unrestricted)
     monkeypatch.setattr(agent_shares.machines, "get", no_machine)
     monkeypatch.setattr(agent_shares.agents, "granted", nothing_granted)

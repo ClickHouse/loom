@@ -218,12 +218,20 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
     (`bot_flags.check_grant_change`). A grant to `public` takes its own path: a dry run,
-    then a confirm with its hash (`public_grant`)."""
+    then a confirm with its hash (`public_grant`). Any other grant has nothing to preview,
+    so `dry_run` or `preview_sha256` refuses it, 422 `nothing_to_preview`, and nothing is
+    written."""
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     if is_public(input.subject):
         from server.identity.app.public_grant import handle_public_grant  # it imports this
 
         return await handle_public_grant(input)
+    if input.dry_run or input.preview_sha256:
+        raise ValidationError(
+            "only a grant to public has a dry run: send the grant without dry_run and "
+            "preview_sha256",
+            reason="nothing_to_preview",
+        )
     return await create_grant(input, check)
 
 
@@ -244,7 +252,7 @@ def grants_create_audit_subject(
         "subject": PUBLIC,
         "role": input.role,
         "dry_run": not response.get("granted"),
-        "preview_sha256": input.preview_sha256 or preview.get("preview_sha256", ""),
+        "preview_sha256": preview.get("preview_sha256") or input.preview_sha256,
         "previewed": response.get("previewed"),
         "applied": response.get("applied"),
     }

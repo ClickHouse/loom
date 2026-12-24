@@ -83,8 +83,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def lapse_entries(org: str, change: GrantChange) -> list[tuple[str, str]]:
         return list(w.lapsing)
 
-    async def facts(org: str, names: Sequence[str]) -> dict[str, NamespaceLabelFacts]:
-        return {n: NamespaceLabelFacts(default_label=w.default_label) for n in names}
+    async def stored_settings(org: str, namespace: str) -> NamespaceLabelFacts:
+        return NamespaceLabelFacts(default_label=w.default_label)
 
     async def active_on(org: str, namespace: str) -> list[dict[str, Any]]:
         return list(w.grants)
@@ -141,7 +141,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(public_grant, "account_change", account_change)
     monkeypatch.setattr(namespace_labels, "lapse_preview", lapse_preview)
     monkeypatch.setattr(namespace_labels, "lapse_entries", lapse_entries)
-    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(grants_repo, "active_on", active_on)
     monkeypatch.setattr(public_grant, "source_syncs", source_syncs)
     monkeypatch.setattr(pg_validation, "published_reads", published_reads)
@@ -301,32 +301,64 @@ async def test_only_a_shared_collection_is_granted_to_public(world: World, names
     assert world.audit == []
 
 
-async def test_a_grants_only_bot_never_grants_public(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_grants_only_bot_never_grants_public(world: World) -> None:
     """Fails when the grants-only rule, which admits person subjects alone, is passed by a
-    grant to public."""
-    from server.auth import bot_flags
+    grant to public, its dry run or its confirm, whatever the bot's maximum role."""
+    from server.auth.bot_flags import BotFlags
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
 
-    seen: list[str] = []
-
-    def check_grant_change(auth: Any, *, subject: str, role: str) -> None:
-        seen.append(subject)
-        raise AuthInsufficientError("a grants-only bot grants persons only")
-
-    monkeypatch.setattr(bot_flags, "check_grant_change", check_grant_change)
-    with pytest.raises(AuthInsufficientError):
-        await grants.handle_grants_create(_ask(dry_run=True))
-    assert seen == ["public"] and world.audit == []
+    bot = AuthInfo(
+        subject="sa:granter",
+        org=ORG,
+        namespaces=(COL,),
+        roles=(),
+        ns_roles=((COL, "admin"),),
+        is_service_account=True,
+        bot_flags=BotFlags(grants_only=True, grants_only_max_role=Role.WRITER),
+    )
+    set_current_auth(bot)
+    try:
+        for asked in (_ask(dry_run=True), _ask(preview_sha256="a" * 64)):
+            with pytest.raises(AuthInsufficientError) as e:
+                await grants.handle_grants_create(asked)
+            assert (e.value.status_code, _reason(e)) == (403, "grants_only")
+    finally:
+        set_current_auth(None)
+    assert (world.audit, world.stored, world.claims) == ([], [], [])
 
 
 async def test_a_grant_to_public_by_another_path_is_still_refused(world: World) -> None:
-    """Fails when `create_grant`, which an accepted invitation and an agent share take
-    with no public flag, writes a grant to public."""
+    """Fails when `create_grant`, or `store_grant` with no public flag as an accepted
+    invitation and an agent share call it, writes a grant to public."""
     with pytest.raises(ValidationError) as e:
         await grants.create_grant(_ask())
     assert _reason(e) == "public_reserved"
+    with pytest.raises(ValidationError) as e:
+        await grants.store_grant(_ask())
+    assert _reason(e) == "public_reserved"
     assert world.stored == []
+
+
+@pytest.mark.parametrize("fields", [{"dry_run": True}, {"preview_sha256": "a" * 64}])
+async def test_a_grant_to_another_subject_has_nothing_to_preview(
+    world: World, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """Fails when a grant to a subject other than public, sent with `dry_run` or
+    `preview_sha256`, writes the grant instead of refusing the preview it has none of."""
+    written: list[GrantsCreateInput] = []
+
+    async def create_grant(input: GrantsCreateInput, *_: Any) -> None:
+        written.append(input)
+
+    monkeypatch.setattr(grants, "create_grant", create_grant)
+    with pytest.raises(ValidationError) as e:
+        await grants.handle_grants_create(_ask("group:eng", **fields))
+    assert (e.value.status_code, _reason(e)) == (422, "nothing_to_preview")
+    assert (written, world.audit, world.stored) == ([], [], [])
+    await grants.handle_grants_create(_ask("group:eng"))
+    assert [w.subject for w in written] == ["group:eng"]
 
 
 async def test_a_confirm_stores_the_public_row(
@@ -386,6 +418,13 @@ async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
     out = await grants.handle_grants_create(dry)
     subject = grants.grants_create_audit_subject(dry, out.model_dump(mode="json"))
     assert (subject["dry_run"], subject["preview_sha256"], subject["applied"]) == (True, h, None)
+    # A dry run sent with an older hash records the hash it answered.
+    world.grants.append({"subject": "everyone", "role": "viewer"})
+    stale = _ask(dry_run=True, preview_sha256=h)
+    out = await grants.handle_grants_create(stale)
+    assert out.preview is not None and out.preview.preview_sha256 != h
+    subject = grants.grants_create_audit_subject(stale, out.model_dump(mode="json"))
+    assert (subject["dry_run"], subject["preview_sha256"]) == (True, out.preview.preview_sha256)
     other = _ask("group:eng")
     assert grants.grants_create_audit_subject(other, {})["subject"] == "group:eng"
 

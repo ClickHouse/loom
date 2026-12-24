@@ -332,7 +332,7 @@ class GrantChange:
     working_for: bool | None = None
 
 
-def _public(p: Primitives) -> frozenset[str]:
+def public_reach(p: Primitives) -> frozenset[str]:
     """What the public reaches by a grant of its own: a collection granted to it (never its
     children) and a repository whose audience grants name it."""
     return p.public_direct | p.audience_public
@@ -344,7 +344,7 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
     granted to everyone too. The public reaches the target by a grant of its own, or as a
     working namespace whose whole default label the public reaches."""
     wanted = sorted(set(names))
-    public = _public(p)
+    public = public_reach(p)
     org_readable = p.org_readable.intersection(wanted)
     everyone = {
         n
