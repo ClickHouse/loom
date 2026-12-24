@@ -287,6 +287,7 @@ server/knowledge/app/source_access.py::_assigned_mirror_eligible::1             
 server/knowledge/app/source_access.py::_connected_eligible::1                          fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_reader_own_subject::1                          fail_closed  # a reader without standing owns no worker source, so no copy is admitted
+server/knowledge/app/source_access.py::_reader_reading_subject::1                      fail_closed  # a reader without standing reads no connected copy live, so a copy past its recheck age is withheld as recheck_unavailable
 server/knowledge/app/source_access.py::_worker_copy_eligible::1                        fail_closed  # unverifiable worker authority admits no copy, as a refused one
 server/knowledge/app/source_access.py::current_access_admits::1                        fail_closed  # access evidence that cannot be read admits nobody: the fresh read answers unavailable
 server/knowledge/app/source_controls.py::_after_controls_change::1                     write  # the governance row's counts after knowledge.source.set_retention, whose answer carries none; the next governance pass writes them

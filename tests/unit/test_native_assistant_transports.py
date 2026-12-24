@@ -1123,7 +1123,7 @@ def native_row_reader(monkeypatch):
             raise TokenError("revoked")
         return state.principal
 
-    monkeypatch.setattr(authz, "_creator_grant", creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", creator_grant)
     monkeypatch.setattr(authz, "_check_provisioning", AsyncMock())
     monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", AsyncMock(return_value=False))

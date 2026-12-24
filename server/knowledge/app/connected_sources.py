@@ -250,6 +250,7 @@ async def update(
             source.namespace,
             source.name,
             deadline=deadline,
+            live_read=False,
             expected_source_id=source.source_id,
         )
 

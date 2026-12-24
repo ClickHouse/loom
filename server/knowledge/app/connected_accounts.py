@@ -200,7 +200,7 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
     """(org, login handle) of the person whose own sign-in session `auth` is, in
     standing: the one token their connected accounts are driven from (connected, added as
-    a source, probed, retired)."""
+    a source, its items changed, probed, retired)."""
     return await _subject_in_standing(auth, signed_in_subject(auth))
 
 
@@ -221,7 +221,8 @@ async def _requester(auth: AuthInfo | None, *, live_read: bool) -> tuple[str, st
     """Whom a source's credential is checked out for: a live read of the account
     (`live_read`: a live search leg, a fresh read, a permission recheck) as
     `reading_subject`, which a personal agent token with `live_accounts` passes; any other
-    checkout (an owner's or admin's probe, which drives the account) as `own_subject`."""
+    checkout (an item update, an owner's or admin's probe, which drive the account) as
+    `own_subject`."""
     return await (reading_subject(auth) if live_read else own_subject(auth))
 
 
@@ -1131,12 +1132,17 @@ async def resolve(
     name: str,
     *,
     deadline: float,
+    live_read: bool,
     expected_source_id: str = "",
 ) -> SourceAuthority:
+    """The checkout of the caller's own connected source `name`: for a live read of it
+    (`live_read`: a live search leg, a fresh read, a permission recheck) as
+    `reading_subject`, else, for an act that drives the account (an item update), as
+    `own_subject`."""
     if not math.isfinite(deadline) or deadline <= time.monotonic():
         raise unavailable()
     auth = current_auth()
-    actual_org, subject = await reading_subject(auth)
+    actual_org, subject = await _requester(auth, live_read=live_read)
     if actual_org != org or not await authz.row_in_scope(org, namespace, Role.VIEWER):
         raise unavailable()
     source = await source_store.get_source(org, namespace, name)
@@ -1150,14 +1156,21 @@ async def resolve(
         raise unavailable()
 
     async def requester_standing() -> None:
-        await _requester_standing(auth, source, subject, Role.VIEWER, live_read=True)
+        await _requester_standing(auth, source, subject, Role.VIEWER, live_read=live_read)
 
     async with asyncio.timeout_at(deadline):
         tokens, account = await token_for(
             source, deadline=deadline, request_guard=requester_standing
         )
     return SourceAuthority(
-        source, subject, account, tokens, auth, deadline, required_role=Role.VIEWER, live_read=True
+        source,
+        subject,
+        account,
+        tokens,
+        auth,
+        deadline,
+        required_role=Role.VIEWER,
+        live_read=live_read,
     )
 
 

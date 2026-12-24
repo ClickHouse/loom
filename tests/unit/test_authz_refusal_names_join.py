@@ -368,7 +368,7 @@ async def test_a_delegated_token_s_member_write_on_a_repository_names_its_creato
     async def _inherits(org: str, sub: str, **_k: object) -> str | None:
         return "ann" if sub == "sa:bot" else None
 
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -432,7 +432,7 @@ async def test_a_read_only_the_wording_makes_leaves_a_refusal_verified(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _subject_grant)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -487,7 +487,7 @@ async def test_a_delegated_token_s_ceiling_refusal_names_no_join_a_join_would_no
     async def _inherits(org: str, subject: str, **_k: object) -> str:
         return "sa:parent" if subject == "sa:child" else "ann"
 
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "creator_grant", _none)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -521,7 +521,7 @@ async def test_a_child_account_s_member_write_names_the_creator_s_join_through_i
     async def _inherits(org: str, subject: str, **_k: object) -> str | None:
         return "sa:parent" if subject == "sa:child" else None
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _LOOKUP_GRANT)
     monkeypatch.setattr(authz, "grant_role_for", _grant_for)
@@ -558,7 +558,7 @@ async def test_a_delegated_member_write_a_reader_join_would_not_admit_names_a_ma
     async def _inherits(org: str, subject: str, **_k: object) -> str:
         return "sa:parent"
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inherits)
@@ -600,7 +600,7 @@ async def test_a_delegated_read_on_a_repository_names_the_creator_s_reader_join(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _creator_grant)
+    monkeypatch.setattr(authz, "creator_grant", _creator_grant)
     monkeypatch.setattr(authz, "_check_creator", _none)
     auth = _delegated()
     with pytest.raises(PermissionError) as ei:
@@ -958,7 +958,7 @@ async def test_a_repository_member_is_never_told_to_join(
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _viewer)
-    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+    monkeypatch.setattr(authz, "creator_grant", _viewer)
 
     async def _creator_stands(*_a: object, **_k: object) -> None:
         return None
@@ -1024,7 +1024,7 @@ async def test_a_delegated_refusal_on_a_restricted_namespace_stays_generic(
     monkeypatch.setattr(authz, "may_be_restricted", _restricted)
     monkeypatch.setattr(authz, "_check_restricted", _passes)
     monkeypatch.setattr(authz, "_check_creator", _passes)
-    monkeypatch.setattr(authz, "_creator_grant", _creator)
+    monkeypatch.setattr(authz, "creator_grant", _creator)
     auth = AuthInfo(
         subject="sa:bot",
         org=ORG,
@@ -1103,7 +1103,7 @@ async def test_a_caller_with_no_grant_on_a_repository_is_told_to_join(
 
     monkeypatch.setattr(authz, "claim_cap", _cap)
     monkeypatch.setattr(authz, "_lookup_grant", _grant)
-    monkeypatch.setattr(authz, "_creator_grant", _grant)
+    monkeypatch.setattr(authz, "creator_grant", _grant)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     with pytest.raises(PermissionError) as ei:
         await authz.check_authorized(auth, Role.WRITER, org=ORG, namespace=CODE_NS)
@@ -1214,7 +1214,7 @@ async def test_a_closed_repository_is_refused_as_a_name_that_does_not_exist(
     async def _none(*_a: object, **_k: object) -> None:
         return None
 
-    monkeypatch.setattr(authz, "_creator_grant", _none)
+    monkeypatch.setattr(authz, "creator_grant", _none)
     monkeypatch.setattr(authz, "_check_creator", _none)
     if closed is None:
         monkeypatch.delitem(namespace_classification._closed, ORG)

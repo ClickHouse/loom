@@ -322,7 +322,7 @@ async def world(monkeypatch: pytest.MonkeyPatch):
 
 async def _resolve() -> accounts.SourceAuthority:
     return await accounts.resolve(
-        "team", "shared-space", "documents", deadline=time.monotonic() + 60
+        "team", "shared-space", "documents", deadline=time.monotonic() + 60, live_read=True
     )
 
 
@@ -364,6 +364,7 @@ async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refr
                 "shared-space",
                 "documents",
                 deadline=time.monotonic() + 60,
+                live_read=True,
                 expected_source_id="replacement-id" if refusal == "source-id" else "",
             )
     assert state.refresh_requests == [] and state.writes == []

@@ -156,8 +156,8 @@ ordinary delegation never copies it, and the assistant's answer token keeps it o
 it keeps `reads_as_creator`, from a caller that carries it. The connected account's checks
 run as they run for the person's session (`connected_accounts.reading_subject`): the
 creator's standing, a disconnected or replaced account, and the token's revocation each
-refuse. Connecting, adding, probing and retiring an account stay with the person's own
-session.
+refuse. Connecting an account, and adding, changing the items of, probing and retiring
+its sources, stay with the person's own session.
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root

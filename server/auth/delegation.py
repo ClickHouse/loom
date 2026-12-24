@@ -406,7 +406,7 @@ async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
     account's inheritance from its own creator does not count. A read that fails answers
     None, noted: the namespace is refused, never admitted."""
     if not sharing.is_collection(namespace):
-        return await authz._creator_grant(org, namespace, creator)
+        return await authz.creator_grant(org, namespace, creator)
     try:
         return await authz.subject_grant_role(org, namespace, creator)
     except Exception as e:  # noqa: BLE001 — an unreadable grant refuses, never admits
@@ -628,6 +628,7 @@ __all__ = [
     "ceiling_role",
     "creator_account_active",
     "creator_best_grant",
+    "creator_role",
     "delegable_role",
     "delegate",
     "is_primary",

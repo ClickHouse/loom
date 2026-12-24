@@ -147,7 +147,8 @@ def native(monkeypatch, request):
                 raise RuntimeError("authority revoked")
             return await callback(state.access)
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         private("resolve")
         assert org == "org"
         matched = state.registrations[namespace, name, expected_source_id]
@@ -747,7 +748,8 @@ def named(native, monkeypatch):
             raise failed
         return [s for s in found if s.active]
 
-    async def resolve(org, namespace, name, *, deadline, expected_source_id):
+    async def resolve(org, namespace, name, *, deadline, live_read, expected_source_id):
+        assert live_read is True
         native.events.append("resolve")
         source = native.registry[(namespace, name)]
         assert expected_source_id == source.source_id

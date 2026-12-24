@@ -358,6 +358,7 @@ def _connected_runner(
                 source.namespace,
                 source.name,
                 deadline=deadline,
+                live_read=True,
                 expected_source_id=source.source_id,
             )
         except ValidationError:  # the account or its standing, not the provider
