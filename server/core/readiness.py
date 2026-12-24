@@ -6,10 +6,14 @@ lifespan registers them (`server.boot.register_readiness_checks`), so the
 health route imports no subsystem. A check returns a `CheckResult`, sync or async; it should
 read in-memory state, and one that does I/O sets `ttl_s` so its answer is
 cached and a probe every second costs nothing. A check that raises or takes
-longer than `readiness_check_timeout_s` fails. A probe that finds a cached answer
-lapsed waits for that check, so a prober's own timeout must exceed that bound.
+longer than `readiness_check_timeout_s` fails. A probe that finds a required check's
+cached answer lapsed waits for that check, so a prober's own timeout must exceed that
+bound.
 
-`required=False` checks are reported but never make the process unready.
+`required=False` checks are reported but never make the process unready, by their
+answer or by their wait: once such a check with a TTL has answered, a probe takes its
+last answer and a lapsed one is read again in a task of the process, so the answer a
+probe shows can be one read older than the TTL.
 
 A startup gate (`startup=True`) is evaluated on probes, under its TTL, until it
 first passes; from then on this process answers it as passed and never runs it
@@ -40,6 +44,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+from server.core.background import detached_task
 from server.core.errors import shown_unauthenticated
 from server.settings import settings
 
@@ -71,6 +76,8 @@ class _Entry:
     at: float = 0.0
     last: CheckResult | None = None
     lock: asyncio.Lock | None = None
+    # The read of a reported check's lapsed answer, while it runs (`_read_behind`).
+    reading: asyncio.Task[None] | None = None
 
 
 _CHECKS: dict[str, _Entry] = {}
@@ -116,6 +123,9 @@ async def _cached(entry: _Entry) -> CheckResult:
         return CheckResult(True)
     if entry.ttl_s <= 0:
         out = await _run(entry)
+    elif not entry.required and entry.last is not None:
+        _read_behind(entry)
+        out = entry.last
     else:
         if entry.lock is None:
             entry.lock = asyncio.Lock()
@@ -128,6 +138,24 @@ async def _cached(entry: _Entry) -> CheckResult:
         entry.passed = True
         log.info("readiness: startup gate %s passed", entry.name)
     return out
+
+
+def _read_behind(entry: _Entry) -> None:
+    """Read a reported check's lapsed answer again in a task of the process, one read at
+    a time. The probe that found it lapsed does not wait: a check that cannot make the
+    process unready must not make it answer late either, or a prober that gives up
+    sooner than the check's bound counts every replica failed at once."""
+    if entry.reading is not None or time.monotonic() - entry.at < entry.ttl_s:
+        return
+
+    async def read() -> None:
+        try:
+            entry.last = await _run(entry)
+            entry.at = time.monotonic()
+        finally:
+            entry.reading = None
+
+    entry.reading = detached_task(read(), name=f"readiness-{entry.name}")
 
 
 @dataclass(frozen=True)

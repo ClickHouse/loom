@@ -2402,7 +2402,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_WORKER_BACKOFF_BASE_S` | `float` | `1.0` | live | First wait, in seconds, after a worker's pass fails; it doubles per failure up to worker_backoff_cap_s. |
 | `LOOM_WORKER_BACKOFF_CAP_S` | `float` | `60.0` | live | Longest wait, in seconds, between a failing worker's passes (the wait doubles from worker_backoff_base_s). |
 | `LOOM_WORKER_PARTIAL_RETRY_S` | `float` | `3600.0` | live | A pass with a failed leg on a worker whose interval is longer than this retries after this long, doubling with each further failing pass in a row, up to the interval: a weekly pass must not leave one namespace's transient failure standing for a week. |
-| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. |
+| `LOOM_READINESS_CHECK_TIMEOUT_S` | `float` | `2.0` | live | Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once. |
 
 ## Storage
 

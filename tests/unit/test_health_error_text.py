@@ -130,7 +130,7 @@ def test_the_ping_and_a_check_that_reads_the_store_wait_side_by_side(
     after the two in turn."""
     from server.core import readiness
 
-    ch, driver = _slow_store(monkeypatch, bound=0.5)
+    ch, driver = _slow_store(monkeypatch, bound=1.0)  # both statements start well inside it
     readiness.register("keeper", boot._keeper_check(ch), required=False, ttl_s=5.0)
 
     answer = _get_health()

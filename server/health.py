@@ -270,8 +270,10 @@ async def _ping_clickhouse() -> tuple[bool, str | None]:
     """(answered, error): `SELECT 1`, the check that sets the status code. It runs under
     a readiness check's bound on both sides, as the statement's deadline and as the wait
     for the whole call, a reconnect included, so a store that stops answering fails the
-    ping within that bound, not at the read deadline. Either cut is `BACKEND_TIMEOUT`,
-    which the `clickhouse_unreachable` problem reads as a store that is up and busy."""
+    ping within that bound, not at the read deadline. Either cut is `BACKEND_TIMEOUT`:
+    a store that is up and busy, or one that accepted no connection within the bound (a
+    paused service, a network that drops packets), which the wait cuts ahead of the
+    driver's own connect error. The `clickhouse_unreachable` problem names both."""
     from server.core.ch import get_client, statement_timeout
 
     bound = settings.readiness_check_timeout_s

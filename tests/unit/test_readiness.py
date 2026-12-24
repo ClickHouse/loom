@@ -365,17 +365,19 @@ async def test_a_started_replica_stays_ready_while_its_requests_answer_503(monke
 
 
 class _PointReads:
-    """A ClickHouse client that records each point read with the statement bound it ran
-    under, then answers `answer` or raises it."""
+    """A ClickHouse client that records each point read with the statement bound and the
+    query tag it ran under, then answers `answer` or raises it."""
 
     def __init__(self, answer: Any) -> None:
         self.answer = answer
         self.reads: list[tuple[str, dict[str, Any] | None, float]] = []
+        self.tags: list[str] = []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        from server.core.ch import statement_timeout_var
+        from server.core.ch import current_query_tag, statement_timeout_var
 
         self.reads.append((sql, params, statement_timeout_var.get()))
+        self.tags.append(current_query_tag())
         if isinstance(self.answer, BaseException):
             raise self.answer
         return self.answer
@@ -412,8 +414,60 @@ def test_a_lost_keeper_is_reported_and_keeps_the_replica_in_rotation(monkeypatch
             "keeper": {"ok": False, "reason": "RuntimeError", "required": False},
         },
     }
-    # One KeeperMap point read of a fixed key, under a readiness check's bound.
+    # One KeeperMap point read of a fixed key, under a readiness check's bound, tagged
+    # as the check's own in the query log.
     assert ch.reads == [(leases.LOCK_HOLDER, {"name": boot.KEEPER_PROBE_KEY}, 1.5)]
+    assert ch.tags == ["readiness.keeper"]
+
+
+@pytest.mark.asyncio
+async def test_a_reported_check_holds_no_probe_once_it_has_answered() -> None:
+    """A reported check cannot make the process unready, so it must not make a probe late
+    either: a prober that gives up sooner than the check's bound would count every replica
+    failed at once. Fails when a probe waits for the read of a lapsed answer, when two
+    reads run at once, or when the answer the read brings is not the next probe's."""
+    release = asyncio.Event()
+    calls = 0
+
+    async def check() -> CheckResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return CheckResult(True)
+        await release.wait()  # a read that does not answer
+        return CheckResult(False, "lost")
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    entry = readiness._CHECKS["keeper"]
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+
+    entry.at -= 6.0  # the answer lapsed
+    for _ in range(3):  # each probe answers at once, with the last answer
+        answer = await asyncio.wait_for(readiness.evaluate(), timeout=1.0)
+        assert answer.ready and answer.checks["keeper"] == CheckResult(True)
+    await asyncio.sleep(0)
+    assert calls == 2 and entry.reading is not None  # one read behind the probes
+
+    release.set()
+    await entry.reading
+    assert entry.reading is None
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+    assert calls == 2  # inside its TTL again: no third read
+
+
+@pytest.mark.asyncio
+async def test_a_required_check_with_a_ttl_is_still_waited_for() -> None:
+    """Only a reported check is read behind the probe: a required one decides the answer,
+    so a probe that finds its answer lapsed waits for the read."""
+    answers = [CheckResult(True), CheckResult(False, "down")]
+
+    async def check() -> CheckResult:
+        return answers.pop(0)
+
+    readiness.register("token_state", check, ttl_s=5.0)
+    assert (await readiness.evaluate()).ready
+    readiness._CHECKS["token_state"].at -= 6.0
+    assert (await readiness.evaluate()).failing == ["token_state"]
 
 
 @pytest.mark.parametrize("row", [None, {"holder": "replica-1", "stale": 0}])

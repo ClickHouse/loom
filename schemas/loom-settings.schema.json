@@ -8698,7 +8698,7 @@
           "default": 2.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one readiness check may take; a slower check fails."
+          "description": "Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once."
         },
         "reads_llm_free": {
           "default": false,

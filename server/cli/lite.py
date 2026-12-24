@@ -92,7 +92,8 @@ def _running(url: str) -> dict[str, Any] | None:
 def _readiness(url: str) -> tuple[bool, list[str]]:
     """Whether the server at `url` serves (`/v1/health/ready` answers 200, the
     criterion a load balancer reads), and the required checks it still fails."""
-    status, body = _http_get_json(f"{url}/v1/health/ready", timeout=2.0)
+    # longer than a readiness check's bound (`readiness_check_timeout_s`)
+    status, body = _http_get_json(f"{url}/v1/health/ready", timeout=3.0)
     failing = (body or {}).get("failing")
     return status == 200, [str(f) for f in failing] if isinstance(failing, list) else []
 

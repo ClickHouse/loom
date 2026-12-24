@@ -8432,7 +8432,10 @@ class RuntimeSettings(BaseModel):
     # interval: a weekly pass must not leave one namespace's transient failure standing
     # for a week.
     worker_partial_retry_s: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
-    # Seconds one readiness check may take; a slower check fails.
+    # Seconds one readiness check may take; a slower check fails. Also how long the
+    # `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be
+    # longer than this value, or a check that takes its whole bound counts as a failed
+    # probe on every replica at once.
     readiness_check_timeout_s: Annotated[float, LIVE] = Field(default=2.0, gt=0)
 
 
