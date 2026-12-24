@@ -9,7 +9,7 @@ goes through; lower is 409 GRANT_WOULD_DOWNGRADE unless `replace=true`.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -437,12 +437,19 @@ async def test_the_only_admin_under_two_spellings_is_refused_before_any_write(
 
 
 @pytest.mark.asyncio
-async def test_the_last_admin_is_not_lowered(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("ends", "refusal"), [(False, "whose grant does not expire"), (True, "is the only admin")]
+)
+async def test_the_last_admin_is_not_lowered(
+    monkeypatch: pytest.MonkeyPatch, ends: bool, refusal: str
+) -> None:
+    # The only admin is refused whether or not their grant has an expiry.
     from server.core.errors import PreconditionFailedError
 
-    inserted, _ = _wire(monkeypatch, _row("admin"))
+    later = datetime.now(UTC).replace(tzinfo=None) + timedelta(days=365)
+    inserted, _ = _wire(monkeypatch, _row("admin", expires_at=later if ends else None))
     _admins(monkeypatch, 1)
-    with pytest.raises(PreconditionFailedError, match="whose grant does not expire"):
+    with pytest.raises(PreconditionFailedError, match=refusal):
         await grants_mod.handle_grants_create(_create("viewer", replace=True))
     assert inserted == []
 
