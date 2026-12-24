@@ -285,10 +285,10 @@ async def find_orphan_duplicates(
     return [OrphanDuplicate.from_row(r) for r in rows]
 
 
-# Promoting an expired copy would leave the group out of search.
+# A time limit can pass between the preview check and promotion of the last copy.
 _HELD = (
     f"(pinned OR {locked_predicate(now='now64(3)')} OR sensitivity = 'high'"
-    " OR ifNull(expires_at <= now64(3), 0) OR ifNull(valid_to <= now64(3), 0))"
+    " OR expires_at IS NOT NULL OR valid_to IS NOT NULL)"
 )
 
 

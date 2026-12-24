@@ -896,10 +896,13 @@ def test_the_duplicates_are_those_memory_dedup_list_lists(tenant: _Tenant) -> No
 
 def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenant: _Tenant) -> None:
     expired = datetime.now(UTC) - timedelta(hours=1)
+    later = datetime.now(UTC) + timedelta(days=1)
     for key, held in (
         ("plain", {}),
         ("expired", {"expires_at": expired}),
         ("ended", {"valid_to": expired}),
+        ("expires-later", {"expires_at": later}),
+        ("ends-later", {"valid_to": later}),
         ("locked", {"lock_mode": "no_delete"}),
         ("unlocked", {"lock_mode": "no_delete", "lock_until": expired}),
         ("sensitive", {"sensitivity": "high"}),
@@ -909,14 +912,16 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
         tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
         tenant.row(f"{key}/b", "duplicate", duplicate_of=original, **held)
     for column in ("expires_at", "valid_to"):
-        original = tenant.row(column, "active", **{column: expired})
-        tenant.row(f"{column}/a", "duplicate", duplicate_of=original)
-        tenant.row(f"{column}/b", "duplicate", duplicate_of=original)
+        for when, end in (("past", expired), ("future", later)):
+            key = f"{column}/{when}"
+            original = tenant.row(key, "active", **{column: end})
+            tenant.row(f"{key}/a", "duplicate", duplicate_of=original)
+            tenant.row(f"{key}/b", "duplicate", duplicate_of=original)
     original = tenant.row("unlocked-original", "active", lock_mode="no_delete", lock_until=expired)
     tenant.row("unlocked-original/a", "duplicate", duplicate_of=original)
     tenant.row("unlocked-original/b", "duplicate", duplicate_of=original)
     clusters = tenant.call("memory.dedup_list")["clusters"]
-    assert len(clusters) == 10
+    assert len(clusters) == 14
     ids = [c["canonical_id"] for c in clusters]
     assert ids == sorted(ids)
     assert [

@@ -931,8 +931,9 @@ loaded groups. Keep the canonical memory or choose the newest by first write tim
 (`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
 times for individual review. Only groups with a `bulk_revision` can be selected.
 These have an active canonical with a key the resolver accepts, every copy listed and
-no expired, ended, pinned, locked or sensitive member. A copy another memory redirects
-to also needs individual review. Under Postgres, bulk review waits until
+no pinned, locked or sensitive member. A copy another memory redirects to needs
+individual review. So does a group with any expiry or validity end date, since that
+date could pass during cleanup. Under Postgres, bulk review waits until
 the namespace's memory changes have reached ClickHouse and delivery is confirmed.
 Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
 The preview names each memory to keep and delete. After confirmation, the dashboard

@@ -60,7 +60,13 @@ export function DuplicateReview({
   const removed = selected.flatMap((p) => p.remove);
   const resting = useRestingOn(scope, open ? removed.map((m) => m.memory_key) : []);
   const busy = progress !== null;
-  if (!eligible.length) return <p className="text-sm text-text-muted">These groups need individual review.</p>;
+  if (!eligible.length)
+    return (
+      <p className="text-sm text-text-muted">
+        These groups need individual review. Bulk cleanup skips incomplete groups, linked redirects, and protected or
+        time-limited memories.
+      </p>
+    );
 
   const apply = async () => {
     if (held || busy || !selected.length) return;
@@ -154,7 +160,7 @@ export function DuplicateReview({
         {plans.length < groups.length && (
           <p className="text-sm text-text-muted">
             {groups.length - plans.length} left for individual review. These groups are incomplete, include a protected,
-            expired or unavailable memory, or lack a clear winner.
+            time-limited or unavailable memory, or lack a clear winner.
           </p>
         )}
         <ul className="mt-4 max-h-[40vh] space-y-3 overflow-auto">
