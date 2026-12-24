@@ -40,6 +40,8 @@ async def test_a_row_read_answers_for_that_row_alone() -> None:
 _ID = "00000000-0000-0000-0000-00000000000a"
 _OTHER = "00000000-0000-0000-0000-00000000000b"
 _ENTRY = "r#0:default_label"
+# `loom.memory` with merges stopped, so each version stays in the part it was written to.
+_PARTS = (ddl("memory"), "SYSTEM STOP MERGES loom.memory")
 
 
 def _version(
@@ -66,7 +68,7 @@ def _version(
 
 async def _served(*versions: str, ids: tuple[str, ...] = (_ID,)) -> list[tuple[str, str, int]]:
     rows = await dedup.canonical_rows_by_ids(
-        "o", ["n"], list(ids), scope=WHOLE_NAMESPACE, ch=LocalCH(ddl("memory"), *versions)
+        "o", ["n"], list(ids), scope=WHOLE_NAMESPACE, ch=LocalCH(*_PARTS, *versions)
     )
     return [(r.agent, r.value, r.version) for r in rows]
 
@@ -154,7 +156,7 @@ async def test_the_read_takes_the_value_of_the_canonical_and_not_of_its_neighbou
         "toUUID('00000000-0000-0000-0001-' || leftPad(toString(number), 12, '0')), 1, "
         "'active', repeat('v', 1000), 'semantic' FROM numbers(2048)"
     )
-    ch = _Sent(ddl("memory"), others, _version("a", _ID, 1, "canonical"))
+    ch = _Sent(*_PARTS, others, _version("a", _ID, 1, "canonical"))
 
     rows = await dedup.canonical_rows_by_ids("o", ["n"], [_ID], scope=WHOLE_NAMESPACE, ch=ch)
 
