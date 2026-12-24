@@ -7,7 +7,7 @@
 // private teams is offered where the pick's source list offers it, a statement given for one
 // pick is given again for the next, and one that names the readers is given again after Add
 // could not confirm the readers. After such an Add the focus moves to that statement, else to
-// Check, else to the destination's Retry.
+// Check, else to the destination's Retry, else to the select.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -521,6 +521,10 @@ describe("the add-source dialog's destination", () => {
           .some((a) => /^Nothing was added\. Who can see Team library isn't shown to you:/.test(a.textContent ?? "")),
       ).toBe(true),
     );
+    // A refused read offers no Retry, and Check waits for the audience: the select has the focus.
+    expect(within(described()).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(checkButton()).toBeDisabled();
+    await waitFor(() => expect(select()).toHaveFocus());
     expect(sentTo().filter(([, dry]) => !dry)).toEqual([]);
     expect(onAdded).not.toHaveBeenCalled();
   });

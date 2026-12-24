@@ -32,6 +32,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_governance as gov_store
 from server.memory.domain import lineage
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit.source_governance_fake import NOW, ORG, GovWorld, rewritten, sid
 
@@ -1075,6 +1076,43 @@ def test_a_held_store_deletion_is_deferred(w: GovWorld) -> None:
     tally, _ = _pass(w)
     assert w.removed() == [] and tally.deferred == 1
     assert w.store_states(f"follow_store:{src.source_id}") == {"zoom://a": "deferred"}
+
+
+# Fails when a listing that lost a large share of a following source's transcripts at
+# once has them removed, or the hold is not counted on the source's row.
+def test_follow_candidates_over_the_absent_share_are_held_and_counted(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 30, 90)
+    follow = f"follow_store:{src.source_id}"
+    for i in range(4):  # more than a tenth of 30
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", follow)
+    _pass(w)
+    assert w.removed() == [] and set(w.store_states(follow).values()) == {"candidate"}
+    assert w.detail(src)["counts"]["store_deleted_held"] == 4
+    # Three of 30 is within the share: removed, and the count goes back to 0.
+    w.store = [r for r in w.store if r.source_uri != "zoom://board-calls/00003"]
+    w.now += timedelta(minutes=15)  # a recheck
+    _pass(w)
+    assert sorted(w.removed()) == [f"zoom://board-calls/{i:05}" for i in range(3)]
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
+
+
+def test_a_source_under_the_guards_floor_removes_every_follow_candidate(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_source_absent_share_max", 0.10)
+    src = w.source("board-calls")
+    w.retention(src, 0, follow_store=True)
+    w.docs_of(src, 10, 90)
+    for i in range(5):
+        w.store_candidate(src, f"zoom://board-calls/{i:05}", f"follow_store:{src.source_id}")
+    _pass(w)
+    assert len(w.removed()) == 5
+    assert w.detail(src)["counts"]["store_deleted_held"] == 0
 
 
 def test_a_copy_written_again_or_no_longer_the_sources_is_cancelled(w: GovWorld) -> None:

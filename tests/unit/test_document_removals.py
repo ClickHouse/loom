@@ -27,7 +27,7 @@ ORG, NS = "acme", "team"
 DOC_A = "11111111-1111-1111-1111-111111111111"
 DOC_B = "22222222-2222-2222-2222-222222222222"
 ACTOR = "worker:knowledge-retention"
-RETENTION, RULE = Decided("retention"), Decided("rule")
+RETENTION, RULE, LOOKUP = Decided("retention"), Decided("rule"), Decided("lookup")
 
 
 def _head(doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = ()) -> HeadFacts:
@@ -110,11 +110,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {k: dict(w.rows[k]) for k in keys if k in w.rows}
 
     async def removals_where(org: str, ns: str, *, state: str, limit: int, **kw: Any):
+        after = kw.get("after", ("", ""))
         rows = sorted(
-            (r for r in w.rows.values() if r["state"] == state),
+            (
+                r
+                for r in w.rows.values()
+                if r["state"] == state
+                and (r["address_sha256"], r["removal_id"]) > after
+                and all(not kw.get(k) or r[k] == kw[k] for k in ("cause", "change_id"))
+            ),
             key=lambda r: (r["address_sha256"], r["removal_id"]),
         )
-        rows = [r for r in rows if not kw.get("change_id") or r["change_id"] == kw["change_id"]]
         return [store.removal(r) for r in rows[:limit]]
 
     async def bulk_delete(input: Any, *, review_route: str) -> None:
@@ -326,6 +332,39 @@ async def test_candidates_are_counted_once_and_cancelled_with_their_change(
         "doc://b": "removed",
     }
     assert await app.removal_of(ORG, NS, "doc://a") is None
+
+
+async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change's open candidates are read a page at a time, and only those at an asked
+    address are cancelled."""
+    monkeypatch.setattr(store, "WHERE_MAX", 1)
+    world.heads = {u: _head() for u in ("doc://a", "doc://b", "doc://c", "doc://d")}
+    for uris, change_id in (
+        (["doc://a", "doc://b", "doc://d"], "follow"),
+        (["doc://c"], "check"),
+    ):
+        await app.record_candidates(
+            ORG,
+            NS,
+            uris,
+            cause="store_deleted",
+            source=None,
+            change_id=change_id,
+            deletes_at=None,
+            decided=LOOKUP,
+        )
+    await _remove(["doc://b"], cause="store_deleted", change_id="follow", decided=LOOKUP)
+    asked = ["doc://a", "doc://b", "doc://c", "doc://never"]
+    n = await app.cancel_candidates_at(ORG, NS, asked, cause="store_deleted", change_id="follow")
+    assert n == 1
+    assert {r["source_uri"]: r["state"] for r in world.rows.values()} == {
+        "doc://a": "cancelled",
+        "doc://b": "removed",
+        "doc://c": "candidate",
+        "doc://d": "candidate",
+    }
 
 
 async def test_a_held_rule_match_is_deferred_under_its_rule_and_removed_at_release(

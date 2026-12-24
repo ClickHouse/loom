@@ -175,10 +175,13 @@ async def test_a_rule_is_no_memory_verb(table: Ontology, fleet: list[int]) -> No
     # fact under it is not one of the namespace's verbs.
     await _register(name="closes", inverse="closed_by")
     await _register(name="affects", derived=PATH)
+    # Nor does a pending rule make a fact's verb pending.
+    await _register(name="reaches", derived=PATH, status="pending")
     snap = await onto.load_snapshot("acme", "eng")
     assert [e.name for e in snap.entries] == ["closes"]
     assert list(snap.relation_map.defs) == ["closes"]
     assert snap.relations.relations["affects"].derived == STORED
+    assert snap.states_by_key == {}
 
 
 async def test_before_the_fleet_runs_the_migration_a_rule_waits_and_nothing_is_written(
@@ -208,10 +211,14 @@ async def test_a_live_relation_and_a_live_rule_never_change_kind(
         "Not registered: closes is a stored relation and cannot become a derived rule; "
         "tombstone it first."
     )
-    # A seed relation the namespace never stored is a stored relation too.
+    # A seed relation is a stored relation too, which a hide never frees.
     with pytest.raises(ValidationError) as refused:
         await _register(name="blocks", derived=PATH)
     assert _reason(refused) == ("relation_kind_change", "derived")
+    assert refused.value.message == (
+        "Not registered: blocks is a seed relation and cannot become a derived rule; "
+        "choose another name."
+    )
     await _register(name="affects", derived=PATH)
     with pytest.raises(ValidationError) as refused:
         await _register(name="affects", inverse="affected_by")

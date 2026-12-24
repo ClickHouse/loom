@@ -1120,6 +1120,43 @@ async def test_a_repository_its_config_restricts_grants_nothing_by_itself(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "held", "role"),
+    [
+        ("code", None, "admin"),  # a stranger asking a listed restricted repository
+        ("memory", {"role": "viewer", "status": "active"}, "writer"),  # a member asking more
+    ],
+)
+async def test_a_restricted_namespace_with_an_admin_files_the_request_and_says_who_decides(
+    monkeypatch: pytest.MonkeyPatch, kind: str, held: dict[str, Any] | None, role: str
+) -> None:
+    """Each admin by grant decides on a restricted namespace from a token whose own role
+    there is admin, which their sign-in may not be: the request is filed and names them,
+    and their email is told the namespace is restricted, so it can say which token
+    decides."""
+    import server.identity.app.namespace_membership as ns
+    from server.identity.store import grants as grants_repo
+
+    told: list[dict[str, Any]] = []
+
+    async def tell(*_: Any, **kw: Any) -> None:
+        told.append(kw)
+
+    async def _held(*_: Any, **__: Any) -> GrantState | None:
+        return None if held is None else GrantState.from_row({**held, "granted_by": "ann"})
+
+    ch = wire_join(
+        monkeypatch, directory_row(kind=kind, join_policy="approval", classification="restricted")
+    )
+    ch.admins = ["ann"]
+    monkeypatch.setattr(grants_repo, "find_any_grant", _held)
+    monkeypatch.setattr(ns, "tell_admins", tell)
+    out = await ns.handle_namespace_join(_join(role))
+    assert (out.status, out.requested_role, out.pending_admins) == ("pending", role, ["ann"])
+    assert [(kw["admins"], kw["restricted"]) for kw in told] == [(["ann"], True)]
+
+
+@pytest.mark.asyncio
 async def test_a_standard_namespace_with_no_admin_files_the_request_for_the_org_admins(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1227,7 +1264,13 @@ async def test_a_new_request_tells_the_admins_after_the_claim(
     monkeypatch.setattr(grants_repo, "find_any_grant", find)
     await ns.handle_namespace_join(_join(role))
     # Outside the claim, which a slow mail server must not hold.
-    who = {"kind": "memory", "requester": "alice", "role": role, "admins": ["ann"]}
+    who = {
+        "kind": "memory",
+        "requester": "alice",
+        "role": role,
+        "admins": ["ann"],
+        "restricted": False,
+    }
     want = [(("clickhouse", "code-clickhouse"), who, False)]
     assert calls == (want if told else [])
 

@@ -69,6 +69,8 @@ __all__ = [
     "RemoveResult",
     "Removal",
     "cancel_candidates",
+    "cancel_candidates_at",
+    "count_candidates",
     "decided_for",
     "defer_restorable",
     "deferred_namespaces",
@@ -509,6 +511,32 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
     return cancelled
 
 
+async def cancel_candidates_at(
+    org: str, namespace: str, uris: Collection[str], *, cause: str, change_id: str
+) -> int:
+    """The open `candidate` of `cause` under `change_id` at any of `uris` written
+    `cancelled`; a record of another change or in another state stays. Pages the change's
+    open candidates, which are bounded and usually none, rather than reading every
+    address. Answers the records cancelled."""
+    cancelled = 0
+    after = ("", "")
+    while page := await store.removals_where(
+        org,
+        namespace,
+        state="candidate",
+        cause=cause,
+        change_id=change_id,
+        after=after,
+        limit=store.WHERE_MAX,
+    ):
+        at = [r for r in page if r.source_uri in uris]
+        cancelled += len(await set_state(org, namespace, at, "cancelled"))
+        if len(page) < store.WHERE_MAX:
+            break
+        after = (page[-1].address_sha256, page[-1].removal_id)
+    return cancelled
+
+
 async def removal_of(org: str, namespace: str, source_uri: str) -> Removal | None:
     """The address's newest privacy record that is not `cancelled`: what a removal
     request waits on, whatever a source's retirement wrote since."""
@@ -550,6 +578,16 @@ async def removals_where(
         source_name=source_name,
         after=after,
         limit=limit,
+    )
+
+
+async def count_candidates(
+    org: str, namespace: str, *, cause: str, change_id: str, source_name: str
+) -> int:
+    """How many open candidates of the source's change and cause the namespace holds
+    (`store.count_candidates`)."""
+    return await store.count_candidates(
+        org, namespace, cause=cause, change_id=change_id, source_name=source_name
     )
 
 

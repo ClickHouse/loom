@@ -1317,6 +1317,34 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
     assert sent[1]["Subject"] == "Someone asks for access to team on Loom"
 
 
+@pytest.mark.asyncio
+async def test_a_join_request_on_a_restricted_namespace_says_which_token_decides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An admin of a restricted namespace who is no org admin cannot decide the request
+    from their own sign-in, so the email does not offer the link as enough: it names the
+    token that decides it."""
+    sent: list[Any] = []
+    monkeypatch.setattr(mail, "_send", sent.append)
+    monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
+    url = "https://x/memories?namespace=vault"
+    assert await mail.send_request(
+        "ann@example.com",
+        requester="pat",
+        namespace="vault",
+        role="writer",
+        url=url,
+        restricted=True,
+    )
+    assert sent[0]["Subject"] == "pat asks for access to vault on Loom"
+    assert sent[0].get_content() == (
+        "pat asks for access to the Loom namespace vault, with the role writer.\n\n"
+        "The namespace is restricted, so the request is approved or declined only from a "
+        "token whose own role there is admin: the sign-in of an org admin or platform admin, "
+        f"or a token an operator mints in your name. Open it in Loom:\n{url}\n"
+    )
+
+
 @pytest.fixture
 def admins(world: World, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The requests `tell_admins` sends; each admin but `ci-bot` has an account email."""
@@ -1352,6 +1380,7 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
             "namespace": "api",
             "role": "reader",  # as a repository names its viewer
             "url": "https://loom.example/repositories?repo=api",
+            "restricted": False,
         }
         for a in ("ann", "bea")
     ]
@@ -1361,6 +1390,27 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
     ]
     # The join waited on the mail limits and the mail server, so it is held to that budget.
     assert current_budget_shape() == "mail"
+
+
+@pytest.mark.asyncio
+async def test_a_join_request_on_a_restricted_namespace_tells_each_email_so(
+    world: World, admins: list[dict[str, Any]]
+) -> None:
+    """The join's `restricted` reaches every email, which then names the token that
+    decides the request."""
+    await mod.tell_admins(
+        "o",
+        "vault",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea"],
+        restricted=True,
+    )
+    assert sorted((m["to"], m["restricted"]) for m in admins) == [
+        ("ann@example.com", True),
+        ("bea@example.com", True),
+    ]
 
 
 @pytest.mark.asyncio
