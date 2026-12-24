@@ -65,6 +65,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     facet_reads,
+    field_masking,
     hit_copies,
     hit_documents,
     hit_evidence,
@@ -312,6 +313,8 @@ class _SearchRenderer:
                 namespace=self.input.namespace,
                 query=self.input.query,
             )
+        # Last before the answer is built: no record taken from it holds a hidden value.
+        await field_masking.mask_search_hits(self.input.org, top)
         output = KnowledgeSearchOutput(
             results=top,
             code_note=mark_notes.once_per_reply(top),

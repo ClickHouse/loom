@@ -382,9 +382,11 @@ global pattern) in its own commit, in the same database, found by grep for
 collection change through `server/core/grant_cache.py`, a namespace registered,
 deactivated, restricted or opted out, an SSO link, a sign-up, a claim release, a
 blacklist change), so a verdict judged under the old policy starts over as it does
-today. Authorization and blacklist checks read caches, so a request a replica checked
-before its cache heard of a change can still commit within the cache's invalidation
-bound, today's bound with a poll replaced by a notification.
+today. A change of an org's field class declarations (`grant_cache.FIELD_CLASSES`) moves
+its cache generation only, as no write's verdict reads them. Authorization and blacklist
+checks read caches, so a request a replica checked before its cache heard of a change
+can still commit within the cache's invalidation bound, today's bound with a poll
+replaced by a notification.
 
 ### Jobs
 

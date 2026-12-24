@@ -221,6 +221,15 @@ constant has one. A memory about code whose read of a constant has no edge does 
 that the constant changed, as it does for a function the code calls ([called code that
 changed](../../architecture/memory-architecture.md#called-code-that-changed)).
 
+Go definitions are named after their package, not their file: its directory with `.`
+between its parts, `.` and the package clause, `::`, then the name in the package, with
+`::` before a method's name (`Start` of the type `Server` of `package handler` in
+`svc/handler/` is `svc.handler.handler::Server::Start`). The package at the top of the
+repository is named after the top level, `/`: `Run` of `package main` in `main.go` is
+`/.main::Run`, and that of `root/main.go` is `root.main::Run`. A request names the
+definition of one file as `main.go:Run` or `main.go:/.main::Run`. The Go compiler tier
+names its rows the same way.
+
 Ruby, C#, Kotlin, Swift, PHP and Scala definitions are named after their file: its path
 with `.` between its parts and the extension dropped, `::`, then the name inside the file
 (`lib/billing/invoice.rb`'s `Invoice` is `lib.billing.invoice::Invoice`). A file at the top
@@ -571,10 +580,42 @@ the edges that change; a run that runs it may start worker processes, and `--wor
 keeps it in one. A C++ or Rust call that an earlier build derived while the new build served
 beside it can bind a top-level definition by its bare name, since the earlier build reads the
 `/.` scope as a native one, or find a name it bound alone ambiguous and bind none; either
-stays until a commit changes its file. The JVM tier's rows
-of a top-level Kotlin or Scala file keep the name its last pass gave them until a pass
-converts the file again. A memory linked to a top-level definition follows it to its new name
-the next time its file changes, and its link reads `moved`.
+stays until the new build derives that file's edges again. The JVM tier's rows of a
+top-level Kotlin or Scala file keep the name its last pass gave them until a pass converts
+the file again. A memory linked to a top-level definition follows it to its new name the next
+time its file changes, and its link reads `moved`.
+
+After upgrading to a build that names the package at the top of the repository after the top
+level `/` (`/.main::Run` of `package main` in `main.go`), re-read the `.go` files at the top
+of the repository once per namespace with `loom code backfill --paths-file` and `--embed` at
+the indexed commit, listed as in
+[repairs](../../operations/code-index-operations.md#repairs) with `grep -E '^[^/]+\.go$'`,
+as soon as every replica runs the build. Once that run has finished, re-read the same way,
+with `--edges-second-pass` added, every Go and Markdown file, listed with
+`grep -iE '\.(go|md|markdown|mdc)$'`. A namespace that lists no file for the first run needs
+neither. Until the first run, a top-level file keeps its `root.` definitions, but a pass
+that derives the edges of that file, or of a file that imports its package, again looks for
+`/.` ones, so `code.callers` and `code.callees` of its definitions can answer empty. Until
+the second, a call, base or Markdown reference in another file names a top-level definition
+by the id it had before, so `code.callers` of the definition leaves it out. On an earlier
+build, a top-level package and the package of a `root/` directory that has the same package
+clause share the row of a definition both declare with one signature, such as
+`root.main::Run`, which names the file indexed last. When the new build reads the top-level
+file while that row names it, by a commit or the first run, it tombstones the row, and the
+definition in `root/` has none until the second run reads its file: `code.symbol` does not
+find it, and `loom code reconcile --heal` does not re-read the file, whose chunks are
+current. A caller of the `root/` package that the second run reads before then finds none of
+its definitions and can bind the top-level one by its bare name; the edge pass derives that
+call again once the run has read every listed file, and it binds the `root/` definition
+through its import. A Go call that an earlier build derived while the new build served
+beside it binds none of the renamed definitions, and the second run derives it again. A call
+in a file of another language that binds names across languages, such as C#, can bind a Go
+definition by its bare name; it keeps the id it named until the new build derives that
+file's edges again, since no run reads the file. The Go compiler tier's rows of a top-level
+package keep the name its last pass gave them until it converts that package's module again,
+which it does when a commit changes a `.go`, `go.mod` or `go.sum` file of the module. A
+memory linked to a top-level Go definition follows it to its new name the next time its file
+changes, and its link reads `moved`.
 
 ## How an agent uses it
 

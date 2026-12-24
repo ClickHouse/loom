@@ -211,6 +211,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
+    "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",
     "server/knowledge/app/grep.py::_ORG_SLOTS": _IN_FLIGHT,
     "server/knowledge/app/hold_release.py::_EVALUATORS": "code-keyed: a (kind, cause) each module of EVALUATOR_MODULES registers at import",
     "server/knowledge/app/hold_release.py::_loaded": "code-keyed: the names of EVALUATOR_MODULES",

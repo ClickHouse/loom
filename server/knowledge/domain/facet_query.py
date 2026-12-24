@@ -7,7 +7,9 @@ that field under its one declared type. A text field (keyword, enum, version, bo
 person or address) is grouped by its value; a number or duration is measured in
 `value_number`; a datetime in epoch milliseconds, so that it averages and takes
 quantiles. Filters become facet predicates over the count set, groups and aggregates
-result columns the store compiles.
+result columns the store compiles. A field whose class the caller's access does not
+include is a hidden column: grouped by, it reads MASKED, and measured, only its `count`
+answers.
 
 Pure and I/O-free. A plan that does not hold raises ValidationError, with a `reason`
 where the refusal is a facets dataset's own.
@@ -15,7 +17,7 @@ where the refusal is a facets dataset's own.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
@@ -61,6 +63,9 @@ class FacetColumn:
     field: str
     # Its one declared value type.
     type: str
+    # Its class is hidden from the caller: the store reads each item's values of it as
+    # [MASKED], or [] for an item without one.
+    hidden: bool = False
 
     @property
     def pivot(self) -> Pivot:
@@ -108,12 +113,19 @@ def only_dataset(plan: Mapping[str, Any]) -> Mapping[str, Any]:
     return dataset
 
 
-def resolve_facets(plan: Mapping[str, Any], declared: Mapping[str, DeclaredField]) -> FacetPlan:
+def resolve_facets(
+    plan: Mapping[str, Any],
+    declared: Mapping[str, DeclaredField],
+    *,
+    hidden: Collection[str] = (),
+) -> FacetPlan:
     """`plan` (a `knowledge.query` input's fields) over a facets dataset, against
-    `declared`, {field: how the sources in scope declare it}."""
+    `declared`, {field: how the sources in scope declare it}, each field of `hidden` a
+    hidden column. A filter that compares a hidden column's values is the caller's to
+    refuse; `is_null` and `not_null` on one keep items as its `count` counts them."""
     dataset = only_dataset(plan)
     columns = tuple(
-        FacetColumn(i, field, _one_type(field, declared))
+        FacetColumn(i, field, _one_type(field, declared), hidden=field in hidden)
         for i, field in enumerate(dict.fromkeys(dataset["fields"]))
     )
     by_field = {c.field: c for c in columns}
@@ -190,8 +202,11 @@ def _group(c: FacetColumn, g: Mapping[str, Any]) -> FacetOutput:
         raise ValidationError(
             f"bucket {bucket} applies to datetime facets; {c.field!r} is a {c.type} facet"
         )
+    name = g.get("name") or c.field
+    if c.hidden:  # one group, MASKED, whatever its type: no bucket places a value
+        return FacetOutput(name, "string", c)
     kind = "date" if bucket else _RESULT_TYPES.get(c.type, "string")
-    return FacetOutput(g.get("name") or c.field, kind, c, bucket=bucket)
+    return FacetOutput(name, kind, c, bucket=bucket)
 
 
 def _aggregate(c: FacetColumn | None, a: Mapping[str, Any]) -> FacetOutput:

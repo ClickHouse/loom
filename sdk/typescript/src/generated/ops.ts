@@ -7960,6 +7960,7 @@ export interface GrantsCreateInput {
   role: "viewer" | "writer" | "admin";
   granted_by?: string;
   replace?: boolean;
+  field_classes?: string[] | null;
 }
 
 export interface GrantsCreateOutput {
@@ -7968,6 +7969,7 @@ export interface GrantsCreateOutput {
   subject: string;
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
+  field_classes?: string[];
 }
 
 export interface GrantsInviteInput {
@@ -8009,12 +8011,14 @@ export interface GrantEntry {
   granted_at: string; // date-time
   granted_by: string;
   also?: string[];
+  field_classes?: string[];
 }
 
 export interface GrantsListOutput {
   rows: GrantEntry[];
   next_cursor?: string | null;
   truncated?: boolean;
+  defined_field_classes?: string[];
 }
 
 export interface GrantsListInvitesInput {
@@ -12908,6 +12912,7 @@ export interface FacetRule {
   values?: string[] | null;
   multi?: boolean;
   rule: FieldRule | LabelMapRule | PathMapRule | TemplateRule | TitleTagRule | SectionRule | DerivedRule | CaptureRule | BlockFacet | StackSignatureFacet | DictionaryFacet;
+  field_class?: string | null;
 }
 
 export interface FieldRule {
@@ -14206,6 +14211,7 @@ export interface ExtractorDefault {
 export interface FacetFieldDeclared {
   field: string;
   types: string[];
+  masked?: boolean;
 }
 
 export interface KnowledgeSourceListOutput {
@@ -22939,6 +22945,7 @@ export interface SnapshotGrantRow {
   subject: string;
   role: string;
   granted_by: string;
+  field_classes?: string[];
 }
 
 export interface SnapshotAuditRow {
@@ -29560,7 +29567,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, replays: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false },
+  { name: "grants.create", group: "grants", method: "create", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 50, audit: true, readOnly: false, appliedFields: {"field_classes": ""} },
   { name: "grants.invite", group: "grants", method: "invite", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, replays: false },
   { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },

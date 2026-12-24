@@ -387,6 +387,25 @@ def _no_lifecycle_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_field_classes() -> Iterator[Any]:
+    """No org declares a field class, so no read masks anything and none reads the
+    declarations; a test of masking replaces them with
+    `monkeypatch.setattr(field_masking, "org_classes", ...)`, and a test of the
+    declarations cache asks for this fixture, whose value is the real lookup. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.core.field_classes import OrgClasses
+    from server.knowledge.app import field_masking
+
+    async def none(org: str) -> OrgClasses:
+        return OrgClasses()
+
+    real = field_masking.org_classes
+    field_masking.org_classes = none  # type: ignore[assignment]
+    yield real
+    field_masking.org_classes = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_namespace_soft_deleted() -> Iterator[None]:
     """An op addressed by a memory id reads the org's soft-deleted namespaces, which hold
     no id, and answers as for a missing id when the directory cannot be read. A unit

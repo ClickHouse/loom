@@ -641,6 +641,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "grants.resolve": ("sdk_method",),
     "grants.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.share_agent": ("sdk_method",),
