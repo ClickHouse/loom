@@ -92,7 +92,13 @@ class ValidationError(LoomServerError):
     `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
-    with its `field` and every refusal in `refusals`; and nothing was written.
+    with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
+    `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
+    for a rule that would replace a live stored or seed relation or the reverse,
+    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
+    `unknown_relation` or `derived_of_derived` with the path's `field`, and
+    `unknown_facet` for a `project` no source of the namespace declares, naming those
+    that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -141,7 +147,8 @@ class ValidationError(LoomServerError):
     identity or a group, and read as a person through their consented delegation; nothing
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
-    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
+    read and never stored), `profile_endpoint_type`, `profile_attribute`,
     `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
@@ -149,10 +156,13 @@ class ValidationError(LoomServerError):
     has, `profile_key_kind` for a key output's kind longer than 32 characters and
     `profile_key_kind_reserved` for one that names a source kind, `pattern_invalid`,
     `pattern_too_large` or `template_field` for a rule that does not compile,
-    `container_invalid` for a container rule that names no container field, and
-    `extractor_version_reused` for an extractor id and version given to another rule; an
-    update answers `profile_alone` for `profile` sent beside another change than its
-    `dry_run`; nothing was written.
+    `container_invalid` for a container rule that names no container field,
+    `extractor_version_reused` for an extractor id and version given to another rule, and
+    for its backport rules `backports_kind` on a source of another kind than `github` and
+    `backport_rule_invalid` for a rule a derive would not run as written, its `field`
+    naming the rule and its part, such as `profile.backports[2].title`; an update
+    answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
+    nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
@@ -411,11 +421,13 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
-    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
-    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
-    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
-    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
+    """422 — a save with `only_for` names no session, nor, for `branch`, a branch and its
+    repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`. The save
+    is a `memory.set`, a `memory.pin` or an entry of a `memory.bulk_set`. The `X-Loom-Branch`
+    and `X-Loom-Repo` headers name the first two, `X-Loom-Lineage` or
+    `X-Loom-Conversation-Id` the session. An entry with the tag `scope:branch` needs its
+    branch and repository whatever session is named. Nothing was written. Leave `only_for`
+    out only for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -2009,7 +2021,8 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
     changes the attribution opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
+    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
+    kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
@@ -2226,6 +2239,10 @@ class BackendUnavailableError(LoomServerError):
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait
     when the namespace's team vocabulary could not be read, never an empty block: resend
     the call.
+    `knowledge.source.update` with card fields answers it with `reason:
+    "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
+    `knowledge.get` names a card whose look-up could not tell whether the probe's reader
+    is shown it: nothing was written, so resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's

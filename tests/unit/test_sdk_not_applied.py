@@ -218,6 +218,27 @@ def test_an_opt_out_change_an_older_server_ignored_raises(op: str) -> None:
     assert _post(op, empty, unchanged) == unchanged
 
 
+def test_a_dry_run_of_an_assignment_a_server_stored_raises() -> None:
+    """Fails when the answer of a server that stored the assignment a `stewardship.assign`
+    dry run asked it to judge reaches the caller as a dry run's: that server answers
+    without `dry_run`, whether or not it names the field in `ignored_args`. The dry run a
+    current server answers, and a write that sends no `dry_run`, are returned."""
+    assignment = {"target_kind": "namespace", "steward": "ana@example.com"}
+    for older in ({"changed": True, "ignored_args": ["dry_run"]}, {"changed": True}):
+        with pytest.raises(NotAppliedError) as raised:
+            _post("stewardship.assign", {**assignment, "dry_run": True}, older)
+        err = raised.value
+        assert type(err) is NotAppliedError
+        assert (err.fields, err.stored, err.retryable) == (("dry_run",), True, False)
+        assert str(err) == (
+            "stewardship.assign: this server does not support dry_run; it stored the write "
+            "without it"
+        )
+    judged = {"changed": True, "dry_run": True}
+    assert _post("stewardship.assign", {**assignment, "dry_run": True}, judged) == judged
+    assert _post("stewardship.assign", assignment, {"changed": True}) == {"changed": True}
+
+
 def test_a_person_filter_an_older_server_ignored_raises() -> None:
     """Fails when an `erasure.list` page that names a sent `person_email` in
     `ignored_args` reaches the caller as the person's erasures: that server listed every

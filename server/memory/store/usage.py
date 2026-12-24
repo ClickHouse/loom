@@ -364,6 +364,57 @@ async def rejection_count(org: str, namespace: str, memory_id: str, *, ch: _CHCl
     return int((row or {}).get("n") or 0)
 
 
+async def evidence_recorded_by(
+    org: str,
+    namespace: str,
+    memory_ids: Iterable[str],
+    agent: str,
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The ids of `memory_ids` that hold an `evidence` event of the server's own under
+    `agent` (a merge, an identity duplicate or a restatement; an agent's label carries
+    its actor): one this process still buffers, or one stored inside the usage window.
+    The buffer is read first, since an event only moves from it to the table; one that a
+    flush has taken and not yet stored is in neither. The statement ends once every id
+    has answered; an id with no such event is read through all its events in the window.
+    No statement is sent when the buffer answers for every id. A failed read raises."""
+    wanted = {str(i) for i in memory_ids if i}
+    buffered = wanted & {
+        str(e["memory_id"])
+        for e in _USAGE_BUFFER
+        if e["event_type"] == EVIDENCE_EVENT
+        and e["agent"] == agent
+        and not e["actor"]
+        and (e["org"], e["namespace"]) == (org, namespace)
+    }
+    unanswered = sorted(wanted - buffered)
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid
+        FROM loom.memory_usage_events
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND memory_id IN {{ids:Array(UUID)}}
+          AND event_type = 'evidence' AND agent = {{agent:String}} AND actor = ''
+          AND {USAGE_WINDOW}
+        LIMIT {{lim:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": unanswered,
+            "agent": agent,
+            # One row per id at most, so the bound cuts no answer: the read ends once
+            # every id has answered.
+            "lim": len(unanswered),
+            **usage_window_params(),
+        },
+        "ids",
+    )
+    return buffered | {str(r["mid"]) for r in rows}
+
+
 async def record_usage_for_keys(
     org: str,
     ns_keys: dict[str, list[str]],

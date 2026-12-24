@@ -2,7 +2,9 @@
 documents. The instructions allow a name only from a tool's result; Loom cannot see those
 results (they stay with the agent), so the check holds an answer to what it can decide: a
 name is known when this build has it as an op or an environment variable, or when its
-documentation writes it. Pure: the app layer hands in what is known."""
+documentation writes it. A name the answer quotes from what its own reads returned (a
+file name or a setting a document holds) is not one it may have invented: `quoted` finds
+those. Pure: the app layer hands in what is known and what was read."""
 
 from __future__ import annotations
 
@@ -76,4 +78,22 @@ def unknown(answer: str, known: Known) -> list[str]:
     return out
 
 
-__all__ = ["Known", "candidates", "unknown"]
+def quoted(names: Iterable[str], texts: Iterable[str]) -> frozenset[str]:
+    """The `names` written verbatim, in the same case, in one of `texts`, each on a name
+    boundary: not after a letter, digit, `_` or `.`, and not before a letter, digit or
+    `_`, or a `.` and one of them, so `mycontext.go` and `context.go.bak` hold no
+    `context.go`, while a sentence's full stop after it does not stop it."""
+    wanted = set(names)
+    if not wanted:
+        return frozenset()
+    # One text, joined by a character no name holds, so no match spans two of them.
+    held = "\n".join(texts)
+    return frozenset(name for name in wanted if name in held and _bounded(name).search(held))
+
+
+def _bounded(name: str) -> re.Pattern[str]:
+    """`name` on a name boundary (`quoted`)."""
+    return re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(name)}(?![A-Za-z0-9_]|\.[A-Za-z0-9_])")
+
+
+__all__ = ["Known", "candidates", "quoted", "unknown"]

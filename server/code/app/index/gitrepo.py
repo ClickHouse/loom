@@ -16,6 +16,7 @@ import fnmatch
 import logging
 import os
 import re
+import shlex
 import signal
 import stat
 import struct
@@ -154,6 +155,21 @@ def local_path(remote: str) -> str:
     return job_remote(remote).removeprefix("file://")
 
 
+# A mirror or checkout can have its own config. Only the sandbox supplies an
+# SSH command of its own, through GIT_SSH_COMMAND, which takes precedence.
+_REPOSITORY_CONFIG = (
+    ("safe.directory", "*"),  # a mount inside a job can have a foreign owner
+    ("core.hooksPath", os.devnull),
+    ("core.fsmonitor", "false"),
+    ("core.alternateRefsCommand", "true"),  # advertise no alternate tips
+    ("core.sshCommand", "ssh"),
+    ("log.showSignature", "false"),
+    ("gpg.program", "false"),
+    ("gpg.ssh.program", "false"),
+    ("gpg.x509.program", "false"),
+)
+
+
 def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, str]:
     """The environment every repository-job git runs with. It inherits nothing
     from the server but PATH, HOME, LANG and TMPDIR; git's messages are English
@@ -176,9 +192,8 @@ def auth_env(token: str = "", remote: str = "https://github.com/") -> dict[str, 
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
-    # The system config this replaces is where the image trusted mounted repos
-    # owned by another uid; inside the sandbox every file has a foreign owner.
-    add_git_config(env, "safe.directory", "*")
+    for key, value in _REPOSITORY_CONFIG:
+        add_git_config(env, key, value)
     add_git_config(env, "protocol.allow", "never")
     add_git_config(env, "protocol.https.allow", "always")
     add_git_config(env, "protocol.ssh.allow", "always")
@@ -413,11 +428,11 @@ async def job_access(
     return await asyncio.to_thread(remote_access, remote, proxy_identity, by_path=by_path)
 
 
-# A local fetch, ls-remote or clone starts upload-pack in the source repository with
-# the environment's config cleared, so auth_env's safe.directory does not reach it
-# and a repository another uid owns (one the host operator made) is refused as
-# dubious. It gets the setting on its own command line instead.
-_LOCAL_UPLOAD_PACK = "git -c 'safe.directory=*' upload-pack"
+# A local transport clears the environment's git settings before starting
+# upload-pack in the source repository. Only fixed settings go on its command line.
+_LOCAL_UPLOAD_PACK = shlex.join(
+    ["git", *(arg for k, v in _REPOSITORY_CONFIG for arg in ("-c", f"{k}={v}")), "upload-pack"]
+)
 
 
 def upload_pack_args(remote: str) -> list[str]:
@@ -494,6 +509,17 @@ def _redact(text: str, token: str) -> str:
     return text
 
 
+def git_args(command: str, *args: str) -> tuple[str, ...]:
+    """Read the stored bytes even when attributes select a named diff driver."""
+    if command == "--literal-pathspecs" and args:
+        return command, *git_args(*args)
+    if command in {"diff", "log", "show"}:
+        return command, "--no-ext-diff", "--no-textconv", *args
+    if command == "blame":
+        return command, "--no-textconv", *args
+    return command, *args
+
+
 async def _git(
     git_dir: str,
     *args: str,
@@ -522,7 +548,8 @@ async def _git(
         args = tuple(named if a == remote else a for a in args)
         remote = named
     extra = upload_pack_args(remote)
-    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, args[0], *extra, *args[1:]]
+    command = git_args(args[0], *extra, *args[1:])
+    argv = ["git", *UNQUOTED_PATHS, "--git-dir", git_dir, *command]
     label = " ".join(args[:2])
     returncode: int | None
     if remote:
@@ -611,7 +638,7 @@ async def _read_until(
         *UNQUOTED_PATHS,
         "--git-dir",
         git_dir,
-        *args,
+        *git_args(*args),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=auth_env(),
@@ -1555,8 +1582,6 @@ async def file_hunk_headers(
         "-U0",
         "--text",
         "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
         "--end-of-options",
         f"{_rev(base_sha)}:{path}",
         f"{_rev(head_sha)}:{head_path}",

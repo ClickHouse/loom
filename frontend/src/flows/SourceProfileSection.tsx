@@ -6,7 +6,7 @@ import { inspectKnowledgeSource, previewSourceProfile, setSourceProfile } from "
 import { Alert } from "../components/ui/Alert";
 import { described, fieldError } from "../components/ui/fieldError";
 import { SectionHeading } from "../components/ui/SectionHeading";
-import { ApiError, errorRequestId } from "../lib/errors";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
@@ -21,8 +21,8 @@ import {
   type ProfileAnswer,
   type ProfilePreview,
   type ProfileRule,
+  profileRefusal,
   profileUnread,
-  refusalField,
   refusedRow,
   type SourceProfile,
   unservedKeyLine,
@@ -36,8 +36,14 @@ export const PROFILE_PREVIEWING = "Previewing up to 200 items…";
 export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
 export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
 
-/** The part of a source's inspect answer the section reads. */
-export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded">;
+/** The part of a source's inspect answer the section reads; without its `kind` the section
+ *  shows only the rule keys every kind holds. */
+export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded"> &
+  Partial<Pick<KnowledgeSourceDetail, "kind">>;
+
+/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`). */
+const kindsFor = (kind: string | undefined) =>
+  PROFILE_RULE_KINDS.filter((k) => !k.kinds || (kind !== undefined && k.kinds.includes(kind)));
 
 const SWITCHES = [
   {
@@ -313,11 +319,12 @@ function kindRow(field: string, kind: ProfileRuleKind): number | null {
 
 /** The refusal text under each list's rows, by list key and row. */
 function rowRefusals(error: unknown): Map<string, Map<number, string>> {
-  const field = refusalField(error);
-  const text = error instanceof ApiError ? error.serverMessage || humanizeError(error) : "";
   const out = new Map<string, Map<number, string>>();
+  const refusal = profileRefusal(error);
+  if (refusal === null) return out;
+  const text = refusal.message || humanizeError(error);
   for (const kind of PROFILE_RULE_KINDS) {
-    const row = kindRow(field, kind);
+    const row = kindRow(refusal.field, kind);
     if (row !== null) out.set(kind.key, new Map([[row, text]]));
   }
   return out;
@@ -452,12 +459,10 @@ export function SourceProfileSection({
       setBusy(null);
     }
   };
-  const field = refusalField(error);
+  const refusal = profileRefusal(error);
+  const field = refusal?.field ?? "";
   const requestId = errorRequestId(error);
-  const schemesRefused =
-    field.startsWith(`profile.${SCHEMES}`) && error instanceof ApiError
-      ? error.serverMessage || humanizeError(error)
-      : "";
+  const schemesRefused = field.startsWith(`profile.${SCHEMES}`) ? refusal?.message || humanizeError(error) : "";
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <SectionHeading id={headingId} label="Link profile" level={4} />
@@ -485,7 +490,7 @@ export function SourceProfileSection({
           </p>
         ),
       )}
-      {PROFILE_RULE_KINDS.map((kind) => {
+      {kindsFor(read.kind).map((kind) => {
         if (!(kind.key in loaded))
           return (
             <p key={kind.key} className="text-xs text-text-muted">

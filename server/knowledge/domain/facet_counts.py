@@ -82,13 +82,19 @@ def _stored(value_type: str, text: str, enum_values: Iterable[str]) -> set[str]:
     return {v for v in enum_values if isinstance(parse(value_type, text, [v]), FacetValue)}
 
 
+def declared_named(declared: Iterable[str]) -> tuple[list[str], int]:
+    """The declared fields an `unknown_facet` refusal names, sorted, at most
+    DECLARED_NAMED_MAX, and how many more it leaves out: its `declared` and
+    `declared_more`."""
+    names = sorted(declared)
+    return names[:DECLARED_NAMED_MAX], max(len(names) - DECLARED_NAMED_MAX, 0)
+
+
 def unknown_facet(field: str, declared: Mapping[str, DeclaredField]) -> ValidationError:
     """The refusal of `field`, which no source in scope declares: it names at most
-    DECLARED_NAMED_MAX of the `declared` fields and counts the rest."""
-    names = sorted(declared)
-    shown = names[:DECLARED_NAMED_MAX]
-    more = len(names) - len(shown)
-    if not names:
+    DECLARED_NAMED_MAX of the `declared` fields and counts the rest (`declared_named`)."""
+    shown, more = declared_named(declared)
+    if not shown:
         listed = "declare no facets"
     else:
         listed = "declare " + ", ".join(shown) + (f" and {more} more" if more else "")

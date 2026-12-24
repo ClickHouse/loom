@@ -887,6 +887,11 @@ export function ProposalsPanel() {
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
     <div ref={panel} tabIndex={-1} className="outline-none">
+      <p className="m-0 mb-3 text-sm text-text-muted">
+        A proposal is a suggested memory awaiting review. Accept it to make it available in normal searches, or reject
+        it to keep it out. A disagreement goes to Conflicts on acceptance. Pass and fail counts show how graded runs
+        that used the proposal turned out.
+      </p>
       <Modal
         open={review !== null}
         onOpenChange={(open) => !open && !busy && closeReview()}

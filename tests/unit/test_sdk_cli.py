@@ -12,6 +12,7 @@ import io
 import json
 import shlex
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, form
 from loom.errors import AuthInsufficient
 
 from tests.unit.cli_commands import parsed, session_of
+from tests.unit.git_repo import git
 
 
 @pytest.fixture(autouse=True)
@@ -410,6 +412,106 @@ def test_run_id_labels_an_op_call_with_the_header_and_changes_no_body_field(wire
     assert len(wire.seen) == 2
 
 
+KEPT = ["call", "memory.set", "memory_key=k", "value=v", "only_for=branch", "--org", "acme"]
+
+
+@pytest.fixture
+def checkout(tmp_path, monkeypatch) -> Path:
+    """The current directory: a checkout of git.example/acme/api on feat/OAuth."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo = tmp_path / "api"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "feat/OAuth")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "x")
+    git(repo, "remote", "add", "origin", "git@git.example:Acme/API.git")
+    for branch in ("origin/develop", "origin/feat/OAuth", "upstream/feat/OAuth"):
+        git(repo, "update-ref", f"refs/remotes/{branch}", "HEAD")
+    monkeypatch.chdir(repo)
+    return repo
+
+
+def _line(wire: _Wire) -> tuple[str | None, str | None]:
+    return wire.headers[-1].get("x-loom-repo"), wire.headers[-1].get("x-loom-branch")
+
+
+@pytest.mark.parametrize("op", ["memory.set", "memory.pin"])
+def test_a_save_for_a_branch_names_the_checkouts_branch_beside_the_run(wire, checkout, op) -> None:
+    """Fails when the headers or the run's label replace the other, when `loom memory set`
+    sends none, or when a fork's upstream does not name the repository as the plugins do."""
+    assert cli.main(["call", op, *KEPT[2:], "--run-id", "run-1"]) == 0
+    assert _line(wire) == ("repo:f838eeb29e", "feat/OAuth")
+    assert wire.headers[-1]["x-loom-run-id"] == "run-1"
+    assert wire.seen[-1][2]["only_for"] == "branch" and "tags" not in wire.seen[-1][2]
+    git(checkout, "remote", "set-url", "origin", "git@git.example:me/api.git")
+    git(checkout, "remote", "add", "upstream", "https://git.example/acme/api")
+    assert cli.main(["memory", "set", "k", "v", "only_for=branch", "--org", "acme"]) == 0
+    assert _line(wire) == ("repo:f838eeb29e", "feat/OAuth")
+
+
+def test_a_save_for_a_branch_keeps_the_ambient_runs_label(wire, checkout, monkeypatch) -> None:
+    monkeypatch.setenv("LOOM_AUTO_RUN", "1")
+    wire.body = {"ok": True, "run_id": "ambient-1"}
+    assert cli.main(KEPT) == 0
+    sent = {path: headers for (_, path, _), headers in zip(wire.seen, wire.headers, strict=True)}
+    saved = sent["/v1/memory.set"]
+    assert (saved["x-loom-run-id"], saved["x-loom-branch"]) == ("ambient-1", "feat/OAuth")
+    assert "x-loom-branch" not in sent["/v1/run.begin"]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [*KEPT, "tags=branch:feat/x"],
+        [*KEPT, "tags=ci", "tags=repo:0123456789"],
+        [*KEPT[:4], "only_for=session", *KEPT[5:]],
+        [*KEPT[:4], *KEPT[5:]],
+        ["call", "memory.search", "query=x", "--org", "acme"],
+    ],
+)
+def test_only_a_save_for_a_branch_it_does_not_name_reads_the_checkout(wire, checkout, argv) -> None:
+    assert cli.main(argv) == 0
+    assert _line(wire) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ["checkout", "-q", "--detach"],
+        ["remote", "remove", "origin"],
+        ["remote", "set-url", "origin", "/srv/git/acme/api.git"],
+        ["checkout", "-q", "-b", "master"],
+        ["checkout", "-q", "-b", "feat/über"],
+        ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat/OAuth"],
+        ["symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/feat/OAuth"],
+    ],
+)
+def test_a_checkout_that_names_no_branch_of_a_repository_sends_no_header(
+    wire, checkout, change
+) -> None:
+    git(checkout, *change)
+    assert cli.main(KEPT) == 0
+    assert _line(wire) == (None, None)
+
+
+def test_main_is_a_branch_where_the_remote_names_another_default(wire, checkout) -> None:
+    """The plugins name it there, so its notes are recalled."""
+    git(checkout, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+    git(checkout, "checkout", "-q", "-b", "main")
+    assert cli.main(KEPT) == 0
+    assert _line(wire) == ("repo:f838eeb29e", "main")
+
+
+def test_a_save_for_a_branch_outside_a_checkout_prints_the_servers_refusal(
+    wire, checkout, capsys, monkeypatch
+) -> None:
+    monkeypatch.chdir(checkout.parent)
+    refusal = "This call names no branch and repository, and no session."
+    wire.status = 422
+    wire.body = {"detail": {"code": "SCOPE_UNKNOWN", "message": refusal, "field": "only_for"}}
+    assert cli.main(KEPT) == 1
+    assert _line(wire) == (None, None) and refusal in capsys.readouterr().err
+
+
 def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
     """Fails when the option changes standard output, when the id is printed without
     the option, when the printed id is not the response's, when a /path whose response
@@ -763,6 +865,64 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
         assert capsys.readouterr().err.splitlines() == [
             "loom call: [VALIDATION_FAILED] the target is gone"
         ]
+
+
+def _protected(**more: Any) -> dict[str, Any]:
+    """The refusal of a change to a protected memory."""
+    refused = {"code": "LOCKED", "message": "it is protected", "reason": "memory_protected"}
+    return {"detail": {**refused, **more}}
+
+
+def test_a_refused_change_prints_the_command_that_suggests_it(wire, capsys) -> None:
+    """Fails when the refusal's `next` is not printed, when the printed command loses the
+    run's session options, or when a shell and the parser do not read back from it the
+    exact arguments the server offered."""
+    offered = {
+        "org": "acme",
+        "namespace": "n",
+        "memory_id": "m-1",
+        "action": "text",
+        "if_version": "1766577600000000001",
+        "value": 'Don\'t deploy on "Fridays".\nAsk \x1b[2J\x7f José `first` $HOME',
+    }
+    session = ["--org", "acme", "--server", "http://loom.test"]
+    call = ["call", "memory.update", "memory_key=a/b/c", "value=x", "--namespace", "n", *session]
+    wire.status = 423
+    wire.body = _protected(next={"op": "memory.suggest_change", "arguments": offered})
+    assert cli.main(call) == 1
+    out, err = capsys.readouterr()
+    lead = "  to suggest the change instead: "
+    refused, reason, suggestion = err.splitlines()
+    assert (out, refused) == ("", "loom call: [LOCKED] it is protected")
+    assert reason == "  reason: memory_protected"
+    assert suggestion.startswith(f"{lead}loom call memory.suggest_change --data ")
+    command = suggestion.removeprefix(lead)
+    assert session_of(command) == ("acme", "http://loom.test", None)
+    wire.status, wire.body = 200, {"recorded": True}
+    assert cli.main(shlex.split(command)[1:]) == 0
+    method, path, sent = wire.seen[-1]
+    assert (method, path) == ("POST", "/v1/memory.suggest_change")
+    assert offered.items() <= sent.items()
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"rejected_on": "2030-01-02"},
+        {"next": {"op": "memory.delete", "arguments": {"memory_id": "m-1"}}},
+        {"next": {"op": "memory.suggest_change"}},
+        {"next": "memory.suggest_change"},
+    ],
+)
+def test_a_refusal_that_offers_no_suggestion_prints_none(wire, capsys, more) -> None:
+    """Fails when a change a person already rejected, or a call to another op that a server
+    names, is printed as a command to run."""
+    wire.status, wire.body = 423, _protected(**more)
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "loom call: [LOCKED] it is protected",
+        "  reason: memory_protected",
+    ]
 
 
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:

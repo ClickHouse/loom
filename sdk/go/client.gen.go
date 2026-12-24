@@ -221,6 +221,9 @@ type BacklinkRelated = wire.BacklinkRelated
 // BacklinkVersion is a model used by Loom operations.
 type BacklinkVersion = wire.BacklinkVersion
 
+// BackportRule is a model used by Loom operations.
+type BackportRule = wire.BackportRule
+
 // BindingIn is a model used by Loom operations.
 type BindingIn = wire.BindingIn
 
@@ -1844,11 +1847,20 @@ type DerivedFromIn = wire.DerivedFromIn
 // DerivedFromOut is a model used by Loom operations.
 type DerivedFromOut = wire.DerivedFromOut
 
+// DerivedIn is a model used by Loom operations.
+type DerivedIn = wire.DerivedIn
+
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut = wire.DerivedIntoOut
 
 // DerivedRule is a model used by Loom operations.
 type DerivedRule = wire.DerivedRule
+
+// DerivedStepIn is a model used by Loom operations.
+type DerivedStepIn = wire.DerivedStepIn
+
+// DerivedWarning is a model used by Loom operations.
+type DerivedWarning = wire.DerivedWarning
 
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
@@ -3226,6 +3238,9 @@ type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 
 // KnowledgeSourceUnresolved is a model used by Loom operations.
 type KnowledgeSourceUnresolved = wire.KnowledgeSourceUnresolved
+
+// KnowledgeSourceUnshare is a model used by Loom operations.
+type KnowledgeSourceUnshare = wire.KnowledgeSourceUnshare
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
@@ -4801,6 +4816,12 @@ type ObserveRecordInput = wire.ObserveRecordInput
 
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput = wire.ObserveRecordOutput
+
+// OntologyDerivedRule is a model used by Loom operations.
+type OntologyDerivedRule = wire.OntologyDerivedRule
+
+// OntologyDerivedStep is a model used by Loom operations.
+type OntologyDerivedStep = wire.OntologyDerivedStep
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry
@@ -15596,7 +15617,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                     {idempotent: true, readOnly: true, replays: true},
 	"cost.record_turns":                      {idempotent: true, readOnly: false, replays: true},
 	"cost.summary":                           {idempotent: true, readOnly: true, replays: true},
-	"credentials.list":                       {idempotent: true, readOnly: false, replays: true},
+	"credentials.list":                       {idempotent: true, readOnly: false, replays: false},
 	"curator.opinions_request":               {idempotent: true, readOnly: false, replays: true},
 	"curator.status":                         {idempotent: true, readOnly: false, replays: true},
 	"decision.outcome":                       {idempotent: false, readOnly: false, replays: true},
@@ -15611,7 +15632,7 @@ var operationPolicies = map[string]operationPolicy{
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
-	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: false},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
@@ -16214,6 +16235,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"expand", ""}, {"facet_counts", ""}, {"facet_values", ""}, {"facets", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"linked_to", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"not_linked", ""}, {"order", ""}, {"recheck_permissions", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}, {"audience", "audience"}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"skill.decide":                           {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"stewardship.assign":                     {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16319,6 +16341,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"insights.catalog":                       {{"reply_offset", ""}},
 	"insights.sql_access":                    {{"reply_offset", ""}},
 	"instance.bundle.get_part":               {{"audience", "audience"}},
+	"knowledge.composite.list":               {{"reply_offset", ""}},
 	"knowledge.corrections.apply":            {{"audience", "audience"}},
 	"knowledge.corrections.cancel":           {{"audience", "audience"}},
 	"knowledge.corrections.checkpoint":       {{"audience", "audience"}},
@@ -16472,7 +16495,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"skill.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"skill.save":                             {{"audience", "audience"}},
 	"skill.usage":                            {{"reply_offset", ""}},
-	"stewardship.assign":                     {{"audience", "audience"}},
 	"stewardship.get":                        {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.list":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"stewardship.review":                     {{"audience", "audience"}},

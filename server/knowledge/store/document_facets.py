@@ -204,28 +204,38 @@ _ITEMS: Final = (
     f"FROM {FACET_ITEMS_TABLE} FINAL "
     "WHERE org = {org:String} AND namespace IN {nss:Array(String)} "
     "AND (namespace, source_uri) IN {items:Array(Tuple(String, String))} AND removed = 0 "
+)
+_ITEMS_ORDER: Final = (
     "ORDER BY namespace, source_uri, field, value LIMIT {n:UInt32} BY namespace, source_uri"
 )
 
 
 async def items_facets(
-    org: str, items: Sequence[tuple[str, str]], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    items: Sequence[tuple[str, str]],
+    *,
+    limit: int,
+    field: str | None = None,
+    ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], dict[str, list[str]]]:
     """The live facet values of each of `items` (namespace, source_uri), by field, each
-    field's values sorted, at most `limit` an item: one keyed read of the item-keyed table
-    per parameter's worth of items. An item with none is absent."""
+    field's values sorted, at most `limit` an item, of `field` alone when it is set: one
+    keyed read of the item-keyed table per parameter's worth of items. An item with none
+    is absent."""
     client = ch or _default_client()
+    one = "" if field is None else "AND field = {field:String} "
+    sql = f"{_ITEMS}{one}{_ITEMS_ORDER}"
     out: dict[tuple[str, str], dict[str, list[str]]] = {}
     for part in ch_params.chunks(sorted(set(items))):
-        rows = await client.query_all(
-            _ITEMS,
-            params={
-                "org": org,
-                "nss": sorted({ns for ns, _ in part}),
-                "items": part,
-                "n": limit,
-            },
-        )
+        params: dict[str, Any] = {
+            "org": org,
+            "nss": sorted({ns for ns, _ in part}),
+            "items": part,
+            "n": limit,
+        }
+        if field is not None:
+            params["field"] = field
+        rows = await client.query_all(sql, params=params)
         for r in rows:  # read by item, field, then value
             by_field = out.setdefault((str(r["namespace"]), str(r["source_uri"])), {})
             by_field.setdefault(str(r["field"]), []).append(str(r["value"]))

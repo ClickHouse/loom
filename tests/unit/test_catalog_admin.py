@@ -5,6 +5,7 @@ write that keeps what it does not change."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import date
 from typing import Any
@@ -13,9 +14,12 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import machines
+from server.auth.context import current_auth, fanout_memo
 from server.code.api.models_repos import CodeRepoSetDocumentsInput
+from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     BadConfigError,
     NotFoundError,
     OverloadedError,
@@ -24,10 +28,11 @@ from server.core.errors import (
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import catalog_admin
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain.catalog_card import CardFields, card_uri
+from server.knowledge.domain.catalog_card import CardFields, CardType, card_uri
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.catalog import CARD_DEFAULTS
 from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from tests.unit.card_world import NS, ORG, CardWorld, src, update
 from tests.unit.card_world import world as world  # the fixture
@@ -115,6 +120,31 @@ async def test_a_card_write_waits_for_the_fleet_and_fails_closed(world: CardWorl
     with pytest.raises(OverloadedError):
         await catalog_admin.update_card(world.sources["team-chat"], update(description="x"))
     assert world.written() == []
+
+
+@pytest.mark.parametrize(
+    ("item_tags", "gate"),
+    [
+        ({"team:T1": ["topic:billing"]}, domain.LINEAR_LIFECYCLE_MIGRATION),
+        ({"team:T1": []}, catalog_admin.CATALOG_CARDS_MIGRATION),
+        ({"channel:C1": ["topic:billing"]}, catalog_admin.CATALOG_CARDS_MIGRATION),
+    ],
+)
+async def test_a_tracker_team_s_item_tags_wait_for_every_replica_to_key_copies_by_team(
+    world: CardWorld, item_tags: dict[str, list[str]], gate: int
+) -> None:
+    """Fails when a card write or an add gives a team's item tags before every replica
+    keys a tracker copy by its team: an older one would stamp the copies without them under
+    the card's digest, and a newer one would never retag them."""
+    world.fleet_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], update(item_tags=item_tags))
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    with pytest.raises(OverloadedError):
+        await catalog_admin.check_add_card(
+            ORG, NS, "tracker", "linear", {"item_tags": item_tags}, dry_run=False
+        )
+    assert world.fleet_asked == [gate, gate] and world.written() == []
 
 
 # ---- origins ----
@@ -887,6 +917,208 @@ async def test_a_read_of_one_document_the_handler_refuses_is_refused_at_the_card
     assert e.value.extra == {"reason": "example_call_arguments", "field": field}
     assert e.value.message == f"{field} do not fit knowledge.get: {problem}"
     assert world.written() == [] and probes == []
+
+
+@dataclasses.dataclass
+class _Shown:
+    """Each look-up of whether a card is shown (`catalog.card_shown`), with what it ran
+    under, the error each one raises when set, and whether a card it does not show is
+    one whose reach it could not verify."""
+
+    lookups: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    fails: Exception | None = None
+    unverified: bool = False
+
+
+@pytest.fixture
+def shown(world: CardWorld, monkeypatch: pytest.MonkeyPatch) -> _Shown:
+    """`catalog.card_shown` showing the card `team-chat` of NS alone. Each look-up is
+    recorded with its address, the principal it read as, the leases held then,
+    whether it read sequentially and the fan-outs it found resolved. The card it shows
+    notes a part of it left unread, as a card read may; with `unverified`, a card it does
+    not show notes a reach it could not verify, as a composite card's look-up does
+    (`authz.readable_among`)."""
+    from server.knowledge.app import catalog
+
+    state = _Shown()
+
+    async def card_shown(
+        org: str, namespace: str, card: str, card_type: CardType = "source"
+    ) -> bool:
+        state.lookups.append(
+            {
+                "address": card_uri(namespace, card, card_type),
+                "reader": current_auth(),
+                "held": list(world.held),
+                "sequential": sequential_reads_active(),
+                "fanouts": fanout_memo.get(),
+            }
+        )
+        found = (org, namespace, card, card_type) == (ORG, NS, "team-chat", "source")
+        if found:
+            degradations.partial("catalog", "cards_unread", "a part of the card")
+        elif state.unverified:
+            degradations.partial("identity", "composite_reach_unverified")
+        if state.fails is not None:
+            raise state.fails
+        return found
+
+    monkeypatch.setattr(catalog, "card_shown", card_shown)
+    return state
+
+
+def _as_writer() -> dict[Any, Any]:
+    """A request's own note list and the fan-outs its principal resolved, bound in the
+    test's task, whose context is its own."""
+    degradations.begin()
+    fanouts: dict[Any, Any] = {}
+    fanout_memo.set(fanouts)
+    return fanouts
+
+
+def _writer_back(fanouts: dict[Any, Any]) -> None:
+    """The writer's principal and fan-outs are bound again, and no note of the probe
+    viewer's read is in the write's answer."""
+    writer = current_auth()
+    assert writer is not None and writer.subject == "sa:admin"
+    assert fanout_memo.get() is fanouts
+    assert degradations.current() == []
+
+
+_CARD_ADDRESS = card_uri(NS, "team-chat")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"source_uri": _CARD_ADDRESS, "revision": 2},
+        {"source_uri": _CARD_ADDRESS, "known_as_of": "2025-01-01T00:00:00Z"},
+        {"source_uri": _CARD_ADDRESS, "include_turns": True},
+        {"source_uri": _CARD_ADDRESS, "include_superseded": True},
+        {"source_uri": _CARD_ADDRESS, "draft": "mine"},
+        {"source_uri": _CARD_ADDRESS, "draft_id": "0" * 36},
+        {
+            "items": [{"source_uri": "docs/a.md"}, {"source_uri": _CARD_ADDRESS}],
+            "include_superseded": True,
+        },
+        {"items": [{"source_uri": _CARD_ADDRESS, "namespace": NS}], "include_superseded": True},
+    ],
+)
+async def test_a_field_a_card_refuses_on_a_shown_cards_address_is_refused_at_the_card_write(
+    world: CardWorld, probes: list[str], shown: _Shown, arguments: dict[str, Any]
+) -> None:
+    """Fails when a card stores a `knowledge.get` call of the address of a card the probe's
+    reader is shown beside a field a card refuses, which every probe's read refuses once
+    it reads the card (`catalog_fetch.check`); when the write looks the card up as anyone
+    but that reader, with a fan-out the writer resolved, outside the sources lease or
+    without sequential reads; or when the writer's principal and fan-outs are not back
+    afterwards, or the look-up's notes reach the write's answer."""
+    from server.knowledge.app import catalog_fetch, catalog_probe
+
+    fanouts = _as_writer()
+    call = {"op": "knowledge.get", "arguments": arguments}
+    sent = update(examples=[{"query": "q"}, {"query": "the card", "expected_call": call}])
+    with pytest.raises(BadConfigError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], sent)
+    field = "examples[1].expected_call.arguments"
+    assert e.value.extra == {"reason": "example_call_arguments", "field": field}
+    assert e.value.message == (
+        f"{field} do not fit knowledge.get: {catalog_fetch.CARD_FIELDS_REFUSED}"
+    )
+    assert world.written() == [] and probes == []
+    (lookup,) = shown.lookups
+    assert lookup["address"] == _CARD_ADDRESS and lookup["held"] == [NS] and world.held == []
+    assert lookup["sequential"] and lookup["fanouts"] is None
+    reader = lookup["reader"]
+    probe_reader = catalog_probe.viewer(world.sources["team-chat"])
+    assert reader == dataclasses.replace(probe_reader, issued_at=reader.issued_at)
+    _writer_back(fanouts)
+
+
+async def test_a_card_look_up_that_fails_fails_the_write_and_is_not_the_calls_fault(
+    world: CardWorld, probes: list[str], shown: _Shown
+) -> None:
+    """Fails when a look-up of the card that could not run is answered as the example's
+    refusal, or lets the example be stored; or when the writer's principal and fan-outs
+    are not back afterwards, or the look-up's notes reach the write's answer."""
+    fanouts = _as_writer()
+    shown.fails = OverloadedError("the card could not be read", retry_after_s=1)
+    call = {"op": "knowledge.get", "arguments": {"source_uri": _CARD_ADDRESS, "revision": 2}}
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    assert e.value is shown.fails
+    assert world.written() == [] and probes == []
+    assert len(shown.lookups) == 1
+    _writer_back(fanouts)
+
+
+async def test_a_card_look_up_that_could_not_verify_its_reach_fails_the_write_to_retry(
+    world: CardWorld, probes: list[str], shown: _Shown
+) -> None:
+    """Fails when a look-up that answered no card shown while it could not verify the
+    reach of the card's namespace, as a composite card's may, lets the example be stored,
+    though the call may name a card its reader is shown; or when the writer's principal
+    and fan-outs are not back afterwards, or the look-up's notes reach the write's answer."""
+    from server.knowledge.app import catalog_probe
+
+    fanouts = _as_writer()
+    shown.unverified = True
+    address = card_uri(NS, "weekly", "composite")
+    call = {"op": "knowledge.get", "arguments": {"source_uri": address, "revision": 2}}
+    with pytest.raises(BackendUnavailableError) as e:
+        await catalog_admin.update_card(
+            world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+        )
+    said = {k: e.value.extra.get(k) for k in ("reason", "retry_after_s", "retryable")}
+    assert said == {
+        "reason": catalog_probe.CARD_SHOWN_UNVERIFIED,
+        "retry_after_s": 5,
+        "retryable": True,
+    }
+    assert world.written() == [] and probes == []
+    assert [lookup["address"] for lookup in shown.lookups] == [address]
+    _writer_back(fanouts)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "looked_up"),
+    [
+        # No card of the name is shown: the address reads a document, which takes them.
+        ({"source_uri": card_uri(NS, "absent"), "revision": 2}, [card_uri(NS, "absent")]),
+        # The probe's reader reads another namespace only through a grant.
+        (
+            {
+                "items": [
+                    {"source_uri": card_uri("elsewhere", "team-chat"), "namespace": "elsewhere"}
+                ],
+                "include_superseded": True,
+            },
+            [],
+        ),
+        # No field a card refuses: the card is not looked up.
+        ({"source_uri": _CARD_ADDRESS, "chars": {"start": 0, "end": 40}}, []),
+    ],
+)
+async def test_a_call_no_shown_card_refuses_is_stored(
+    world: CardWorld,
+    probes: list[str],
+    shown: _Shown,
+    arguments: dict[str, Any],
+    looked_up: list[str],
+) -> None:
+    """Fails when the card write refuses a `knowledge.get` call that no card the probe's
+    reader is shown refuses: one whose address names no such card, which reads as a
+    document's and takes those fields, or one that sends none of them."""
+    call = {"op": "knowledge.get", "arguments": arguments}
+    await catalog_admin.update_card(
+        world.sources["team-chat"], update(examples=[{"query": "q", "expected_call": call}])
+    )
+    (row,) = world.written()
+    assert json.loads(row["examples"])[0]["expected_call"] == call
+    assert probes == ["team-chat"]
+    assert [lookup["address"] for lookup in shown.lookups] == looked_up
 
 
 async def test_a_call_the_handler_takes_is_stored_and_prices_no_read(

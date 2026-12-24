@@ -436,10 +436,10 @@ loom sql-access revoke --user acme_bi
   reason, and exits 2. A data error (SQLSTATE class 22) or a constraint error (class 23)
   Postgres refuses is in Loom's words too: `Postgres refused the statement:`, the error
   and its SQLSTATE, and for a constraint error the constraint, table or column Postgres
-  reports, never the row. A syntax error quotes the statement as sent, so the line goes
-  through `cut_passwords` (`server/core/ch_errors.py`): a `CREATE USER` or `ALTER USER`
-  that fails never prints the password it carried. A shutdown that fails after the
-  command's work returned is `loom`'s own line, which names the retirement to run.
+  reports, never the row. If a syntax error quotes a `CREATE USER` or `ALTER USER`
+  statement, Loom replaces the password with `'…'`, including any doubled or
+  backslash-escaped quotes. If shutdown fails after the command returns, Loom names
+  the retirement to run.
 - Drop a user with `revoke`, not with `DROP USER`: its scope rows stay granted until
   `revoke` writes them again, and a later user of the same name with `SELECT` on the views
   would read them.

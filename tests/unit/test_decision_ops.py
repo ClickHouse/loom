@@ -293,6 +293,7 @@ def env(monkeypatch):
                     memory_key=key,
                     value=sets[-1].value,
                     source_resource_id=sets[-1].source_resource_id,
+                    source_class=sets[-1].source_class or "",
                     valid_at=sets[-1].valid_at,
                 )
         return out

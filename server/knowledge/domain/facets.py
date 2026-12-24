@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import re
 import string
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -404,10 +404,9 @@ class FacetInput:
     # (`hidden_text.blank_ranges`), read once per item: hidden text opens no section.
     # Empty when no rule reads them (`reads_sections`).
     sections: Sequence[Section]
-    # The passages the stored text hides, which a served answer leaves out: no value is
-    # read of them. Sorted and apart, as stored. A machine block written as an HTML
-    # comment, which the text hides by its form, is the one exception
-    # (`machine_blocks.evaluate`).
+    # The hidden passages `text` keeps (a hidden slide or sheet, one a person shows to
+    # agents; a derive's text leaves the others out): no value is read of them. Sorted
+    # and apart. A machine block's values (`blocks`) are read apart from the text.
     hidden: Sequence[tuple[int, int]] = ()
     # The text's fenced blocks and inline code spans, sorted and apart
     # (`reference_rules.code_spans`), scanned once per item: a capture rule over the
@@ -416,6 +415,10 @@ class FacetInput:
     # Where that scan stopped at its bound (`reference_rules.code_end`): no code is known
     # past it, so a capture rule over the text reads no match that starts there or later.
     code_end: int | None = None
+    # Where the text joins what was either side of a passage a read leaves out
+    # (`hidden_text.cut_points`), sorted: no value spans one, since a read that leaves
+    # the passage out serves no value its span covers.
+    joins: Sequence[int] = ()
     # Each block rule's last valid block by a listed author, by block rule id
     # (`machine_blocks.Evaluated.facet_blocks`).
     blocks: Mapping[str, BlockOutcome] = dataclass_field(default_factory=dict)
@@ -622,8 +625,17 @@ def _overlaps(spans: Sequence[tuple[int, int]], start: int, end: int) -> bool:
 
 
 def _hidden(item: FacetInput, start: int, end: int) -> bool:
-    """Whether the span of the item's text overlaps a passage the text hides."""
-    return _overlaps(item.hidden, start, end)
+    """Whether the span of the item's text overlaps a passage the text hides, or spans a
+    place where a passage was cut out of it (`_spans_cut`)."""
+    return _overlaps(item.hidden, start, end) or _spans_cut(item, start, end)
+
+
+def _spans_cut(item: FacetInput, start: int, end: int) -> bool:
+    """Whether the span of the item's text spans a place where a passage was cut out of
+    it (`joins`): stored, it would cover the passage, which no read that leaves it out
+    serves."""
+    i = bisect_right(item.joins, start)
+    return i < len(item.joins) and item.joins[i] < end
 
 
 def _lines(item: FacetInput, s: Section) -> Iterable[tuple[str, int, int]]:
@@ -824,9 +836,9 @@ def _block(item: FacetInput, rule: BlockFacet) -> list[_Raw]:
     return [(raw, ex) for raw in o.values.get(rule.key.casefold(), ())]
 
 
-def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
+def _fenced(text: str, info: str) -> tuple[int, list[str]] | None:
     """The body of the first fenced block whose info string's first word is `info`
-    (case-folded): its span in `text` and its lines; None for none."""
+    (case-folded): where it starts in `text` and its lines; None for none."""
     wanted = info.casefold()
     offset = 0
     opener, start, taken = "", 0, False
@@ -836,7 +848,7 @@ def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
         if opener:
             if closes_fence(line, opener):
                 if taken:
-                    return start, offset, body
+                    return start, body
                 opener = ""
             elif taken:
                 body.append(line)
@@ -845,18 +857,19 @@ def _fenced(text: str, info: str) -> tuple[int, int, list[str]] | None:
             words = line.strip()[len(fence) :].split(maxsplit=1)
             taken, start, body = bool(words) and words[0].casefold() == wanted, end, []
         offset = end
-    return (start, len(text), body) if opener and taken else None
+    return (start, body) if opener and taken else None
 
 
-def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[str]:
+def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[tuple[str, int, int]]:
     """The first STACK_LINES_MAX lines of a section whose body starts at `start` that may
-    be frames: neither blank, a fence line nor in a passage the text hides."""
-    out: list[str] = []
+    be frames, each with its span in the item's text: neither blank, a fence line, in a
+    passage the text hides nor a line a cut falls inside (`_hidden`)."""
+    out: list[tuple[str, int, int]] = []
     offset = start
     for line in lines:
         end = offset + len(line)
         if line.strip() and not fence_marker(line) and not _hidden(item, offset, end):
-            out.append(line)
+            out.append((line, offset, end))
             if len(out) == STACK_LINES_MAX:
                 break
         offset = end + 1
@@ -866,32 +879,39 @@ def _frame_lines(item: FacetInput, start: int, lines: Iterable[str]) -> list[str
 def _stack_signature(
     item: FacetInput, rule: StackSignatureFacet, pattern: Any
 ) -> list[_Raw] | None:
-    """The signature of the rule's section's top frames; None when the section is not
-    found or holds no frame."""
+    """The signature of the rule's section's top frames, its span from the first frame
+    line read to the last; None when the section is not found, holds no frame, or a
+    passage was cut out between those lines (`_spans_cut`), which the span would cover.
+    A line a cut falls inside is no frame (`_frame_lines`), and a cut elsewhere in the
+    section leaves the value as it is: no hidden text gives it."""
     if rule.heading is not None:
         wanted = norm_heading(rule.heading)
         sec = next((s for s in item.sections if norm_heading(_title(s)) == wanted), None)
-        found = (sec.start, sec.end, sec.lines) if sec is not None else None
+        found = (sec.start, sec.lines) if sec is not None else None
     else:
         found = _fenced(item.text, rule.fence or "")
     if found is None:
         return None
-    start, end, lines = found
-    candidates = _frame_lines(item, start, lines)
+    candidates = _frame_lines(item, *found)
     if pattern is not None:
-        candidates = [ln for ln in candidates if pattern.search(ln)]
-    frames = stack_frames(candidates, rule.frames)
-    if not frames:
+        candidates = [c for c in candidates if pattern.search(c[0])]
+    read = _read_frames(candidates, rule.frames)
+    if not read:
         return None
+    start, end = read[0][1], read[-1][2]
+    if _spans_cut(item, start, end):
+        return None
+    frames = [frame for frame, _, _ in read]
     return [(stack_signature(frames), {"input": INPUT_TEXT, "span": [start, end]})]
 
 
-def stack_frames(lines: Iterable[str], n: int) -> list[str]:
-    """The first `n` non-empty frames of `lines`, each normalised (`normal_frame`)."""
-    out: list[str] = []
-    for line in lines:
+def _read_frames(lines: Iterable[tuple[str, int, int]], n: int) -> list[tuple[str, int, int]]:
+    """The first `n` non-empty frames of `lines` (`_frame_lines`), each normalised
+    (`normal_frame`), with the span of the line it was read from."""
+    out: list[tuple[str, int, int]] = []
+    for line, start, end in lines:
         if frame := normal_frame(line):
-            out.append(frame)
+            out.append((frame, start, end))
             if len(out) == n:
                 break
     return out

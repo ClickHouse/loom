@@ -469,7 +469,7 @@ class SyncRunScope(RunScope):
     `run_coroutine_threadsafe` copies into every call the thread makes, so
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
-    (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
+    (`used()`, `misled()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
     whose `progress()`, `check()`, `intent()`, `note()`, `append_note()`, `trace()` and
     `ask()` block. A question `ask()` returns is waited for with
     `sa.questions.wait(q.question_id, inbox=q.inbox)`."""

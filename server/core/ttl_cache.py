@@ -72,6 +72,7 @@ ENTRY_LIFE_MAX_S = 30 * 86400.0
 CACHE_NAMES = frozenset(
     {
         "assistant.catalogue",
+        "assistant.facets",
         "assistant.guide",
         "assistant.prompt_prefixes",
         "auth.account_active",

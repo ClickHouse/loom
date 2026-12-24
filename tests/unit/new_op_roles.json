@@ -93,7 +93,7 @@
   {"op": "memory.search", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "memory_schema.register", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "namespace.register", "required_role": "viewer", "scope": "org", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
-  {"op": "namespace.register_ontology", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "namespace.register_ontology", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/team-vocabulary.md", "kind": "changed"},
   {"op": "namespace.worklist", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "ops.capabilities", "required_role": "viewer", "scope": "deployment", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "ops.incidents", "required_role": "viewer", "scope": "deployment", "id_addressed": false, "mcp": "loom_op", "dashboard": "CLIENT_CALL", "doc_page": null, "kind": "changed"},

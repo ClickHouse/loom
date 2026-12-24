@@ -654,11 +654,13 @@ async def _keyed(
     chunks: list[Chunk],
     marks: hidden_text.HiddenMarks | None,
 ) -> key_outputs.Keyed:
-    """The chunks of a write of `body` with its source profile's key outputs, the
-    passages `marks` hides giving none (`key_outputs.keyed`): before the claim, since
-    they come from the text and the profile alone. Keyed as the author the stored row
-    keeps (`plan.author`), whom the item's derive reads, so another writer's rewrite of
-    a synced item's unchanged text, such as a rechunk, keys it as the sync's write does."""
+    """The chunks of a write of `body` with its source profile's key outputs, read from its
+    text without the passages of `marks` a read leaves out, a hidden slide or sheet among
+    them kept in the text and giving no key (`key_outputs.keyed`): before the claim,
+    since they come from the text, its passages and the profile alone. Keyed as the
+    author the stored row keeps (`plan.author`), whom the item's derive reads, so
+    another writer's rewrite of a synced item's unchanged text, such as a rechunk, keys
+    it as the sync's write does."""
     profile = await key_outputs.key_profile(
         org, namespace, actor=plan.author["actor"], source_uri=body.source_uri, tags=body.tags
     )
@@ -669,7 +671,7 @@ async def _keyed(
         content=body.content,
         metadata=body.metadata,
         chunks=chunks,
-        hidden=marks.ranges() if marks is not None else (),
+        spans=marks.spans if marks is not None else (),
     )
 
 

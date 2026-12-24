@@ -325,6 +325,40 @@ describe("the Stewardship tab", () => {
   });
 
   // Fails when an empty namespace reads as an error, or tells a reader to do an admin's step.
+  it("offers retry when the stewardship list stalls instead of saying there are no reviewers", async () => {
+    seed("admin");
+    vi.mocked(listStewardship).mockImplementationOnce(
+      (_scope, opts) =>
+        new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => reject(new Error("Read timed out")));
+        }),
+    );
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      render(<StewardshipPanel />);
+      await waitFor(() => expect(listStewardship).toHaveBeenCalled());
+    } finally {
+      timeout.mockRestore();
+    }
+    act(() => deadline.abort());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByText("No stewards yet")).toBeNull();
+    await userEvent.click(retry);
+    expect(await screen.findByRole("table", { name: "Stewardship" })).toBeVisible();
+  });
+
+  it("distinguishes a fallback reviewer from an item assignment", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({ items: [], counts: { total: 0 }, fallback_steward: "reviewer" });
+    seed("admin");
+    render(<StewardshipPanel />);
+    expect(await screen.findByText("No items assigned for review")).toBeVisible();
+    expect(screen.getByText(/A fallback steward alone/)).toBeVisible();
+    expect(screen.queryByText("No stewards yet")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Open Documents" }));
+    expect(useStore.getState().view).toBe("knowledge");
+  });
+
   it("says No stewards yet, with the admin's next step", async () => {
     vi.mocked(listStewardship).mockResolvedValue({ items: [], counts: { total: 0 }, fallback_steward: "" });
     seed("admin");
@@ -332,6 +366,7 @@ describe("the Stewardship tab", () => {
     expect(await screen.findByText("No stewards yet")).toBeVisible();
     expect(screen.getByText(/open a memory and choose Stewardship from its More menu/)).toBeVisible();
     expect(screen.getByText("Fallback steward: none")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open Memories" })).toBeVisible();
     cleanup();
     resetNamespaceRoleCache();
     seed("viewer");
@@ -339,6 +374,7 @@ describe("the Stewardship tab", () => {
     expect(
       await screen.findByText("A namespace admin names a steward for a shared memory or a document."),
     ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open Memories" })).toBeNull();
   });
 
   // Fails when a build without the op shows an error banner, or a real failure shows no Retry.
