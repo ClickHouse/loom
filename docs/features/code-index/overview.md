@@ -568,9 +568,10 @@ one definition of the name, the top-level one, and binds it. The edge pass deriv
 of every listed file again once the run has read them all, so that call binds as it does
 with both definitions indexed. The pass parses each listed file a second time and writes only
 the edges that change; a run that runs it may start worker processes, and `--workers 1`
-keeps it in one. A C++ call that an earlier build derived while the new build served beside
-it can name a top-level definition by its bare name, since the earlier build reads the `/.`
-scope as a C++ one, and keeps that edge until a commit changes its file. The JVM tier's rows
+keeps it in one. A C++ or Rust call that an earlier build derived while the new build served
+beside it can bind a top-level definition by its bare name, since the earlier build reads the
+`/.` scope as a native one, or find a name it bound alone ambiguous and bind none; either
+stays until a commit changes its file. The JVM tier's rows
 of a top-level Kotlin or Scala file keep the name its last pass gave them until a pass
 converts the file again. A memory linked to a top-level definition follows it to its new name
 the next time its file changes, and its link reads `moved`.

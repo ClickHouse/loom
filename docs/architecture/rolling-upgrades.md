@@ -18006,9 +18006,10 @@ in ClickHouse as before.
      rows do not hold, and `code.callers` and `code.callees` of its definitions can answer
      empty. N's name gate reads both scopes as a script definition's. N-1's reads N's as
      native: a script call in another file that N-1 derives while N's rows stand binds to
-     none of them, but a C++ call can bind to one by its bare name, since the gate keeps
-     native definitions for a native caller. That edge stays until a commit changes the
-     C++ file, as the runs below do not read it. A call, base or Markdown reference in
+     none of them, but a C++ or Rust call can bind one by its bare name, since the gate
+     keeps native definitions for a native caller, or find a name it bound alone ambiguous
+     and bind none. Either stays until a commit changes the calling file, as the runs below
+     do not read it. A call, base or Markdown reference in
      another file names the id the name table held when its file was read, so once N
      re-reads the top-level file, `code.callers` of the definition leaves out the files
      read before. On N-1, a top-level file and the file of its name directly in `root/`
