@@ -1057,7 +1057,7 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     clients: list[Any] = []
     for name in (n for n in names if n):
         if provider_key_missing(settings.provider_of(name)):
-            continue  # a fake stand-in's vote would count as a real one
+            continue  # no key: a fake would vote, or the call would be refused
         client: Any = get_llm_client_for_model(name)
         if extractor_llm_cache_on(state.llm_cache):
             from server.llm.cache import CachedLLMClient
