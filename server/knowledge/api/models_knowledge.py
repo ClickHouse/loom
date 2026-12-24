@@ -1581,6 +1581,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # generation or the facets it was derived from), in `facet_explain`. Unset explains
     # nothing.
     explain: Literal["facets"] | None = None
+    # The person holders memo (`person_identity.HoldersMemo`) of the call of several
+    # documents this read is an item of, set in process on each item's read so the call
+    # reads each person key's holders once; None for a read of one document. Never on the
+    # wire.
+    _person_holders: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:

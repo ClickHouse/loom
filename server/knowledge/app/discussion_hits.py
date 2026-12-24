@@ -182,6 +182,7 @@ async def document_discussion(
     include_turns: bool,
     start: int = 0,
     persons: bool,
+    holders: person_identity.HoldersMemo | None = None,
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
@@ -192,7 +193,8 @@ async def document_discussion(
     addresses (`_persons`, which does not raise), and an answer that looked any up is
     marked `_persons_read`, for its caller to price it as PERSONS_SHAPE in the request's
     context; a read whose `fields` leave the discussion out passes False and looks up
-    none."""
+    none. `holders` is the memo of the call of several documents the read is an item of,
+    None for a read of one."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -209,7 +211,7 @@ async def document_discussion(
     after = start + len(page)
     admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
     keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
-    link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed))
+    link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed, holders))
     assert isinstance(link, str) and isinstance(found, list)
     answer = DiscussionDocument(
         kind=kind,
@@ -239,17 +241,24 @@ async def document_discussion(
     return answer
 
 
-async def _persons(org: str, tm: discussion.TurnMap, keyed: Sequence[int]) -> list[str | None]:
-    """The person address for the reader (`person_identity.addresses`) of each participant
-    of `tm` at an index of `keyed`, those holding person keys, in chunks of
-    IDENTITIES_MAX; None for any other. A failed lookup serves every person null and notes
-    `person_unread`: the field is optional, and the discussion it rides on is served
-    without it."""
+async def _persons(
+    org: str,
+    tm: discussion.TurnMap,
+    keyed: Sequence[int],
+    holders: person_identity.HoldersMemo | None,
+) -> list[str | None]:
+    """The person address for the reader (`person_identity.addresses`, through the call's
+    `holders` memo when it has one) of each participant of `tm` at an index of `keyed`,
+    those holding person keys, in chunks of IDENTITIES_MAX; None for any other. A failed
+    lookup serves every person null and notes `person_unread`: the field is optional, and
+    the discussion it rides on is served without it."""
     out: list[str | None] = [None] * len(tm.participants)
     try:
         for chunk in batched(keyed, IDENTITIES_MAX):
             found = await person_identity.addresses(
-                org, [PersonIdentity(tm.participants[i].person_keys) for i in chunk]
+                org,
+                [PersonIdentity(tm.participants[i].person_keys) for i in chunk],
+                holders=holders,
             )
             for i, address in zip(chunk, found, strict=True):
                 out[i] = address

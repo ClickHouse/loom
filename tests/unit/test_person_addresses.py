@@ -9,7 +9,9 @@ between the holders are read whole however many there are, page by page."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -21,8 +23,9 @@ from server.memory.domain.person_identity import (
     PersonIdentity,
     email_keys,
 )
-from server.memory.store import entity_pairs
+from server.memory.store import entity_pairs, entity_records
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.person_records import ENDS, HOLDERS, ORG, People, Rec, install
 from tests.unit.principals import acting_as, principal
 
@@ -305,9 +308,28 @@ async def test_identities_with_no_key_make_no_read(
 
 
 async def test_a_retired_record_past_the_window_is_no_holder(people: People) -> None:
-    people.records.append(Rec("people", "gone", "stream:chat", 0, ("k-gone",), retired=True))
+    window = settings.knowledge_entity_catalog_history_days
+    gone = Rec("people", "gone", "stream:chat", 0, ("k-gone",), retired_days_ago=window)
+    people.records.append(gone)
     assert await _addresses(("k-gone",)) == [None]
     assert HOLDERS in people.ch.calls[0].sql and "retired_at >" in people.ch.calls[0].sql
+
+
+async def test_a_retired_holder_stays_the_address_until_it_leaves_the_window(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record retired within `knowledge_entity_catalog_history_days` is served, so it
+    stays the address of the keys it holds; past the window it is no holder, and the
+    holder first seen earliest among the rest is the address."""
+    window = settings.knowledge_entity_catalog_history_days
+    hr = Rec("people-hr", "e100", "stream:directory", 0, ("k-ana",), retired_days_ago=45)
+    chat = Rec("people", "u0chat", "stream:chat", 1, ("k-ana",))
+    people.records += [hr, chat]
+    assert 45 < window
+    assert await _addresses(("k-ana",)) == [hr.address]
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 30)
+    assert await _addresses(("k-ana",)) == [chat.address]
+    assert [read["history_days"] for read in people.holders_reads()] == [window, 30]
 
 
 async def test_no_caller_bound_reads_nothing(people: People) -> None:
@@ -315,3 +337,43 @@ async def test_no_caller_bound_reads_nothing(people: People) -> None:
     with acting_as(None):
         assert await _addresses(("k-ana",)) == [None]
     assert people.ch.calls == []
+
+
+async def test_the_lookups_of_one_call_read_each_key_s_holders_once(
+    people: People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lookups sharing a call's memo read each key's holders once, a lookup awaiting the
+    read another started; a failed read is forgotten, so the next lookup reads again; a
+    lookup under another reach reads its own."""
+    ana = Rec("people", "ana", "stream:chat", 0, ("k-ana",))
+    ben = Rec("people-hr", "ben", "stream:directory", 1, ("k-ben",))
+    people.records += [ana, ben]
+    real = entity_records.person_holders
+    fails = [RuntimeError("ClickHouse is unavailable")]
+
+    async def holders(*args: Any, **kwargs: Any) -> Any:
+        if fails:
+            raise fails.pop()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(person_identity.entity_records, "person_holders", holders)
+    memo = person_identity.HoldersMemo()
+
+    async def looked_up(*identities: tuple[str, ...]) -> list[str | None]:
+        return await person_identity.addresses(
+            ORG, [PersonIdentity(keys) for keys in identities], holders=memo
+        )
+
+    try:
+        with pytest.raises(RuntimeError, match="unavailable"):
+            await looked_up(("k-ana",))
+        both = await asyncio.gather(looked_up(("k-ana",)), looked_up(("k-ana",), ("k-ben",)))
+        assert both == [[ana.address], [ana.address, ben.address]]
+        bound = [read["keys"] for read in people.holders_reads()]
+        assert sorted(k for keys in bound for k in keys) == ["k-ana", "k-ben"]
+        people.reach["people-hr"] = False
+        assert await looked_up(("k-ana",), ("k-ben",)) == [ana.address, None]
+        assert people.holders_reads()[-1]["pairs"] == [("people", "person")]
+    finally:
+        memo.release()
+    assert len(people.holders_reads()) == len(bound) + 1
