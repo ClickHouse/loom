@@ -138,7 +138,6 @@ sentence, while the deployment cannot serve an index of the namespace:
 | a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread | ClickHouse is upgraded                                                                          |
 | the namespace is an access mirror or a code store                                                            | never: Loom keeps those for its own rows                                                        |
 | the namespace has fewer live chunks than `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`                            | it grows; below the minimum the scan is as fast                                                 |
-| chunks expire by a retention on the deployment or the namespace                                              | the retention is removed                                                                        |
 | the graph would pass the vector index memory budget, or the org's share of it                                | another namespace is set to `brute_force`, or an operator raises the setting the sentence names |
 | the budget cannot be read: ClickHouse reports no vector index cache size                                     | it does                                                                                         |
 
@@ -157,6 +156,24 @@ to `brute_force`, searches stop reading the index within about 30 seconds and th
 drops the index's storage about 90 seconds later; the documents are untouched.
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
+
+## Retention
+
+A namespace whose chunks expire, by `LOOM_RETENTION_CHUNKS_DAYS` or its own
+`retention_days`, takes the index like any other. Each index row carries its chunk's
+`created_at` and the namespace's retention stamps, and the index table takes the TTL of
+`chunks` without its warm tier, so a row expires at the same instant as its chunk and
+leaves at the table's next TTL merge, within `merge_with_ttl_timeout` (4 hours by
+default). No search returns an expired chunk the TTL has not removed yet: every row a
+search returns is read from `chunks`. A build copies no chunk past its expiry, and the
+hourly audit builds the index again when it finds rows still there that long past their
+expiry. Under the Postgres authority a namespace's `retention_days` leaves its chunks
+and their index rows alone, as it leaves the documents; `LOOM_RETENTION_CHUNKS_DAYS`
+still applies to both.
+
+A build that began while a server that writes index rows without their chunk's time was
+live is built again once none is, in a namespace whose chunks expire: until then its
+rows may hold the time of their copy.
 
 ## The vector index memory budget
 

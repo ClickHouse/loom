@@ -17,6 +17,9 @@ A namespace with no method row costs one cached lookup and the chunk statement a
 A tag rewrite copies many documents' chunks in one statement (`copy_revisions`), and
 their index rows in one more. Retiring and deleting chunks write nothing to the index
 table.
+
+An index row carries its chunk's `created_at` and retention stamps, so the two expire
+together: a copy gives both statements one time and the target's stamps.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -103,6 +107,7 @@ async def copy_revision(
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
     re-flagged with `flags` (`chunks.copy_revision`), its index rows first when that
     namespace's method is `hnsw`. Whether every chunk landed."""
+    stamp, created_at = await _copy_stamp(org, to_namespace)
     width = await _width_of_index(org, to_namespace)
     if width:
         shown = (
@@ -121,11 +126,10 @@ async def copy_revision(
                 to_version=to_version,
                 model=get_embedder().model_name,
                 dim=width,
+                stamp=stamp,
+                created_at=created_at,
                 shown=shown,
             )
-    from server.identity.app import retention_stamp
-
-    stamp = (await retention_stamp.stamps({(org, to_namespace)}))[(org, to_namespace)]
     return await chunks_repo.copy_revision(
         org,
         namespace,
@@ -135,7 +139,8 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         to_revision=to_revision,
-        stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
+        stamp=stamp,
+        created_at=created_at,
         flags=flags,
     )
 
@@ -148,21 +153,33 @@ async def copy_revisions(
     `hnsw`. Whether every chunk landed."""
     if not moves:
         return True
+    stamp, created_at = await _copy_stamp(org, namespace)
     width = await _width_of_index(org, namespace)
     if width:
         async with _index_write(namespace):
             await vector_index_repo.copy_revisions_rows(
-                org, namespace, moves, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                moves,
+                model=get_embedder().model_name,
+                dim=width,
+                stamp=stamp,
+                created_at=created_at,
             )
+    return await chunks_repo.copy_revisions(
+        org, namespace, moves, stamp=stamp, created_at=created_at
+    )
+
+
+async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:
+    """What a copy into `namespace` gives its chunks and their index rows: the
+    namespace's retention stamps (`retention_days`, `org_retention_days`, `warm_days`)
+    and one time, to the second, so the two rows cross their expiry together."""
     from server.identity.app import retention_stamp
 
     stamp = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
-    return await chunks_repo.copy_revisions(
-        org,
-        namespace,
-        moves,
-        stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
-    )
+    days = (stamp.retention_days, stamp.org_retention_days, stamp.warm_days)
+    return days, naive_utc_now_seconds()
 
 
 async def unretire(

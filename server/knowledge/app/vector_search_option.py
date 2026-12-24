@@ -46,7 +46,6 @@ from server.core.vectors.index import budget, classes, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
-from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
     VectorClassDefault,
     VectorSearchEstimate,
@@ -57,6 +56,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusOutput,
 )
 from server.knowledge.app import vector_index_read
+from server.knowledge.app.vector_index_build import ttl_days
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -82,9 +82,6 @@ async def _facts(
     org: str, namespace: str, *, chunks_live: int, dims: int, memory_bytes: int
 ) -> rules.Facts:
     """What decides whether `hnsw` may be set for the namespace now."""
-    retention = settings.retention_chunks_days > 0 or (
-        await namespace_retention_days(org, namespace) > 0
-    )
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     off = budget.switched_off()
     refused = None
@@ -99,7 +96,6 @@ async def _facts(
         clickhouse_version=version,
         clickhouse_refusal="" if version is None else preflight.floor_refusal(version),
         chunks_live=chunks_live,
-        retention=retention,
         memory_bytes=memory_bytes,
         budget_refusal=refused,
     )
@@ -193,7 +189,9 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     embedder = get_embedder()
     model = embedder.model_name
     dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
-    chunks_live = await repo.live_chunks(org, namespace, model=model)
+    # A chunk past its expiry has no index row (`server/knowledge/store/vector_index.py`).
+    days = await ttl_days(org, namespace)
+    chunks_live = await repo.live_chunks(org, namespace, model=model, days=days)
     cost = reference.estimate(
         chunks=chunks_live,
         dims=dims,

@@ -18,6 +18,11 @@ The source is read `FINAL`, and its row predicate is a `WHERE` term, which Click
 applies after the versions collapse: the statements set `optimize_move_to_prewhere_if_final
 = 0` and `use_skip_indexes_if_final = 0`, so no profile moves it before the collapse,
 where it would pick an older version under a deleted head.
+
+Every row carries its search document's `created_at` and retention stamps, and both
+tables take the TTL of `loom.memory_embeddings`, so a row expires with its source. In a
+namespace whose rows expire, the build copies no head past its expiry and counts the
+rows a TTL merge left past it.
 """
 
 from __future__ import annotations
@@ -40,7 +45,9 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     METHOD,
+    OVERDUE_SQL,
     RESCORED_ROWS_PER_GRAPH,
+    UNEXPIRED_SQL,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -101,31 +108,33 @@ BATCH_END = (
 )
 
 
-def _missing_rows(table: str) -> str:
-    """The servable heads of a range that hold no row in `table`. One row per key: FINAL
-    leaves a key's head alone."""
+def _missing_rows(table: str, expiring: bool) -> str:
+    """The servable heads of a range that hold no row in `table`, and with `expiring`
+    only those not past their expiry, whose row would expire on arrival. One row per
+    key: FINAL leaves a key's head alone."""
+    unexpired = f" AND {UNEXPIRED_SQL}" if expiring else ""
     return (
-        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE} AND ({_KEY}) NOT IN ("
+        f"FROM {_SOURCE} AND {_RANGE} AND {_INDEXABLE}{unexpired} AND ({_KEY}) NOT IN ("
         f"SELECT {_KEY} FROM {table} WHERE {_OF_INDEX} AND {_RANGE})"
     )
 
 
 # The fill: the rows of at most `rows` of those heads, copied inside ClickHouse. The
-# rows keep their source's retention stamps: a copy within one (org, namespace).
+# rows keep their source's time and retention stamps: a copy within one (org, namespace).
 _FILL_COLUMNS = ", ".join((*INDEX_COLUMNS, *STAMP_COLUMNS))
 
 
-def _fill(table: str) -> str:
+def _fill(table: str, expiring: bool) -> str:
     return (
         f"INSERT INTO {table} ({_FILL_COLUMNS}) SELECT {_FILL_COLUMNS} "
-        f"{_missing_rows(table)} LIMIT {{rows:UInt32}}"
+        f"{_missing_rows(table, expiring)} LIMIT {{rows:UInt32}}"
     )
 
 
-MISSING = f"SELECT count() AS n {_missing_rows(_INDEX)}"
-FILL = _fill(_INDEX)
-MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING)}"
-FILL_STAGING = _fill(_STAGING)
+MISSING = f"SELECT count() AS n {_missing_rows(_INDEX, False)}"
+FILL = _fill(_INDEX, False)
+MISSING_STAGING = f"SELECT count() AS n {_missing_rows(_STAGING, False)}"
+FILL_STAGING = _fill(_STAGING, False)
 # The fill statement stops at `FILL_SECONDS`, before the drop's wait from its start ends.
 FILL_SETTINGS: dict[str, Any] = {
     **INDEX_INSERT_SETTINGS,
@@ -134,21 +143,30 @@ FILL_SETTINGS: dict[str, Any] = {
 }
 
 
-def _counts(span: str) -> str:
-    """The index rows of a range, their distinct keys, and their dead rows: those that
-    are not the servable head of their key."""
+def _counts(span: str, expiring: bool) -> str:
+    """The index rows of a range, their distinct keys, their dead rows: those that are
+    not the servable head of their key, and with `expiring` the rows past their expiry
+    and the table's TTL merge period, which are never dead (`COUNT_NAMES`)."""
+    dead = f"({_KEY}) NOT IN (SELECT {_KEY} FROM {_SOURCE} AND {span} AND {_SERVABLE})"
+    expired = "0"
+    if expiring:
+        dead, expired = f"{UNEXPIRED_SQL} AND {dead}", f"countIf({OVERDUE_SQL})"
     return (
-        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf(({_KEY}) NOT IN ("
-        f"SELECT {_KEY} FROM {_SOURCE} AND {span} AND {_SERVABLE})) AS dead "
-        f"FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
+        f"SELECT count() AS n, uniqExact({_KEY}) AS keys, countIf({dead}) AS dead, "
+        f"{expired} AS expired FROM loom.memory_vectors WHERE {_OF_INDEX} AND {span}"
     )
 
 
 # A walk counts the index one batch of the cursor at a time, so no statement reads the
-# whole partition.
-COUNTS = _counts(_RANGE)
-# Past the last cursor that holds a source row: the rows of keys that are gone lie there.
-COUNTS_TAIL = _counts(_AFTER)
+# whole partition. Past the last cursor that holds a source row: the rows of keys that
+# are gone lie there. By whether the range has an end and whether the namespace's rows
+# expire.
+_COUNTS: Final = {
+    (tail, expiring): _counts(_AFTER if tail else _RANGE, expiring)
+    for tail in (False, True)
+    for expiring in (False, True)
+}
+COUNTS, COUNTS_TAIL = _COUNTS[False, False], _COUNTS[True, False]
 COUNTS_SETTINGS: dict[str, Any] = {**SOURCE_SETTINGS, "max_execution_time": FILL_TIME_LIMIT_SECONDS}
 
 
@@ -251,11 +269,23 @@ LOAD_PROBE_STAGING = (
 )
 
 # The build's statements that read or fill one table, by whether it is the staging
-# table.
+# table and whether the namespace's rows expire.
 _BUILD_READS: Final = {
-    False: staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
-    True: staging.BuildReads(
+    (False, False): staging.BuildReads(MISSING, FILL, PARTITION_IDS, SAMPLE_ONE),
+    (True, False): staging.BuildReads(
         MISSING_STAGING, FILL_STAGING, PARTITION_IDS_STAGING, SAMPLE_ONE_STAGING
+    ),
+    (False, True): staging.BuildReads(
+        f"SELECT count() AS n {_missing_rows(_INDEX, True)}",
+        _fill(_INDEX, True),
+        PARTITION_IDS,
+        SAMPLE_ONE,
+    ),
+    (True, True): staging.BuildReads(
+        f"SELECT count() AS n {_missing_rows(_STAGING, True)}",
+        _fill(_STAGING, True),
+        PARTITION_IDS_STAGING,
+        SAMPLE_ONE_STAGING,
     ),
 }
 # The namespaces that hold a row of the index table and no `method` row.
@@ -334,9 +364,9 @@ async def batch_end(
 
 
 def _range_params(
-    org: str, namespace: str, model: str, dim: int, after: str, upto: str
+    org: str, namespace: str, model: str, dim: int, after: str, upto: str, days: int
 ) -> dict[str, Any]:
-    return {
+    params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
         "model": model,
@@ -344,6 +374,9 @@ def _range_params(
         "after": _cursor(after),
         "upto": _cursor(upto),
     }
+    if days:
+        params["days"] = days
+    return params
 
 
 async def missing(
@@ -355,13 +388,15 @@ async def missing(
     after: str,
     upto: str,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> int:
     """The servable heads of a range that hold no index row, or no row of the staging
-    table with `staged`."""
+    table with `staged`; in a namespace whose rows expire `days` after their
+    `created_at`, those not past it."""
     rows = await (ch or _default_client()).query_all(
-        _BUILD_READS[staged].missing,
-        _range_params(org, namespace, model, dim, after, upto),
+        _BUILD_READS[staged, days > 0].missing,
+        _range_params(org, namespace, model, dim, after, upto, days),
         settings=SOURCE_SETTINGS,
     )
     return int(rows[0]["n"] or 0) if rows else 0
@@ -377,16 +412,18 @@ async def fill(
     upto: str,
     rows: int,
     staged: bool = False,
+    days: int = 0,
     ch: _CHClient | None = None,
 ) -> None:
     """Copy the index rows of at most `rows` of those heads into the index table, or
     the staging table with `staged`, inside ClickHouse: no vector passes through the
     process, and the part is written without its graph. The statement runs at the
     `background` traffic class's priority, below every read a request makes."""
+    params = _range_params(org, namespace, model, dim, after, upto, days)
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
-            _BUILD_READS[staged].fill,
-            params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
+            _BUILD_READS[staged, days > 0].fill,
+            params={**params, "rows": rows},
             settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
 
@@ -398,17 +435,22 @@ async def counts(
     model: str,
     after: str,
     upto: str | None,
+    days: int = 0,
+    grace_s: int = 0,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The index rows of the cursors after `after` up to `upto`, or of every cursor
-    after `after` for None: how many (`n`), their distinct keys (`keys`) and the dead
-    rows among them (`dead`)."""
+    after `after` for None: how many (`n`), their distinct keys (`keys`), the dead rows
+    among them (`dead`) and, in a namespace whose rows expire `days` after their
+    `created_at`, those past it by `grace_s` too (`expired`)."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "after": _cursor(after)}
+    if upto is not None:
+        params["upto"] = _cursor(upto)
+    if days:
+        params |= {"days": days, "grace": grace_s}
     with statement_timeout(FILL_TIME_LIMIT_SECONDS):
         rows = await (ch or _default_client()).query_all(
-            COUNTS_TAIL if upto is None else COUNTS,
-            params=params if upto is None else {**params, "upto": _cursor(upto)},
-            settings=COUNTS_SETTINGS,
+            _COUNTS[upto is None, days > 0], params=params, settings=COUNTS_SETTINGS
         )
     return {name: int(rows[0][name]) for name in COUNT_NAMES}
 
@@ -420,7 +462,8 @@ async def _scopes(
     the staging table with `staged`, by partition id, read under the namespace's own
     predicate and checked to be hexadecimal before it names a partition."""
     rows = await ch.query_all(
-        _BUILD_READS[staged].partition_ids, params={"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged, False].partition_ids,
+        params={"org": org, "ns": namespace, "model": model},
     )
     scopes = {str(r["partition_id"]): str(r["scope"]) for r in rows}
     staging.checked_ids(_STAGING if staged else _INDEX, scopes)
@@ -485,7 +528,7 @@ async def stored_key(
     """The key of one stored vector of the index, or of the staging table with
     `staged`; None when it holds none."""
     row = await (ch or _default_client()).query_one(
-        _BUILD_READS[staged].sample_one, {"org": org, "ns": namespace, "model": model}
+        _BUILD_READS[staged, False].sample_one, {"org": org, "ns": namespace, "model": model}
     )
     return _key(row) if row else None
 

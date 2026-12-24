@@ -52,7 +52,8 @@ only the keys the first read did not; still short, or with no such refill, its
 namespaces take their scan, named `filtered` (`permission` when only label removals
 filter it). Fewer rows than asked for, and fewer than the builds counted when they
 vouched for the indexes, are no page: the index table loses rows only by a partition
-drop, so such an index is empty or being filled again, and the scan answers.
+drop or by a TTL merge of rows past their expiry, so such an index is empty, being
+filled again, or lost rows its next audit counts, and the scan answers.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
@@ -602,7 +603,7 @@ async def _whole_page(
     )
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
-        return _Read(None, full)  # a partition was dropped since the builds counted the rows
+        return _Read(None, full)  # a drop or a TTL merge removed rows since the builds counted
     # A read under filters reads as many keys as the share it expects them to keep needs.
     share = min(leg.share for leg in legs)
     nearest, more = nearest_unretired(candidates, math.ceil((limit + CANDIDATE_SPARE_KEYS) / share))

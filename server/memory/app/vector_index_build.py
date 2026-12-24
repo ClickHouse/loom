@@ -1,7 +1,7 @@
 """The build of each namespace's memory vector index: core's build
 (`server/core/vectors/index/build.py`) over the statements of
 `server/memory/store/vector_index.py`, with the erasure steps, the embedder, the audit
-log and the worker's pass context as its hooks.
+log, the worker's pass context and the namespace's retention as its hooks.
 
 A namespace gets an index when its `method` row says `hnsw`; nothing here writes that
 row. Its build waits for a build slot and for room in the vector index memory budget
@@ -14,10 +14,13 @@ from __future__ import annotations
 from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app.registration import namespace_retention_days
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.memory.store import vector_index as repo
 from server.observability import audit
+from server.settings import settings
+from server.storage import retention_overrides
 from server.workers import pass_context
 
 WORKER = MEMORY_INDEX.worker
@@ -25,6 +28,13 @@ WORKER = MEMORY_INDEX.worker
 
 def _model() -> str:
     return get_embedder().model_name
+
+
+async def _ttl_days(org: str, namespace: str) -> int:
+    """The days after its search document's `created_at` a row of the namespace's memory
+    index expires, as the index table's TTL decides it; 0: never."""
+    days = await namespace_retention_days(org, namespace)
+    return retention_overrides.ttl_days(MEMORY_INDEX.index_table, settings, days)
 
 
 HOOKS = build.BuildHooks(
@@ -37,6 +47,7 @@ HOOKS = build.BuildHooks(
     note_failure=pass_context.note_failure,
     resume_cursor=pass_context.resume_cursor,
     set_cursor=pass_context.set_cursor,
+    ttl_days=_ttl_days,
 )
 MEMORY = build.Plane(
     MEMORY_INDEX,

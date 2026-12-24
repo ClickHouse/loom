@@ -13005,6 +13005,27 @@ in ClickHouse as before.
      and the restart, `tests/unit/test_vector_staging_structure.py` that the gate names
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
+596. **A document index row carries its chunk's time and retention stamps, and expires
+     with it** (`401_vector_index_retention.sql`: `created_at` and the three stamps on
+     `loom.chunk_vectors` and `loom.chunk_vectors_staging`, and
+     `materialize_ttl_recalculate_only` on those and on the memory index's tables;
+     `IndexSpec.stamped_migration`): N writes each index row with its chunk's
+     `created_at` and stamps, and its retention pass gives both tables the TTL of
+     `loom.chunks` without the warm tier. N-1 writes index rows without those columns,
+     so a row it writes holds the time of its insert and no stamp, and expires no
+     earlier than its chunk. So a build N begins while `loom.instances` holds a live
+     process below migration 401 writes no `stamped` mark, and once none is live N
+     builds again, once, each ready index of a namespace whose chunks expire that lacks
+     the mark (the count's reason `unstamped`); its graph serves until the new one moves
+     in. N-1 refuses `hnsw` for a namespace whose chunks expire and N does not: an index
+     set through N during the rollout is built again that way. N's audit builds an index
+     again when it counts rows more than `merge_with_ttl_timeout` past their expiry (the
+     reason `expired`); N-1 counts none. A rollback needs no step: N-1 neither reads nor
+     writes the columns, the TTL stays on the index tables, and a row N-1 writes expires
+     no earlier than its chunk. `tests/unit/test_vector_index_worker.py` checks both
+     rebuilds, `tests/unit/test_vector_index_retention.py` that the build names the
+     migration that adds the columns, and the mixed-version gate does not check this
+     rule.
 
 ## What checks them
 

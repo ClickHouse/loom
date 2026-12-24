@@ -69,7 +69,7 @@ class _World:
         self.chunks = 300_000
         self.fleet = True
         self.version: str | Exception = "26.11.2.1"
-        self.namespace_retention_days = 0
+        self.ttl_days = 0  # the days after its chunk's time an index row expires
         # The setting the memory budget refuses a graph of this namespace by ('' when it
         # fits), and each build it was asked about.
         self.refused: str | Exception = ""
@@ -148,8 +148,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == DOCUMENT_INDEX.migration
         return w.fleet
 
-    async def retention_days(org: str, namespace: str) -> int:
-        return w.namespace_retention_days
+    async def ttl_days(org: str, namespace: str) -> int:
+        return w.ttl_days
+
+    async def live_chunks(org: str, namespace: str, *, model: str, days: int = 0) -> int:
+        assert days == w.ttl_days  # the chunks an index holds: none past their expiry
+        return w.chunks
 
     async def declared_width(spec: vi.IndexSpec) -> int:
         return WIDTH
@@ -159,13 +163,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
-    monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
+    monkeypatch.setattr(repo, "live_chunks", live_chunks)
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
     monkeypatch.setattr(budget, "refusal", refusal)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
-    monkeypatch.setattr(option, "namespace_retention_days", retention_days)
+    monkeypatch.setattr(option, "ttl_days", ttl_days)
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
@@ -272,19 +276,15 @@ async def test_a_namespace_below_the_minimum_size_refuses_hnsw(world: _World) ->
     await _refused(world, "This namespace has 41,200 chunks. The index is offered from 200,000.")
 
 
-@pytest.mark.parametrize("scope", ["deployment", "namespace"])
-async def test_a_chunk_retention_refuses_hnsw(
-    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str
-) -> None:
-    if scope == "deployment":
-        monkeypatch.setattr(settings, "retention_chunks_days", 30)
-    else:
-        world.namespace_retention_days = 30
-    await _refused(
-        world,
-        "A chunk retention applies to this namespace. The index table has no expiry, so "
-        "a vector would outlive its chunk.",
-    )
+async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: _World) -> None:
+    """Index rows expire with their chunks: a chunk retention refuses nothing, and the
+    status counts the chunks not past their expiry, the ones an index holds."""
+    world.ttl_days, world.chunks = 30, 250_000
+
+    answer = await _set(vi.HNSW)
+
+    assert (answer.eligible, answer.refusal, answer.changed) == (True, "", True)
+    assert answer.chunks_live == 250_000 and answer.method == vi.HNSW
 
 
 async def test_the_budget_is_asked_about_this_namespaces_own_build(world: _World) -> None:
@@ -394,7 +394,7 @@ async def test_brute_force_is_never_refused(world: _World, monkeypatch: pytest.M
     """Every fact that refuses `hnsw` holds, and the method row is written alone."""
     world.indexed(vi.READY)
     world.fleet, world.version, world.chunks = False, RuntimeError("down"), 0
-    world.refused, world.namespace_retention_days = RuntimeError("down"), 30
+    world.refused = RuntimeError("down")
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
     answer = await _set(vi.BRUTE_FORCE)

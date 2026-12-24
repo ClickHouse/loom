@@ -392,6 +392,7 @@ def test_the_journal_files() -> None:
         "332_label_state.sql",
         "358_run_reads.sql",
         "382_vector_staging_tables.sql",
+        "401_vector_index_retention.sql",
     ]
 
 

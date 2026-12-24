@@ -28,6 +28,14 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revisions"): (
         "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
     ),
+    ("server/knowledge/store/vector_index.py", "_copy_revision"): (
+        "knowledge.move's copy of the index rows into another namespace: sets the target's "
+        "stamps, the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "<module>"): (
+        "a tag rewrite's index copy sets the namespace's stamps, the ones its chunk copy "
+        "sets; a version fill copies each chunk's stamps within its (org, namespace)"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
@@ -104,8 +112,8 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/knowledge/store/vector_index.py", "_fill"): (
-        "the document index's fill into its index table or its staging table, neither "
-        "under namespace retention"
+        "the document index's fill into its index table or its staging table: copies each "
+        "chunk's stamps into the row of the same (org, namespace)"
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

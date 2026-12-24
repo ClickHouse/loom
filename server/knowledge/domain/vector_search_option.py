@@ -50,10 +50,6 @@ RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no index."
 )
-RETENTION: Final = (
-    "A chunk retention applies to this namespace. The index table has no expiry, so a "
-    "vector would outlive its chunk."
-)
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 BUDGET_REFUSAL: Final = (
     "This index needs about {size} of vector index memory, more than {setting} leaves free "
@@ -148,8 +144,6 @@ class Facts(NamedTuple):
     clickhouse_version: str | None
     clickhouse_refusal: str
     chunks_live: int
-    # A chunk retention applies to the namespace: the deployment's or its own.
-    retention: bool
     # The loaded bytes this namespace's index would take.
     memory_bytes: int
     # The setting that index's graph would pass in the memory budget: the budget or the
@@ -171,8 +165,7 @@ def size(count: int) -> str:
 def refusal(facts: Facts) -> str:
     """Why `hnsw` may not be set for the namespace now, as one sentence; '' when it
     may. The first reason that holds, in this order: indexes are off, the fleet, the
-    ClickHouse release, a reserved name, the namespace's size, a retention, the memory
-    budget."""
+    ClickHouse release, a reserved name, the namespace's size, the memory budget."""
     if facts.switched_off:
         return DISABLED
     if not facts.fleet_ready:
@@ -188,8 +181,6 @@ def refusal(facts: Facts) -> str:
             f"This namespace has {facts.chunks_live:,} chunks. The index is offered "
             f"from {facts.min_chunks:,}."
         )
-    if facts.retention:
-        return RETENTION
     if facts.budget_refusal is None:
         return BUDGET_UNREAD
     if facts.budget_refusal:

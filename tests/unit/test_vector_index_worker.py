@@ -49,6 +49,7 @@ from typing import Any
 
 import pytest
 
+from server.core import table_settings
 from server.core.ch import statement_timeout_var
 from server.core.schema import vector_index_ddl
 from server.core.vectors.index import budget, staging
@@ -67,6 +68,12 @@ from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, ddl, run
 from tests.unit.clock_fake import ManualClock
 
 S = index_state.sql(DOCUMENT_INDEX)
+# The fills, the reads of missing rows and the counts the build sends: whether a fill or a
+# read of missing rows is of the staging table, whether a count's range has no end, and
+# whether the namespace's rows expire.
+FILLS = {reads.fill: key for key, reads in repo._BUILD_READS.items()}
+MISSINGS = {reads.missing: key for key, reads in repo._BUILD_READS.items()}
+COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
 # The staging statements every plane shares, as the document index sends them.
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
@@ -119,6 +126,13 @@ class _CH:
         self.builds: list[tuple[str, dict[str, Any], list[str]]] = []
         self.below: tuple[int, bool] | Exception = (EPOCH_MS, False)
         self.below_staging = False  # a process below the staging tables' migration is live
+        # A process below the migration from which index rows carry their chunk's time.
+        self.below_stamped = False
+        # The days after `created_at` the namespace's rows expire (0: never), the index
+        # table's TTL merge period, and the keys of chunks and index rows past both.
+        self.days = 0
+        self.ttl_timeout = 14_400
+        self.overdue: set[Key] = set()
         self.width = WIDTH
         self.cache_bytes = 5 << 30
         # Each namespace's graph bytes: the rows of its one part, which the fake's model
@@ -261,13 +275,19 @@ class _CH:
         return row
 
     def _lacking(
-        self, scope: tuple[str, str], p: dict[str, Any], staging: bool = False
+        self, scope: tuple[str, str], p: dict[str, Any], staging: bool, expiring: bool
     ) -> list[Key]:
+        """The live chunks of the range with no row in the table; of a namespace whose
+        rows expire, those not past their expiry."""
+        assert expiring == bool(self.days) and p.get("days", 0) == self.days
         have = set((self.staging if staging else self.index).get(scope, []))
         return [
             key
             for key, live in sorted(self.chunks.get(scope, {}).items())
-            if live and p["after"] < key[0] <= p["upto"] and key not in have
+            if live
+            and p["after"] < key[0] <= p["upto"]
+            and key not in have
+            and not (expiring and key in self.overdue)
         ]
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
@@ -321,16 +341,23 @@ class _CH:
                 if s[0] == p.get("org") and s[1] in names and table[s]
                 for pid in self.pids(s)
             ]
-        if sql in (repo.COUNTS, repo.COUNTS_TAIL):
-            assert ("upto" in p) == (sql == repo.COUNTS)
+        if sql in COUNTS:
+            tail, expiring = COUNTS[sql]
+            assert ("upto" in p) == (not tail)
+            assert (p.get("days"), p.get("grace")) == (
+                (self.days, self.ttl_timeout) if expiring else (None, None)
+            )
             keys = [
                 k
                 for k in self.index.get(scope, [])
                 if p["after"] < k[0] and ("upto" not in p or k[0] <= p["upto"])
             ]
             live = {k for k, alive in self.chunks.get(scope, {}).items() if alive}
-            dead = sum(k not in live for k in keys)
-            return [{"n": len(keys), "keys": len(set(keys)), "dead": dead}]
+            # A row past its expiry is no dead row: a TTL merge or the build removes it.
+            expired = [k for k in keys if expiring and k in self.overdue]
+            dead = sum(k not in live and k not in expired for k in keys)
+            n = {"n": len(keys), "keys": len(set(keys))}
+            return [n | {"dead": dead, "expired": len(expired)}]
         if sql == repo.SAMPLE_STAGING:
             # A row per staging row, as the statement returns: a key held twice, twice.
             keys = sorted(self.staging.get(scope, []))[: p["n"]]
@@ -395,7 +422,13 @@ class _CH:
                 raise self.below
             if p["migration"] == DOCUMENT_INDEX.staging_migration:
                 return {"newest_age_ms": EPOCH_MS, "live": int(self.below_staging)}
+            if p["migration"] == DOCUMENT_INDEX.stamped_migration:
+                return {"newest_age_ms": EPOCH_MS, "live": int(self.below_stamped)}
             return {"newest_age_ms": self.below[0], "live": int(self.below[1])}
+        if sql == table_settings.ENGINE_SQL:
+            assert p == table_settings.engine_params(DOCUMENT_INDEX.index_table)
+            engine_full = f"MergeTree SETTINGS merge_with_ttl_timeout = {self.ttl_timeout}"
+            return {"engine_full": engine_full}
         if sql == vector_index_ddl.DECLARED:
             return {"type_full": vector_index_ddl.index_type(self.width)} if self.width else None
         if sql == staging.CLOCK:
@@ -408,8 +441,9 @@ class _CH:
         if sql == repo.BATCH_END:
             uris = sorted(k[0] for k in self.chunks.get(scope, {}) if k[0] > p["after"])
             return {"upto": uris[: p["n"]][-1] if uris else "", "n": len(uris[: p["n"]])}
-        if sql in (repo.MISSING, repo.MISSING_STAGING):
-            return {"n": len(self._lacking(scope, p, sql == repo.MISSING_STAGING))}
+        if sql in MISSINGS:
+            staged, expiring = MISSINGS[sql]
+            return {"n": len(self._lacking(scope, p, staged, expiring))}
         if sql == staging.MATERIALIZE_STATE:
             # The reason of a failed attempt counts once it was made `persist` seconds
             # or more after its mutation was created.
@@ -455,9 +489,9 @@ class _CH:
             self.times[scope] = {**kept, **dict.fromkeys(p["stamp"], 0)}
             self._row(scope).update(build=p["value"], build_detail=p["detail"], build_age_ms=0)
             self.builds.append((p["value"], json.loads(p["detail"]), list(p["stamp"])))
-        elif sql in (repo.FILL, repo.FILL_STAGING):
-            staging = sql == repo.FILL_STAGING
-            rows = self._lacking(scope, p, staging)[: p["rows"]]
+        elif sql in FILLS:
+            staging, expiring = FILLS[sql]
+            rows = self._lacking(scope, p, staging, expiring)[: p["rows"]]
             table = self.staging if staging else self.index
             table.setdefault(scope, []).extend(rows * (2 if self.twice else 1))
             self.twice = False
@@ -501,7 +535,10 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
         assert actor == DOCUMENT_INDEX.actor
         client.audits.append((event, (org, namespace), dict(subject)))
 
-    hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit)
+    async def ttl_days(org: str, namespace: str) -> int:
+        return client.days
+
+    hooks = replace(build.HOOKS, delete_build_row=delete_build_row, audit=audit, ttl_days=ttl_days)
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
@@ -1499,23 +1536,27 @@ async def test_no_build_moves_while_a_process_below_the_staging_tables_is_live(
     assert ch.state(checking).build == vi.READY
 
 
-@pytest.mark.parametrize("due", ["purge", "worn"])
+@pytest.mark.parametrize("due", ["purge", "worn", "expired"])
 async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_the_gate(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, due: str
 ) -> None:
     """While a process below the staging tables is live no build begins, and a ready
     index stays vouched for whatever its audit finds. A purge request waits, found again
-    by each pass, and begins the build at the first pass after the gate; a worn index
-    serves until its next audit, which begins the build."""
+    by each pass, and begins the build at the first pass after the gate; a worn index,
+    or one that holds rows past their expiry, serves until its next audit, which begins
+    the build."""
     reasons = _counted(monkeypatch)
     ch.below_staging = True
     ch.add(1, 2, 3, 4, 5)
     ch.method(vi.HNSW)
-    ch.ready(audited_at=3601)
+    ch.ready(audited_at=3601, stamped=True)
     if due == "purge":
         ch._row(SCOPE)["purge_age_ms"] = 100_000  # after the build began
-    else:
+    elif due == "worn":
         ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    else:
+        ch.days = 30
+        ch.overdue.update(_doc(1))
 
     for _ in range(12):  # past a stamp's freshness
         await build.run_once()
@@ -1526,11 +1567,12 @@ async def test_a_ready_index_whose_audit_asks_for_a_build_keeps_serving_behind_t
     audited_s = ch.state().ages_ms[vi.AUDITED_AT] / 1000
     assert audited_s > vi.AUDIT_SECONDS if due == "purge" else audited_s < vi.AUDIT_SECONDS
     ch.below_staging = False
-    if due == "worn":
+    if due != "purge":
         ch.audit_due()
     await build.run_once()
     assert ch.state().build == vi.BUILDING
-    assert reasons == [vi.BEGAN_PURGE if due == "purge" else vi.BEGAN_WORN]
+    began = {"purge": vi.BEGAN_PURGE, "worn": vi.BEGAN_WORN, "expired": vi.BEGAN_EXPIRED}
+    assert reasons == [began[due]]
 
 
 async def test_the_sweep_drops_staging_rows_no_build_fills(ch: _CH) -> None:
@@ -2003,6 +2045,7 @@ async def test_a_build_row_of_the_release_before_the_staging_table_begins_again(
         "phase": vi.PHASE_DROP,
         vi.STAGING: True,
         vi.SERVING: vi.BRUTE_FORCE,
+        vi.STAMPED: True,
     }
     assert _drops(ch) == 0  # a search may still read the index under the row it read
     await _until(ch, vi.READY, step_s=120)
@@ -2759,6 +2802,86 @@ async def test_a_dead_row_in_a_build_older_than_seven_days_rebuilds(ch: _CH) -> 
     assert ch.written()[1] == vi.BUILDING and ch.builds[1][1]["phase"] == vi.PHASE_DROP
 
 
+async def test_rows_past_their_expiry_and_the_ttl_merge_period_rebuild(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a namespace whose rows expire, the audit counts the index rows a TTL merge was
+    due to remove, which are no dead rows. With none the index stays ready; with any it
+    is built again, and the build copies no chunk past its expiry."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, stamped=True)
+
+    await build.run_once()
+    assert ch.written() == [vi.READY] and reasons == []
+    ch.overdue.update(_doc(1))  # no TTL merge removed their chunks either
+    ch.audit_due()
+    await build.run_once()
+
+    assert reasons == [vi.BEGAN_EXPIRED] and ch.written()[1:] == [vi.BUILDING]
+    assert ch.state().serving_graph() is None and ch.state().detail[vi.STAMPED] is True
+    await _until(ch, vi.READY, passes=12)
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(2) + _doc(3) + _doc(4) + _doc(5))
+    assert ch.state().detail["dead"] == 0 and reasons == [vi.BEGAN_EXPIRED]
+
+
+async def test_rows_that_expire_while_the_build_runs_wait_for_the_next_audit(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catch-up right after the swap calls the index ready whatever expired while it
+    ran: a TTL merge removes those rows, and the next audit builds again for any left."""
+    reasons = _counted(monkeypatch)
+    ch.days = 30
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    ch.swapped()
+    detail = json.loads(ch.rows[SCOPE]["build_detail"])
+    ch.rows[SCOPE]["build_detail"] = json.dumps({**detail, vi.STAMPED: True})
+    ch.overdue.update(_doc(1))
+
+    await _until(ch, vi.READY)
+    assert reasons == [] and ch.state().detail[vi.SERVING] == vi.HNSW
+    ch.audit_due()
+    await build.run_once()
+    assert reasons == [vi.BEGAN_EXPIRED]
+
+
+@pytest.mark.parametrize("days", [30, 0])
+async def test_a_build_begun_before_index_rows_carried_their_chunks_time_is_built_again(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, days: int
+) -> None:
+    """A build begun while a process below the migration from which index rows carry
+    their chunk's time is live writes no `stamped`: such a process wrote rows that hold
+    the time of their insert. In a namespace whose rows expire it is built again once no
+    such process is live, once, and its graph serves meanwhile; in one whose rows never
+    expire it stays ready."""
+    reasons = _counted(monkeypatch)
+    ch.below_stamped = True
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+    await _until(ch, vi.READY)
+    assert vi.STAMPED not in ch.state().detail and reasons == [vi.RESET_SET]
+    ch.days = days
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.READY  # a process below the migration is still live
+
+    ch.below_stamped = False
+    ch.elapse(60)
+    await build.run_once()
+    if not days:
+        assert ch.state().build == vi.READY and reasons == [vi.RESET_SET]
+        return
+    assert reasons == [vi.RESET_SET, vi.BEGAN_UNSTAMPED] and ch.state().build == vi.BUILDING
+    assert ch.state().serving_graph() is not None and ch.state().detail[vi.STAMPED] is True
+    await _until(ch, vi.READY, passes=12)
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.state().build == vi.READY and reasons == [vi.RESET_SET, vi.BEGAN_UNSTAMPED]
+
+
 def _counted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     reasons: list[str] = []
     monkeypatch.setattr(engine, "_count_build", lambda spec, reason: reasons.append(reason))
@@ -3173,13 +3296,13 @@ def test_the_fill_copies_live_chunks_of_the_index_width_only(tmp_path: Path) -> 
     ch.run(_RETIRE, uri="doc://b-live")
     scope = {"org": "o", "ns": "docs", "model": "m"}
     counts = ch.run(repo.COUNTS, **scope, after="doc://a", upto="doc://j")[0]
-    assert {k: int(v) for k, v in counts.items()} == {"n": 2, "keys": 2, "dead": 1}
+    assert {k: int(v) for k, v in counts.items()} == {"n": 2, "keys": 2, "dead": 1, "expired": 0}
     # The range with no end holds what follows; a row of the key a second time, and a
     # row whose chunk is gone, are counted there.
     ch.run(_TURNED, ns="docs", model="m", uri="doc://k-new-version", v=2, turn=0.0)
     ch.run(_TURNED, ns="docs", model="m", uri="doc://zz-no-chunk", v=1, turn=0.0)
     counts = ch.run(repo.COUNTS_TAIL, **scope, after="doc://j")[0]
-    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 3, "dead": 1}
+    assert {k: int(v) for k, v in counts.items()} == {"n": 4, "keys": 3, "dead": 1, "expired": 0}
     (end,) = ch.run(repo.BATCH_END, org="o", ns="docs", model="m", after="doc://d", n=3)
     assert (end["upto"], int(end["n"])) == ("doc://g-other-width", 3)
 

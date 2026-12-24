@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -344,12 +345,17 @@ def test_a_state_write_names_every_column_of_the_table() -> None:
 
 
 def test_the_index_columns_are_listed_once() -> None:
-    """The batch insert and the two statements that copy inside ClickHouse name the
-    same columns, in the table's order."""
-    assert repo._INDEX_COLUMNS == f"({', '.join(docs.INDEX_COLUMNS)})"
-    assert list(docs.INDEX_COLUMNS) == column_names("chunk_vectors")
-    for statement in (repo.COPY_REVISION, repo.FILL_VERSIONS):
-        assert statement.startswith(f"INSERT INTO loom.chunk_vectors {repo._INDEX_COLUMNS} ")
+    """The batch insert and the statements that copy inside ClickHouse name the same
+    columns, in the table's order, the copies with the retention stamps after them: a
+    copy within a namespace copies them, a revision copy gives them."""
+    stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
+    assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
+    assert repo._COPIED == ", ".join(stamped)
+    copies = (repo.FILL_VERSIONS, repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    for statement in copies:
+        assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
+    for statement in copies[1:]:
+        assert f"embedding, {repo._GIVEN} FROM loom.chunks " in statement
 
 
 @needs_clickhouse
