@@ -2612,7 +2612,9 @@ async def test_a_call_without_a_key_never_commits_under_the_previous_calls_key()
     from server.transport import gates
 
     idempotency._bound.set(("o", "the previous call's key", 1))
-    op = SimpleNamespace(idempotent=True, read_only=False, replays=True)  # all but the key
+    op = SimpleNamespace(  # all but the key
+        idempotent=True, read_only=False, replays=True, dry_run_replays=True
+    )
     replay = await gates.idempotency_check(op, None, None, "", object(), transport="mcp")
     assert replay.scope is None
     assert idempotency.bound_key() is None
@@ -7166,7 +7168,7 @@ async def test_a_cleared_page_is_announced_before_its_vectors_retire(
     monkeypatch.setattr(pg_memory, "live_heads_in", _page)
     monkeypatch.setattr(lifecycle, "_hydrate", lambda h: SimpleNamespace(**h))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda h, **kw: {**vars(h), **kw})
-    monkeypatch.setattr("server.memory.domain.lock.effective_mode", lambda h: "")
+    monkeypatch.setattr("server.memory.domain.lock.effective_mode", lambda h, *, now=None: "")
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", _retire)
@@ -7226,14 +7228,14 @@ async def test_a_cleared_page_whose_head_moved_is_read_again(
     monkeypatch.setattr(lifecycle, "_hydrate", lambda h: SimpleNamespace(**h))
     monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda h, **kw: {**vars(h), **kw})
     monkeypatch.setattr("server.memory.store.rows.next_version", lambda: 2)
-    monkeypatch.setattr("server.memory.domain.lock.effective_mode", lambda h: "")
+    monkeypatch.setattr("server.memory.domain.lock.effective_mode", lambda h, *, now=None: "")
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_publish, "publish", _publish)
     monkeypatch.setattr(lifecycle, "retire_vectors_for_keys", _retire)
-    total, _, locked = await lifecycle._tombstone_heads(
+    total, _, locked, protected = await lifecycle._tombstone_heads(
         "o", "n", None, None, datetime.now(UTC), None, ch=None
     )
-    assert (total, locked) == (1, 0)
+    assert (total, locked, protected) == (1, 0, 0)
     assert len(reads) == 2
     assert [r["version"] for r in committed] == [7]
 

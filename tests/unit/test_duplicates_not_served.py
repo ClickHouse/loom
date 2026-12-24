@@ -21,6 +21,7 @@ from server.memory.app import served_duplicates as sd
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.dedup import CanonicalRow, DuplicatePair, DuplicateStatus
+from server.memory.store.rows import MemoryRow
 
 # ---------------------------------------------------------------- predicate
 
@@ -464,9 +465,9 @@ async def test_repo_list_and_count_carry_the_predicate_only_when_asked() -> None
 # ---------------------------------------------------------------- memory.get / bulk_get
 
 
-def _row(status: str = "active", duplicate_of: str = "") -> SimpleNamespace:
+def _row(status: str = "active", duplicate_of: str = "") -> MemoryRow:
     now = datetime(2026, 9, 12, tzinfo=UTC)
-    return SimpleNamespace(
+    return MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
         org="o",
         namespace="n",
