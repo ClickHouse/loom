@@ -57,7 +57,6 @@ from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
-import httpx
 import pytest
 from loom.erasure import speaker_request_from_preview
 
@@ -72,7 +71,6 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as sources_store
 from tests.integration import _mirrored_copy, _speakers
-from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
 from tests.integration._resources import unique_org
 
@@ -95,38 +93,13 @@ _HEAD = (
 )
 
 
-def _call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
-    return httpx.post(
-        f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=90
-    )
-
-
-def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    r = _call(url, token, op, body)
-    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
-    return r.json()
-
-
-def _finished(url: str, token: str, org: str, erasure_id: str) -> dict[str, Any]:
-    """The saga's status once it ended."""
-    status: dict[str, Any] = {}
-
-    def done() -> bool:
-        status.update(_post(url, token, "erasure.status", {"org": org, "erasure_id": erasure_id}))
-        return status.get("status") in ("completed", "failed", "abandoned")
-
-    # The census waits for writes that read the entries before the suppression step.
-    wait_until(done, max_wait=420, interval=2, description="the speaker saga's end")
-    return status
-
-
 def _request(
     url: str, token: str, org: str, ns: str, leave_mirrors: tuple[str, ...] = ()
 ) -> dict[str, Any]:
     """The erasure.request body built from a new preview of Ana in `ns`, each mirror line
     included but those of `leave_mirrors`."""
     request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
-    answer = _post(url, token, "erasure.speaker_preview", request)
+    answer = _speakers.post(url, token, "erasure.speaker_preview", request)
     body = speaker_request_from_preview(
         {"request": request, "answer": answer},
         requester="ops@acme.test",
@@ -192,16 +165,16 @@ def test_an_edit_of_the_persons_words_refuses_until_a_new_preview_and_another_au
         [ANA, BEN],
         1,
     )
-    stale = _call(control_plane_url, admin, "erasure.request", sent)
+    stale = _speakers.call(control_plane_url, admin, "erasure.request", sent)
     assert stale.status_code == 409, stale.text[:500]
     detail = stale.json()["detail"]
     assert detail["reason"] == "preview_stale"
     assert detail["documents"] == [{"namespace": ns, "source_uri": edited}], detail
 
-    started = _post(
+    started = _speakers.post(
         control_plane_url, admin, "erasure.request", _request(control_plane_url, admin, org, ns)
     )
-    status = _finished(control_plane_url, admin, org, started["erasure_id"])
+    status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert status["documents_rewritten"] == 2, status
@@ -229,8 +202,8 @@ def test_a_passage_gone_from_the_head_since_the_preview_is_purged_from_every_rev
     meetings.sync(first, [("Ben Ortiz", DEMO)], [BEN], 1)
     assert any(SHIP in content for content in meetings.rows(gone))
 
-    started = _post(control_plane_url, admin, "erasure.request", sent)
-    status = _finished(control_plane_url, admin, org, started["erasure_id"])
+    started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
+    status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
@@ -269,8 +242,8 @@ def test_a_passage_no_copy_holds_since_the_preview_is_already_removed(
     run(retention)
     assert all(SHIP not in content for content in meetings.rows(gone))
 
-    started = _post(control_plane_url, admin, "erasure.request", sent)
-    status = _finished(control_plane_url, admin, org, started["erasure_id"])
+    started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
+    status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (0, 1), status
@@ -291,7 +264,7 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     # The next sync holds Ben's line alone, then the meeting is deleted: its restorable
     # head holds none of Ana's words, the revision below still does.
     meetings.sync(meeting_id, [("Ben Ortiz", DEMO)], [BEN], 1)
-    deleted = _post(
+    deleted = _speakers.post(
         control_plane_url,
         admin,
         "knowledge.delete",
@@ -300,8 +273,8 @@ def test_a_meeting_deleted_after_the_person_left_it_is_purged_with_its_restorabl
     assert deleted["deleted"] is True, deleted
     assert any(SHIP in content for content in meetings.rows(gone))
 
-    started = _post(control_plane_url, admin, "erasure.request", sent)
-    status = _finished(control_plane_url, admin, org, started["erasure_id"])
+    started = _speakers.post(control_plane_url, admin, "erasure.request", sent)
+    status = _speakers.finished(control_plane_url, admin, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert (status["copies_purged"], status["already_removed"]) == (1, 0), status
@@ -378,8 +351,8 @@ class _Chats:
 
 def _erased(url: str, token: str, org: str, sent: dict[str, Any]) -> dict[str, Any]:
     """The finished saga of the request `sent`, after its checks of a whole erasure."""
-    started = _post(url, token, "erasure.request", sent)
-    status = _finished(url, token, org, started["erasure_id"])
+    started = _speakers.post(url, token, "erasure.request", sent)
+    status = _speakers.finished(url, token, org, started["erasure_id"])
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status
     assert status["documents_rewritten"] == 1, status
@@ -406,7 +379,7 @@ def test_an_included_mirror_line_loses_the_persons_words_and_counts_for_a_platfo
     line = {"code": chats.mirror, "choice": "include"}
     assert status["mirror_lines"] == [{**line, "count": None}], status
     read = {"org": org, "erasure_id": status["erasure_id"]}
-    by_platform = _post(control_plane_url, platform, "erasure.status", read)
+    by_platform = _speakers.post(control_plane_url, platform, "erasure.status", read)
     assert by_platform["mirror_lines"] == [{**line, "count": 1}], by_platform
 
 

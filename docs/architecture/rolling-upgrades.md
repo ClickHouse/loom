@@ -1512,12 +1512,15 @@ in ClickHouse as before.
     withheld, skips it in its sync, refuses its other ops with `SOURCE_WORKER_OWNED`,
     and never writes it active: its only rewrite retires the row, which leaves
     `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
-    `knowledge.source.worker_assign` and its preview answer 503 `OVERLOADED`
-    (`reason: rollout_incomplete`, `retry_after_s` 30) while
+    `knowledge.source.worker_assign`, its preview, and a `knowledge.source.update` that
+    pauses or resumes an assigned source or sets its `discover_org_wide`, on or off,
+    answer 503 `OVERLOADED` (`reason: rollout_incomplete`, `retry_after_s` 30) while
     any live process of any deployment that beats into the same `loom.instances`
     reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the
-    migration's file name. The gate covers the roll forward only. N-1's
+    migration's file name. An update meets the closed gate only after an assignment
+    exists, so only when a process below the migration is live again or no heartbeat
+    has been read. The gate covers the roll forward only. N-1's
     `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
     rollback below N is unsupported while one is active: remove each with
     `knowledge.source.remove` first. This statement lists them:
@@ -15035,8 +15038,9 @@ in ClickHouse as before.
      need no gate: `kind_tags` on `source_sync.write_document` and
      `discussion_writes.write_item` adds tags only for a `github` write. The turn maps of
      its documents carry `store_kind: github`, which N-1 reads but does not key by
-     (`discussion.UID_KINDS`); no person preview matches those keys yet, so either build
-     finds a GitHub commenter by the login given as a name. The answer fields
+     (`discussion.UID_KINDS`); the person preview of neither build matches those keys,
+     so either finds a GitHub commenter by the login given as a name (rule 773 names the
+     build whose preview matches them). The answer fields
      `repositories` (on the probe, on check and in the sync block) are additive; an older
      dashboard ignores them. `tests/unit/test_knowledge_source_github.py` checks the
      gate; the mixed-version gate does not check this rule.
@@ -18253,7 +18257,70 @@ in ClickHouse as before.
      mixed-version gate does not check this rule: it drives each build over HTTP, and no op
      writes entity records yet, so it has no person-kind write to send.
 
-772. **A personal agent token reads its creator's connected accounts live** (no
+772. **A refused `namespace.restore` or `namespace.rollback` names its rows, and each
+     refuses a deleted text before it writes a memory row** (no migration, no stored
+     form; wire change: the `detail` fields `refused_rows` and `refused_rows_total`): N
+     answers the two ops' 422 `BLACKLISTED` and 422 `VALIDATION_FAILED` with `reason`
+     `forgotten` with the refused rows in `refused_rows`, their count in
+     `refused_rows_total` and a message that names the first of them. N reads the texts
+     the target's writers deleted before a restore's first batch of memory rows and
+     before a rollback's first write, and a call that read refuses writes no memory row.
+     N-1 answers the same status, codes and `reason` with neither field and names no
+     row. It reads no deleted text ahead of its writes: its write fence refuses the batch
+     that holds the row, and the batches before it stay written. While both builds serve,
+     a refused call names its rows, and leaves no earlier batch, when the replica that
+     takes it runs N. N counts one hit of a pattern (`hit_count`) for each row the
+     pattern refuses, and N-1 one for the call. Both builds refuse the same calls and
+     write the same rows for a call they admit, nothing is stored in another form and no
+     fleet gate holds the answer, so a rollback needs no step.
+     `tests/unit/test_copy_refusal_names_rows.py` and
+     `tests/integration/test_copy_refusal_names_rows.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+773. **A person preview finds native items by user id, and an erasure selects what names
+     no speaker** (`392_speaker_unnamed_label_gate.sql`, no statement;
+     `scopes.UNNAMED_LABEL_MIGRATION`): N's `erasure.speaker_preview` takes a `linear` or
+     `notion` upstream id and a code-host user id `github:id:<n>`, keys every block by them
+     (`speaker_match.keys_items`), and answers them in `matched_ids`, so a request built
+     from its answer carries them in `upstream_ids`. N-1 refuses a `linear` or `notion`
+     upstream id with 422 and takes `github:id:<n>` for a login, which no change-history
+     row writes, so it finds none of those items: a preview by user id is run again once
+     every replica runs N. N takes a user id as its kind's maps store it
+     (`speaker_match.item_id`: a `linear` or `notion` UUID lower-cased, a `notion` one
+     dashed) and refuses with 422 one they never store (a `github:id:` value that is not a
+     plain positive number, a `linear` or `notion` id that is no UUID), which N-1 refuses
+     or takes for a login. Both builds' requests accept any `KIND:ID` upstream id, and both
+     builds' sagas and keep-out entries key by it (`uid:<kind>:<id>`). N lists and selects,
+     under `(unnamed)` (`speaker_match.UNNAMED`), the person's turns that carry no label (a
+     Notion page's blocks) and, in a document of any kind, a participant entry of theirs
+     with no name and no turn (an attendee or a mail recipient listed by email alone).
+     N-1 lists such a document with no name, and its confirmation reads it as left out;
+     N-1's saga selects no turn or entry by that label, and its census does not count
+     them. So N's confirmation of a request that selects `(unnamed)` in a document answers
+     503 `OVERLOADED`, `reason: "rollout_incomplete"`, until `machines.require_fleet` says
+     every live replica runs migration 392, erasing nothing; a request that leaves such a
+     document out, or narrows it to other names, is stored as before. Once the gate opens
+     no N-1 replica runs the saga, and no N-1 write reads its keep-out entries until a
+     rollback below 392. A confirmation that reaches an N-1 replica, which predates the
+     gate, runs as N-1's own erasure and leaves those turns and entries, and so does a saga
+     N-1 finishes after such a rollback. After it, an N-1 write does not apply a narrowed
+     document's `(unnamed)` selection either: the entry holds a narrowed document's kept
+     labels as name hashes (`SuppressionEntry.selected_for`), and N-1 selects a turn with
+     no label or an entry with no name by none of them, so the next sync of a document
+     narrowed with `(unnamed)` kept writes the person's unlabelled turns and nameless entry
+     back; an entry that did not narrow the document selects every matched turn and entry
+     on both builds. An erasure confirmed while the upgrade ran, and one whose turns or
+     entries N-1 left or wrote back after such a rollback, is previewed and requested again
+     once every replica runs N. The answer adds no field N-1's clients do not read, and an `unchecked` line's
+     hint, which names the id to give, is text either build's clients show as sent. A
+     `notion` source answers `no_author_ids` under a name alone too
+     (`KindSpec.names_authors`): its blocks name no speaker. `tests/unit/test_speaker_preview_added_kinds.py` and
+     `tests/unit/test_speaker_preview_ids.py` check the preview,
+     `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
+     the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
+     mixed-version gate does not check this rule.
+
+774. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads

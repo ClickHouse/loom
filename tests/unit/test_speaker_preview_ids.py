@@ -36,6 +36,7 @@ CHAT = KnowledgeSource(
     kind="slack",
     source_id="11111111-2222-4333-8444-000000000002",
 )
+ANA_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # a tracker or wiki user id
 
 
 @pytest.fixture
@@ -289,9 +290,9 @@ async def test_the_search_forms_hold_each_form_once_emails_then_ids_then_names(
     )
     world.directory = {"general": MemberNames(names={"U07": "Ana Ruiz"})}
     world.docs = [_thread()]
-    ids = _ids(
-        emails=["ana@acme.com"], speaker_names=["Ana Ruiz"], upstream_ids=["github:octo-ana"]
-    )
+    # A user id keys items alone: no text names the person by it.
+    upstream = ["github:octo-ana", "github:id:4242", f"linear:{ANA_UID}"]
+    ids = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"], upstream_ids=upstream)
     out = await _preview(world, identifiers=ids)
     assert out.search_forms == [
         "ana@acme.com",
@@ -323,7 +324,7 @@ async def test_no_stored_record_nor_the_audit_row_holds_an_id_in_clear(world: Wo
 @pytest.mark.parametrize(
     ("value", "text"),
     [
-        ("tracker:7", "KIND one of github"),
+        ("tracker:7", "KIND one of github, linear, notion;"),
         ("slack:U07", "give a chat member id as slack_user_ids"),
         ("github:", "KIND:ID"),
         ("octo", "KIND:ID"),
@@ -336,8 +337,37 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
         _input(identifiers=_ids(upstream_ids=[value]))
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "github:id:octo",
+        "github:id:0",
+        "github:id:04242",
+        "linear:u-ana-1",
+        f"linear:{ANA_UID.replace('-', '')}",
+        f"notion:{ANA_UID[:-1]}",
+        "notion:u-ana-1",
+    ],
+)
+def test_a_user_id_its_kind_s_maps_never_store_is_refused(value: str) -> None:
+    """Such an id matches no one: answered as supplied, it would clear the source's
+    unchecked line while nothing of the person was found."""
+    forms = "github:id:<number>, linear:<user id>, notion:<user id>"
+    with pytest.raises(PydanticValidationError, match=f"a user id is one of {forms},"):
+        _input(identifiers=_ids(upstream_ids=[value]))
+
+
+def test_a_user_id_is_taken_as_its_kind_s_maps_store_it() -> None:
+    """A tracker or wiki UUID copied upper-cased, and a wiki's without its dashes, is
+    written in the API's lower-case dashed form; a login stays as given."""
+    given = [f"linear:{ANA_UID.upper()}", f"notion:{ANA_UID.replace('-', '').upper()}"]
+    ids = _input(identifiers=_ids(upstream_ids=[*given, "github:Octo"])).identifiers
+    assert ids.upstream_ids == [f"linear:{ANA_UID}", f"notion:{ANA_UID}", "github:Octo"]
+
+
 def test_an_upstream_id_alone_names_the_person_and_twenty_is_the_most() -> None:
-    assert _input(identifiers=_ids(upstream_ids=["github:octo"])).identifiers.upstream_ids
+    for value in ("github:octo", "github:id:4242", f"linear:{ANA_UID}", f"notion:{ANA_UID}"):
+        assert _input(identifiers=_ids(upstream_ids=[value])).identifiers.upstream_ids
     with pytest.raises(PydanticValidationError, match="at most 20 items"):
         _input(identifiers=_ids(upstream_ids=[f"github:u{i}" for i in range(21)]))
 

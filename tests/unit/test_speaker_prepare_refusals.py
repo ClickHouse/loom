@@ -2,16 +2,18 @@
 does: a namespace at its keep-out cap, a hash that is not the record's, a mirror the
 preview did not list, a passage of the person changed or moved since the preview, and a
 fleet in which a replica cannot yet read the versions below the heads of the scope's
-namespaces, which every request waits for. A passage the source removed refuses nothing
-once the fleet can, whether a copy still holds it or none does, and an entry holds the
-person's upstream ids only once every replica reads them.
+namespaces, which every request waits for, or select the person's entry under `(unnamed)`.
+A passage the source removed refuses nothing once the fleet can, whether a copy still holds
+it or none does, and an entry holds the person's upstream ids only once every replica reads
+them.
 
 A defect these fail on: a refusal answered after a write, a closed fleet gate that lets a
 request through or writes an upstream id hash, a request accepted while a replica behind
 would judge a decision, or read a scope namespace or an included mirror, by the heads
 alone, a scope stored without the key such a replica refuses, or with the mirror key and
-no mirror included, a moved passage erased without a new preview, a removed one refused,
-and a gate number that no longer names its migration.
+no mirror included, `(unnamed)` selected while a replica behind would leave what it names,
+a moved passage erased without a new preview, a removed one refused, and a gate number
+that no longer names its migration.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from server.erasure.domain.scopes import (
     PERSON_SOURCES_MIGRATION,
     SCOPE_VERSIONS_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
+    UNNAMED_LABEL_MIGRATION,
 )
 from server.erasure.store import speaker_items
 from server.knowledge.app import speaker_documents
@@ -84,8 +87,11 @@ def _body(
     sha: str | None = None,
     upstream_ids: Sequence[str] = (),
     mirrors: Mapping[str, str] | None = None,
+    selection: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> ErasureRequestInput:
-    req = sw.request(preview_id=PREVIEW_ID, upstream_ids=upstream_ids, mirrors=mirrors)
+    req = sw.request(
+        preview_id=PREVIEW_ID, upstream_ids=upstream_ids, mirrors=mirrors, selection=selection
+    )
     return ErasureRequestInput(
         org=ORG,
         scope_type="speaker",
@@ -217,11 +223,38 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
     assert await speaker_saga.step_suppress(plain) == 1
 
 
+ATTENDED = "zoom://acme/meetings/attended"
+
+
+async def test_a_selected_unnamed_entry_waits_for_every_replica_to_select_it(
+    world: World,
+) -> None:
+    """Ana attended by email alone, with no name and no turn: her entry is listed under
+    `(unnamed)`, which a replica behind selects nothing by. A confirmation that selects it
+    refuses until every replica runs the build that does, writing nothing; one that leaves
+    the document out does not wait."""
+    attended = sw.timed(
+        ATTENDED, [("Ben Ode", DEMO, 9_000)], (sw.Participant("", sw.EMAIL, ""), sw.BEN)
+    )
+    world.add(attended)
+    world.preview(attended)
+    world.fleet_runs = UNNAMED_LABEL_MIGRATION - 1
+    with pytest.raises(OverloadedError) as e:
+        await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert e.value.extra.get("reason") == "rollout_incomplete"
+    assert world.calls == [] and world.entries == {}
+    left = sm.preview_sha256({NS: sm.preview_namespace_sha256({ATTENDED: []}, {})})
+    assert await _answer(_body(world, sha=left, selection={NS: {ATTENDED: []}})) == "accepted"
+    world.fleet_runs = UNNAMED_LABEL_MIGRATION
+    assert await _answer(_body(world)) == "accepted"
+
+
 def test_the_gates_name_their_migrations_in_order() -> None:
-    """A renumbered gate file fails here, not silently in the confirmation's gate, and the
-    confirmation's gate, the only one a speaker request waits for, implies the mirror's,
-    the person sources', the one an entry's upstream ids wait for, the speaker scope's and
-    the read receipts' person columns."""
+    """A renumbered gate file fails here, not silently in the confirmation's gate, the
+    confirmation's gate implies the mirror's, the person sources', the one an entry's
+    upstream ids wait for, the speaker scope's and the read receipts' person columns, and
+    the gate of `(unnamed)`, which a request selecting it waits for instead, implies the
+    confirmation's."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
@@ -233,6 +266,9 @@ def test_the_gates_name_their_migrations_in_order() -> None:
     assert SCOPE_VERSIONS_MIGRATION > MIRROR_VERSIONS_MIGRATION
     assert SCOPE_VERSIONS_MIGRATION > SPEAKER_ERASURE_MIGRATION
     assert SCOPE_VERSIONS_MIGRATION > read_receipts.MIGRATION_V2
+    unnamed = MIGRATIONS_DIR / f"{UNNAMED_LABEL_MIGRATION:03d}_speaker_unnamed_label_gate.sql"
+    assert "UNNAMED_LABEL_MIGRATION" in unnamed.read_text()
+    assert UNNAMED_LABEL_MIGRATION > SCOPE_VERSIONS_MIGRATION
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:

@@ -61,7 +61,10 @@ and answers `documents_pending` 0, as for any mirrored source. An assigned sourc
 its own rule for who removes it and what the answer counts.
 `knowledge.source.check`, `rotate`, `push_configure`, `push_status` and
 `push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
-for any change but `paused`, which pauses or resumes it. `sync_now` records a refresh
+for a change the source does not take, where the field's own refusal does not answer
+first; `paused`, which pauses or resumes it, is one of
+[the changes it takes](../features/knowledge.md#what-update-changes-on-a-worker-source).
+`sync_now` records a refresh
 request for a registration that keeps copies
 ([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))
 and for an assigned source. The refusal
@@ -4533,10 +4536,11 @@ deployment's operator creates and installs:
   GitHub's numeric user id as `id:<n>` (`store_kind: github`; the turn map's
   `uid:github:id:<n>` speaker key), a form no login takes, so the key never matches a
   login of digits, which the code plane's change history keys as `github:<login>`. A bot
-  or App account is marked non-human. The person preview does not match these keys yet
-  (`KindSpec.authors_unkeyed`): it answers a `github` source `no_author_ids`, and a
-  person's login given as a name finds their issues and comments by their turns' labels
-  when it holds at least three letters, the least a name may hold
+  or App account is marked non-human. The person preview matches these keys by the user
+  id given as an upstream id (`KindSpec.author_id_form`, `github:id:<number>`), and
+  answers a `github` source `no_author_ids` while the request gives none; a person's
+  login given as a name also finds their issues and comments by their turns' labels when
+  it holds at least three letters, the least a name may hold
   (`person_hash.MIN_NAME_CHARS`); a shorter login finds none. Every write goes through
   `native_write.write_native`, which runs the speaker suppression, so a person erasure's
   keep-out leaves the turns of a person it names out of every later write
@@ -4977,8 +4981,10 @@ projects only. The turn is `source_sync_linear_teams`.
   `linear://<organization>/issue/<id>`, titled `<identifier> <title>`, linked to its
   page, with its comments as turns (`kinds.issues.compose_issue`), each author a
   participant keyed by the tracker's user id (`uid:linear:<id>`, an integration marked
-  non-human). Its tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A
-  project, a project update and a customer request are plain documents at
+  non-human), which a person preview matches by the id given as `linear:<user id>`. Its
+  tags are `team:`, `project:`, `state:`, `label:` and `priority:`. A project, a project
+  update and a customer request are plain documents, which name their authors by display
+  name alone, at
   `linear://<organization>/project/<id>`, `project-update/<id>` and
   `customer-request/<id>`; a project document lives at its own link, as a project item's
   do. An address names the organization and the node, never the team, so an issue moved
