@@ -198,6 +198,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # The operators it lets into its namespaces: a platform grant is its admins' call,
         # and grants.revoke ends one.
         "org.platform_grants",
+        # Its owner address, where an owner claim for the org is mailed.
+        "org.owner.get",
+        "org.owner.set",
         # Its default retention: a lower value deletes the older rows of every namespace
         # that follows it. The read, org.retention, stays callable.
         "org.set_retention",

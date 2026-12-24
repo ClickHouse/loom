@@ -1774,6 +1774,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.issuers.set", true, false, &["org"], &[]),
     ("org.issuers.get", true, false, &["org"], &[]),
     ("org.issuers.delete", true, false, &["org"], &[]),
+    ("org.owner.get", true, false, &["org"], &[]),
+    ("org.owner.set", true, false, &["org"], &[]),
     ("org.domain.add", true, false, &["org"], &[]),
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
@@ -120244,16 +120246,27 @@ pub struct OrgCreateInput {
         deserialize_with = "present_value"
     )]
     pub display_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub owner_email: Option<String>,
 }
 impl OrgCreateInput {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             display_name: None,
+            owner_email: None,
         }
     }
     pub fn display_name(mut self, display_name: impl Into<String>) -> Self {
         self.display_name = Some(display_name.into());
+        self
+    }
+    pub fn owner_email(mut self, owner_email: impl Into<String>) -> Self {
+        self.owner_email = Some(owner_email.into());
         self
     }
     pub async fn send(
@@ -120931,6 +120944,84 @@ impl OrgModelCallsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwner {
+    pub org: String,
+    pub owner_email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgOwnerGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgOwnerGetInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgOwner>, crate::CallFailure> {
+        client.call("org.owner.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerSet {
+    pub org: String,
+    pub owner_email: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub owner_email: String,
+}
+impl OrgOwnerSetInput {
+    pub fn new(owner_email: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            owner_email: owner_email.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgOwnerSet>, crate::CallFailure> {
+        client.call("org.owner.set", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum PlatformGrantEntryRole {
@@ -121581,6 +121672,12 @@ pub struct OrgUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub owner_email: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub state: Option<Option<OrgUpdateInputState>>,
@@ -121604,6 +121701,7 @@ impl OrgUpdateInput {
             version: version.into(),
             display_name: None,
             reissue_owner_claim: None,
+            owner_email: None,
             state: None,
             add_org_admin: None,
             remove_org_admin: None,
@@ -121619,6 +121717,10 @@ impl OrgUpdateInput {
     }
     pub fn reissue_owner_claim(mut self, reissue_owner_claim: bool) -> Self {
         self.reissue_owner_claim = Some(reissue_owner_claim);
+        self
+    }
+    pub fn owner_email(mut self, owner_email: impl Into<String>) -> Self {
+        self.owner_email = Some(owner_email.into());
         self
     }
     pub fn state(mut self, state: OrgUpdateInputState) -> Self {

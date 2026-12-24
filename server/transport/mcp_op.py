@@ -591,6 +591,15 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Users page, under Operator access",
         "the CLI's `loom call` with this operation",
     ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
     "extraction_policy.set": _EXTRACTION_RULES,

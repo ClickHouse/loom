@@ -84,13 +84,15 @@ class _Directory:
             return self._update(body)
         if route == "/claimed":
             return self._claimed(body)
+        if route == "/owner":
+            return self._owner(body)
         if route == "":
             return {"orgs": [], "params": kw["params"]}
         raise AssertionError(route)
 
     def _create(self, body: dict[str, Any]) -> dict[str, Any]:
         digest = org_names.request_hash(
-            body["name"], body["display_name"], body["origin"], body["nonce"]
+            body["name"], body["display_name"], body["origin"], body["nonce"], body["owner_email"]
         )
         row = self.rows.get(body["name"])
         if row is not None:
@@ -113,6 +115,7 @@ class _Directory:
             "owner_claim_expires_at": self.now + timedelta(seconds=body["owner_claim_ttl_s"]),
             "owner_claim_version": 1,
             "claimed_at": None,
+            "owner_email": body["owner_email"],
         }
         return self._answer(row)
 
@@ -130,6 +133,16 @@ class _Directory:
             row["display_name"] = body["display_name"]
         row["version"] += 1
         return self._answer(row)
+
+    def _owner(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The router's `set_owner`, which serves only the cell the org is placed on."""
+        row = self.rows[body["name"]]
+        assert row["cell"] == settings.cell
+        changed = row["owner_email"] != body["owner_email"]
+        if changed:
+            row["owner_email"] = body["owner_email"]
+            row["version"] += 1
+        return {**self._answer(row), "changed": changed}
 
     def _claimed(self, body: dict[str, Any]) -> dict[str, Any]:
         row = self.rows[body["org"]]
@@ -313,7 +326,7 @@ async def test_a_sign_up_replay_never_reissues_nor_answers_a_reissued_claim(
     row, claim = await replay()
     assert claim == "" and row["owner_claim_version"] == 2
     found = await directory.claimable("acme")
-    assert found is not None and not found.binds_email and found.admits(reissued)
+    assert found is not None and found.bound_email(reissued, "ann@x.com") == ""
 
 
 async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directory) -> None:
@@ -1989,10 +2002,13 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     # Only the POST that created the org shows the claim: a log reader's replay gets none.
     assert second.status_code == 200 and claim not in second.text
     assert counted.rows == counts and created == [1]
-    # No directory column holds the email or an unkeyed hash of it, and each write names
-    # the sign-up as its actor, never the person: the router audits the actor.
+    # The verified email is the org's owner address, and no other column holds it or an
+    # unkeyed hash of it; each write names the sign-up as its actor, never the person: the
+    # router audits the actor.
     row = directory.rows["acme"]
-    assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
+    assert row["owner_email"] == "ann@x.com"
+    others = [v for k, v in row.items() if k != "owner_email" and isinstance(v, str)]
+    assert all("ann" not in value.lower() for value in others)
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
     assert {b["actor"] for b in directory.bodies if "actor" in b} == {org_signup._ACTOR}
     found = asyncio.run(directory.claimable("acme"))
@@ -2223,6 +2239,7 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "suspended_at": None,
                 "deleting_at": None,
                 "deleted_at": None,
+                "owner_email": kw.get("owner_email", ""),
             }
         )
         return rows[name]

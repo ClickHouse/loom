@@ -396,7 +396,7 @@ describe("Orgs", () => {
     expect(api.createOrg).not.toHaveBeenCalled();
     fireEvent.change(name, { target: { value: "new-org" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
-    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", ""));
+    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", "", ""));
 
     const shown = await screen.findByRole("dialog", { name: "Owner claim for new-org" });
     expect(within(shown).getByText(CLAIM)).toBeInTheDocument();
@@ -407,6 +407,22 @@ describe("Orgs", () => {
     expect(stored.join("\n")).not.toContain(CLAIM);
     await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByText(CLAIM)).toBeNull());
+  });
+
+  it("creates an org whose owner claim is mailed to the owner's email and shows no claim", async () => {
+    api.createOrg.mockImplementation(async (name: string) => ({
+      ...claimed(org({ name, version: 1, claimed_at: null })),
+      owner_claim: "",
+    }));
+    render(<Orgs />);
+    await userEvent.click(await screen.findByRole("button", { name: "Create org" }));
+    const dialog = await screen.findByRole("dialog", { name: "Create org" });
+    fireEvent.change(within(dialog).getByLabelText(/^Name/), { target: { value: "new-org" } });
+    fireEvent.change(within(dialog).getByLabelText(/Owner's email/), { target: { value: " ann@x.com " } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(api.createOrg).toHaveBeenCalledWith("new-org", "", "ann@x.com"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("new-org's owner claim was mailed to ann@x.com", "ok"));
+    expect(screen.queryByRole("dialog", { name: "Owner claim for new-org" })).toBeNull();
   });
 
   it("reissues an owner claim at the row's version and keeps it out of the row", async () => {

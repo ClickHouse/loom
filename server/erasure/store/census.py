@@ -1497,9 +1497,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.org_directory": (
-        "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
-        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+        "with no router, each org's row: display name, origin, owner address, version, state, "
+        "when it was suspended, moved to deleting and deleted, and its owner claim's hash and "
+        "times; no memory, no subject. A deleted org's row is kept, with no display name or "
+        "owner address, so its name stays retired."
     ),
     "loom.org_deletions": (
         "with no router, the org_delete job's record of each org it erases: its step, its "

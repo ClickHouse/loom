@@ -14185,6 +14185,29 @@ fn org_issuers_delete() {
     assert!(encoded.is_object());
 }
 #[test]
+fn org_owner_get() {
+    let value: clickhouse_loom::OrgOwnerGetInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwner =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn org_owner_set() {
+    let value: clickhouse_loom::OrgOwnerSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgOwnerSet =
+        serde_json::from_str("{\"org\":\"sample\",\"owner_email\":\"sample\",\"changed\":false}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_domain_add() {
     let value: clickhouse_loom::OrgDomainAddInput =
         serde_json::from_str("{\"org\":\"sample\",\"domain\":\"sample\"}").unwrap();

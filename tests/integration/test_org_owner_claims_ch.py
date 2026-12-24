@@ -3,8 +3,9 @@ authority, ClickHouse migration 175): org.create writes the org's `loom.org_dire
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
-and removing an org admin ends only that org's org_admin tokens of the subject. Needs
-LOOM_CH_HOST."""
+removing an org admin ends only that org's org_admin tokens of the subject, and a create
+that names an owner address keeps it and mails a claim bound to it, under a test mailer.
+Needs LOOM_CH_HOST."""
 
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ from server.identity.api.models_org import (
     OrgUpdateInput,
 )
 from server.identity.api.models_org_admins import OrgAdminChangeInput
-from server.identity.app import account_admin, org_admin_changes
+from server.identity.app import account_admin, mail, org_admin_changes
 from server.identity.app import orgs as handlers
 from server.identity.store import namespace_census
 from server.identity.store import namespaces as namespaces_repo
@@ -105,6 +106,44 @@ async def test_a_create_writes_its_row_and_its_replay_answers_the_same_claim() -
         None,
     )
     assert org in [o.name for o in listed.orgs]
+
+
+async def test_a_create_naming_an_owner_mails_a_claim_whose_redeem_makes_the_owner_org_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    org = unique_org("mailed")
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(
+            OrgCreateInput(name=org, owner_email=" Owner@Example.test")
+        )
+    assert made.owner_claim == ""
+    [letter] = sent
+    assert (letter["to"], letter["org"]) == ("owner@example.test", org)
+    assert letter["url"] == made.claim_url
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
+    found = await local_orgs.claimable(org)
+    assert found is not None and not found.admits(letter["claim"])
+    assert found.bound_email(letter["claim"], "OWNER@example.test") == "OWNER@example.test"
+    password_hash = await hash_password_off_loop("a long enough password")
+    page = await org_claims._redeem_new_account(
+        found, letter["claim"], "owner@example.test", "owner", "owner@example.test", password_hash
+    )
+    assert page.status_code == 200
+    assert await org_admins.admins(org) == {"owner"}
+    assert await namespaces_repo.holds_account(org, "owner")
+    # Nothing is written for the platform admin who created the org.
+    assert not await namespaces_repo.holds_account(org, ADMIN.subject)
+    spent = await local_orgs.claimable(org)
+    assert spent is None or not spent.admits(letter["claim"], "owner@example.test")
+    assert (await local_orgs.get(org))["owner_email"] == "owner@example.test"
 
 
 async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one() -> None:

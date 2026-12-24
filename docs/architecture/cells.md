@@ -1986,25 +1986,28 @@ cell.
 ### Owner claims
 
 `org.create` and a verified self-service sign-up answer a one-time owner claim, which is how
-an org gets its first org admin. Backfilled and configured orgs get none, nor does an org
-created before owner claims: a platform admin issues one with
+an org gets its first org admin. An `org.create` that names `owner_email` mails the claim to
+that address instead and answers none. Backfilled and configured orgs get none, nor does an
+org created before owner claims: a platform admin issues one with
 `org.update(reissue_owner_claim)`, and with no router so does the host
 ([with no router](#with-no-router)).
 
 - **The claim.** S is an HMAC under a key the first cell derives from its root secret, over
   the length-prefixed org, its create request's hash and its claim version
-  (`server/core/org_admins.py`). The directory stores only `owner_claim_sha256`, a SHA-256
-  over S, the org and, for a sign-up's own claim, the verified email (router migration
-  `007_org_owner_claim.sql`), with its expiry (`LOOM_ORG_OWNER_CLAIM_TTL_HOURS`) and claim
-  version. S is 32 bytes of key material, so the hash cannot be tested against candidate
-  emails, and the directory holds no email. A reissued claim covers no email. A replayed
-  create recomputes S and answers it while the org is unclaimed and unexpired, and none once
-  it is claimed or expired. A platform admin's replay also answers the claim the admin
-  reissued, and after a rotation of the first cell's root secret, when the recomputed S no
-  longer matches, it reissues the claim. A sign-up's replay never answers a reissued claim
-  and never reissues. The sync worker copies the claim columns into `loom.orgs`.
-- **The landing.** The owner posts the org, S and, for a sign-up's own claim, the email to
-  `/org/claim` on the org's cell: in a form, never in a URL, where logs and history would
+  (`server/core/org_admins.py`). The directory stores S only as `owner_claim_sha256`, a
+  SHA-256 over S, the org and the email the claim is bound to, empty for an unbound claim
+  (router migration `007_org_owner_claim.sql`), with its expiry
+  (`LOOM_ORG_OWNER_CLAIM_TTL_HOURS`) and claim version. A sign-up's claim is bound to its
+  verified email, a claim `org.create` or a reissue mails to the address it was sent to, and
+  a claim answered in the response to no email. The binding is read from the hash alone: a
+  check tries the posted email, then none, and a bound claim admits only with its email. A
+  replayed create recomputes S and answers it while the org is unclaimed and unexpired, and
+  none once it is claimed or expired. A platform admin's replay also answers the claim the
+  admin reissued, and after a rotation of the first cell's root secret, when the recomputed
+  S no longer matches, it reissues the claim. A sign-up's replay never answers a reissued
+  claim and never reissues. The sync worker copies the claim columns into `loom.orgs`.
+- **The landing.** The owner posts the org, S and, for a claim bound to an email, the email
+  to `/org/claim` on the org's cell: in a form, never in a URL, where logs and history would
   keep it. The landing checks the post against the cell's copy and that the cell holds the
   org, writes nothing, sets no cookie, and answers a page that names the org and carries the
   claim in a same-origin redeem form. The claim URL org.create, its replay and a reissue
@@ -2049,8 +2052,8 @@ created before owner claims: a platform admin issues one with
   it. As under JIT, a grant already made to that name is the owner's. The redeem makes none
   where JIT would make none, beside an active password account of the email or a revoked
   account of it, and answers 503, spending nothing, when a JIT sign-in of the email lands
-  meanwhile, so the retry binds that account. A sign-up's own claim needs the email it was
-  made for. Under `'password'` the owner chooses an account name (its subject and first
+  meanwhile, so the retry binds that account. A claim bound to an email needs the email it
+  was made for. Under `'password'` the owner chooses an account name (its subject and first
   namespace, under self-signup's rules) and a password, and signs in at the org's cell host
   from then on: the page the redeem answers links the sign-in with the org (`/?org=<org>`),
   which fills in its Org field, since a sign-in that names no org signs in to the default
@@ -2084,6 +2087,27 @@ created before owner claims: a platform admin issues one with
   whose redeem adds one more org admin. `org.list(unclaimed_before=<time>)` lists the
   created orgs whose claim expired unredeemed before it; deleting one is `org.delete`'s, a
   release later.
+- **The owner address.** The directory row keeps the org's `owner_email` (migration
+  `398_org_owner_email.sql`, router migration `012_org_owner_email.sql`): the address
+  `org.create` named or a sign-up verified, trimmed and lowercased, empty for an org created
+  without one. The create's request hash covers it, so a create of the name with another
+  address answers `ORG_EXISTS`. A create that names one refuses with 409
+  `PRECONDITION_FAILED` (`no_mail`) before writing anything where the deployment sends no
+  mail, and answers 503 (`claim_not_mailed`) when the mail server did not take the mail: the
+  org exists, and the retried create, a replay, mails the same claim again.
+  `org.update(reissue_owner_claim)` with `owner_email` binds the new claim to that address
+  and mails it there; the row's address stays as it is. An org admin of the org, or a
+  platform admin, reads the address with `org.owner.get`. Only an org admin changes it, with
+  `org.owner.set` on a token of the org its principal uses itself (`authz.org_reach`): a
+  platform admin of another org and a `*`, scoped or delegated token are refused, as is a
+  third-party client's session. The org's cell serves both, and the router takes the change
+  only from the cell the org is placed on (404 for another) and only for an active or
+  suspended org. No audit row holds the address, since `loom.audit_log` outlives the org:
+  `org.create`'s and `org.update`'s record whether one was named, `org.owner.set`'s whether
+  it changed, and the router's `org_owner_set` the version. The deletion's tombstone blanks
+  it. The cell's copy in `loom.orgs` has no address, so a directory restore that rewound a
+  change of it carries nothing back. Under the Postgres authority with no router there is no
+  directory, and both ops answer 503 `ORG_REGISTRY_UNAVAILABLE`.
 
 ### Self-service sign-up
 
@@ -2104,12 +2128,12 @@ authority 503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES
 - The link is the org, the display name, the email, a 24-hour expiry and a nonce, sealed
   under the root secret, so a proxy or access log of the URL holds no email. Its
   `GET /org/signup/verify` changes nothing (mail scanners open links) and answers a page
-  whose form posts the link back. Only that POST acts, and only the POST that creates the org
-  shows its claim. A directory row with this link's request hash (the name, the display
-  name, the origin `self_service` and the nonce, never the email) is a replay, which answers
-  the org without the claim and counts no limit, so whoever reads the link in a log after
-  its owner confirmed it gets no claim. Under `'oidc'` an email that already reaches an
-  account is refused before anything is created, since its owner could not redeem the claim.
+  whose form posts the link back. Only that POST acts, and only the POST that creates the
+  org shows its claim. A directory row with this link's request hash (the name, the display
+  name, the origin `self_service`, the nonce and the email) is a replay, which answers the
+  org without the claim and counts no limit, so whoever reads the link in a log after its
+  owner confirmed it gets no claim. Under `'oidc'` an email that already reaches an account
+  is refused before anything is created, since its owner could not redeem the claim.
 - Limits reuse `loom.auth_attempts`, whose keys are stored only as HMACs. Every per-email
   limit counts the mailbox: the address after NFKC, trimming and lowercasing, with the
   domain as its IDNA A-label, a `+tag` dropped, and dots dropped at a provider whose

@@ -1,7 +1,8 @@
 """The emails Loom sends over SMTP when `smtp_url`, `mail_from` and `public_base_url` are
 set: `grants.invite`'s invitation link and its notice to a person granted at once,
 `namespace.join`'s email telling a namespace's admins of a new request, the link that
-verifies a self-service org sign-up, and the list of a person's orgs that `/org/find` sends.
+verifies a self-service org sign-up, the owner claim of an org created or reissued with an
+`owner_email`, and the list of a person's orgs that `/org/find` sends.
 A failed send is logged and reported as not sent: the invitation stands, and whoever made
 it copies the link instead, the grant stands untold, or the request waits in the
 dashboard. A removal of documents for good tells the namespace's admins which source lost
@@ -110,6 +111,19 @@ def _org_signup(to: str, *, org: str, url: str) -> EmailMessage:
         f"Someone signed up for the Loom org {org} with this address.\n\n"
         f"To create it, open this link and confirm:\n{url}\n\n"
         "The link works for 24 hours. If you did not sign up, ignore this email.\n"
+    )
+    return msg
+
+
+def _owner_claim(to: str, *, org: str, claim: str, url: str, expires_at: datetime) -> EmailMessage:
+    # The org's name only: a display name is text the operator chose, and this mail goes out
+    # from the operator's address. The claim is in the text, never in the link.
+    until = expires_at.astimezone(UTC).strftime("%d %B %Y, %H:%M UTC")
+    msg = _addressed(to, f"Claim the Loom org {org}")
+    msg.set_content(
+        f"The Loom org {org} was made for this address. To become its admin, open\n{url}\n"
+        f"and enter the org {org}, this address and this owner claim:\n\n{claim}\n\n"
+        f"The claim works once, until {until}. If you did not expect it, ignore this email.\n"
     )
     return msg
 
@@ -241,6 +255,16 @@ async def send_org_signup(to: str, *, org: str, url: str) -> bool:
     """Mail `to` the link that verifies its sign-up for `org`; True when the mail server
     took it."""
     return await _deliver(lambda: _org_signup(to, org=org, url=url))
+
+
+async def send_owner_claim(
+    to: str, *, org: str, claim: str, url: str, expires_at: datetime
+) -> bool:
+    """Mail `to`, the address `claim` is bound to, the owner claim of `org` and where to
+    post it; True when the mail server took it."""
+    return await _deliver(
+        lambda: _owner_claim(to, org=org, claim=claim, url=url, expires_at=expires_at)
+    )
 
 
 async def send_org_list(to: str, orgs: list[tuple[str, str]]) -> bool:

@@ -53,12 +53,17 @@ def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
     return BUILT_IN_RESERVED | {n for n in configured if n} | set(extra)
 
 
-def request_hash(name: str, display_name: str, origin: str, nonce: str = "") -> bytes:
+def request_hash(
+    name: str, display_name: str, origin: str, nonce: str = "", owner_email: str = ""
+) -> bytes:
     """A create request's SHA-256 over its length-prefixed fields, so the same request,
     however its fields were ordered on the wire, hashes the same. A sign-up's link nonce
-    is a fourth field; a platform admin's create has none."""
+    is a fourth field, which a platform admin's create sends empty, and the org's owner
+    address, trimmed and lowercased, a fifth; a create with neither hashes three fields."""
+    owner = owner_email.strip().lower()
+    extra = [nonce, owner] if owner else [nonce] if nonce else []
     digest = hashlib.sha256()
-    for field in (name, display_name, origin, *([nonce] if nonce else [])):
+    for field in (name, display_name, origin, *extra):
         raw = field.encode()
         digest.update(len(raw).to_bytes(4, "big") + raw)
     return digest.digest()

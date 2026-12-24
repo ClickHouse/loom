@@ -2402,6 +2402,14 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "platform_grants": [
               "body",
               "options"

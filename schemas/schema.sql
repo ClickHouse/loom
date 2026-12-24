@@ -6632,7 +6632,8 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `state` LowCardinality(String) DEFAULT 'active',
     `suspended_at` Nullable(DateTime64(3)),
     `deleting_at` Nullable(DateTime64(3)),
-    `deleted_at` Nullable(DateTime64(3))
+    `deleted_at` Nullable(DateTime64(3)),
+    `owner_email` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

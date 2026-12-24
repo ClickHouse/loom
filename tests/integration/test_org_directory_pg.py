@@ -2,9 +2,10 @@
 and 007, Postgres migrations 028 and 029): the feed in commit order, whatever build writes
 a placement; the seed; the name lock; create, its replay and its refusals; backfill of case
 variants an attach placed; the per-cell credentials; a cell's sync worker writing
-loom.orgs, which the gate reads, under the version guard; and owner claims, spent once at
-the router and copied to the cell, with the org admins a redeem makes. The first cell's org ops reach the router's
-routes in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
+loom.orgs, which the gate reads, under the version guard; owner claims, spent once at
+the router and copied to the cell, with the org admins a redeem makes; and the owner address,
+changed only from the org's cell. The first cell's org ops reach the router's routes
+in-process. Needs LOOM_ROUTER_PG_DSN (the router's) and LOOM_PG_DSN (a cell's); the
 org_delete job's run needs LOOM_CH_HOST too."""
 
 from __future__ import annotations
@@ -130,6 +131,7 @@ async def test_the_seed_feeds_every_placement_made_before_the_directory(router_d
             "009_org_deletion.sql",
             "010_identity_orgs.sql",
             "011_org_domains.sql",
+            "012_org_owner_email.sql",
         ]
         assert sorted(await _feed(conn)) == ["Acme", "zeta"]
         answer = await orgs.changes(FIRST, hashlib.sha256(TOKENS[FIRST].encode()).hexdigest(), 0)
@@ -974,6 +976,69 @@ async def test_an_owner_claim_is_spent_once_and_copied_to_the_cell(first_cell: A
     found = await org_admins.claimable("acme")
     assert found is not None and found.admits(reissued.owner_claim)
     assert not found.admits(made.owner_claim)
+
+
+async def test_an_owner_address_is_stored_at_create_and_changed_only_from_the_orgs_cell(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.api.models_org_owner import OrgOwnerGetInput, OrgOwnerSetInput
+    from server.identity.app import mail, org_owner
+
+    sent: list[dict[str, Any]] = []
+
+    async def send(to: str, **letter: Any) -> bool:
+        sent.append({"to": to, **letter})
+        return True
+
+    monkeypatch.setattr(mail, "can_send", lambda: True)
+    monkeypatch.setattr(mail, "send_owner_claim", send)
+    await org_directory_sync.sync(FIRST)
+    with acting_as(principal(Role.PLATFORM_ADMIN)):
+        made = await handlers.handle_create(
+            OrgCreateInput(name="acme", owner_email="Ann@Example.test")
+        )
+    assert made.owner_claim == "" and [m["to"] for m in sent] == ["ann@example.test"]
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory WHERE org = 'acme'")
+    assert held["owner_email"] == "ann@example.test"
+    claim = sent[0]["claim"]
+    assert bytes(held["owner_claim_sha256"]) == org_admins.stored_hash(
+        claim, "acme", "ann@example.test"
+    )
+    ann = principal(
+        Role.ORG_ADMIN, org="acme", namespaces=("ann",), subject="ann", service_account=False
+    )
+    with acting_as(ann):
+        assert (await org_owner.handle_get(OrgOwnerGetInput(org="acme"))).owner_email == (
+            "ann@example.test"
+        )
+        changed = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="bo@example.test")
+        )
+        again = await org_owner.handle_set(
+            OrgOwnerSetInput(org="acme", owner_email="BO@example.test")
+        )
+    assert changed.changed and not again.changed
+    row = await first_cell.fetchrow(
+        "SELECT owner_email, version FROM loom_router.org_directory WHERE org = 'acme'"
+    )
+    assert tuple(row) == ("bo@example.test", held["version"] + 1)
+    audited = await first_cell.fetch("SELECT action, detail::text AS detail FROM loom_router.audit")
+    assert [a["action"] for a in audited].count("org_owner_set") == 1
+    assert not [a for a in audited if "example.test" in a["detail"]]
+    # The router takes the change only from the cell the org is placed on.
+    await _cell_row(first_cell, LATER)
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await orgs.set_owner(
+            LATER,
+            hashlib.sha256(TOKENS[LATER].encode()).hexdigest(),
+            name="acme",
+            owner_email="cy@example.test",
+            actor="cy",
+        )
+    assert refused.value.status == 404
+    assert await first_cell.fetchval(
+        "SELECT owner_email FROM loom_router.org_directory WHERE org = 'acme'"
+    ) == ("bo@example.test")
 
 
 async def test_unclaimed_before_lists_only_created_orgs_whose_claim_expired(
