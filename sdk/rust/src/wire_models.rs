@@ -3338,8 +3338,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("change_note", ""),
             ("decisions", ""),
             ("derived_from", ""),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
             ("expected_draft_sha256", ""),
             ("expected_revision", "outcome"),
+            ("labels", "label_checked"),
             ("replaces", ""),
             ("audience", "audience"),
         ],
@@ -3407,6 +3410,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "memory.pin",
         &[
+            ("derived_from", "label_checked"),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
+            ("labels", "label_checked"),
             ("only_for", ""),
             ("private", ""),
             ("stage", ""),
@@ -3416,6 +3423,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "memory.set",
         &[
+            ("derived_from", "label_checked"),
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
+            ("labels", "label_checked"),
             ("only_for", ""),
             ("private", ""),
             ("stage", ""),
@@ -13930,6 +13941,10 @@ pub struct OntologyNote {
 pub struct MemorySetOutput {
     #[serde(default = "default_memory_set_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_memory_set_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_memory_set_output_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
     pub version: u64,
     #[serde(default = "default_memory_set_output_pinned")]
     pub pinned: bool,
@@ -14174,6 +14189,24 @@ pub struct MemorySetInput {
         deserialize_with = "present_value"
     )]
     pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     pub memory_key: String,
     #[serde(
         default,
@@ -14343,6 +14376,12 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub derived_from: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemorySetInput {
@@ -14355,6 +14394,9 @@ impl MemorySetInput {
             user_id: None,
             session_id: None,
             run_id: None,
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             memory_key: memory_key.into(),
             memory_type: None,
             value: value.into(),
@@ -14384,6 +14426,7 @@ impl MemorySetInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            derived_from: None,
             include_per_item: None,
         }
     }
@@ -14417,6 +14460,22 @@ impl MemorySetInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
         self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -14549,6 +14608,17 @@ impl MemorySetInput {
     }
     pub fn citations(mut self, citations: Vec<Citation>) -> Self {
         self.citations = Some(citations);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -16978,6 +17048,8 @@ pub struct SessionRow {
     pub re_ran: Integer,
     pub worked_around: Integer,
     pub mcp_calls: Integer,
+    #[serde(default = "default_session_row_memories_served")]
+    pub memories_served: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80914,6 +80986,10 @@ pub struct KnowledgeUpsertOutput {
     pub content_sha256: String,
     #[serde(default = "default_knowledge_upsert_output_last_decision")]
     pub last_decision: Option<LastDecisionOut>,
+    #[serde(default = "default_knowledge_upsert_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
+    pub label_unchecked_reason: String,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub chunks_superseded: Integer,
@@ -81107,6 +81183,24 @@ pub struct KnowledgeUpsertInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -81139,6 +81233,9 @@ impl KnowledgeUpsertInput {
             decisions: None,
             change_note: None,
             expected_draft_sha256: None,
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             include_per_item: None,
         }
     }
@@ -81272,6 +81369,22 @@ impl KnowledgeUpsertInput {
     }
     pub fn expected_draft_sha256_null(mut self) -> Self {
         self.expected_draft_sha256 = Some(None);
+        self
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -101813,6 +101926,24 @@ pub struct MemoryPinInput {
         deserialize_with = "present_value"
     )]
     pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
     pub memory_key: String,
     #[serde(
         default,
@@ -101982,6 +102113,12 @@ pub struct MemoryPinInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub derived_from: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl MemoryPinInput {
@@ -101994,6 +102131,9 @@ impl MemoryPinInput {
             user_id: None,
             session_id: None,
             run_id: None,
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             memory_key: memory_key.into(),
             memory_type: None,
             value: value.into(),
@@ -102023,6 +102163,7 @@ impl MemoryPinInput {
             dry_run: None,
             proposed: None,
             citations: None,
+            derived_from: None,
             include_per_item: None,
         }
     }
@@ -102056,6 +102197,22 @@ impl MemoryPinInput {
     }
     pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
         self
     }
     pub fn memory_type(mut self, memory_type: impl Into<String>) -> Self {
@@ -102188,6 +102345,17 @@ impl MemoryPinInput {
     }
     pub fn citations(mut self, citations: Vec<Citation>) -> Self {
         self.citations = Some(citations);
+        self
+    }
+    pub fn derived_from(
+        mut self,
+        derived_from: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.derived_from = Some(Some(derived_from.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -148840,6 +149008,12 @@ fn default_memory_search_output_derived_aggregate(
 fn default_memory_set_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_set_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_set_output_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_set_output_pinned() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -149378,6 +149552,9 @@ fn default_calibration_get_output_rule_paraphrase_p10() -> f64 {
 }
 fn default_calibration_get_output_rule_distractor_p90() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
+}
+fn default_session_row_memories_served() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_code_agent_sessions_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -159963,6 +160140,12 @@ fn default_knowledge_upsert_output_content_sha256() -> String {
 }
 fn default_knowledge_upsert_output_last_decision() -> Option<LastDecisionOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_upsert_output_duplicate_of_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")

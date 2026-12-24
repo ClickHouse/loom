@@ -3303,6 +3303,56 @@ def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
     assert sdk == [(op, 3) for op in asked]
 
 
+_CHECKED = {"label_checked": True, "label_unchecked_reason": ""}
+
+
+@pytest.mark.parametrize(
+    ("base_knows", "base_answer", "stored", "failures"),
+    [
+        pytest.param(False, {"ignored_args": ["labels"]}, True, 0, id="names-labels"),
+        pytest.param(False, {}, True, 1, id="drops-labels-silently"),
+        pytest.param(False, {"ignored_args": ["labels"]}, False, 1, id="write-lost"),
+        pytest.param(True, _CHECKED, True, 0, id="base-labels-writes"),
+        pytest.param(True, {"ignored_args": ["labels"]}, True, 1, id="base-ignores-its-field"),
+    ],
+)
+def test_a_labelled_write_is_checked_as_the_base_build_declares_it(
+    tmp_path,
+    base_knows: bool,
+    base_answer: dict[str, object],
+    stored: bool,
+    failures: int,
+) -> None:
+    """Fails when N does not compute the label of a write that declares `labels`, when a
+    base build that does not label writes drops the field without naming it or loses the
+    write, or when one that labels writes does not answer as N does."""
+    if base_knows:
+        models = tmp_path / "server" / "memory" / "api" / "models_labels.py"
+        models.parent.mkdir(parents=True)
+        models.write_text("")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    values: dict[object, object] = {}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "memory.get":
+            return {"value": values.get(body["memory_key"])}
+        assert op == "memory.set" and body["labels"] == []
+        if build == "N" or stored:
+            values[body["memory_key"]] = body["value"]
+        return _CHECKED if build == "N" else base_answer
+
+    async def not_applied() -> bool:
+        return True
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.labels_not_applied = not_applied  # type: ignore[method-assign]
+    scenario.write_labels_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
 _WHOLE = (True, True, True)
 

@@ -661,17 +661,17 @@ export interface CodeAgentSessionsInput {
 export interface SessionRow {
   /** The coding agent's session id. */
   session_id: string;
-  /** The client of the session's latest event or call. */
+  /** The client of the session's latest event or call. For a session that used only memory, the one its latest run named: any text, '' when it named none. */
   client: string;
   /** Who ran the session: the principal of its latest row. */
   actor: string;
   /** The session is the caller's own. */
   own: boolean;
-  /** The session's first activity in the window. */
+  /** The session's first activity in the window; for one that used only memory, when the first of its runs active in the window began. */
   first_ts: string; // date-time
   /** The session's latest activity in the window. */
   last_ts: string; // date-time
-  /** The session's namespaces, the first 16 by name. */
+  /** The session's code namespaces, the first 16 by name; empty when it used only memory. */
   namespaces: string[];
   /** Local reads and searches a code hook checked. */
   checked: number;
@@ -683,6 +683,8 @@ export interface SessionRow {
   worked_around: number;
   /** Code ops the agent called itself. */
   mcp_calls: number;
+  /** Memories Loom served in the session in the window, as far as you may see them; for one that used only memory, from first_ts on when that is earlier. */
+  memories_served?: number;
 }
 
 export interface CodeAgentSessionsOutput {
@@ -692,7 +694,7 @@ export interface CodeAgentSessionsOutput {
   next_cursor?: string;
   /** Whose sessions the list holds: everyone's to a maintainer of every repository in the scope, else the caller's own and everyone's on the namespaces it maintains. */
   visible: "all" | "own";
-  /** Why page 1 is empty; '' when it is not. */
+  /** Why page 1 is empty; '' when it is not, or when more pages follow. */
   empty_reason?: string;
 }
 
@@ -9050,7 +9052,7 @@ export interface CorrectionPlanItemServed {
   proposed_steps?: string[];
   /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
-  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. procedure: whether it serves another graph than the i */
+  /** revise: whether the row is no longer the one the item was written against. add: whether the key now holds a row. procedure: whether it serves another graph than */
   target_changed?: boolean | null;
   citations?: CorrectionPlanCitation[];
   /** The item's citations by verdict: always the three. */
@@ -9122,7 +9124,7 @@ export interface CorrectionPlanAffected {
   /** The row the item revises; empty for an add. */
   memory_id?: string;
   memory_key: string;
-  /** The version the item revises, as text; empty for an add. */
+  /** The version the plan stores of the row the item revises, as text: the one read at submission. Empty for an add. */
   version_text?: string;
   /** procedure: the revision the procedure serves now; 0 when you cannot read it. */
   revision?: number;
@@ -9327,9 +9329,9 @@ export interface CorrectionPlanItem {
 export interface CorrectionPlanTarget {
   /** revise: the row's id. */
   memory_id?: string;
-  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
+  /** revise: the version the row was read at, which the row is not held to; an integer or its decimal text, which is exact for a JavaScript caller. */
   version?: number | string;
-  /** revise: the content_sha256 the row was read at. */
+  /** revise: the content_sha256 the row was read at; the row must still hold that content. */
   content_sha256?: string;
   /** add: the key to write. procedure: its key. */
   memory_key?: string;
@@ -15503,6 +15505,12 @@ export interface KnowledgeUpsertInput {
   decisions?: string[];
   change_note?: string;
   expected_draft_sha256?: string | null;
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
+  derived_from_complete?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15519,6 +15527,10 @@ export interface KnowledgeUpsertOutput {
   draft_id?: string;
   content_sha256?: string;
   last_decision?: LastDecisionOut | null;
+  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
   doc_id: string;
   chunks_created: number;
   chunks_superseded: number;
@@ -19474,6 +19486,12 @@ export interface MemorySetInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** Declares that derived_from and labels name every source; refused 422 declares_derivation_required. Default false. */
+  derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
@@ -19509,11 +19527,17 @@ export interface MemorySetInput {
   proposed?: boolean;
   /** With `proposed`, up to 10 quotes the proposal rests on, each a document reference and the quoted words; default none. */
   citations?: Citation[];
+  /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
+  derived_from?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
 export interface MemorySetOutput {
   audience?: string | null;
+  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
   version: number;
   pinned?: boolean;
   memory_id?: string;
@@ -28892,7 +28916,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
-  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
+  { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "audience": "audience"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false, appliedFields: {"scope": "", "vector_class": ""} },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"vector_class": "", "reply_offset": ""} },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28971,7 +28995,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.outcome_run", group: "memory", method: "outcomeRun", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.outline", group: "memory", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.owner_report", group: "memory", method: "ownerReport", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "memory.pin", group: "memory", method: "pin", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"only_for": "", "private": "", "stage": "", "audience": "audience"} },
+  { name: "memory.pin", group: "memory", method: "pin", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "only_for": "", "private": "", "stage": "", "audience": "audience"} },
   { name: "memory.promote", group: "memory", method: "promote", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.proposals", group: "memory", method: "proposals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -28990,7 +29014,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"exclude_tags": "", "since": "", "tags_every": "", "until": "", "audience": "audience"} },
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, appliedFields: {"exclude_tags": "", "tags_every": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"only_for": "", "private": "", "stage": "", "audience": "audience"} },
+  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "only_for": "", "private": "", "stage": "", "audience": "audience"} },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },

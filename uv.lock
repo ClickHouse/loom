@@ -954,7 +954,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.36" },
     { name = "boto3", marker = "extra == 'ingest'", specifier = ">=1.36" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.0" },
-    { name = "clickhouse-connect", specifier = ">=1.7" },
+    { name = "clickhouse-connect", specifier = ">=1.14.0" },
     { name = "clickhouse-loom-server", extras = ["aws"], marker = "extra == 'dev'" },
     { name = "clickhouse-loom-server", extras = ["extractor"], marker = "extra == 'dev'" },
     { name = "clickhouse-loom-server", extras = ["transcriber"], marker = "extra == 'dev'" },

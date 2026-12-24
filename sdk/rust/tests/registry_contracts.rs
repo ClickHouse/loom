@@ -48,6 +48,16 @@ fn memory_set() {
         "memory.set:audience"
     );
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.set:label_unchecked_reason"
+    );
+    assert_eq!(
         encoded["pinned"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.set:pinned"
@@ -165,6 +175,16 @@ fn memory_pin() {
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.pin:audience"
+    );
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.pin:label_unchecked_reason"
     );
     assert_eq!(
         encoded["pinned"],
@@ -4946,6 +4966,16 @@ fn knowledge_upsert() {
         encoded["last_decision"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.upsert:last_decision"
+    );
+    assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:label_checked"
+    );
+    assert_eq!(
+        encoded["label_unchecked_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.upsert:label_unchecked_reason"
     );
     assert_eq!(
         encoded["duplicate_of_uri"],

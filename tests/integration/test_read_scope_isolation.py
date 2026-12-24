@@ -49,7 +49,7 @@ from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
-from server.memory.api.models_crud import MemoryDeleteVersionInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput, MemorySetInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
 from server.memory.domain.copy_rules import CopyRuleConditions
@@ -216,6 +216,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # found=false. test_writes_aimed_at_vs_rows_never_answer_or_change_them also sends it at
     # each of V's facts by their exact agent, session and version.
     MemoryDeleteVersionInput: {"agent": "a"},
+    # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
+    # canary value is content from outside Loom (memory.set takes the same model).
+    MemorySetInput: {"labels": []},
 }
 
 

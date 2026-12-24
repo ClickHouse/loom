@@ -90,6 +90,7 @@ from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
@@ -157,7 +158,7 @@ from server.memory.app import (
     decision_versions_read,
     run_reads,
 )
-from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import Identity, MemoryRow, entity_records, history, label_heads_by_keys
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 
@@ -1694,6 +1695,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # The heads of the memories and documents a write cites decide its label.
+    "label heads of cited memories": lambda c: label_heads_by_keys(
+        Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

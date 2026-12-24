@@ -352,6 +352,25 @@ async def test_reads_of_sends_the_markers_read_without_sequential_consistency(
     assert all(v == 1 for k, v in sequential.items() if not k.endswith("marker"))
 
 
+async def test_a_label_reads_one_statement_for_each_level_of_the_chain(store: _CH) -> None:
+    def row(key: str, kind: str, namespace: str) -> dict[str, Any]:
+        return {
+            "run_key": key,
+            "kind": kind,
+            "namespace": namespace,
+            "incarnation": 0,
+            "audience": "",
+        }
+
+    store.levels["run:r2"] = [row("run:r2", "read", "b"), row("run:r2", "parent", "run:r1")]
+    store.levels["run:r1"] = [row("run:r1", "read", "a")]
+    got = await run_reads.label_reads(ORG, "run:r2")
+    assert got.entries == frozenset({"a#0", "b#0"}) and got.chain == ("run:r2", "run:r1")
+    # No begin row and no marker read: the label takes the reads alone.
+    assert len(store.reads) == 2 and got.begin is None
+    assert all("kind = 'begin'" not in sql and "DISTINCT" not in sql for sql, _ in store.reads)
+
+
 async def test_a_marker_written_before_a_restart_reads_back_incomplete(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

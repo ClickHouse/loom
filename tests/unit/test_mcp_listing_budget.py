@@ -790,8 +790,8 @@ CODING_CEILING_END = 10_682
 COMPACT_CEILING_END = 4_052
 CODING_CEILING = 10_680
 COMPACT_CEILING = 4_034
-CORE_CEILING = 5_556
-CORE_CODE_CEILING = 9_025
+CORE_CEILING = 5_607
+CORE_CODE_CEILING = 9_076
 
 # The `context` listing: `loom_search`, `loom_fetch` and `loom_query`, each with its fixed
 # set of options and its WHAT / WHEN / WHEN NOT / RETURNS / LIMITS / EXAMPLE text, and
@@ -818,8 +818,8 @@ CODING_CONTEXT_END = CODING_CEILING_END - 877 - 216 + CONTEXT_CEILING_END + 200
 # the `links` description gains when `links.derived` is served.
 CONTEXT_FETCH_HEADROOM = 20
 CONTEXT_CEILING = 3_112
-CORE_CONTEXT_CEILING = 7_473
-CORE_CODE_CONTEXT_CEILING = 10_943
+CORE_CONTEXT_CEILING = 7_524
+CORE_CODE_CONTEXT_CEILING = 10_994
 CODING_CONTEXT_CEILING = 12_885
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
@@ -948,6 +948,10 @@ def test_listing_budget_chars_over_four():
     # memory.set's `private` (77 tokens), on every listing here, the coding and the atomic
     # one: an agent keeps a person's own note out of the team's memory, and tells the
     # person when the answer does not say it did.
+    # memory.set's `labels` field (51 tokens), on every listing here, the core listings with
+    # `context` and the atomic one: a bot whose run recorded no read names where its content
+    # came from, or `[]` for content from outside Loom. The coding listing, at its end-state
+    # ceiling, leaves it out.
     assert _tok({"tools": _listing("core", True)}) <= CORE_CODE_CEILING
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -982,7 +986,7 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_002
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_052
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

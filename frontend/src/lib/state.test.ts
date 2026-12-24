@@ -338,6 +338,13 @@ describe("navigating actions mirror the view into the URL", () => {
     expect(window.location.pathname).toBe("/conversations");
   });
 
+  it("a link that names a conversation thread opens it", () => {
+    useStore.setState({ pendingConversationThread: null });
+    useStore.getState().navigate("sessions", { query: { thread: "t-1" } });
+    expect(useStore.getState().pendingConversationThread).toEqual({ threadId: "t-1" });
+    expect(window.location.pathname + window.location.search).toBe("/conversations?thread=t-1");
+  });
+
   it("editing a profile section lands on /profile, and clearing the request pushes nothing", () => {
     useStore.getState().requestEditProfile("role");
     expect(window.location.pathname).toBe("/profile");

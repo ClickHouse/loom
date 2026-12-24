@@ -43,6 +43,13 @@ def _item(name: str = "price", **changed: Any) -> dict[str, Any]:
     return {**item, "citations": [], "conflicting": [], "supports": [], "resolves": [], **changed}
 
 
+def _row(**changed: Any) -> dict[str, Any]:
+    """A read of the row `_item` names, as the recheck takes it: served, holding the
+    item's content."""
+    read = {"memory_id": MEMORY_ID, "memory_type": "semantic", "content_sha256": SHA}
+    return {**read, "status": "active", "sensitivity": "", **changed}
+
+
 def _add(name: str, key: str, **target: Any) -> dict[str, Any]:
     item = _item(name, action="add")
     item["target"] = {**item["target"], "memory_id": "", "version": 0, "content_sha256": ""}
@@ -499,7 +506,11 @@ def test_a_repeated_plan_is_the_stored_one_only_when_nothing_differs() -> None:
     assert not rules.same_plan(stored, asked[:1], cited[:1])
     for field, value in (("value", "other"), ("supports", []), ("item", "a2")):
         assert not rules.same_plan(stored, [{**asked[0], field: value}, asked[1]], cited)
-    moved = {**asked[0], "target": {**asked[0]["target"], "version": 8}}
+    # The plan stores the version the server read: a repeat that names a later copy of
+    # the same content is the same plan, and one that names other content is not.
+    copied = {**asked[0], "target": {**asked[0]["target"], "version": 8}}
+    assert rules.same_plan(stored, [copied, asked[1]], cited)
+    moved = {**asked[0], "target": {**asked[0]["target"], "content_sha256": "c" * 64}}
     assert not rules.same_plan(stored, [moved, asked[1]], cited)
 
 
@@ -627,9 +638,9 @@ def test_the_stale_rule_names_each_reason() -> None:
     """Fails when a moved target, a taken key or a changed source does not make an item
     stale with its own reason, or when a citation the reviewer cannot read does."""
     revise = _stored(_item())
-    at = {"version": 7, "content_sha256": SHA}
+    at = _row()
     assert rules.stale_reason(revise, at, [("found", "")]) == ""
-    for head in (None, {**at, "version": 8}, {**at, "content_sha256": "c" * 64}):
+    for head in (None, _row(content_sha256="c" * 64)):
         assert rules.stale_reason(revise, head, []) == "target_changed"
     add = _stored(_add("refund", "pricing/refund"))
     assert rules.stale_reason(add, None, []) == ""
@@ -648,6 +659,31 @@ def test_the_stale_rule_names_each_reason() -> None:
         assert rules.stale_reason(revise, at, [("unchecked", reason)]) == ""
     # A redacted item holds no text to publish.
     assert rules.stale_reason({**revise, "value": None}, at, []) == "target_changed"
+
+
+def test_a_copy_of_the_same_content_keeps_a_revise_and_a_change_the_plan_judged_moves_it() -> None:
+    """Fails when a `revise` reads as moved because its row was stored again with the
+    content it had: an entity pass, a touch, a pin and a verification move the row's
+    version alone, and the item's write is conditioned on the content hash. Fails too
+    when a row that holds other content, is another row or another type, left the
+    statuses readers are served or became `high` since the plan was written does not
+    read as moved: the submission judged each of those."""
+    revise = _stored(_item())
+    assert revise["target"]["version"] == 7
+    for later in (_row(version=8), _row(version=8, status="conflicted")):
+        assert rules.moved_target(revise, later) == ""
+    for change in (
+        {"content_sha256": "c" * 64},
+        {"memory_id": "22222222-2222-4222-8222-222222222222"},
+        {"memory_type": "episodic"},
+        {"status": "superseded"},
+        {"status": "duplicate"},
+        {"status": "proposed"},
+        {"status": "rejected"},
+        {"sensitivity": "high"},
+    ):
+        assert rules.moved_target(revise, _row(version=8, **change)) == "target_changed", change
+    assert rules.moved_target(revise, None) == "target_changed"
 
 
 def test_the_plan_state_follows_the_outcomes() -> None:
@@ -734,6 +770,13 @@ def test_an_item_resting_on_a_report_that_cannot_be_read_has_no_independent_revi
     assert asyncio.run(corrections.not_independent(row, you, None)) == ""
 
 
+def _served(**changed: Any) -> SimpleNamespace:
+    """The row `_item` names as a read by id or by key answers it: found in `ns`,
+    served, a later version than the item's, holding the item's content."""
+    read = {"found": True, "namespace": "ns", "version": 8, "value": "x", **_row()}
+    return SimpleNamespace(**{**read, **changed})
+
+
 def _held(trace: str, value: Any) -> Any:
     """The row a point read finds under the target, holding `value` with `trace`."""
     from server.core.hashing import served_content_sha256
@@ -752,7 +795,7 @@ def test_a_revise_target_that_holds_the_plans_own_write_has_not_moved(
     """Fails when the plan read serves `target_changed` for the row an interrupted
     accept of this plan wrote: the page then warns that accepting publishes nothing,
     while the accept's resume read records that row as published and publishes the
-    rest. A row another writer left at another version has moved."""
+    rest. A row another writer left holding other content has moved."""
     from server.core.hashing import served_content_sha256
 
     stored = _stored(_item("price"))
@@ -760,10 +803,7 @@ def test_a_revise_target_that_holds_the_plans_own_write_has_not_moved(
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
 
     async def by_id(_: Any) -> SimpleNamespace:
-        sha = served_content_sha256(value)
-        return SimpleNamespace(
-            found=True, namespace="ns", version=8, content_sha256=sha, value=value
-        )
+        return _served(content_sha256=served_content_sha256(value), value=value)
 
     async def readable(org: str, namespace: str, memory_id: str) -> Any:
         assert (org, namespace, memory_id) == ("o", "ns", MEMORY_ID)
@@ -831,9 +871,7 @@ def test_a_revise_target_is_read_again_only_when_it_moved_and_the_item_holds_a_v
     stored = {**_stored(_item("price")), **({"value": None} if redacted else {})}
 
     async def by_id(_: Any) -> SimpleNamespace:
-        return SimpleNamespace(
-            found=True, namespace="ns", version=version, content_sha256=SHA, value="x"
-        )
+        return _served(version=version)
 
     async def readable(*_: Any) -> Any:
         raise AssertionError("read again")
@@ -842,3 +880,121 @@ def test_a_revise_target_is_read_again_only_when_it_moved_and_the_item_holds_a_v
     monkeypatch.setattr("server.memory.app.handlers.readable_by_id", readable)
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     assert asyncio.run(plans._existing(row, stored))[1] is moved
+
+
+@pytest.mark.parametrize(
+    ("served", "status", "moved"),
+    [
+        ({}, "active", False),
+        ({}, "conflicted", False),
+        ({}, "superseded", True),
+        ({}, "duplicate", True),
+        ({"content_sha256": "c" * 64}, "active", True),
+        ({"memory_type": "episodic"}, "active", True),
+        ({"sensitivity": "high"}, "active", True),
+    ],
+)
+def test_a_revise_target_stored_again_with_its_content_has_not_moved(
+    monkeypatch: pytest.MonkeyPatch, served: dict[str, Any], status: str, moved: bool
+) -> None:
+    """Fails when the plan read serves `target_changed` for a row a background pass
+    stored again with the content it had, at a later version than the item's: the page
+    then warns of a change no one made, and the accept publishes the item. Fails too
+    when a row that holds other content, is of another type, is `high` or left the
+    statuses readers are served reads as unchanged: the accept stores the plan stale."""
+    from server.memory.app.handlers import ReadableRow
+
+    stored = _stored(_item("price"))
+    now = _served(**served)
+
+    async def by_id(_: Any) -> SimpleNamespace:
+        return now
+
+    async def readable(*_: Any) -> Any:
+        return ReadableRow(8, now.content_sha256, "-", "-", "-", status, False, "session:42")
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", by_id)
+    monkeypatch.setattr("server.memory.app.handlers.readable_by_id", readable)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    assert asyncio.run(plans._existing(row, stored))[1] is moved
+
+
+def test_the_plan_read_takes_only_the_status_of_a_revise_target_from_its_second_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the plan read judges a `revise` target by fields of two reads: a row
+    rewritten between them is then judged by a hash that `existing` does not serve."""
+    from server.memory.app.handlers import ReadableRow
+
+    stored = _stored(_item("price"))
+
+    async def by_id(_: Any) -> SimpleNamespace:
+        return _served()
+
+    async def readable(*_: Any) -> Any:
+        return ReadableRow(9, "c" * 64, "-", "-", "-", "active", False, "session:42")
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get_by_id", by_id)
+    monkeypatch.setattr("server.memory.app.handlers.readable_by_id", readable)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, moved = asyncio.run(plans._existing(row, stored))
+    assert current is not None
+    assert (current["content_sha256"], moved) == (SHA, False)
+
+
+def test_an_accept_publishes_over_a_copy_of_the_row_and_goes_stale_on_other_content() -> None:
+    """Fails when the accept's recheck stores a plan `stale` because a background pass
+    stored the row again with the content it had, or when it lets an item through
+    whose row holds other content than the plan was written against."""
+    from server.knowledge.app import corrections_apply
+
+    item = _stored(_item())
+    assert corrections_apply._judged([(item, _served())], {"price": []}) == []
+    for change in ({"content_sha256": "c" * 64}, {"status": "superseded"}):
+        (stale,) = corrections_apply._judged([(item, _served(**change))], {"price": []})
+        assert (stale["item"], stale["state"], stale["reason"]) == (
+            "price",
+            "stale",
+            "target_changed",
+        )
+
+
+def test_a_close_holds_a_revise_to_the_rows_content_and_stores_the_version_it_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a close that names the version its author read is refused because
+    the row was stored again with the same content since, when the plan stores another
+    version than the one the server read, or when a row that holds other content, or
+    that readers are not served, is admitted."""
+    from server.core.errors import PreconditionFailedError
+    from server.core.hashing import served_content_sha256
+
+    text = "The plan is $10."
+    head = {"value": text, "version": 8, "status": "active", "requires_review": False}
+    head |= {"agent": "-", "user_id": "-", "session_id": "-", "sensitivity": ""}
+    head |= {"memory_key": "pricing/plan", "memory_type": "semantic"}
+    changed: dict[str, Any] = {}
+
+    async def by_id(org: str, namespace: str, memory_id: str) -> SimpleNamespace:
+        assert (org, namespace, memory_id) == ("o", "ns", MEMORY_ID)
+        return SimpleNamespace(**{**head, **changed})
+
+    monkeypatch.setattr("server.memory.app.handlers.live_row_by_id", by_id)
+    item = _item()
+    item["target"]["content_sha256"] = served_content_sha256(text)
+    row = {"org": "o", "namespace": "ns"}
+    target, read = asyncio.run(plans._target(row, item))
+    assert (item["target"]["version"], read.version) == (7, 8)
+    assert (target["version"], target["content_sha256"]) == (8, served_content_sha256(text))
+    for change, reason in (
+        ({"value": "The plan is $11."}, "target_changed"),
+        ({"status": "superseded"}, "target_not_served"),
+        ({"status": "duplicate"}, "target_not_served"),
+        ({"status": "proposed", "requires_review": True}, "target_not_served"),
+        ({"status": "rejected"}, "target_not_served"),
+    ):
+        changed.clear()
+        changed.update(change)
+        with pytest.raises(PreconditionFailedError) as refused:
+            asyncio.run(plans._target(row, item))
+        assert refused.value.extra["reason"] == reason, change
