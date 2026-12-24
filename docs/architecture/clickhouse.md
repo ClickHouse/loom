@@ -14,13 +14,13 @@ table families, how Loom uses engines, indexes and views, and how migrations run
 
 ## Goals and non-goals
 
-| Goals                                                                                     | Non-goals                                                                                   |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                   |
-| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirror covers `loom.memory`.           |
-| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds. |
-| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                          |
-| Every table classified for erasure.                                                       | A compliance guarantee.                                                                     |
+| Goals                                                                                     | Non-goals                                                                                                                                                 |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One engine for every plane (ClickHouse authority), so a read never joins across stores.   | Cross-table transactions. A primary row lands first; derived rows follow.                                                                                 |
+| Every row names its tenant, writer (`actor`) and content (`content_sha256`).              | Transaction-time history on every table. The version mirrors, which a past-time read reads, cover `loom.memory`, `loom.shared` and `loom.memory_records`. |
+| Mutable state as append-only versions: a write is an INSERT, a read is deterministic.     | In-place updates on the request path. Updates are new versions or batched background folds.                                                               |
+| Nothing that holds memory content expires unless its writer or the operator asked for it. | Default retention on facts, documents, conversations or the graph.                                                                                        |
+| Every table classified for erasure.                                                       | A compliance guarantee.                                                                                                                                   |
 
 ## Table families
 

@@ -18186,6 +18186,29 @@ in ClickHouse as before.
      refuses a change while N-1 serves and that N stores it once N-1 stops
      (`person_grouping_waits_for_the_fleet`).
 
+770. **A handler's `HTTPException` is recorded by its status and code on both
+     transports** (no migration, no statement; the stored form is `error` in the `args`
+     map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
+     a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
+     status alone (`422:`) when the dict has no code or the detail is neither a dict nor
+     a string. For a string detail it writes the status and the string with its lines
+     joined, bounded as any error's text is: the quoted spans `bounded_error` pairs are
+     replaced, and the text, its status included, is cut at 200 characters. N-1 writes
+     the same text over HTTP for a dict with a code. Otherwise
+     its text can differ: over MCP it is the exception's own text bounded the same way,
+     of which the first line is kept, and over HTTP, for a dict without a code, a string
+     or any other detail, the first 80 characters of the detail as printed, its lines
+     joined, with the quoted spans that close inside them replaced. A one-line string of
+     at most 80 characters reads alike on both builds. `error_class`, `error_code` and
+     the row's `status_class` are the same on both builds, and both read the code of the
+     request metrics from the exception the caller was answered with. Each build writes
+     the rows of the calls it serves and no build rewrites one, so the rows of a rollout
+     hold both texts for one refusal. No server, dashboard, CLI or SDK reader parses the
+     text; a history rule whose leaf names `error` in `args_equal` compares the text of
+     the build that wrote the row. Rolled back to N-1: no step.
+     `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

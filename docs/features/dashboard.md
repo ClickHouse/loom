@@ -1054,6 +1054,56 @@ the org or the platform rather than a namespace is left out: the platform pages,
 background workers, projection failures and operation mix sections, Settings › Models &
 keys and the admin drawer's navigation.
 
+### Reading a past time
+
+Several pages read what was recorded at another time
+([past-time reads](memory/past-time-reads.md)). Each names the operation it calls.
+
+- **The time control.** Two inputs, **As recorded at** (`known_as_of`) and **About the
+  date** (`as_of`), kept in the address as `?known_as_of=` and `?as_of=`, so a link
+  reopens the same instant. Documents, skills, the guide and the Definitions tab take
+  **As recorded at** alone.
+- **What the answer covers.** Beside the control, the coverage sentence and a
+  "complete" or "incomplete" mark. A popover lists the gaps and the kinds of content.
+  On the Memories page and in a memory's **History** section the control asks
+  `namespace.history_coverage` when a time is chosen, before the page reads content,
+  and for a time before the retained history it offers **Earliest recorded**.
+- **What happened since.** Each item carries a badge: "unchanged since", "changed
+  since" or "deleted since". Once a record time is chosen, **Changed since** lists what
+  changed in the namespace after it (`memory.changes`).
+- **Memories.** The list reads the namespace at the chosen time (`memory.list`). In a
+  memory's inspector the **History** section shows the key as recorded at the chosen
+  time (`memory.get`), compares two versions, and holds **Correct a past period**
+  (`memory.amend`). **Runs that read this**, in the **More** menu, opens Runs filtered
+  by the memory (`?served_key=`).
+- **Recall.** The control reads the search at the chosen time (`memory.search`). A hit
+  that is a shared copy is labelled **Shared copy**, with "demoted since" where the copy
+  was demoted after the time asked.
+- **Documents.** With **As recorded at** set, **Find a passage** searches the passages
+  recorded then (`knowledge.search`) and the document panel shows the document as
+  recorded then (`knowledge.get`), marked "changed since", "deleted since" or, for a
+  document restored with no recorded delete time, "may have been deleted then". A
+  document written since shows the passages recorded then under today's title and tags,
+  and the panel says so. The list is today's and the write actions are unavailable. The
+  panel's **Revisions** list opens one revision (`knowledge.inspect`, `knowledge.get`).
+- **Skills and the guide dialog.** The revision in force at the chosen time
+  (`skill.get`, `namespace.guide_get`), read-only, with "changed since" or "removed
+  since".
+- **Settings, the Structure tab.** The records of a schema take both times
+  (`memory.record.query`) and carry the badge on each record.
+- **Graph.** Under its date, "Today's graph, filtered by date" with the coverage
+  sentence of the walk or path shown (`facts.traverse`, `facts.path`).
+- **Runs.** The panel **What this run read** has **Show as served**, which opens each
+  item to **As served** beside what it says now, with "Nearest retained version" or
+  "Not retained" where the history does not hold the revision served and "Withheld"
+  where the text is not shown (`run.reliance` with `include_content`), and the link
+  **Search as of this run**.
+
+A past-time read the dashboard has no control for is made through the API, the SDKs,
+`loom history` and `loom_op`. The coverage sentence shown on every page ends with
+"Content removed on request or by a retention window is not returned. Access is checked
+as of now."
+
 ### Undecided memories
 
 A memory a coding session stored from an idea nobody decided reads `stage=undecided`
@@ -2290,9 +2340,13 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source it names `knowledge.source.add`; past
-  20 pages of cards it says more exist and names `loom sources catalog`; a failed read
-  shows the error with its request id, and a server without the catalogue has no
+  sees what the API answers them. When the Catalogue is empty, readers who can add a
+  source see **Show Sources**. It opens the Sources tab and moves focus there. Other
+  readers see who can add sources to the current namespace or collection. The tab
+  omits these instructions when adding sources is off, when the namespace or collection
+  takes no new sources, and until the Sources list has been read.
+  Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
+  read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with
   [mode advice](../architecture/source-contract.md#mode-advice) shows it under
   **Mode advice** to every reader: the window and when it was computed, then one row per
@@ -2412,6 +2466,22 @@ A link whose other end the reader cannot read is neither listed nor counted. A s
 the earlier build ignores `links`, and the section says that server does not support
 them instead of showing an empty list ([reading an item's
 links](knowledge.md#reading-an-items-links)).
+
+An agent's finding, a typed record whose schema declares a link, is a lead, so it is
+listed once **Show leads** is on. Its row names the record by its own text, which opens
+nothing since no document stands at a record's address, and reads **Agent finding** with
+the agent that asserted it. Every reader of the record's namespace sees the row and its
+**Confirm**; Confirm is unavailable, with the role it needs, to anyone who does not
+administer that namespace, which may not be the document's. Confirm asks first, naming
+the item and the record, since no call takes a confirmation back, then records the
+person's decision (`knowledge.links.confirm`) and reads the links again: the row then
+reads **Decided** and who confirmed it, and takes the focus. The link becomes strong
+unless its relation's authority class is `lead`, which keeps every link of the relation
+a lead; only a strong link shows with **Show leads** off. A finding whose record names
+another item since it was read is not confirmed: the section reads the links again,
+which no longer include the finding, and the line that says it changed takes the focus.
+A server of the earlier build does not serve the call, and the row says it does not
+confirm findings yet ([findings as links](memory/writing.md#findings-as-links)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for

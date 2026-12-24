@@ -4770,7 +4770,17 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
     named = provenance(both)
     assert named["copied_from_namespace"] == seed.ns_a, named
     assert named["copied_from_key"] == f"src/{nonce}", named
-    assert stated(both)[f"held/{nonce}"]["state"] == "readable"
+
+    def listed_both() -> dict[str, Any] | None:
+        sources = stated(both)
+        return sources if len(sources) == 2 else None
+
+    # memory.proposals finds proposals in ClickHouse alone: under the Postgres authority it
+    # lists one once the publication lanes have sent its row there.
+    mine = wait_until(
+        listed_both, max_wait=15, description="the writer's listing to hold both proposals"
+    )
+    assert mine[f"held/{nonce}"]["state"] == "readable"
     for who in ("b_writer", "b_viewer", "b_scoped"):
         out = provenance(tokens[who])
         lineage = [out[f] for f in ("copied_from_namespace", "copied_from_memory_id")]
@@ -15872,12 +15882,33 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        out = dict(r.json())
-        for leg in out["coverage"]["legs"]:
-            leg.pop("ms", None)
-        return out
+        return _without_per_read(r.json())
 
     assert answer(wide) == answer(narrow)
+
+
+# What changes between two reads of the same rows: wall-clock measures and the
+# read-your-writes flags. sdk/testdata/read_parity/search.query.json marks the timing keys
+# and `read_your_writes_window` volatile too.
+_VARIES_PER_READ = frozenset(
+    {
+        "ms",
+        "fallback_elapsed_ms",
+        "loop_lag_ms",
+        "stage_ms",
+        "read_your_writes_window",
+        "read_your_writes_fresh_hit",
+    }
+)
+
+
+def _without_per_read(value: Any) -> Any:
+    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
+    if isinstance(value, dict):
+        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+    if isinstance(value, list):
+        return [_without_per_read(v) for v in value]
+    return value
 
 
 def test_positive_control_the_walks_bot_reads_namespace_a_through_its_grant(

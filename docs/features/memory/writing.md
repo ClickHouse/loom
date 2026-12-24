@@ -1933,7 +1933,10 @@ The finding is the row whose `memory_key` is the address's last segment percent-
 to a reader of its own namespace whose token is not bounded to one user and whose label
 scope leaves out no row of the namespace, and only while it is active.
 
-A person who administers the namespace confirms the link they read:
+A person who administers the namespace confirms the link they read. In the dashboard, the
+document view's **Links** section lists the finding with **Show leads** on, as
+**Agent finding** with its agent, and its **Confirm** sends this call
+([the Documents page](../dashboard.md#documents)). From the command line:
 
 ```bash
 loom call knowledge.links.confirm --namespace eng \
@@ -2225,8 +2228,9 @@ Conflict and duplicate settings are in
   `loom call memory_schema.register`, which also takes `link`
   ([findings as links](#findings-as-links)); over MCP, through `loom_op`.
 - `knowledge.links.confirm` ([reference](../../reference/operations/knowledge.md#knowledgelinksconfirm)):
-  not in the dashboard yet; `loom call knowledge.links.confirm`. It is not served over
-  MCP: only a person confirms a finding.
+  in the dashboard, **Confirm** on the finding's row of the document view's **Links**
+  section, with **Show leads** on; `loom call knowledge.links.confirm`. It is not served
+  over MCP: only a person confirms a finding.
 
 ## Related
 

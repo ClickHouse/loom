@@ -308,6 +308,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.composite.set": "admin",
   "knowledge.composite.approve": "admin",
   "knowledge.composite.remove": "admin",
+  // A finding's Confirm in the document view's Links section: admins of the record's namespace.
+  "knowledge.links.confirm": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
