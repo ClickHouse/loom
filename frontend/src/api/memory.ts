@@ -34,6 +34,9 @@ export async function listMemories(
   limit: number = 200,
   opts: {
     include_tombstoned?: boolean;
+    // Only the rows a restore can bring back: the deleted ones and the expired ones. A
+    // server a release behind ignores it.
+    deletedOnly?: boolean;
     include_profile?: boolean;
     source_trace?: string;
     offset?: number;
@@ -82,6 +85,7 @@ export async function listMemories(
       limit: opts.peek ? limit + 1 : limit,
       ...(opts.offset ? { offset: opts.offset } : {}),
       include_tombstoned: opts.include_tombstoned ?? false,
+      ...(opts.deletedOnly ? { deleted_only: true } : {}),
       ...(opts.source_trace ? { source_trace: opts.source_trace } : {}),
       // a poll sends the version it has; unchanged → no rows
       ...(opts.known_version ? { known_version: opts.known_version } : {}),
@@ -190,6 +194,15 @@ export async function restoreMemory(
     ...(opts.if_superseded_by ? { if_superseded_by: opts.if_superseded_by } : {}),
     ...(opts.only_if_superseded ? { only_if_superseded: true } : {}),
   });
+}
+
+/** Clears the expiry of a memory that is not deleted yet; `touched` is false once it is. */
+export async function clearMemoryExpiry(
+  id: Identity,
+  key: string,
+  opts: { user_id: string; session_id: string },
+): Promise<{ touched: boolean }> {
+  return post("/v1/memory.touch", { ...id, ...opts, memory_key: key, clear_expiry: true });
 }
 
 export async function getMemory(

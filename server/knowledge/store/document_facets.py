@@ -222,3 +222,44 @@ async def facets_record(
     if r is None:
         return None
     return FacetsRecord(int(r["revision"]), str(r["state"]), str(r["profile_digest"]), int(r["n"]))
+
+
+CONTEXT_OWNERS_MAX: Final = 2_000  # not a setting: the (owner, field) values one read serves
+# One value of each named field of each owner, by the item-keyed table's key prefix
+# `(org, namespace, source_uri, field)`; a field with several live values on one owner is
+# left out, since it names no one context.
+CONTEXT_FACETS: Final = (
+    # `only`, not `value`: an alias named as the column would shadow it in HAVING
+    "SELECT namespace, source_uri, field, any(value) AS only "
+    f"FROM {FACET_ITEMS_TABLE} FINAL "
+    "WHERE org = {org:String} "
+    "AND (namespace, source_uri) IN {owners:Array(Tuple(String, String))} "
+    "AND field IN {fields:Array(String)} AND removed = 0 "
+    "GROUP BY namespace, source_uri, field HAVING uniqExact(value) = 1 "
+    f"LIMIT {CONTEXT_OWNERS_MAX}"
+)
+
+
+async def context_facets(
+    org: str,
+    owners: Sequence[tuple[str, str]],
+    fields: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], dict[str, str]]:
+    """`(namespace, source_uri)` of each of `owners` -> its one live value of each of
+    `fields` that has exactly one: one keyed read per form field's worth of owners; none
+    for no owner or field."""
+    if not fields:
+        return {}
+    client = ch or _default_client()
+    named = sorted(set(fields))
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for part in ch_params.chunks(sorted(set(owners))):
+        rows = await client.query_all(
+            CONTEXT_FACETS, params={"org": org, "owners": part, "fields": named}
+        )
+        for r in rows:
+            owner = (str(r["namespace"]), str(r["source_uri"]))
+            out.setdefault(owner, {})[str(r["field"])] = str(r["only"])
+    return out

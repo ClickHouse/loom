@@ -66,6 +66,7 @@ from server.memory.api.models_lifecycle import (
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
 from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
+    clean_up,
     curator_citing,
     link_suggestions,
     names_replaced,
@@ -82,6 +83,7 @@ from server.memory.domain import curator as curator_codes
 from server.memory.domain import replaced_names, trust
 from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import worklist as worklist_rules
+from server.memory.domain.clean_up import Group
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_history import shown_worklist
@@ -203,6 +205,7 @@ FIXED_ORDER = [
     "conflict",
     "definition_dispute",
     "user_contradicted",
+    "misleading_memory",
     "evidence_changed",
     "upstream_changed",
     "stale_section",
@@ -508,6 +511,19 @@ def contradicted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(user_corrections_store, "contradicted", read)
     return rows
+
+
+@pytest.fixture(autouse=True)
+def _nothing_misleading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clean-up report of a namespace whose agents reported no memory as misleading."""
+
+    async def report(org: str, namespace: str, groups: Sequence[Group]) -> clean_up.Report:
+        assert (org, namespace, groups) == ("o", "n", ("misleading",))
+        return clean_up.Report(
+            rows={"misleading": ()}, totals={"misleading": 0}, receipts_since=None, unread=()
+        )
+
+    monkeypatch.setattr(clean_up, "report", report)
 
 
 def _contradiction(author: str, key: str = "policy/refunds", sha: str = "a" * 64) -> dict[str, Any]:
@@ -1107,6 +1123,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "conflict",
         "definition_dispute",
         "user_contradicted",
+        "misleading_memory",
         "evidence_changed",
         "upstream_changed",
         "stale_section",
@@ -1214,6 +1231,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("conflict", 4),
         ("definition_dispute", 0),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -1393,6 +1411,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -1930,6 +1949,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A writer revises a memory the users contradicted; an admin dismisses the
         # corrections when it still holds, in the reason's words.
         "user_contradicted": ("viewer", "memory.update_by_id", "writer", 1),
+        # A memory agents reported as misleading is every reader's to see and a writer's to
+        # correct, expire or verify.
+        "misleading_memory": ("viewer", "memory.update_by_id", "writer", 1),
         # The report queue is its admins' to list and to settle.
         "report": ("admin", "knowledge.reports.update", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
@@ -1987,10 +2009,17 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # the stored count of its kind is shown to an admin alone. The upstream kind reads its
     # caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
-    # sees, as the proposals do, whatever its role, and the kinds of the change requests and
-    # of the replaced decisions for its label scope.
-    by_reach = {"upstream_changed", LINK_SUGGESTION, "change_request", "names_replaced"}
+    # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
+    # and the kinds of the change requests and of the replaced decisions for its label scope.
+    by_reach = {
+        "upstream_changed",
+        LINK_SUGGESTION,
+        "change_request",
+        "misleading_memory",
+        "names_replaced",
+    }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
+    assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
     assert worklist_app.LISTERS[LINK_SUGGESTION] is link_suggestions.waiting_for_worklist
     assert worklist_rules.NARROWED_BELOW_ADMIN == (
         set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - by_reach
@@ -2726,6 +2755,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("conflict", 1),
         ("definition_dispute", 0),
         ("user_contradicted", 0),
+        ("misleading_memory", 0),
         ("evidence_changed", 0),
         ("upstream_changed", 0),
         ("stale_section", 0),
@@ -2888,6 +2918,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "conflict",
         "definition_dispute",
         "user_contradicted",
+        "misleading_memory",
         "evidence_changed",
         "upstream_changed",
         "stale_section",

@@ -7918,14 +7918,21 @@ in ClickHouse as before.
 397. **A sender's credential and body go only to the address it was given** (no
      migration, no stored form, no wire field): N's shared provider and source clients
      follow a redirect only within the scheme, host and port of the request it answers,
-     and N's score post to `LOOM_LANGFUSE_URL` follows none. On N a model, embedding or
+     and N's score post to `LOOM_LANGFUSE_URL` and N's clients of another ClickHouse (a
+     tracker host, a query-history source, a live source, a record database) follow
+     none. On N a model, embedding or
      coverage address, `LOOM_LANGFUSE_URL`, the Forgejo host an entry's `git_remote`
      names or the discovery document of a machine trust's issuer that answers a redirect
-     to another scheme, host or port fails as any status that is no success does. Before
-     the upgrade, set each such setting to the address it redirects to and each such
-     entry's `git_remote` to the host that answers, and give each such trust its
+     to another scheme, host or port fails as any status that is no success does, and
+     so does a registered ClickHouse host that answers any redirect. N's plain
+     connection to a vetted address of another ClickHouse goes through no proxy the
+     environment names, so a plain source that only a proxy reaches is not reached.
+     Before the upgrade, set each such setting to the address it redirects to and each
+     such entry's `git_remote` to the host that answers, give each such trust its
      issuer's keys address (`--jwks-uri` of `loom bot create`), which both builds read
-     without discovery and which must answer directly. N's score post verifies TLS with
+     without discovery and which must answer directly, register each such ClickHouse
+     host at the address that answers its statements, and register a plain source that
+     needs the proxy with TLS. N's score post verifies TLS with
      the roots the erasure and evaluation calls to that address use, the client
      library's bundled public roots: where an authority outside them signs the address,
      set `SSL_CERT_FILE` to a bundle that holds that authority and the public roots the
@@ -7934,6 +7941,7 @@ in ClickHouse as before.
      once every process runs N.
      `tests/unit/test_http_client_redirects.py`,
      `tests/unit/test_server_senders_follow_no_redirect.py`,
+     `tests/unit/test_remote_ch_follows_no_redirect.py`,
      `tests/unit/test_langfuse_scores.py`, `tests/unit/test_vendor_client.py` and
      `tests/unit/test_machines.py` check N's side; the mixed-version gate does not check
      this rule.
@@ -17412,6 +17420,45 @@ in ClickHouse as before.
      before the rollback.
      `tests/unit/test_notion_workspace_items.py` checks the gate; the mixed-version gate
      does not check this rule.
+
+745. **Entity mentions resolve on read, and names give suggestions** (`379_entity_pairs.sql`:
+     the table `loom.entity_pairs` and the index `idx_version` of `loom.item_links`;
+     `entity_kinds.ENTITY_PAIRS_MIGRATION`): N answers each entity edge of a links read
+     with `entity`, how the mention resolves for the reader, and writes the suggestion
+     pairs of the `entity_resolution` worker. N-1 knows neither the table nor the field:
+     a links read it serves carries no `entity`, which a client reads as an older
+     server, and its namespace erasure has no `entity_pairs.delete` step and its user
+     erasure no `entity.erase_person`, and its census does not count the table. So N's
+     worker waits until `machines.fleet_at` says every live replica runs migration 379,
+     and N's read takes decisions and open suggestions from the table only then
+     (`fleet_at_cached`): no pair exists while N-1 serves. The index is metadata N-1 never
+     reads; parts written before it are read whole until they merge. The worker keeps
+     its watermark in a `loom.code_index_state` row whose key starts with `entity_`,
+     which no code read counts. A rollback below 379 after pairs were written leaves
+     them unread: a namespace erasure N-1 completes leaves the namespace's pairs and
+     reports no residue, so request it again once N serves alone. An org deletion N-1
+     runs reaches `loom.entity_pairs` through its `org` column (`org_scope.org_tables`).
+     `tests/unit/test_entity_resolution_worker.py` and `tests/unit/test_entity_read.py`
+     check the gates; the mixed-version gate does not check this rule.
+
+746. **The automatic clean-up** (no migration; the column is rule 705's, the gate rule 743's).
+     N's pass writes the reserved tag `clean-up:taken`. A build that does not reserve it
+     drops it when a write replaces the memory's tags, and the pass could then take the
+     memory again once its record is 30 days old. So N expires nothing until every live
+     server runs `377_private_notes_gate.sql`, which the same release adds; beside a build
+     between that migration and this change, the record alone keeps the memory for those 30
+     days. Setting `clean_up_auto` waits for nothing: N-1 names the field in `ignored_args`,
+     on which the SDKs raise their not-applied error, and under the ClickHouse authority a
+     `namespace.register` N-1 serves turns it off (rule 705). N-1 names `memory.list`'s
+     `deleted_only` in `ignored_args` too and lists the live rows with the deleted ones. It
+     answers the worklist kind `misleading_memory` in `unknown_kinds`, sends no `expired`,
+     and shows a record of the clean-up in Auto-resolved with no Undo, since its entry names
+     no row it retired behind. N's dashboard reads the clean-up report from N-1 as not
+     available yet, and N-1 answers a load of `/clean-up` with its page for an address that
+     is no page. After a rollback the memories the clean-up expired stay
+     expired or deleted, and N-1's sweep and `memory.restore` treat them as any other.
+     `tests/unit/test_clean_up_pass.py` and `tests/integration/test_clean_up_auto.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

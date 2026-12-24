@@ -2063,9 +2063,11 @@ REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited", "withdrawn_pending")
 
 def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
     """A github source's repositories as its sync block serves them, by name: each one's
-    status and why, when a rate limit lets its reads go on, when its last listing that
-    reached its end started, the stamp its next listing starts from and its stored
-    copies. Ids, times and counts only; [] for any other source."""
+    status and why, since when a page of its listing has been stuck and at which size
+    while that is why it is `no_access` (the `stuck` record names the reason it set), when
+    a rate limit lets its reads go on, when its last listing that reached its end started,
+    the stamp its next listing starts from and its stored copies. Ids, times and counts
+    only; [] for any other source."""
     found = state.get("github_repositories")
     if not isinstance(found, Mapping):
         return []
@@ -2074,20 +2076,31 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
         value = entry.get(key)
         return value if isinstance(value, str) else ""
 
+    def count(entry: Mapping[str, Any], key: str) -> int:
+        value = entry.get(key)
+        return value if type(value) is int else 0
+
     out = []
     for name, entry in sorted(found.items()):
         if not isinstance(entry, Mapping):
             continue
-        status, documents = text(entry, "status"), entry.get("documents")
+        status, reason = text(entry, "status"), text(entry, "status_reason")
+        stuck = entry.get("stuck")
+        if not (
+            isinstance(stuck, Mapping) and status == "no_access" and stuck.get("reason") == reason
+        ):
+            stuck = {}  # none, or one an older build kept past a status it set otherwise
         out.append(
             {
                 "repository": name,
                 "status": status if status in REPOSITORY_STATUSES else "",
-                "reason": text(entry, "status_reason"),
+                "reason": reason,
+                "stuck_since": text(stuck, "at"),
+                "stuck_size": count(stuck, "size"),
                 "reset_at": text(entry, "reset_at"),
                 "last_synced_at": text(entry, "listed_at"),
                 "stamp": text(entry, "stamp"),
-                "documents": documents if type(documents) is int else 0,
+                "documents": count(entry, "documents"),
             }
         )
     return out

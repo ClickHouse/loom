@@ -2022,7 +2022,8 @@ settings:
   # code_ingest_lanes: 1
 
   # Worker processes of a `loom code backfill` index phase that passes no `--workers`. 0
-  # = sized from the host's CPUs and free memory and the run's files. [restart]
+  # = sized from the host's CPUs and free memory and the run's files. A
+  # LOOM_STORAGE=chdb run always uses one process. [restart]
   # code_backfill_workers: 0
 
   # --- vector table compaction ---
@@ -4496,6 +4497,16 @@ settings:
   # document's extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
+  # The smallest page a source's listing asks for after a page failed with a server
+  # error or no answer; at this size a failing page is asked again at the same size.
+  # [live]
+  # knowledge_page_size_floor: 1
+
+  # Times one failing listing page is asked again, each at half the size before and
+  # never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck
+  # at once. [live]
+  # knowledge_page_retries: 6
+
   # Seconds the source governance worker waits after a pass that left work it could do
   # at once (what a released legal hold let go beyond one pass's share); a pass with
   # nothing left waits the worker's 900 s interval. [restart]
@@ -4678,6 +4689,21 @@ settings:
   # Days a retired entity record still resolves its address, 1 to 3,650; a record
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
+
+  # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
+  # open suggestion is dropped and counted. [live]
+  # knowledge_entity_suggestions_max: 10000
+
+  # Suggestions a name-only entity mention gets at most, 1 to 10, best name score first.
+  # [live]
+  # knowledge_entity_name_candidates_max: 4
+
+  # Seconds between entity suggestion passes, 60 to 86,400. [restart]
+  # knowledge_entity_resolution_interval_seconds: 300
+
+  # Seconds the entity suggestion pass waits, instead of its interval, after a pass that
+  # left a namespace a full window or stopped at its deadline (1 to 300). [restart]
+  # knowledge_entity_resolution_behind_interval_seconds: 15
 
   # The most hops one links read walks, 1 to 4; a deeper `depth` is read at this one and
   # named in `applied`. [live]
@@ -5492,6 +5518,15 @@ settings:
 
   # Expired rows one sweep pass applies. [restart]
   # memory_expiry_sweep_batch_size: 500
+
+  # Seconds between passes of the automatic clean-up, which expires at most 50 memories
+  # a UTC day in each namespace that turned it on (`clean_up_auto`). [restart]
+  # memory_clean_up_interval_s: 86400
+
+  # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after
+  # a pass that left namespaces for the next one: 500 done, or the pass's time over (1
+  # to 3600). [restart]
+  # memory_clean_up_behind_interval_s: 300
 
   # `demote` multiplies confidence by this factor, never below
   # `memory_expiry_demote_floor`. [restart]

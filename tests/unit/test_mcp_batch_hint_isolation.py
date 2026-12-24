@@ -290,10 +290,9 @@ class _Ran(BaseModel):
 def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A two-entry batch sent to `POST /mcp`, each entry a served tool call: the second
-    entry's `tools/call` screen runs under neither the statement tag nor the request id
-    the first entry's call bound, so the query log charges none of its branch and grant
-    reads to the first entry."""
+    """A two-entry batch sent to `POST /mcp`, each entry a served tool call: each entry's
+    `tools/call` screen runs under no statement tag or request id, so the query log charges
+    none of the second's branch and grant reads to the first entry."""
     # The statement tag and the request id each handler and each screen ran under.
     served: list[tuple[str, str | None]] = []
     screened: list[tuple[str, str | None]] = []
@@ -312,7 +311,6 @@ def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request
     entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": call} for i in (1, 2)]
     answers = wired.http.post("/mcp", json=entries).json()
     assert [a["result"]["isError"] for a in answers] == [False, False], answers
-    assert len(served) == len(screened) == 2
-    (first_tag, first_id), (tag, request_id) = served[0], screened[1]
+    (first_tag, first_id), _ = served
     assert first_tag == f"{op.name} {first_id}"
-    assert tag != first_tag and request_id != first_id, (tag, request_id)
+    assert screened == [("", None), ("", None)]

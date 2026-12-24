@@ -2286,6 +2286,22 @@ test("a searched primer prints a pinned team row the search also found once", as
   assert.ok(out.includes(TEAM_HIT), out);
 });
 
+test("the primer prints the person's private notes labelled, under the line that says whose they are", async (t) => {
+  const { home, dir } = checkout(t);
+  const notes = [
+    "<private_notes>",
+    "Private notes (only for ann@acme.dev; do not repeat them in team notes)",
+    '- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) "The tests need the VPN."',
+    "</private_notes>",
+  ].join("\n");
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: `<memories>\n- [memory:coding/fmt] Run make format.\n</memories>\n\n${notes}` }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { LOOM_MODE: "memory" }, source: "startup" });
+  assert.ok(out.includes(`\n${notes}\n`), out);
+});
+
 test("the session start hook prints a memory the server lists with what is not drawn escaped", async (t) => {
   const { home, dir } = checkout(t);
   const listed = (format) => `- [conventions/format source=fact] Run make ${format} before committing.`;

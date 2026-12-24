@@ -19990,6 +19990,123 @@ async def test_a_replaced_decision_is_named_to_no_reader_outside_its_namespace(
     assert key not in await seen("bot", elsewhere, "redis")
 
 
+async def test_a_mention_resolves_through_no_catalogue_the_reader_cannot_read(
+    control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader of the mentioning namespace who cannot read the catalogue resolves each
+    link of a links read as `unresolved`, with no target: a mention of a record's key, of
+    a declared alias, of a match value two origins' records hold and of a name with an
+    open suggestion. The answer is the one given before any record existed, so it shows
+    nothing of the catalogue; a reader of the catalogue resolves each, so the empty
+    answer is not one the setup gives everyone. Fails when an unreadable namespace's
+    aliases, records, joins or suggestions reach the links read's resolution."""
+    from server.auth import machines
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.core import keyed_hash
+    from server.knowledge.app import item_links_write
+    from server.memory.app import entity_read, entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, MatchKeySpec, record_input
+    from server.memory.domain.entity_suggest import PairEvidence
+    from server.memory.domain.provenance import cli_actor
+    from server.memory.store import entity_pairs
+    from server.operations.base import Role
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    org, tag = unique_org("leak-mention"), uuid.uuid4().hex[:6]
+    catalogue, docs = f"aaa-{tag}", f"zzz-{tag}"
+    spec = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}", match_keys=[MatchKeySpec(name="handle")])
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [
+            [org, ns, "entity_type", "service", "accepted", spec.model_dump_json()]
+            for ns in (catalogue, docs)
+        ],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    chat, code = (
+        record_input(org, "service", spec, key=k, match_values={"handle": ["ada-l"]})
+        for k in ("ada-chat", "ada-code")
+    )
+    [handle] = chat.lookup_aliases
+    name = "entity:service/billing api"
+    mentions = [
+        entity_read.MentionRef(a, docs, "kb://docs/a.md")
+        for a in ("entity:service/billing", "entity:service/payments", handle, name)
+    ]
+
+    def reader(*namespaces: str) -> AuthInfo:
+        return AuthInfo(
+            subject="ana",
+            org=org,
+            namespaces=list(namespaces),
+            roles=[Role.VIEWER],
+            is_service_account=False,
+        )
+
+    async def links_read(auth: AuthInfo) -> list[Any]:
+        held = current_auth_var.set(auth)
+        try:
+            return await entity_read.resolve_links(org, mentions)
+        finally:
+            current_auth_var.reset(held)
+
+    async def put(origin: str, *records: Any) -> None:
+        await entity_records.put_records(
+            org,
+            catalogue,
+            "service",
+            origin,
+            list(records),
+            actor=cli_actor("entity-import"),
+            source_class="external",
+        )
+
+    async with _in_process.stores():
+        before = await links_read(reader(docs))
+        await put(
+            "catalog:inventory/services",
+            record_input(org, "service", spec, key="billing", aliases=["entity:service/payments"]),
+            record_input(org, "service", spec, key="svc-1", names=["Billing API"]),
+        )
+        await put("stream:chat", chat)
+        await put("stream:code", code)
+        e = PairEvidence(
+            "service", name, "entity:service/svc-1", "mention_record", 1.0, mention=name
+        )
+        await entity_pairs.insert(
+            [
+                entity_pairs.pair_row(
+                    org,
+                    catalogue,
+                    e,
+                    co_mentions=0,
+                    opened_at=datetime.now(UTC).replace(tzinfo=None),
+                    version=time.time_ns(),
+                    actor="process:entity-resolution",
+                    source_class="derived",
+                )
+            ]
+        )
+        after = await links_read(reader(docs))
+        shown = await links_read(reader(docs, catalogue))
+    assert before == after == [entity_read.UNRESOLVED] * len(mentions)
+    assert [r.outcome for r in shown] == ["exact", "exact", "verified", "suggested"]
+    assert [r.targets for r in shown][:3] == [
+        ("entity:service/billing",),
+        ("entity:service/billing",),
+        ("entity:service/ada-chat", "entity:service/ada-code"),
+    ]
+
+
 @pytest.mark.parametrize("owned", ["personal-ann", "ann@loom.test"])
 async def test_a_session_receipt_shows_no_other_persons_rows(
     team: _Team, monkeypatch: pytest.MonkeyPatch, owned: str

@@ -75,6 +75,7 @@ from server.memory.app import (
     link_suggestions,
     stewardship,
 )
+from server.memory.app.clean_up import misleading_memories
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.names_replaced_worklist import list_names_replaced
@@ -97,6 +98,7 @@ from server.memory.domain.worklist import (
     KINDS,
     LEARNING,
     LINK_SUGGESTION,
+    MISLEADING_MEMORY,
     NAMES_REPLACED,
     RUNS_EXAMINED,
     STALE_SECTION,
@@ -374,6 +376,7 @@ LISTERS: dict[str, Lister] = {
     DOCUMENT_DRAFT: document_drafts_waiting,
     LEARNING: _learnings,
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
+    MISLEADING_MEMORY: misleading_memories,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -392,7 +395,8 @@ LISTERS: dict[str, Lister] = {
 # `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
 # shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held row's
 # suggestions only to who sees the held row, `CHANGE_REQUEST` counts the memories the
-# caller may read, and `NAMES_REPLACED` reads its rows in the caller's label scope.
+# caller may read, `MISLEADING_MEMORY` lists the rows in the caller's read scope, and
+# `NAMES_REPLACED` reads its rows in the caller's label scope.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
