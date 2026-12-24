@@ -15,7 +15,7 @@ from server.memory.app.set_chunks import (
     plan_set_chunks,
     set_chunk_identities,
 )
-from server.memory.store.rows import parse_memory_value, serialize_value
+from server.memory.store.rows import MemoryRow, parse_memory_value, serialize_value, written_value
 from server.settings import settings
 
 _LONG = "\n\n".join(f"Paragraph {i}: the incident notes run on. " * 12 for i in range(40))
@@ -30,6 +30,20 @@ def test_the_stored_value_names_the_chunks_written_for_it(value: Any) -> None:
     assert (
         set_chunk_identities(parse_memory_value(serialize_value(value)), "semantic", "k") == written
     )
+
+
+def test_a_row_s_passages_are_its_stored_text_s_not_the_rendering_a_read_serves() -> None:
+    """A full read serves an object value as the JSON column renders it, which drops a
+    null member: the write chunked the object with it, and the row's stored text holds
+    it. A row read without its text is cut by its `value`."""
+    value = {"z": None, "a": _LONG}
+    rendered = {"a": _LONG}
+    assert passage_identities(rendered, "semantic") != passage_identities(value, "semantic")
+    row = MemoryRow.from_snapshot(
+        {"memory_type": "semantic", "value": rendered, "value_text": serialize_value(value)}
+    )
+    assert written_value(row) == value
+    assert written_value(row.model_copy(update={"value_text": ""})) == rendered
 
 
 def test_a_plan_reaches_the_chunks_written_under_a_higher_cap(

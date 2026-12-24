@@ -2020,7 +2020,7 @@ async def _chunk_reach(existing: Any, *, op: str, strict: bool) -> int:
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
-    if not _set_chunks.passages_cut(existing.value, existing.memory_type):
+    if not _set_chunks.passages_cut(written_value(existing), existing.memory_type):
         return 0
     try:
         return await memory_repo.set_chunk_count(
