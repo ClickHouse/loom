@@ -79,7 +79,8 @@ A ClickHouse statement still running at its `deadline` is killed
 is closed only after: closed first, a statement that stopped on the close would leave
 nothing to kill, and the kill's answer would prove nothing. The kill goes to the leg's
 pinned host, then, unless that answer lists the statement, to every replica host at once,
-since the connection may have reached any of them; each is bounded by `request_deadline`.
+since the connection may have reached any of them; each is bounded by `request_deadline`,
+and a host whose pin is refused gets none.
 A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
 kill's answer listed the statement or the target ended it at its own time limit. A runner
 the broker cuts at `request_deadline` closes its response at once and leaves the kill
@@ -820,7 +821,12 @@ and stores nothing when a check fails:
    the host, never the address. It asks the outbound host check with the source's org,
    which lists the hosts of the org's sources whose spec is approved too
    ([approved live hosts](security.md#approved-live-hosts)).
-2. **TLS.** Plain HTTP only to a loopback address.
+2. **TLS.** Plain HTTP only to a loopback address, for the checklist's login and for
+   every later connection: `registrations.pin` refuses a plain connection of a stored
+   registration to an address that is not loopback, for a replica host too, since the
+   host may resolve elsewhere than it did when the checklist ran. It is the one pin of
+   every engine, so a call then reads `unavailable: registration_refused`, a golden check
+   fails item 2, and nothing is sent to that address.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
    it. The driver's exception type and ClickHouse's code pick one of three fixed
@@ -965,8 +971,9 @@ the `log_comment` `{"loom_check": 12, "op": "<id>"}`. The header it answers must
 declared columns. A failure names the operation and a fixed class, `columns_mismatch` with
 the first column that differs or the class of the target's error code
 (`outcomes.upstream_class`), never the target's text. A connection the check cannot make
-fails the item of its cause instead: the host (1) for a refused pin, the login (3) for a
-stored credential that cannot be opened or a failed login. A pass activates the spec's
+fails the item of its cause instead: the item a refused pin fails, the host (1) or TLS (2)
+for a plain connection to an address that is not loopback, and the login (3) for a stored
+credential that cannot be opened or a failed login. A pass activates the spec's
 rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
 merges the golden item into the stored items and lists the source's hosts for the org's
 live calls, so while `outbound_hosts_implicit` is true the outbound host check admits

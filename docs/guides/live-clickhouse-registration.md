@@ -9,7 +9,9 @@ experimental.
 ## Before you register
 
 Loom connects to the host over HTTPS on port 8443 by default. Plain HTTP is accepted only
-to a loopback address.
+to a loopback address, at the checks and at every later connection: while a host of a
+source registered with `secure: false` resolves to another address, its calls read
+`unavailable: registration_refused` and a check fails item 2.
 
 The host must resolve to public addresses. A host on a private network (RFC 1918 or unique
 local addresses) or on loopback is accepted only when the operator lists it in

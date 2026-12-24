@@ -23,10 +23,12 @@ Queries and their parameters appear in the API's own query log, as any client's 
 ## Register the source
 
 Loom connects over HTTPS on port 443 by default; plain HTTP is accepted only to a
-loopback address. The host is vetted as for any live source (`LOOM_LIVE_PRIVATE_HOSTS`,
-`outbound_hosts_mode`), and each request goes to the vetted address with the registered
-host as its `Host` header and TLS server name. Loom never follows a redirect, which could
-carry the credential to another host.
+loopback address, at the checks and at every later request: while the host of a source
+registered with `secure: false` resolves to another address, its calls read
+`unavailable: registration_refused` and a check fails item 2. The host is vetted as for
+any live source (`LOOM_LIVE_PRIVATE_HOSTS`, `outbound_hosts_mode`), and each request goes
+to the vetted address with the registered host as its `Host` header and TLS server name.
+Loom never follows a redirect, which could carry the credential to another host.
 
 ```bash
 loom live source add --namespace team --name metrics --engine promql \

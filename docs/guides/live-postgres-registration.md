@@ -11,9 +11,11 @@ before its next call. The operations are experimental.
 
 Loom connects to port 5432 by default, with TLS 1.2 or later, and checks the server's
 certificate against the system's roots and the registered host name. A plain connection
-is accepted only to a loopback address. The host is vetted as a ClickHouse source's is:
-public addresses only, unless the operator lists it in `LOOM_LIVE_PRIVATE_HOSTS`, and the
-outbound host allowlist under `enforce`
+is accepted only to a loopback address, at the checks and at every later connection:
+while the host of a source registered with `secure: false` resolves to another address,
+its calls read `unavailable: registration_refused` and a check fails item 2. The host is
+vetted as a ClickHouse source's is: public addresses only, unless the operator lists it in
+`LOOM_LIVE_PRIVATE_HOSTS`, and the outbound host allowlist under `enforce`
 ([before you register](live-clickhouse-registration.md#before-you-register)).
 
 Connect Loom to the database server itself, or to a proxy that keeps one server
