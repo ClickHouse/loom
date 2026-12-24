@@ -92,12 +92,13 @@ def _imported(
         _msg(OLD, "kickoff"),
         _msg(OLD + timedelta(minutes=1), f"the token is {CLOUD}", BEN),
     ]
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = policy  # the policy the turn binds
     job = leg.job(world, src)
-    with screening.sync_turn(screening.ScreenPolicy(policy)):  # type: ignore[arg-type]
-        _turn(world, src, monkeypatch)
-        preview = ArchiveCounts.from_json(leg.row(job).counts)
-        leg.confirm(job)
-        _turn(world, src, monkeypatch)
+    _turn(world, src, monkeypatch)
+    preview = ArchiveCounts.from_json(leg.row(job).counts)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
     assert leg.row(job).state == "done"
     run = ArchiveCounts.from_json(leg.row(job).counts)
     run.extra.pop("changed_channels", None)

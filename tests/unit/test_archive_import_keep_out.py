@@ -23,7 +23,6 @@ import pytest
 from server.erasure.domain import keep_out
 from server.knowledge.app import (
     discussion_writes,
-    screening,
     source_exclusions,
     source_sync,
     source_sync_slack,
@@ -306,12 +305,13 @@ def test_a_credential_only_in_a_kept_out_message_is_not_refused(
     src = _added(world, links=LINKS)
     _export(world, **{where: f"the key is {KEY}"})
     world.suppressor = _suppressor(_person(slack_user_ids=[BEN]))
+    world.set_controls(src)
+    world.controls[src.name]["secret_policy"] = "refuse"  # the policy the turn binds
     job = leg.job(world, src)
-    with screening.sync_turn(screening.ScreenPolicy("refuse")):
-        _turn(world, src, monkeypatch)
-        preview = ArchiveCounts.from_json(leg.row(job).counts)
-        leg.confirm(job)
-        _turn(world, src, monkeypatch)
+    _turn(world, src, monkeypatch)
+    preview = ArchiveCounts.from_json(leg.row(job).counts)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
 
     if refused:  # Ana's own words hold it: the thread is refused, Ben's replies kept out
         assert preview.skipped == {"excluded: person": 5, "secret_refused": 1}
