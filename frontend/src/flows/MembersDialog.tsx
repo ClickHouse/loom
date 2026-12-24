@@ -676,7 +676,14 @@ export function MembersDialog({
     setBusy(subject);
     try {
       await revokeGrant({ org, namespace }, subject);
-      toast(toEveryone ? `Stopped sharing with everyone in ${org}` : `Removed ${who}`, "ok");
+      toast(
+        toEveryone
+          ? `Stopped sharing with everyone in ${org}`
+          : toPublic
+            ? `Stopped making ${name} readable outside the org`
+            : `Removed ${who}`,
+        "ok",
+      );
       load();
       onChanged?.();
     } catch (e) {

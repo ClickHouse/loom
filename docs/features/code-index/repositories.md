@@ -921,11 +921,12 @@ there. The controls show only to those the `code.repo.set_access` gate admits on
   run on the list stored at that moment and shows the code chunks, files and rows written
   for no one user that become readable outside the org, and the namespaces that hold them.
   When another change moved the list since the card was read, the card shows the stored
-  list and runs the dry run again on it. **Confirm** sends the dry run's hash. A confirm
-  refused with `preview_changed` reads "Access changed since the dry run. Run it again.",
-  and **Dry run** takes it again. When another change has already made the repository
-  readable outside the org, **Confirm** stores the list the dry run showed, and the card
-  names what it put back or took away, as after a save.
+  list and runs the dry run again on it; when that change made the repository readable
+  outside the org, the card says so and opens no confirm. **Confirm** sends the dry run's
+  hash. A confirm refused with `preview_changed` reads "Access changed since the dry run.
+  Run it again.", and **Dry run** takes it again. When another change has already made the
+  repository readable outside the org after the dry run, **Confirm** stores the list the
+  dry run showed, and the card names what it put back or took away, as after a save.
 - On a restricted repository, only an org admin with a direct admin grant on it adds a
   group, its maintainers remove entries, and nobody makes it readable outside the org.
 
