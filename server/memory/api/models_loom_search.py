@@ -833,14 +833,20 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
+# The hits `fields` projects on `search.query`: a hit of any section but the profile's and
+# the tracker's, whose records `TRACKER_HIT_FIELDS` names. A memory or knowledge hit also
+# carries `SearchSectionHit`'s keys.
+SEARCH_HIT_MODELS: tuple[type[BaseModel], ...] = (
+    _SearchHit,
+    _MemorySearchHit,
+    _ConversationHit,
+    LiveSearchHit,
+    CatalogSearchHit,
+)
 # The hit fields `fields` may name: those of a hit of any section but the profile's, and
 # not those only the live section's `op_results` carry, which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
-    _SearchHit.model_fields,
-    _MemorySearchHit.model_fields,
-    _ConversationHit.model_fields,
-    LiveSearchHit.model_fields,
-    CatalogSearchHit.model_fields,
+    *(m.model_fields for m in SEARCH_HIT_MODELS),
     SearchSectionHit.__annotations__,
     TRACKER_HIT_FIELDS,
 )

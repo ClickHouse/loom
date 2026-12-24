@@ -2340,9 +2340,13 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. With no source it names `knowledge.source.add`; past
-  20 pages of cards it says more exist and names `loom sources catalog`; a failed read
-  shows the error with its request id, and a server without the catalogue has no
+  sees what the API answers them. When the Catalogue is empty, readers who can add a
+  source see **Show Sources**. It opens the Sources tab and moves focus there. Other
+  readers see who can add sources to the current namespace or collection. The tab
+  omits these instructions when adding sources is off, when the namespace or collection
+  takes no new sources, and until the Sources list has been read.
+  Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
+  read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with
   [mode advice](../architecture/source-contract.md#mode-advice) shows it under
   **Mode advice** to every reader: the window and when it was computed, then one row per
@@ -2462,6 +2466,22 @@ A link whose other end the reader cannot read is neither listed nor counted. A s
 the earlier build ignores `links`, and the section says that server does not support
 them instead of showing an empty list ([reading an item's
 links](knowledge.md#reading-an-items-links)).
+
+An agent's finding, a typed record whose schema declares a link, is a lead, so it is
+listed once **Show leads** is on. Its row names the record by its own text, which opens
+nothing since no document stands at a record's address, and reads **Agent finding** with
+the agent that asserted it. Every reader of the record's namespace sees the row and its
+**Confirm**; Confirm is unavailable, with the role it needs, to anyone who does not
+administer that namespace, which may not be the document's. Confirm asks first, naming
+the item and the record, since no call takes a confirmation back, then records the
+person's decision (`knowledge.links.confirm`) and reads the links again: the row then
+reads **Decided** and who confirmed it, and takes the focus. The link becomes strong
+unless its relation's authority class is `lead`, which keeps every link of the relation
+a lead; only a strong link shows with **Show leads** off. A finding whose record names
+another item since it was read is not confirmed: the section reads the links again,
+which no longer include the finding, and the line that says it changed takes the focus.
+A server of the earlier build does not serve the call, and the row says it does not
+confirm findings yet ([findings as links](memory/writing.md#findings-as-links)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for

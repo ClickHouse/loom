@@ -202,13 +202,13 @@ def test_member_access_needs_sign_in_and_mirrored_sources(
 
 
 @pytest.mark.parametrize(
-    ("auth", "mirrored", "admin", "self_service", "offered"),
+    ("auth", "mirrored", "admin", "self_service", "offered", "reason"),
     [
-        (True, True, True, True, True),
-        (False, True, True, True, False),  # the add check: members_need_auth
-        (True, False, True, True, False),  # the add check: mirrored sources off
-        (True, True, False, True, False),  # a caller who may not add sources
-        (True, True, True, False, False),  # add answers on no one's call
+        (True, True, True, True, True, None),
+        (False, True, True, True, False, "members_need_auth"),
+        (True, False, True, True, False, domain.REASON_MIRRORED_SOURCES_OFF),
+        (True, True, False, True, False, None),  # a caller who may not add sources
+        (True, True, True, False, False, None),  # add answers on no one's call
     ],
 )
 def test_the_list_offers_member_access_where_the_add_check_takes_it(
@@ -220,6 +220,7 @@ def test_the_list_offers_member_access_where_the_add_check_takes_it(
     admin: bool,
     self_service: bool,
     offered: bool,
+    reason: str | None,
 ) -> None:
     """Fails when `linear_private_team_members` offers member access where an add of it
     is refused, withholds it where the add takes it, or answers a caller who may not add
@@ -242,7 +243,8 @@ def test_the_list_offers_member_access_where_the_add_check_takes_it(
         if offered:
             assert asyncio.run(added).dry_run
         else:
-            assert _refusal(added)["code"] == "BAD_CONFIG"
+            refused = _refusal(added)
+            assert (refused["code"], refused["reason"]) == ("BAD_CONFIG", reason)
 
 
 def test_namespace_access_and_its_attestation_go_together(

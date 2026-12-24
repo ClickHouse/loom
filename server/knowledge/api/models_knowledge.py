@@ -1226,10 +1226,11 @@ class KnowledgeSearchOutput(AudienceEcho):
         return omit_none(data, TABLE_KEYS)  # set by the transport, for a table
 
 
-# The hit fields `fields` may name on `knowledge.search`: a document hit's, and a live
-# source's result's.
-KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset(_SearchHit.model_fields) | frozenset(
-    KnowledgeLiveHit.model_fields
+# The hits `fields` projects on `knowledge.search`: a document hit, and a live source's
+# result; the fields it may name are theirs.
+KNOWLEDGE_HIT_MODELS: tuple[type[BaseModel], ...] = (_SearchHit, KnowledgeLiveHit)
+KNOWLEDGE_HIT_FIELDS: frozenset[str] = frozenset().union(
+    *(m.model_fields for m in KNOWLEDGE_HIT_MODELS)
 )
 
 

@@ -379,8 +379,8 @@ operation.
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
   private teams are chosen in the dashboard's **Private teams** choice, whose members
   option is shown where the deployment offers it, or with the `private_teams` kind
-  option, and the attestation that namespace access needs with
-  `loom knowledge source add --private-teams-attested`
+  option. The attestation that namespace access needs is the statement ticked under that
+  choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -5116,10 +5116,12 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues: in the dashboard,
-  Add a source's **Private teams** choice (**Members of each private team**, shown where
-  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
-  with the attestation to tick), or with the CLI:
+  looks. To read private teams, choose at add who reads their issues, in the dashboard or
+  with the CLI. Add a source's **Private teams** choice offers **Members of each private
+  team** where the deployment runs sign-in and mirrored sources, to a namespace admin
+  only, and never in a dialog with a **Destination** select, such as the one **My files**
+  opens; **Every reader of the namespace** comes with the attestation to tick. With the
+  CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
