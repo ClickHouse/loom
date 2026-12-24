@@ -18034,7 +18034,7 @@ in ClickHouse as before.
      `tests/unit/test_github_links.py` check the gate; the mixed-version gate does not
      check this rule.
 
-765. **A top-level file of a lane that scopes by file is named after the top level `/`** (no
+766. **A top-level file of a lane that scopes by file is named after the top level `/`** (no
      migration; the lanes are outside the extractor stamp). N names the definitions of a
      Ruby, C#, Kotlin, Swift, PHP or Scala file at the top of a repository whose name holds
      no other `.` under the scope `/.<stem>` (`/.app::run` of `app.rb`), and N-1 under
