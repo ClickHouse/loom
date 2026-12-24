@@ -24,6 +24,7 @@ from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import (
     DeclaredField,
     canonical_values,
+    one_type,
     range_bound,
     range_column,
     unknown_facet,
@@ -146,17 +147,7 @@ def _one_type(field: str, declared: Mapping[str, DeclaredField]) -> str:
     decl = declared.get(field)
     if decl is None:
         raise unknown_facet(field, declared)
-    types = decl.types
-    if len(types) > 1:
-        raise ValidationError(
-            f"facet {field!r} is declared as {' or '.join(sorted(types))} by the sources in "
-            "this scope; name the sources that agree in sources",
-            reason="facet_type_conflict",
-            field=field,
-            types=sorted(types),
-        )
-    (value_type,) = types
-    return value_type
+    return one_type(field, decl.types, narrow="name the sources that agree in sources")
 
 
 def _filter(

@@ -40,17 +40,33 @@ from server.knowledge.store import documents as documents_repo
 from server.operations.reply_shape import ReplyResume
 
 _NARROW = "a filter, fewer datasets, a join on a key that does not repeat"
-# The dataset fields of a `facets` dataset, which a slot plan leaves unset: the plan the
-# domain resolves and the receipt names is the slot plan alone.
+# The dataset fields of a `facets` dataset and of a slot dataset: a plan of the other kind
+# leaves them unset, and the plan its receipt names leaves them out (`_plan`).
 _FACET_KEYS = {"kind", "sources", "kinds", "fields"}
+_SLOT_KEYS = {"source_uri", "dataset_id"}
 
 
 def dataset_slot(d: QueryDataset) -> tuple[str, str]:
     """The source and dataset a slot dataset names."""
     # Set on every dataset here: `QueryDataset._kind_fields` requires both of a slot
-    # dataset, and `refuse_facets_datasets` refused every other kind before any read.
+    # dataset, `handle_knowledge_query` hands a plan with a facets dataset to
+    # `facet_reads.query` and `knowledge.synthesize` refuses one, before any slot read.
     assert d.source_uri is not None and d.dataset_id is not None
     return d.source_uri, d.dataset_id
+
+
+def _plan(input: KnowledgeQueryInput, *, facets: bool) -> dict[str, Any]:
+    """The plan the caller asked for, as the receipt names it: without org and namespace,
+    the reply budget's fields, which shape the reply and not the plan, and the dataset
+    fields of the other kind of plan."""
+    return input.model_dump(
+        exclude={
+            "org": True,
+            "namespace": True,
+            "datasets": {"__all__": _SLOT_KEYS if facets else _FACET_KEYS},
+            **dict.fromkeys(ReplyResume.model_fields, True),
+        }
+    )
 
 
 async def _live_versions(input: KnowledgeQueryInput, uris: list[str]) -> dict[str, int]:
@@ -144,22 +160,14 @@ def _incomplete(s: QuerySnapshot) -> str:
 
 
 async def handle_knowledge_query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
-    if any(d.kind == "facets" for d in input.datasets):
-        return await facet_reads.query(input)  # which refuses a plan of any other dataset
+    facets = any(d.kind == "facets" for d in input.datasets)
+    plan = _plan(input, facets=facets)
+    if facets:
+        return await facet_reads.query(input, plan)  # which refuses a plan of any other dataset
     uris = sorted({dataset_slot(d)[0] for d in input.datasets})
     with own_write_reads():  # a dataset an ingest or approval just published is read
         versions = await _live_versions(input, uris)
         catalogs = await _catalogs(input, versions)
-    # The plan the caller asked for: the reply budget's fields shape the reply, not the plan,
-    # and a slot dataset's plan holds no `facets` dataset field.
-    plan = input.model_dump(
-        exclude={
-            "org": True,
-            "namespace": True,
-            "datasets": {"__all__": _FACET_KEYS},
-            **dict.fromkeys(ReplyResume.model_fields, True),
-        }
-    )
     try:
         resolved = plan_domain.resolve(plan, catalogs)
     except ValueError as e:

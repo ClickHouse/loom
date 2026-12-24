@@ -249,7 +249,7 @@ class QuerySnapshot(BaseModel):
 
 
 class QueryReceipt(BaseModel):
-    # The snapshots read, one per dataset of the plan.
+    # The snapshots read, one per dataset of the plan; empty for a facets dataset.
     snapshots: list[QuerySnapshot]
     # The plan as validated, without org and namespace.
     plan: Annotated[dict[str, Any], CONTENT]
@@ -272,7 +272,8 @@ class KnowledgeQueryOutput(AudienceEcho):
     row_ids: list[list[int]] = Field(default_factory=list)
     # True when more rows matched than `limit` returned.
     truncated: bool = False
-    # False when a dataset read is incomplete or rejected rows: the result may not cover the source.
+    # False when a dataset read is incomplete or rejected rows, or a facets dataset's count
+    # set left readable items out: the result may not cover the source.
     complete: bool
     # Why the result is not complete, one reason per dataset.
     incomplete: list[str] = Field(default_factory=list)

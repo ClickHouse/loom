@@ -7,9 +7,9 @@ A defect these fail on: an aggregate served on a type it does not apply to, a fi
 types read as one of them, a facets dataset read beside another dataset, a join or a
 select, a filter op the count set cannot apply, a null test that keeps the items holding
 the field, a bucket on a field that is no datetime, a caller's text in the statement, a
-receipt without the share of each field or the items read, a count set that left items
-out reported complete, a source name outside the namespace taken, and a read outside the
-caller-shaped ceilings."""
+receipt without the share of each field or the items read, a receipt whose plan a later
+page of the reply changes, a count set that left items out reported complete, a source
+name outside the namespace taken, and a read outside the caller-shaped ceilings."""
 
 from __future__ import annotations
 
@@ -145,6 +145,8 @@ def test_a_field_is_declared_once_with_one_type() -> None:
         "field": "mixed",
         "types": ["keyword", "number"],
     }
+    # The fix a facets dataset's request can make: one namespace, so its sources.
+    assert "name the sources that agree in sources" in conflict.message
     unknown = _refused(datasets=[{"kind": "facets", "fields": ["nope"]}])
     assert unknown.extra["reason"] == "unknown_facet"
     assert unknown.extra["declared"] == sorted(DECLARED)
@@ -403,12 +405,15 @@ def test_a_facets_query_answers_its_groups_with_a_receipt(reads: Reads) -> None:
             "fields": ["component", "ttr"],
         }
     ]
+    # A later page of the reply (`reply_offset`) names the plan the first page ran.
+    paged = _query(limit=1, reply_chars=900, reply_offset=3, reply_set="0" * 32)
+    assert paged.receipt.plan == receipt.plan
     # Every source's fields were read, and no source narrowed the count set.
     assert sorted(reads.declared_of[0]) == [
         ("eng", "crashes", "sid-c"),
         ("eng", "tickets", "sid-t"),
     ]
-    (q,) = reads.queries
+    q = reads.queries[0]
     assert (q.namespaces, q.tags, q.top_k, q.query_vec) == (("eng",), [], 1, [])
 
 
@@ -423,9 +428,18 @@ def test_sources_and_kinds_narrow_the_fields_and_the_count_set(reads: Reads) -> 
 
 
 def test_a_source_name_no_live_source_of_the_namespace_has_is_refused(reads: Reads) -> None:
+    # The refusal a search's `sources` answers: the name's place and the names close to it.
     with pytest.raises(ValidationError) as refused:
-        _query(datasets=[{"kind": "facets", "fields": ["component"], "sources": ["other"]}])
-    assert refused.value.extra == {"reason": "unknown_source", "field": "sources"}
+        _query(
+            datasets=[{"kind": "facets", "fields": ["component"], "sources": ["tickets", "crash"]}]
+        )
+    assert refused.value.extra == {
+        "reason": "unknown_source",
+        "field": "sources",
+        "index": 1,
+        "nearest": ["crashes"],
+    }
+    assert "crashes" in refused.value.message
     with pytest.raises(ValidationError) as of_kind:
         _query(
             datasets=[
@@ -437,7 +451,9 @@ def test_a_source_name_no_live_source_of_the_namespace_has_is_refused(reads: Rea
                 }
             ]
         )
-    assert "no live source 'crashes' of kind 'tracker' in 'eng'" in of_kind.value.message
+    # Read among the sources of the kinds named, which the refusal names and ranks over.
+    assert "not one of kind 'tracker' this caller can read" in of_kind.value.message
+    assert of_kind.value.extra["nearest"] == []
     # A kind is a caller's text: quoted and escaped as the names beside it are.
     odd = ["tracker", "it's\u200b"]
     with pytest.raises(ValidationError) as escaped:
@@ -446,7 +462,7 @@ def test_a_source_name_no_live_source_of_the_namespace_has_is_refused(reads: Rea
                 {"kind": "facets", "fields": ["component"], "sources": ["crashes"], "kinds": odd}
             ]
         )
-    assert f"of kinds {quoted_names(odd)} in" in escaped.value.message
+    assert f"of kinds {quoted_names(odd)} this caller" in escaped.value.message
     assert odd[1] not in escaped.value.message
     # A kind no source has selects none, so no field is declared.
     with pytest.raises(ValidationError) as none:
@@ -475,6 +491,7 @@ def test_a_namespace_past_the_source_read_bound_is_refused_whatever_it_names(
     [
         ("access_lists", "too many access lists to check"),
         ("sources_unread", "source states could not be read"),
+        ("deadline", "ran out of time"),
     ],
 )
 def test_a_count_set_that_left_items_out_is_not_complete(

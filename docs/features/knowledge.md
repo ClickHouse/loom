@@ -7673,17 +7673,19 @@ The `receipt` holds the plan, the statement and its parameters, `items`, the ite
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
 is empty. `complete` is false when the count set left readable items out, and `incomplete`
 says why: more access lists than `LOOM_KNOWLEDGE_FACET_COUNT_ACCESS_LISTS_MAX` to check,
-or source states that could not be read. A plan that needs more rows, time or memory than
-one request may use fails with `422`, never part of an aggregate.
+source states that could not be read, or a call that came near its deadline before every
+access list was checked. A plan that needs more rows, time or memory than one request may
+use fails with `422`, never part of an aggregate.
 
 **Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
 `facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
-`unknown_source`; `unknown_facet` for a field no selected source declares, with
-`declared` and `declared_more`; `facet_type_conflict` for a field the selected sources
-declare as two types, with `types` (`sources` names the ones that agree);
-`facet_filter_op` for a filter other than those above; `aggregate_type` for an
-aggregate over a field of a type it does not take, with `field` and `fn`; and
-`facet_value_invalid` and `facet_range_type` as for a search's facet filter.
+`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
+for a field no selected source declares, with `declared` and `declared_more`;
+`facet_type_conflict` for a field the selected sources declare as two types, with `types`
+(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
+above; `aggregate_type` for an aggregate over a field of a type it does not take, with
+`field` and `fn`; and `facet_value_invalid` and `facet_range_type` as for a search's facet
+filter.
 
 ```bash
 loom call knowledge.query \

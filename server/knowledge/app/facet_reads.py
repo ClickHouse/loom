@@ -22,6 +22,7 @@ one statement, with the share of its items holding each named field."""
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -33,8 +34,13 @@ from server.core import cut_deadline, pg
 from server.core.background import retrieve_task
 from server.core.ch import caller_shaped, query_tag, sequential_reads
 from server.core.diagnostics import private_work
-from server.core.errors import LoomServerError, ScopeTooLargeError, ValidationError
-from server.core.listed_names import quoted_name, quoted_names
+from server.core.errors import (
+    NEAREST_SOURCES_MAX,
+    LoomServerError,
+    ScopeTooLargeError,
+    ValidationError,
+    unknown_source,
+)
 from server.core.logging_config import log_value
 from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
@@ -724,8 +730,6 @@ def _text(explain: Mapping[str, Any], key: str) -> str | None:
 
 # What a facets dataset's plan narrows by when a statement passes a caller-shaped ceiling.
 _NARROW: Final = "a filter, fewer sources or kinds, or fewer fields"
-# The fields of a slot dataset, which a facets dataset leaves unset: not in its receipt's plan.
-_SLOT_KEYS: Final = {"source_uri", "dataset_id"}
 
 
 async def _selected_sources(
@@ -734,7 +738,7 @@ async def _selected_sources(
     """The live sources of `namespace` a facets dataset reads: those `names` and `kinds`
     name, both holding, and every one when neither names any. A name that is no live
     source of the namespace, of one of `kinds` when it names any, refuses with
-    `unknown_source`."""
+    `unknown_source` and the names of those sources close to it."""
     live = await _live_sources(
         org,
         [namespace],
@@ -747,25 +751,11 @@ async def _selected_sources(
     if not names:
         return live
     held = {name for _, name in live}
-    for name in names:
+    for index, name in enumerate(names):
         if name not in held:
-            raise ValidationError(
-                f"no live source {quoted_name(name)}{_of_kinds(kinds)} in {quoted_name(namespace)}",
-                reason="unknown_source",
-                field="sources",
-            )
+            nearest = difflib.get_close_matches(name, sorted(held), n=NEAREST_SOURCES_MAX)
+            raise unknown_source("sources", index, nearest, kinds=kinds)
     return {k: sid for k, sid in live.items() if k[1] in names}
-
-
-def _of_kinds(kinds: Sequence[str]) -> str:
-    """The kinds an `unknown_source` refusal names, listed together or not at all
-    (`quoted_names`), else counted; '' for none."""
-    if not kinds:
-        return ""
-    listed = quoted_names(kinds)
-    if listed is None:
-        return f" of the {len(kinds)} kinds named"
-    return f" of kind {listed}" if len(kinds) == 1 else f" of kinds {listed}"
 
 
 def _source_tags(sources: Live) -> list[str]:
@@ -777,19 +767,16 @@ def _source_tags(sources: Live) -> list[str]:
     )
 
 
-async def query(input: KnowledgeQueryInput) -> KnowledgeQueryOutput:
-    """`knowledge.query` over a facets dataset: its plan resolved against the fields its
-    sources declare, then one statement over the live facet values of the count set,
-    every live readable item of the namespace (and of its mirrors, where the reader's plan
-    admits a copy's access list) from those sources that passes the plan's filters. The
-    statement and the presence of each field are read side by side under the
-    caller-shaped ceilings: a plan that needs more fails rather than returning part of an
-    aggregate. The receipt binds the statement and its parameters, the share of the items
-    holding each field and how many were read; a count set that left readable items out
-    says so in `incomplete`."""
-    plan = input.model_dump(
-        exclude={"org": True, "namespace": True, "datasets": {"__all__": _SLOT_KEYS}}
-    )
+async def query(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQueryOutput:
+    """`knowledge.query` over a facets dataset: `plan`, the input as its receipt names it,
+    resolved against the fields its sources declare, then one statement over the live
+    facet values of the count set, every live readable item of the namespace (and of its
+    mirrors, where the reader's plan admits a copy's access list) from those sources that
+    passes the plan's filters. The statement and the presence of each field are read side
+    by side under the caller-shaped ceilings: a plan that needs more fails rather than
+    returning part of an aggregate. The receipt binds the plan, the statement and its
+    parameters, the share of the items holding each field and how many were read; a count
+    set that left readable items out says so in `incomplete`."""
     facet_query.only_dataset(plan)  # a mixed plan is refused before any read
     (dataset,) = input.datasets
     narrowed = bool(dataset.sources or dataset.kinds)

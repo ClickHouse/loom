@@ -1,7 +1,8 @@
 """Facet filters and counts over a search's count set (docs/features/knowledge.md#facets):
 the item a facet or chunk row counts as, the typed column a facet range compares and its
-bounds, a condition's values in canonical form, the refusal of a field no source in scope
-declares, and the counts statement's rows folded per field. Pure: no I/O."""
+bounds, a condition's values in canonical form, the refusals of a field no source in scope
+declares or that they declare under two types, and the counts statement's rows folded per
+field. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -109,20 +110,32 @@ def _invalid(field: str, text: str, types: Iterable[str]) -> ValidationError:
     )
 
 
-def range_column(field: str, types: frozenset[str]) -> tuple[RangeColumn, tuple[str, ...]]:
-    """The typed column a range over `field` compares and the value type it reads: number
-    or duration in `value_number`, datetime in `value_time`, version in `value_version`.
-    A field declared under two types refuses with `facet_type_conflict`, any other type
-    with `facet_range_type`."""
+def one_type(field: str, types: frozenset[str], *, narrow: str) -> str:
+    """The one value type the sources in scope declare `field` under. A field declared
+    under two refuses with `facet_type_conflict`, whose message ends with `narrow`, the
+    fix the caller's request can make."""
     if len(types) > 1:
         raise ValidationError(
             f"facet {field!r} is declared as {_named(types)} by the sources in this scope; "
-            "narrow sources, kinds or the namespaces to sources that declare it with one type",
+            + narrow,
             reason="facet_type_conflict",
             field=field,
             types=sorted(types),
         )
     (value_type,) = types
+    return value_type
+
+
+def range_column(field: str, types: frozenset[str]) -> tuple[RangeColumn, tuple[str, ...]]:
+    """The typed column a range over `field` compares and the value type it reads: number
+    or duration in `value_number`, datetime in `value_time`, version in `value_version`.
+    A field declared under two types refuses with `facet_type_conflict` (`one_type`), any
+    other type with `facet_range_type`."""
+    value_type = one_type(
+        field,
+        types,
+        narrow="narrow sources, kinds or the namespaces to sources that declare it with one type",
+    )
     column = _RANGE_COLUMNS.get(value_type)
     if column is None:
         raise ValidationError(
