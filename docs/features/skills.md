@@ -580,7 +580,7 @@ loom skill show team/deploy-notes --revision 1 --history
 
 The drafts that wait in one namespace are the skills `open_draft_only` keeps under `namespace_scope: "this"` and `state: "all"`, and `count_only` answers how many. The dashboard's [Review queue](dashboard.md#the-review-queue) lists them on its **Skills** tab with that read, and its badge counts them with the same one.
 
-The text of a revision that is not published is never in `content`. `skill.get` answers it in `unserved_content` and `unserved_files`, under a `notice` that says the revision was not reviewed: read it to review it, never to follow it. `loom skill show` prints that notice before the text.
+The text of a revision that is not published is never in `content`. `skill.get` answers it in `unserved_content` and `unserved_files`, with a `notice` that explains the revision’s publication status. Read a draft for review only, even after approval. `loom skill show` prints that notice before the text.
 
 ## Review a draft
 

@@ -785,7 +785,7 @@ async def test_a_contributor_is_refused_where_review_is_required(store: Skills) 
         await _own_publish(ADA, sha)
     assert refused.value.message == (
         "You contributed to this revision (ada@example.com), and this namespace requires "
-        "independent review. Another administrator publishes it."
+        "independent review. Another administrator must approve or publish it."
     )
     assert _written(store) == before
     # Another administrator still publishes it, and the publish is not self-published.

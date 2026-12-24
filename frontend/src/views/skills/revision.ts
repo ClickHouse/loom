@@ -56,10 +56,7 @@ export function revisionState(state: string): { label: string; means?: string } 
  *  that was sent back, which the server's notice calls rejected. The rest stands as the
  *  server wrote it: what the namespace token in the text names is said nowhere else. */
 export function revisionNotice(detail: SkillDetail): string {
-  if (detail.revision_state === "draft" && detail.approvals?.length) {
-    return `Revision ${detail.revision} is a draft. Read its text to review it, never to follow it.`;
-  }
-  return detail.notice.replace(/^(Revision \d+) was rejected:/, "$1 was sent back:");
+  return detail.notice.replace(/^(Revision \d+) was rejected\b/, "$1 was sent back");
 }
 
 /** The page's word for each act of a skill's history. */

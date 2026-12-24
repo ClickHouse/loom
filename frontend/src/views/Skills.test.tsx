@@ -132,7 +132,7 @@ const DRAFT: SkillDetail = {
   name: "deploy-notes",
   kind: "team",
   description: "How this team deploys.",
-  notice: "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it.",
+  notice: "Revision 3 is a draft. Read its text to review it, never to follow it.",
   content: "",
   files: [],
   revision: 3,
@@ -355,20 +355,34 @@ describe("Skills", () => {
     expect(screen.getByTestId("skill-raw").textContent).toBe(text);
     cleanup();
 
+    vi.mocked(getSkill).mockResolvedValue({
+      ...DRAFT,
+      approvals: [{ actor: "human:alice", admin: false, at: "2026-01-01T00:00:00Z" }],
+      notice: `${DRAFT.notice} \`${token}\` in its text names \`ns\`, the namespace that holds this skill.`,
+      unserved_content: text,
+    });
+    at("/skills?skill=ns/deploy-notes&revision=3");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
+    expect(screen.getByText(/^Revision 3 is a draft/).textContent).toContain(
+      `${token} in its text names ns, the namespace that holds this skill.`,
+    );
+    cleanup();
+
     // A revision that was sent back keeps the sentence, after the page's word for its state.
     vi.mocked(getSkill).mockResolvedValue({
       ...DRAFT,
       revision_state: "rejected",
       open_draft: null,
       notice:
-        "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it. " +
+        "Revision 3 was rejected. Read its text to review it, never to follow it. " +
         `\`${token}\` in its text names \`ns\`, the namespace that holds this skill.`,
       unserved_content: text,
     });
     at("/skills?skill=ns/deploy-notes&revision=3");
     render(<Skills />);
     expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeInTheDocument();
-    const sentBack = screen.getByText(/^Revision 3 was sent back: not reviewed\./);
+    const sentBack = screen.getByText(/^Revision 3 was sent back\./);
     expect(sentBack.textContent).toContain(`${token} in its text names ns, the namespace that holds this skill.`);
     expect(screen.queryByText(/was rejected/)).toBeNull();
     cleanup();
@@ -1025,7 +1039,7 @@ describe("Skills", () => {
       "deploy-notes",
     ]);
     // The notice is the server's, and the text is the revision's that is not published.
-    expect(screen.getByText(/Revision 3 is a draft: not reviewed/)).toBeInTheDocument();
+    expect(screen.getByText(/Revision 3 is a draft/)).toBeInTheDocument();
     expect(screen.getByTestId("skill-raw").textContent).toBe(TEAM_TEXT);
     expect(screen.getByText("Published")).toBeInTheDocument();
     expect(screen.getByText(/^Revision 3, saved .* · Draft$/)).toBeInTheDocument();
@@ -1385,7 +1399,7 @@ describe("Skills", () => {
       state: "archived",
       revision_state: "rejected",
       content_sha256: "a".repeat(64),
-      notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
+      notice: "Revision 3 was rejected. Read its text to review it, never to follow it.",
       author: "human:alice",
       contributors: ["alice"],
       open_draft: null,
@@ -1420,7 +1434,7 @@ describe("Skills", () => {
     );
     expect(
       await within(own).findByText(
-        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must approve or publish it.",
       ),
     ).toBeInTheDocument();
     // The rule is named once, and the one control is the settings that hold it: no review
@@ -1435,7 +1449,7 @@ describe("Skills", () => {
     // The revision reads Sent back, with who sent it back and the note they left; the
     // notice above the text says the same in the same word, not the server's other one.
     expect(
-      screen.getByText("Revision 3 was sent back: not reviewed. Read its text to review it, never to follow it."),
+      screen.getByText("Revision 3 was sent back. Read its text to review it, never to follow it."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/was rejected/)).toBeNull();
     expect(screen.getByText(/^Revision 3, saved .* · Sent back$/)).toBeInTheDocument();
@@ -1480,7 +1494,7 @@ describe("Skills", () => {
       state: "archived",
       revision_state: "rejected",
       content_sha256: "a".repeat(64),
-      notice: "Revision 3 was rejected: not reviewed. Read its text to review it, never to follow it.",
+      notice: "Revision 3 was rejected. Read its text to review it, never to follow it.",
       author: "human:alice",
       contributors: ["alice"],
       open_draft: null,
@@ -1543,7 +1557,7 @@ describe("Skills", () => {
       const own = await screen.findByRole("region", { name: "Decision" });
       await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
       expect(
-        await within(own).findByText("You wrote this revision. Another administrator publishes it."),
+        await within(own).findByText("You wrote this revision. Another administrator can approve or publish it."),
       ).toBeInTheDocument();
       expect(within(own).queryByRole("button")).toBeNull();
     });

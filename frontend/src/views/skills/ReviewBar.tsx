@@ -80,8 +80,8 @@ function contributorReason(
   const who =
     part === "author" ? "You wrote this revision" : "Written by a token you created, or on top of a draft you saved";
   return adminPerson && rule === "on"
-    ? `${who}, and ${namespace} requires independent review: another administrator publishes it.`
-    : `${who}. Another administrator publishes it.`;
+    ? `${who}, and ${namespace} requires independent review. Another administrator must approve or publish it.`
+    : `${who}. Another administrator can approve or publish it.`;
 }
 
 /** The operations and tools of a report that the server does not serve, in the order answered. */
@@ -189,7 +189,7 @@ export function ReviewBar({
         const info = await getNamespace({ org, namespace }, { signal });
         if (live()) setRuleRead({ key: ruleKey, rule: ruleOf(info) });
       } catch {
-        // Unknown: the reasons say only that another administrator publishes it.
+        // A failed read cannot establish whether the author may publish directly.
         if (live()) setRuleRead({ key: ruleKey, rule: null });
       }
     },
@@ -374,8 +374,8 @@ export function ReviewBar({
       {ruleLine && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <p className="m-0 text-sm text-text-muted">
-            {namespace} requires independent review: an administrator who saved no part of a revision publishes it.
-            Independent review is in the namespace's settings.
+            {namespace} requires independent review. An administrator who did not contribute must approve or publish
+            this draft. Independent review is in the namespace's settings.
           </p>
           {settings}
         </div>

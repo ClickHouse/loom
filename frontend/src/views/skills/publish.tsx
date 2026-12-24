@@ -94,7 +94,7 @@ export function useSkillSave(namespace: string, open = true) {
       ? `Publish in ${namespace} yourself or leave a draft in the review queue. An administrator can publish it later.`
       : `Publish in ${namespace} yourself or save a draft for later.`
     : admin && scope?.rule === "on"
-      ? `${namespace} requires independent review. Another administrator must publish your draft.`
+      ? `${namespace} requires independent review. Another administrator must approve or publish your draft.`
       : admin
         ? `Save a draft in ${namespace}. Publishing depends on its review settings.`
         : reviewLine(whoami, namespace);

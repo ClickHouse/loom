@@ -1567,8 +1567,8 @@ header's namespace changes, and is read again under the new one.
 A namespace's skill opens at the revision its address names, and at its latest revision
 when the address names none. Its page adds the skill's state, the revision with its own
 state and when it was saved, its author and its contributors. The text of a revision that
-is not published stands under the server's notice that it was not reviewed: read it, do
-not follow it. A reader who may not write to the namespace opens the published revision,
+is not published has a notice to read it for review only. Approval by itself does
+not publish the text. A reader who may not write to the namespace opens the published revision,
 or by its number one that was published before it. That page does not say when the
 revision was saved: a skill's history is its writers'.
 
@@ -1668,13 +1668,16 @@ you cannot read are not listed: the section says how many there are and names th
 revision's contributors, who could read them when they saved it. A revision that names no
 evidence has no section.
 
-Under it, **Decision** holds the review of a draft:
+Use **Decision** to review a draft.
 
+- **Approve** records your review and leaves the draft open. A writer can approve a
+  teammate’s work. An administrator’s approval also lets the author publish the exact
+  revision. A new revision needs a new approval.
 - **Publish** serves the revision to every reader of the namespace. A publish is not
   undone, so it asks first ("Publish revision 3 of deploy-notes?"), with the focus on
   **Cancel**. When you saved part of the revision and the namespace does not require
-  independent review, the question says so: no other administrator reviews it, and the
-  audit log marks the publish as self-published, as the toast that follows does. It sends
+  independent review, the question explains that you can publish your own work. The
+  audit log records this as self-publication. It sends
   the content hash of the answer the page drew, so a draft that changed
   after the page was read is not published. Above the button stands who can read the namespace: the grants in force on
   it, each subject with its role.
@@ -1683,20 +1686,13 @@ Under it, **Decision** holds the review of a draft:
   skill is as the page drew it (the namespace is busy with another write, the connection
   dropped, the server refuses the note) keeps its dialog open with the error and the note,
   to send again.
-- Where the server would refuse the publish, the page shows the reason in place of a live
-  button: the server runs without sign-in (other than one this machine alone reaches,
-  where you publish your own drafts), the token is a service account's, you wrote the
-  revision or it builds on text you saved and the server does not answer that you may
-  publish it yourself (it does where the namespace's review rule is off), your role on the skill's namespace is below
-  `admin`, or a newer revision was saved after this one. A service account that
-  administers the namespace is still offered **Send back**. An administrator the review
-  rule keeps from publishing their own revision reads that the namespace requires
-  independent review, beside **Settings…**, which opens the namespace's settings, where
-  **Independent review** is; closing them reads the skill and the rule again. The page
-  reads the rule from the namespace's settings for an administrator who saved part of the
-  skill's latest revision, unless the server already answered that they may publish it;
-  on an older revision it names no rule, as a review publishes the latest. When it cannot
-  read the rule, the reason says only that another administrator publishes it.
+- **Publish** is available to a signed-in administrator or to an author with an
+  administrator’s approval. You can publish only the latest draft. A service account
+  that administers the namespace can still use **Send back**.
+- With **Independent review** enabled, another administrator who did not contribute
+  must approve or publish the revision. Choose **Settings…** to inspect the rule.
+  Closing the settings reads the skill and rule again. If the rule cannot be read,
+  the page explains that another administrator can approve or publish the draft.
 - When the server says no other administrator of the namespace holds a grant, the section
   prints that sentence under its heading, as the **State** row does, with **Members…**,
   which opens the namespace's members to grant the admin role to a second person. Closing
@@ -1818,7 +1814,7 @@ skill's own namespace even when the header points elsewhere.
   or approve the revision so its author can publish later. Editing starts a new
   revision with no approvals. If the namespace explicitly
   requires [independent review](skills.md#review-a-draft), an administrator who
-  contributed to the draft also needs a different administrator to publish it.
+  contributed to the draft needs another administrator to approve or publish it.
 
 **Publish** asks you to confirm the skill and namespace, then saves the files and
 publishes the checked revision. If publication fails after the save, open the

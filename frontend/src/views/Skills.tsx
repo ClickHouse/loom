@@ -987,7 +987,7 @@ function SkillPage({ address }: { address: string }) {
           {(notice || text.unserved) && (
             <Alert
               state={text.unserved ? "warning" : "info"}
-              text={<span>{notice ? inline(notice) : "Not reviewed."}</span>}
+              text={<span>{notice ? inline(notice) : "Read this unpublished revision for review only."}</span>}
             />
           )}
           {hasListing(detail) && <SessionListing detail={detail} org={identity.org} namespace={namespace} />}

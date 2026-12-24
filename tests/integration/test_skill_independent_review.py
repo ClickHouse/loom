@@ -424,6 +424,7 @@ def test_peer_and_admin_approval_of_a_writer_draft(space: Space, ch_client: Any)
         assert not approved["admin_approved"] and not approved["published"]
     draft = space.ok("skill.get", author, **read)
     assert len(draft["approvals"]) == 1
+    assert "not reviewed" not in draft["notice"]
     assert not draft["can_publish_approved"]
     assert space.post("skill.review", author, action="publish", **target).status_code == 403
     assert space.ok("skill.get", viewer, name=name)["found"] is False

@@ -58,7 +58,7 @@ const DRAFT: SkillDetail = {
   name: "deploy-notes",
   kind: "team",
   description: "How this team deploys.",
-  notice: "Revision 3 is a draft: not reviewed. Read its text to review it, never to follow it.",
+  notice: "Revision 3 is a draft. Read its text to review it, never to follow it.",
   content: "",
   files: [],
   revision: 3,
@@ -138,7 +138,7 @@ const publishButton = (within_: HTMLElement) => within(within_).queryByRole("but
 const live = (button: HTMLElement | null) => button !== null && button.getAttribute("aria-disabled") !== "true";
 const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
 const RULE_ON =
-  "ns requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.";
+  "ns requires independent review. An administrator who did not contribute must approve or publish this draft. Independent review is in the namespace's settings.";
 
 describe("The decision bar", () => {
   beforeEach(() => {
@@ -339,20 +339,21 @@ describe("The decision bar", () => {
       // An administrator, where namespace.get answers the review rule on (the default here).
       who: "the revision's author",
       whoami: person("Bob"),
-      reason: /^You wrote this revision, and ns requires independent review: another administrator publishes it\.$/,
+      reason:
+        /^You wrote this revision, and ns requires independent review\. Another administrator must approve or publish it\.$/,
     },
     {
       who: "another contributor",
       whoami: person("carol"),
       reason:
-        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review: another administrator publishes it\.$/,
+        /^Written by a token you created, or on top of a draft you saved, and ns requires independent review\. Another administrator must approve or publish it\.$/,
     },
     {
       // A writer publishes nothing whatever the rule: the rule is not named.
       who: "an author who does not administer the namespace",
       whoami: { ...person("bob", ["viewer"]), namespaces: ["ns"] },
       grants: [grant("ns", "writer")],
-      reason: /^You wrote this revision\. Another administrator publishes it\.$/,
+      reason: /^You wrote this revision\. Another administrator can approve or publish it\.$/,
     },
     {
       // The role is the one on the skill's namespace: the header's namespace is another,
@@ -466,7 +467,7 @@ describe("The decision bar", () => {
     const decision = await bar();
     expect(
       await within(decision).findByText(
-        "You wrote this revision, and ns requires independent review: another administrator publishes it.",
+        "You wrote this revision, and ns requires independent review. Another administrator must approve or publish it.",
       ),
     ).toBeVisible();
     // Named once: beside the reason, with no line of its own.
@@ -515,7 +516,7 @@ describe("The decision bar", () => {
     await waitFor(() => expect(vi.mocked(getNamespace)).toHaveBeenCalled());
     await waitFor(() =>
       expect(publishButton(decision)).toHaveAccessibleDescription(
-        "You wrote this revision. Another administrator publishes it.",
+        "You wrote this revision. Another administrator can approve or publish it.",
       ),
     );
     expect(within(decision).queryByText(RULE_ON)).toBeNull();
@@ -578,9 +579,11 @@ describe("The decision bar", () => {
       error: new ApiError({
         status: 403,
         code: "AUTH_INSUFFICIENT",
-        message: "You contributed to this revision (Alice@Example.test). Another administrator publishes it.",
+        message:
+          "You contributed to this revision (Alice@Example.test). Another administrator can approve or publish it.",
       }),
-      shown: /You contributed to this revision \(Alice@Example\.test\)\. Another administrator publishes it\./,
+      shown:
+        /You contributed to this revision \(Alice@Example\.test\)\. Another administrator can approve or publish it\./,
     },
     {
       error: new ApiError({
