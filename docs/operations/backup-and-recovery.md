@@ -718,9 +718,8 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
 as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
-sent again, each key it leaves deleted where its writer deleted it
-([below](#a-backup-from-before-a-delete)) and each redaction it leaves redacted where the
-store's redaction scrubbed the shared copy its line names.
+sent again and each key it leaves deleted where its writer deleted it
+([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -2116,14 +2115,13 @@ backup again. A shared copy goes up to the earliest
 next version known of its key, the file's or a later one the copy's shared tables hold, a
 promotion of fresh text at the key since among them. A scrubbed shared copy holds the
 redaction marker, `[REDACTED]`, and so does a promotion of that text as its key's own: the
-export tells them apart by the copy's version, not its value. One promoted past the last
-redaction mark of its key and the clocks' bound holds it as written, and the file names it
-among the copies the store holds unscrubbed, which stay with their search rows, as a
-backup that copied the memory tables before the write it was promoted from holds it too;
-one promoted before, whose key held no such text by then, within the bound, is a scrub's.
-The file names any other as unproven, and the apply carries no redaction of its key: each
-line names the copy, and the apply exits 3. Redact the version in the copy where the
-store's redaction scrubbed that copy. The corrections and drafts made from the
+export tells them apart by the copy's version, not its value. One promoted past the end of
+the last redaction of its key and the clocks' bound holds it as written, and the file
+names it among the copies the store holds unscrubbed, which stay with their search rows;
+any other is a scrub's, as the store's redaction took every copy of its key holding the
+marker. That end is the store's: an apply's `memory.redact` row names it, so a file
+exported from the copy dates the redaction by it rather than by the apply's own mark. The
+corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or
