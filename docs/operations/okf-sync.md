@@ -365,8 +365,9 @@ Loom Lite runs, neither command takes a token; on a server with sign-in,
 The import writes the other machine's new and changed rows, withdraws the copies of the
 rows that machine deleted, and writes nothing for a row that has not changed
 ([what a run writes](#what-a-run-writes)). It sends one `memory.set` for each concept
-it writes: every one on the first import of a folder, later each new or changed one,
-and on every run each one merged into another key or refused by a previous deletion.
+it writes, or one for the newest where several share a key: every one on the first
+import of a folder, later each new or changed one, and on every run each one merged
+into another key or refused by a previous deletion.
 The export rewrites the files of the rows that changed on this machine and removes
 those of the rows that left it. A run with
 nothing new on either machine changes no concept file. The root `index.md` and
@@ -386,6 +387,11 @@ counts such a digest as skipped
 (`0/1 session digests re-embedded by the server, 1 skipped`) and the run exits 0. The
 digest of the default session, `-`, of rows with no user is stored: the copies of its
 rows are where the import looks for them.
+
+A machine that stores the other machine's digest of the default session no longer
+exports its own. The evidence export reads one digest for each session id, the one
+written last. That is the copy, which every import writes again, and the own export
+leaves a copy's digest out.
 
 ### A delete
 

@@ -565,7 +565,7 @@ def test_a_set_aside_copy_served_with_its_stored_trace_is_unchanged_while_it_hol
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
     """Fails when the import compares the served string with the trace it writes, and so
-    sends a copy that holds the file's text again on every run."""
+    sends a copy that holds the file's text once more."""
     _set_aside_copy_served_as_stored(tmp_path, loom)
     assert _run(tmp_path) == 0
     assert loom.writes() == []
@@ -1364,6 +1364,26 @@ def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoo
     assert deleted == ["gone"]
     assert ("okf-sync", "-", "hand-written") in loom.rows
     assert ("bot", "-", "bot-note") in loom.rows
+
+
+def test_prune_withdraws_a_set_aside_copy_whose_trace_is_served_as_stored(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    """A server that serves a `source_trace` as it is stored sends a set-aside row's
+    behind memory.set_aside's prefix. Fails when the prune tells a copy by the start of
+    that string, and so keeps a set-aside copy whose file left the bundle, or when it
+    withdraws a set-aside row no import wrote."""
+    assert _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")])) == 0
+    copy = loom.rows[("okf-sync", "-", "gone")]
+    copy["source_trace"] = set_aside_trace(copy["source_trace"])
+    loom.put("okf-sync", "hand-written", source_trace=set_aside_trace("cli:manual"), tags=[])
+    loom.calls.clear()
+
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
+
+    deleted = [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"]
+    assert deleted == ["gone"]
+    assert ("okf-sync", "-", "hand-written") in loom.rows
 
 
 def test_prune_withdraws_the_copy_under_its_exact_identity_and_version(

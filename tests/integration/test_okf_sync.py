@@ -1396,9 +1396,10 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """Two tenants stand for two machines, each with rows of its own, one of them under a
-    key both hold, and dev-a with a raw chunk and two session digests, one of a named
-    session and one of the default session. Round 1: dev-a exports; dev-b imports dev-a's
-    folder and exports. Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
+    key both hold, dev-a with a raw chunk and two session digests, one of a named session
+    and one of the default session, and dev-b with a digest of the default session.
+    Round 1: dev-a exports; dev-b exports, then imports dev-a's folder and exports.
+    Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
     Fails when a machine does not end with its own rows and one copy of each of the
     other's, when a copy, a copied chunk or the digest dev-b stored is in the folder of
     the machine that holds it or comes back to the machine that wrote it, when dev-b
@@ -1406,7 +1407,10 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     session under the import's agent, when its import does not count the two so, when an
     export does not count the copies or name the evidence it left out, or when the round
     with nothing changed adds a version to a row or changes a file. Each import sends
-    the folder's chunks and digests again, as any import does."""
+    the folder's chunks and digests again, as any import does. The case also states what
+    the evidence export does today with two digests of one session id: it serves the one
+    written last, so dev-b's own export writes dev-b's digest before dev-b stores dev-a's
+    and not after."""
     a, b = _two_machines(control_plane_url, mint_test_token, tmp_path, "own")
     texts = {
         (a, "a-fact"): "The deploy window for the billing service opens on Tuesday at nine.",
@@ -1429,11 +1433,20 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     plain |= {"key_facts": [fact], "derived_from": ["a-fact"]}
     stored = a.op("memory.import_evidence", agent="ana", chunks=[chunk], digests=[named, plain])
     assert (stored["chunks_written"], stored["digests_written"]) == (1, 2), stored
+    # dev-b holds a digest of the default session too.
+    theirs = texts[(b, "b-fact")]
+    b_plain = {"session_id": "-", "summary_text": theirs}
+    b_plain |= {"key_facts": [theirs], "derived_from": ["b-fact"]}
+    assert b.op("memory.import_evidence", agent="ben", digests=[b_plain])["digests_written"] == 1
 
     # Round 1: dev-b has no folder yet, so dev-a's run is its export alone.
     skipped, exported = a.turn(b)
     assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 2 session digests, " in exported
     assert "removed), 0 rows left out as copies (--own)" in exported
+    # Before dev-b has imported anything, its own export carries its digest.
+    b_digest = b.folder() / "digests" / "untitled.md"
+    assert "wrote 2 concepts, 0 raw chunks, 1 session digests, " in b.export_own()
+    assert b_digest.is_file() and b.digests() == [("ben", "-", "-", ["b-fact"])]
     imported, exported = b.turn(a)
     assert "3 written, 0 unchanged, 0 failed (" in imported
     # Both digests are sent and embedded. The import stores a digest where it finds the
@@ -1444,9 +1457,13 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         "1/2 session digests re-embedded by the server, 1 skipped"
     )
     assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
+    # The evidence export serves one digest for each session id, the one written last:
+    # from here on the copy, which every import writes again.
     assert b.digests() == [("okf-dev-a", "-", "-", ["a-fact"])]
-    # The digest dev-b stored repeats a copy, so it stays out of dev-b's folder.
+    # The digest dev-b stored repeats a copy, so it stays out of dev-b's folder, and
+    # dev-b's own digest of the session is no longer read: its file leaves the folder.
     assert "wrote 2 concepts, 0 raw chunks, 0 session digests, " in exported
+    assert not b_digest.exists()
     assert "removed), 3 rows left out as copies (--own)" in exported
     left = (
         "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value, "

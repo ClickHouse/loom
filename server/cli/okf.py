@@ -752,8 +752,7 @@ def _import_wrote(row: dict[str, Any]) -> bool:
     home by it, and `loom export --own` leaves the same rows out. Neither the class nor
     the agent says it: a curated document's row is `imported` too, a copy can declare
     `derived`, and an import without `--agent` writes under each row's own agent."""
-    trace = row.get("source_trace")
-    return isinstance(trace, str) and is_okf_trace(trace)
+    return is_okf_trace(row.get("source_trace"))
 
 
 def _source_row(agent: Any, user_id: Any, session_id: Any, memory_key: str) -> Row:
@@ -1556,14 +1555,13 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: st
     or moved compares the same on a read that serves its trace with those marks as on one
     that serves it without."""
     home = _home(row)
-    trace = row.get("source_trace")
     memory_type, sent = _as_stored(payload, row)
     tags = _without_owned_and_marks(sent, home)
     row_tags = _without_owned_and_marks(row.get("tags") or [], home)
     return (
         _holds_text_and_pin(payload, row, exported_sha256)
         and row.get("memory_type") == memory_type
-        and (home or (isinstance(trace, str) and trace_body(trace) == payload["source_trace"]))
+        and (home or trace_body(row.get("source_trace")) == payload["source_trace"])
         and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
         # A bundle without entities leaves them to the target's extractor.
