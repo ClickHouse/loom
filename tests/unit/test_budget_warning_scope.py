@@ -119,14 +119,17 @@ async def test_pinned_updates_hide_other_users_and_namespace_warnings(event_sql:
 
 
 @pytest.mark.asyncio
-async def test_a_cursor_past_the_largest_seq_reads_no_event(event_sql: EventSQL):
-    """Fails when `task.updates` hands its store a cursor past `SEQ_MAX`: the statement
-    refuses a value its seq column cannot hold, where no event is after the cursor. The
-    answer's `next_seq` is the caller's own cursor, as for any read with no event."""
+@pytest.mark.parametrize("cursor", [SEQ_MAX + 1, 2**64], ids=["signed", "unsigned"])
+async def test_a_cursor_past_the_largest_seq_reads_no_event(event_sql: EventSQL, cursor: int):
+    """Fails when `task.updates` hands its store a cursor past `SEQ_MAX`, where no event
+    is after the cursor: a signed 64-bit seq column cannot hold the first value, which
+    this file's stand-in refuses, and an unsigned 64-bit cursor parameter cannot hold
+    the second. The answer's `next_seq` is the caller's own cursor, as for any read with
+    no event."""
     event_sql.add(1)
     with acting_as(principal("viewer")):
-        out = await updates(since_seq=SEQ_MAX + 1)
-    assert out.events == [] and out.next_seq == SEQ_MAX + 1
+        out = await updates(since_seq=cursor)
+    assert out.events == [] and out.next_seq == cursor
 
 
 @pytest.mark.asyncio
