@@ -591,8 +591,13 @@ class ItemRef:
 
 def item_key(item: ItemRef) -> str:
     """An item as its set's id hashes it: its mirror and source URI joined by a unit
-    separator, which neither holds."""
-    return f"{item.mirror}\x1f{item.source_uri}"
+    separator. ValueError, before any row is written, for a mirror or source URI holding a
+    unit separator or a newline (what `set_ids.set_id` joins keys on): two item sets could
+    then hash alike."""
+    key = f"{item.mirror}\x1f{item.source_uri}"
+    if "\n" in key or key.count("\x1f") != 1:
+        raise ValueError("an item's mirror or source URI holds a newline or unit separator")
+    return key
 
 
 def item_set_id(items: Iterable[ItemRef]) -> int:
@@ -648,7 +653,10 @@ _ceiling: ContextVar[PerItemMode] = ContextVar("loom_per_item_ceiling", default=
 @contextmanager
 def per_item_ceiling(mode: PerItemMode) -> Iterator[None]:
     """Render every read inside the block under at most `mode`, whatever a call asks: a
-    surface whose text reaches readers no check ran for reads under `none`."""
+    surface whose text reaches readers no check ran for reads under `none`. A write's
+    own-writer clause (`own_actor` passed with a `per_item` other than `own`) is no read:
+    it still lets in every shadow row of its writer, so the writer may revise or delete
+    it."""
     token = _ceiling.set(_stricter(mode, _ceiling.get()))
     try:
         yield
@@ -754,7 +762,7 @@ class _Shadow(NamedTuple):
 
 
 def _readable_shadows(
-    scope: LabelScope, targets: Iterable[str], mode: PerItemMode = "admitted"
+    scope: LabelScope, targets: Iterable[str], mode: PerItemMode
 ) -> list[_Shadow]:
     """Each shadow of `targets` holding a label set the request may read under `mode`,
     with those sets."""

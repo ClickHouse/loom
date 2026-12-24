@@ -924,7 +924,8 @@ async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> i
     """Store the item set of `items` and answer its id (0 for none), before the label set
     that names it and before any row that carries it, by a waited insert (Postgres under
     its authority). Raises `DerivationPendingError` when the write fails: the caller
-    stores neither, and retries."""
+    stores neither, and retries; ValueError, before any write, for an item
+    `label_scope.item_key` refuses."""
     set_id = label_scope.item_set_id(items)
     if not set_id or _known_item_sets.get((org, set_id)) is not None:
         return set_id

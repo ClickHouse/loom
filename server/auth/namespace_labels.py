@@ -736,7 +736,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
 
 
 @dataclass(slots=True)
-class _ItemMemo:
+class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
     items, by org: whether each item's list admits it."""
 
@@ -744,8 +744,9 @@ class _ItemMemo:
     items: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
 
 
-# Binding a principal clears it (`context.set_current_auth`).
-items_memo: ContextVar[_ItemMemo | None] = ContextVar("loom_label_items", default=None)
+# Binding a principal sets a new one (`context.set_current_auth`), before any task of the
+# request starts, so the tasks a read fans out to share it.
+items_memo: ContextVar[ItemMemo | None] = ContextVar("loom_label_items", default=None)
 _ITEM_SETS_SQL: Final = """
 SELECT item_set_id, groupUniqArray((mirror, source_uri)) AS items
 FROM loom.label_item_sets
@@ -759,10 +760,10 @@ WHERE org = $1 AND item_set_id = ANY($2::bigint[])
 """
 
 
-def _memo() -> _ItemMemo:
+def _memo() -> ItemMemo:
     memo = items_memo.get()
-    if memo is None:
-        memo = _ItemMemo()
+    if memo is None:  # no principal bound: a worker or a test
+        memo = ItemMemo()
         items_memo.set(memo)
     return memo
 

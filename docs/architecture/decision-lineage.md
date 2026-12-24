@@ -611,7 +611,8 @@ that fits one form field:
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
-   since. A finished job goes only if it was created before the removal.
+   since. A finished job goes only if it was created before the removal, and on a whole
+   purge the per-item labels' references to the address go too (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -621,8 +622,11 @@ that fits one form field:
    value, preview or placeholder positions: the decision outlives the versions it was made
    on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
-   drafts and the decision proposals that quote the document, whichever namespace holds
-   their decision. None of an address written since the read: one the Postgres transaction
+   drafts, the decision proposals that quote the document, whichever namespace holds
+   their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
+   its mirror), so every label set that carried it loads short and reads for nobody, even
+   once a document is written at the address again ([labels](labels.md#per-item-entries)).
+   None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new

@@ -919,7 +919,10 @@ whatever their order). The label set names that id and how many items it holds
 so a row's own columns do not change, and a label of items alone has an id and is stored
 in a shadow as any other label is. `labels.record_item_set` stores a set by a waited
 insert before the label set that names it and before any row that carries it; a set
-already stored is not written again. An item is never an entry of `input_namespaces`.
+already stored is not written again. An item whose mirror or source URI holds a newline or
+a unit separator, which the set's id joins its parts on, is refused before any write, so
+two different sets never hash the same text. An item is never an entry of
+`input_namespaces`.
 
 `_with_shadows` loads the item set of each label set whose entries the request holds
 (`namespace_labels.item_sets`: one statement, read with sequential consistency, or from
@@ -946,6 +949,8 @@ A read's `per_item` keyword (`label_scope.PerItemMode`) says which of those rows
 wrote (its `actor`, on a table that names the writer; elsewhere `own` reads as `none`).
 `label_scope.per_item_ceiling` bounds every read inside a block, and under a `none` ceiling
 the loader loads and checks no item, so its scope is kept apart from the request's others.
+A write's own-writer clause is no read: under any ceiling it lets in every shadow row of
+its writer, so the writer may revise or delete it.
 Past `SHADOW_IDS_BOUND_MAX` the subquery reads only the sets that carry no items, and the
 checked per-item sets are bound beside it, since no statement can run an item's check.
 
@@ -1053,15 +1058,17 @@ an earlier incarnation is then held by no reader, whatever later steps leave.
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
 namespaces' label settings, so a later owner of the name inherits none, and the item sets'
 rows of each erased mirror, so every label set that carried one of its items loads short
-and is read by no one; `pg_label_state.delete` deletes the Postgres twins. A document
-purge leaves the item rows that name it: a purged item admits no reader, so every label
-that carries it is refused, and the erasure of its mirror deletes them. A row of another namespace labelled
-with an erased namespace's earlier incarnation, or carrying a removal of it, is held by
-no reader once the incarnation moves: it is served to no one, and stays stored until an
-erasure of the namespace that holds it. `namespace.delete`, which keeps the data for a
-restore, moves no incarnation. A user erasure deletes the label sets
-that hold the user's person entry, plain, kept or in a bot's form, in any case, in both stores; a
-run's read of a person entry names that person among its `subjects`, so the same erasure
+and is read by no one; `pg_label_state.delete` deletes the Postgres twins. A privacy
+removal's whole purge of a document deletes the item rows that name it, by its mirror
+(`document_purge.purge_documents`, in Postgres under its memory authority), so every label
+set that carried it loads short and is read by no one, even once a document is written at
+the address again; a purge below a live head keeps them. A row of another namespace
+labelled with an erased namespace's earlier incarnation, or carrying a removal of it, is
+held by no reader once the incarnation moves: it is served to no one, and stays stored
+until an erasure of the namespace that holds it. `namespace.delete`, which keeps the data
+for a restore, moves no incarnation. A user erasure deletes the label sets that hold the
+user's person entry, plain, kept or in a bot's form, in any case, in both stores; a run's
+read of a person entry names that person among its `subjects`, so the same erasure
 reaches it.
 
 ## Rolling upgrades
@@ -1100,7 +1107,8 @@ carries removals, so no derived row needs them.
 A build before `label_scope.PER_ITEM_LABEL_MIGRATION` reads a label set by its entries
 alone, so it would serve a row whose label carries items to every reader those entries
 admit: `loom doctor --rollback-to` refuses a rollback below that migration while a
-shadow row's label set carries items.
+shadow row's label set carries items, and under the Postgres memory authority while any
+label set carries items.
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

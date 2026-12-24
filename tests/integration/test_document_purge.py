@@ -11,7 +11,8 @@ remaining document a search through the rebuilt index does not find, a
 document written again at the address losing its live version (before the purge or while
 it runs), a re-upload queued since the removal losing its job, a live head still carrying
 the removed `doc_id` read as written again, a record marked `purged` while a row is left,
-and an audit row that carries the title or the address.
+a per-item label set still holding the document, and an audit row that carries the title
+or the address.
 
 Each case runs the worker's batch on its own records, not a pass, so another test's
 records are left alone. Skips without LOOM_CH_HOST.
@@ -31,6 +32,7 @@ from typing import Any
 import pytest
 
 from server.core import background, pg
+from server.core.label_scope import ItemRef
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetInput,
     KnowledgeRestoreInput,
@@ -52,6 +54,8 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.workers import document_purge as worker
+from server.memory.app import labels
+from server.memory.store import label_item_sets, label_item_sets_pg
 from server.settings import settings
 from tests.integration._eventually import eventually
 from tests.integration._in_process import stores
@@ -118,28 +122,37 @@ async def _scan_slots_released() -> None:
 
 def _left(ch_client: Any, org: str, ns: str, uri: str) -> dict[str, int]:
     """Rows of the address in each ClickHouse table of `PURGED_TABLES` that has a
-    `source_uri` column, every version, no FINAL."""
+    `source_uri` column, every version, no FINAL. A label item names its document's
+    namespace as its `mirror`."""
     tables = [
         t.removeprefix("loom.") for t in document_purge.PURGED_TABLES if t.startswith("loom.")
     ]
-    with_uri = {
-        str(r[0])
-        for r in ch_client.query(
-            "SELECT table FROM system.columns WHERE database = 'loom' AND name = 'source_uri'"
-            " AND table IN {t:Array(String)}",
-            parameters={"t": tables},
-        ).result_rows
-    }
+    columns: dict[str, set[str]] = {}
+    for table, name in ch_client.query(
+        "SELECT table, name FROM system.columns WHERE database = 'loom'"
+        " AND name IN ('source_uri', 'namespace', 'mirror') AND table IN {t:Array(String)}",
+        parameters={"t": tables},
+    ).result_rows:
+        columns.setdefault(str(table), set()).add(str(name))
     out = {}
-    for table in sorted(with_uri):
+    for table, held in sorted(columns.items()):
+        if "source_uri" not in held:
+            continue
+        of = "namespace" if "namespace" in held else "mirror"
         n = ch_client.query(
             f"SELECT count() FROM loom.{table} WHERE org = {{o:String}}"
-            " AND namespace = {n:String} AND source_uri = {u:String}",
+            f" AND {of} = {{n:String}} AND source_uri = {{u:String}}",
             parameters={"o": org, "n": ns, "u": uri},
         ).result_rows[0][0]
         if n:
             out[table] = int(n)
     return out
+
+
+async def _sets_holding(org: str, item: ItemRef) -> list[int]:
+    """The per-item label sets that hold `item`, in the store that keeps them."""
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    return await store.sets_holding(org, [item])
 
 
 async def _gone(ch_client: Any, org: str, ns: str, uri: str) -> None:
@@ -196,6 +209,9 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     original = f"%PDF roadmap original {uuid.uuid4().hex}".encode()
     for insert in _MARKS:
         ch_client.command(insert, parameters={"o": org, "n": ns, "u": uri})
+    # A per-item label set that holds the document and another item of its namespace.
+    item, other = ItemRef(ns, uri), ItemRef(ns, "notes/other.md")
+    carried = await labels.record_item_set(org, [item, other])
     await _add(org, ns, uri, "First draft of the roadmap.\n\nIt names the launch.")
     await _add(
         org, ns, uri, "Second draft of the roadmap.\n\nIt names the price.", original=original
@@ -209,10 +225,14 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
     assert {"document_open_marks", "document_marks", "document_mark_events"} <= set(held)
     sha = hashlib.sha256(original).hexdigest()
     assert await blobs.locate(org, ns, sha) is not None
+    assert await _sets_holding(org, item) == [carried]
 
     assert await _purge(org, ns) == (1, 0, 0)
     await _gone(ch_client, org, ns, uri)
     assert await blobs.locate(org, ns, sha) is None
+    # The set loads short, so no label that carries it is read by anyone.
+    assert await _sets_holding(org, item) == []
+    assert await _sets_holding(org, other) == [carried]
     (record,) = await _records(org, ns, "purged")
     assert record.source_uri == uri and record.pass_id == "p_t2"
     # The purge's rewrite carries how the removal was decided.

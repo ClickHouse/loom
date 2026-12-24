@@ -507,6 +507,68 @@ async def test_a_whole_purge_deletes_the_proposals_quoting_the_document_on_click
     assert counting.statements(f"count() AS n FROM {table} ")
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_deletes_the_label_items_naming_the_document_on_clickhouse(
+    world: _World, tmp_path: Path
+) -> None:
+    """A per-item label names a document by its mirror, the namespace that holds it. The
+    statement runs on clickhouse-local over the production table: a whole purge deletes
+    the address's item from every set that holds it, so each loads short, and keeps the
+    other items, the same address of another mirror and another org's; the residue then
+    reads clean. A purge below a live head keeps them."""
+    table = document_purge.LABEL_ITEMS_TABLE
+    items = KeptCH(tmp_path, ddl("label_item_sets"))
+    rows = [
+        (ORG, 1, NS, "a.md"),
+        (ORG, 1, NS, "b.md"),
+        (ORG, 2, NS, "a.md"),
+        (ORG, 3, "other", "a.md"),
+        ("globex", 4, NS, "a.md"),
+    ]
+    await items.insert(
+        table,
+        [dict(zip(("org", "item_set_id", "mirror", "source_uri"), r, strict=True)) for r in rows],
+    )
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    ch = _client(world)
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if table in sql:
+            await items.execute(sql, params)
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+    )
+    assert not ch.statements(f"DELETE FROM {table}")
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    left = await items.query_all(
+        f"SELECT org, item_set_id, mirror, source_uri FROM {table} ORDER BY ALL"
+    )
+    assert [tuple(r.values()) for r in left] == [
+        (ORG, 1, NS, "b.md"),
+        (ORG, 3, "other", "a.md"),
+        ("globex", 4, NS, "a.md"),
+    ]
+
+    counting = RecordingCH().on("AS vfloor", []).on("AS pfloor", [])
+    counting.on(
+        f"count() AS n FROM {table} ",
+        lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path),
+    )
+    counting.on("count() AS n FROM", [])
+    assert (
+        await document_purge.residue(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=counting)
+        == {}
+    )
+    assert counting.statements(f"count() AS n FROM {table} ")
+
+
 async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

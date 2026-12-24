@@ -10,9 +10,10 @@ the target, so it also refuses while a shadow row, a row with removal entries or
 namespace default label exists. Below the release that checks a label's per-item entries
 (`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
 items to every reader its other entries admit, so the check refuses while a shadow row's
-label set carries items. Every line reads ClickHouse alone, but the label sets under the
-Postgres memory authority, with the deployment's credentials, and needs no running server
-(docs/operations/upgrades.md).
+label set carries items, and under the Postgres memory authority while any label set
+carries items. Every line reads ClickHouse with the deployment's credentials, except the
+label sets, which it reads from Postgres under that memory authority; none needs a
+running server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -81,9 +82,11 @@ FROM {table}"""
 _DEFAULT_LABELS = """
 SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)"""
 
-# The label sets that carry items, read from the store that keeps the label sets. A label's
-# items take part in its id, so the id alone tells a row that carries them.
+# The label sets that carry items. A label's items take part in its id, so the id alone
+# tells a row that carries them.
 _ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
+# Whether a label set carries items, in the Postgres twin.
+_PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -226,8 +229,7 @@ def _label_state_line(query: Query) -> Line:
 
 
 def _pg_label_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """`_ITEM_LABEL_SETS` on the Postgres twin, where the label sets live under its
-    authority."""
+    """`sql` on the Postgres twin, where the label sets live under its authority."""
 
     async def read(conn: Any) -> list[dict[str, Any]]:
         return [dict(r) for r in await conn.fetch(sql)]
@@ -235,31 +237,45 @@ def _pg_label_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return _doctor_pg_read(read)
 
 
-def _per_item_line(query: Query, label_sets: Query) -> Line:
-    """FAIL while a shadow row's label set carries items, counted on ClickHouse against
-    the label sets read where they live: an item set no row names any more is harmless."""
+def _per_item_rows(query: Query) -> int:
+    """The shadow rows whose label set carries items, both read on ClickHouse: an item set
+    no row names any more holds no rollback back."""
+    carrying = {set_ids.u64(int(r["label_set_id"])) for r in query(_ITEM_LABEL_SETS, {})}
     rows = 0
+    if carrying:
+        for table in sorted(LABELLED_TABLES):
+            by_set = query(
+                _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
+            )
+            rows += sum(
+                int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
+            )
+    return rows
+
+
+def _per_item_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a shadow row's label set carries items. Under the Postgres memory
+    authority (`pg_query`) ClickHouse may not yet hold a row Postgres committed, so the
+    line FAILs while any label set carries items."""
     try:
-        carrying = {set_ids.u64(int(r["label_set_id"])) for r in label_sets(_ITEM_LABEL_SETS, {})}
-        if carrying:
-            for table in sorted(LABELLED_TABLES):
-                by_set = query(
-                    _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
-                )
-                rows += sum(
-                    int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
-                )
+        if pg_query is None:
+            rows = _per_item_rows(query)
+            found = f"{rows} shadow row(s) carry per-item entries" if rows else ""
+        elif pg_query(_PG_ITEM_LABEL_SET, {}):
+            found = "label sets carry per-item entries, and the rows that carry them"
+        else:
+            found = ""
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
-    if rows:
-        return (
-            "rollback_per_item_rows",
-            FAIL,
-            f"{rows} shadow row(s) carry per-item entries that an older build would serve by "
-            f"namespace alone; a build below migration {PER_ITEM_LABEL_MIGRATION} runs no "
-            "item's check. Erase those rows first, or roll forward instead.",
-        )
-    return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    if not found:
+        return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    return (
+        "rollback_per_item_rows",
+        FAIL,
+        f"{found} an older build would serve by namespace alone; a build below migration "
+        f"{PER_ITEM_LABEL_MIGRATION} runs no item's check. Erase those rows first, or roll "
+        "forward instead.",
+    )
 
 
 def rollback_checks(
@@ -279,9 +295,7 @@ def rollback_checks(
     import time
 
     run: Query = query or (lambda sql, params: _doctor_ch_query(settings, sql, params))
-    label_sets: Query = run
-    if pg.enabled():
-        label_sets = pg_query or _pg_label_sets
+    pg_read = (pg_query or _pg_label_sets) if pg.enabled() else None
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
     if lines[0][1] == FAIL or target_schema >= PER_ITEM_LABEL_MIGRATION:
@@ -292,5 +306,5 @@ def rollback_checks(
             lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
-        lines.append(_per_item_line(run, label_sets))
+        lines.append(_per_item_line(run, pg_read))
     return lines

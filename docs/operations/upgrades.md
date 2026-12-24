@@ -2335,8 +2335,9 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
 - `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
-  set carries per-item entries (the label sets are read from Postgres under its memory
-  authority). Erase those rows first, or roll forward instead.
+  set carries per-item entries. Under the Postgres memory authority it fails while any
+  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
+  Postgres committed. Erase those rows first, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

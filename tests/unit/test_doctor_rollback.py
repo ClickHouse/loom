@@ -12,7 +12,7 @@ import pytest
 
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
-from server.core import pg, set_ids
+from server.core import pg
 from server.core.label_scope import (
     LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
@@ -129,30 +129,39 @@ def test_an_unread_per_item_label_fails(broken: str) -> None:
     assert grade == FAIL and detail.startswith("could not read")
 
 
-def test_under_postgres_the_label_sets_are_read_from_its_twin(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("held", [True, False])
+def test_under_postgres_any_label_set_that_carries_items_fails(
+    monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
+    """ClickHouse may not yet hold a row the Postgres authority committed, so no shadow row
+    is counted there: a label set that carries items fails the line by itself."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     asked: list[str] = []
 
     def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         asked.append(sql)
-        # The twin holds the id as a signed bigint.
-        return [{"label_set_id": set_ids.pg_int64(2**63 + 7)}]
+        return [{"?column?": 1}] if held else []
 
-    class _CH(FakeCH):
-        def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            assert "FROM loom.label_sets" not in sql
-            if "GROUP BY label_set_id" in sql:
-                return [{"label_set_id": str(2**63 + 7), "n": 1}]
-            return super().__call__(sql, params)
-
-    out = doctor_rollback.rollback_checks(
-        LABEL_MIGRATION, query=_CH(), pg_query=twin, now_ms=NOW_MS
-    )
+    ch = FakeCH()
+    out = doctor_rollback.rollback_checks(LABEL_MIGRATION, query=ch, pg_query=twin, now_ms=NOW_MS)
     grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
-    assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
-    assert asked == [doctor_rollback._ITEM_LABEL_SETS]
+    assert asked == [doctor_rollback._PG_ITEM_LABEL_SET] and ch.by_set == []
+    if held:
+        assert grade == FAIL and detail.startswith("label sets carry per-item entries")
+        assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    else:
+        assert grade == PASS
+
+
+def test_under_postgres_an_unread_twin_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("connection refused")
+
+    out = doctor_rollback.rollback_checks(BETWEEN, query=FakeCH(), pg_query=twin, now_ms=NOW_MS)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:

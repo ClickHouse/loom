@@ -7,16 +7,19 @@ past the request's item bound admit nothing, and a set past the bound is not loa
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz, fail_closed, namespace_labels, reach
+from server.auth import authz, context, fail_closed, namespace_labels, reach
+from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, _OrgState
 from server.core import label_scope
 from server.core.label_scope import ItemRef, LabelScope
+from server.operations.base import Role
 
 ORG = "acme"
 SHADOW = "c~derived"
@@ -121,6 +124,21 @@ async def test_a_request_checks_and_loads_an_item_once(world: Any) -> None:
     namespace_labels.items_memo.set(None)
     await _read()
     assert len(world.check.asked) == 2
+
+
+async def test_the_tasks_of_one_request_share_its_memo(world: Any) -> None:
+    """Binding the principal sets the memo before a read fans out to tasks: two tasks of
+    one request load and check each item once."""
+    reader = AuthInfo(
+        subject="p", org=ORG, namespaces=("c",), roles=(Role.VIEWER,), is_service_account=False
+    )
+    context.set_current_auth(reader)
+    try:
+        await asyncio.gather(_read(), _read())
+    finally:
+        context.set_current_auth(None)
+    assert world.check.asked == [[A, B, C]] and world.loads == [[101, 102]]
+    assert namespace_labels.items_memo.get() is None
 
 
 async def test_one_refused_item_refuses_every_set_that_carries_it(world: Any) -> None:

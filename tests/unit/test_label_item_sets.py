@@ -45,6 +45,23 @@ def test_an_item_set_id_ignores_order_and_repetition() -> None:
     assert item_key(A) == f"{A.mirror}\x1f{A.source_uri}"
 
 
+@pytest.mark.parametrize(
+    "item",
+    [
+        ItemRef(A.mirror, "https://docs.example.com/a\nacl-x\x1fb"),
+        ItemRef(A.mirror, "https://docs.example.com/a\x1fb"),
+        ItemRef(A.mirror + "\n", A.source_uri),
+    ],
+)
+def test_an_item_whose_parts_hold_a_separator_has_no_key(item: ItemRef) -> None:
+    """Two sets {(m, "a"), (m, "b\\nm\\x1fc")} and {(m, "a\\nm\\x1fb"), (m, "c")} would
+    join to the same text, so an item holding what the id joins on is refused."""
+    with pytest.raises(ValueError, match="newline or unit separator"):
+        item_key(item)
+    with pytest.raises(ValueError):
+        item_set_id([A, item])
+
+
 def test_a_label_without_items_keeps_its_entries_id() -> None:
     entries = ("r1#0", "user:p1")
     assert label_identity(entries, 0) == set_ids.set_id(entries)
@@ -146,6 +163,12 @@ async def test_record_item_set_writes_a_set_once_and_answers_its_id(client: _CH)
     assert len(client.inserts) == 1
     assert await labels.record_item_set(ORG, []) == 0
     assert len(client.inserts) == 1
+
+
+async def test_an_item_with_no_key_is_refused_before_any_write(client: _CH) -> None:
+    with pytest.raises(ValueError):
+        await labels.record_item_set(ORG, [A, ItemRef(A.mirror, "a\nb")])
+    assert client.inserts == []
 
 
 async def test_a_set_not_stored_is_refused_and_not_remembered(client: _CH) -> None:

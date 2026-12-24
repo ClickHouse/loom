@@ -165,6 +165,7 @@ PURGED_TABLES: Final = (
     "pg:loom.knowledge_deliveries",
     "pg:loom.knowledge_jobs",
     "pg:loom.knowledge_datasets",
+    "pg:loom.label_item_sets",
     "loom.chunks",
     "loom.chunk_terms",
     "loom.chunk_supersessions",
@@ -190,6 +191,7 @@ PURGED_TABLES: Final = (
     "loom.document_facets",
     "loom.document_facet_items",
     "loom.item_derivations",
+    "loom.label_item_sets",
     "loom.link_audit_labels",
     "loom.document_blobs",
     "loom.documents",
@@ -206,11 +208,6 @@ NOT_DOCUMENT_CONTENT: Final = {
     "loom.erasure_hold_waits": (
         "an erasure's wait on a held document: an address and hold numbers, no text; the"
         " release leg marks it done, and a done row is deleted 90 days after it finished"
-    ),
-    "loom.label_item_sets": (
-        "a label's reference to an item: an address, no text; a purged item is read by"
-        " nobody, so every label that carries it is refused, and the erasure of the mirror"
-        " deletes the references"
     ),
 }
 # The floor of a whole purge: every version. Fits UInt64 and a Postgres bigint.
@@ -232,14 +229,17 @@ REV: Final = "revision < " + _REV_FLOOR
 VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
+# The items per-item labels carry (docs/architecture/labels.md, "Per-item entries"): one
+# row per (item set, item), keyed by the item's mirror and address.
+LABEL_ITEMS_TABLE: Final = "loom.label_item_sets"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
 # only a whole purge deletes their rows. A purge below a live head's revision keeps the
-# live document's ingestions, marks, links and drafts, and every decision proposal that
-# quotes the address, one mined from a purged revision too: a proposal stores no
-# revision. The tables of RETRACTED_BELOW also lose, below a floor, the keys their owner
-# no longer asserts, and `loom.item_derivations`, which holds digests and counts and no
-# text, is kept below a head. Each owner-keyed table comes after the table holding its
-# rows in another order, as in RETRACTED_BELOW.
+# live document's ingestions, marks, links and drafts, the per-item labels' references to
+# it, and every decision proposal that quotes the address, one mined from a purged
+# revision too: a proposal stores no revision. The tables of RETRACTED_BELOW also lose,
+# below a floor, the keys their owner no longer asserts, and `loom.item_derivations`,
+# which holds digests and counts and no text, is kept below a head. Each owner-keyed
+# table comes after the table holding its rows in another order, as in RETRACTED_BELOW.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",
@@ -256,6 +256,7 @@ WHOLE_ONLY: Final = (
     FACET_TABLE,
     FACET_ITEMS_TABLE,
     DERIVATION_TABLE,
+    LABEL_ITEMS_TABLE,
 )
 # The column naming a WHOLE_ONLY table's owner document where it is not source_uri: a link
 # or alias row belongs to the item that asserts it.
@@ -275,6 +276,12 @@ _BEFORE_REMOVAL: Final = (
 # `doc_namespace`, and a proposal of a decision in any namespace may quote it.
 _QUOTING_SCOPE: Final = (
     "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
+)
+# A per-item label's reference names the item by its mirror, the namespace that holds the
+# document: each label set that carries it then loads short and reads for nobody, so a
+# document written at the address again serves no row derived from the one removed.
+_ITEM_SCOPE: Final = (
+    "org = {org:String} AND mirror = {ns:String} AND source_uri IN {full:Array(String)}"
 )
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
@@ -355,6 +362,7 @@ _MUTATED: Final = (
     "document_facet_items",
     "document_facets",
     "item_derivations",
+    "label_item_sets",
     "link_audit_labels",
     "documents",
     "document_blobs",
@@ -448,8 +456,8 @@ def _whole_only(
 ) -> Iterator[tuple[str, str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with the column naming its owner document, its predicate
     over the whole addresses `full` and its parameters: a table of `WRITTEN_FIRST` only
-    below each address's removal time, and the decision proposals by the document they
-    quote."""
+    below each address's removal time, the decision proposals by the document they quote
+    and the label items by their mirror."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
@@ -457,6 +465,8 @@ def _whole_only(
             yield table, "source_uri", _WHOLE_SCOPE + _BEFORE_REMOVAL, before
         elif table == "loom.decision_proposals":
             yield table, "source_uri", _QUOTING_SCOPE, scope
+        elif table == LABEL_ITEMS_TABLE:
+            yield table, "source_uri", _ITEM_SCOPE, scope
         else:
             col = _OWNER_COLUMN.get(table, "source_uri")
             yield table, col, f"{_NS} AND {col} IN {{full:Array(String)}}", scope
