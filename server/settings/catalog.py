@@ -108,8 +108,9 @@ class AssistantSettings(BaseModel):
     # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
     # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
     assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
-    # Characters of the source catalogue in a corpus answer's system block; past it, item
-    # descriptions, then item names, then counts and dates are left out, and a line says so.
+    # Characters of the source catalogue in a corpus answer's system block. A facet-fields
+    # line takes up to a quarter of it first; past the rest, item descriptions, then item
+    # names, then counts and dates are left out, and a line says so.
     assistant_catalog_chars: Annotated[int, LIVE] = Field(default=12000, ge=1000, le=64000)
     # Characters of the namespace guide in a corpus answer's system block, its heading and
     # fence included, cut at a line break with a note when longer; 0, or a bound too small
@@ -4136,7 +4137,7 @@ class KnowledgeSettings(BaseModel):
     )
     # The Wilson lower bound an extractor version's audited precision must reach to serve
     # strong links, 0.5 to 1.0: a deployment extractor serves leads until it does, a
-    # default one once its labels show it below.
+    # default one once its labels put it under the floor.
     knowledge_extractor_precision_floor: Annotated[float, LIVE] = Field(
         default=0.95, ge=0.5, le=1.0
     )
@@ -4928,8 +4929,8 @@ class MemorySettings(BaseModel):
     # UTC day in each namespace that turned it on (`clean_up_auto`).
     memory_clean_up_interval_s: int = Field(default=86400, ge=3600)
     # Seconds the automatic clean-up waits, instead of `memory_clean_up_interval_s`, after a
-    # pass that left namespaces for the next one: 500 done, or the pass's time over (1 to
-    # 3600).
+    # pass that stopped with namespaces left: more than its page of 500, or too little time
+    # before its deadline to take another (1 to 3600).
     memory_clean_up_behind_interval_s: int = Field(default=300, ge=1, le=3600)
     # `demote` multiplies confidence by this factor, never below
     # `memory_expiry_demote_floor`.

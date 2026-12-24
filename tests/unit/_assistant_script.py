@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.api.models import NO_OPTIONS, AskOptions
+from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
@@ -150,6 +150,7 @@ def run_answer(
     search_results: bool = False,
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
+    history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, or
@@ -159,9 +160,10 @@ def run_answer(
     gate admits every call. With `clock`, the answer's loop runs on it (`idle_time`): a
     turn's stall and the answer's deadline move that clock alone. With `search_results`,
     the scripted route sends document reads as search results, as a route of
-    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, and `ticket` the admitted
-    answer's (one of its own by default). Returns the answer and the events a client reads,
-    decoded, a failure ending them as the route's error event."""
+    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
+    answer's (one of its own by default), and `history` the messages sent before the
+    question. Returns the answer and the events a client reads, decoded, a failure ending
+    them as the route's error event."""
     if (turns is None) == (agent_model is None):
         raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
@@ -187,6 +189,9 @@ def run_answer(
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
     monkeypatch.setattr(tools, "_app", _mcp(tools_answer, reads))
 
+    # Each earlier message as the chat route validates it.
+    earlier = [AssistantMessage.model_validate(m).model_dump() for m in history]
+
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
         admitted = ticket or runtime.Ticket(
@@ -198,7 +203,7 @@ def run_answer(
             try:
                 async for chunk in runtime.stream(
                     admitted,
-                    [{"role": "user", "content": question}],
+                    [*earlier, {"role": "user", "content": question}],
                     answered,
                     live=live,
                     options=options,

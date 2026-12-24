@@ -17765,6 +17765,37 @@ in ClickHouse as before.
      servers reach no GitHub. `tests/unit/test_github_pulls_turn.py` checks N's side of
      an N-1 turn's listing and ignore lists.
 
+756. **An empty-query search lists by facet and link filters** (no migration; wire
+     change). N's `search.query` with a query that holds no word and no `contains` lists
+     newest first the documents that `facets`, `linked_to` or `not_linked` keep, and so
+     does N's `knowledge.search` under `order: "recent"`. N-1 refuses the same request
+     with 422 `ORDER_RECENT_NEEDS_A_WORD`, or names a field it does not read in
+     `ignored_args` and then refuses it for want of a filter, so neither build lists an
+     unfiltered corpus. A hit of N's listing says `matched_by: ["filter"]`, a value N-1
+     never sends. An N-1 replica that serves a page an N listing parked answers its hits
+     with an empty `matched_by`. When `sources` or `kinds` select no source, N reads no
+     declared field and counts each asked field empty, where N-1, left no source that
+     declares a field, refuses each with `unknown_facet`. A later page of a `search.query`
+     listing answers its facet counts at the top level on N, as the first page does, and
+     on N-1 inside its knowledge section, or not at all when the page reads no document
+     past its cursor. Nothing is stored, so a rollback needs no step and brings the
+     refusal back. The mixed-version gate checks the listing by a link filter
+     (`listing_filters_across`), and `tests/unit/test_search_order_recent.py` checks N's
+     side of the rest.
+
+757. **A schema declares a pattern within 1 MiB on N** (no migration; no stored form
+     differs). N compiles the `pattern` of a field at `memory_schema.register` and
+     `memory_schema.propose`, and of a property at `profile_schema.set`, within 1 MiB of
+     RE2 memory, and refuses one whose program passes it: `BAD_CONSTRAINT` for a record
+     schema, `VALIDATION_FAILED` for a profile schema, each naming the bound. N-1
+     compiles a declared pattern under RE2's own bound of 8 MiB, so for the length of a
+     rollout the same declaration is stored by N-1 and refused by N. N reads what N-1
+     stored: a record write compiles the pattern of the schema in force under RE2's own
+     bound, and a stored profile schema parses under it, so a schema N-1 accepted holds
+     on N as on N-1, and after a rollback N-1 holds every schema N accepted.
+     `tests/unit/test_record_constraints.py` and `tests/unit/test_profile_schema.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -17784,6 +17815,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - the second page of that search, read with a `next_cursor` this build issued, holds the
   older of two documents alone from a build that knows `cursor` and is named in
   `ignored_args` by one that does not (rule 123);
+- a `search.query` of the knowledge section with an empty query whose one filter is
+  `not_linked` lists a document this build wrote, matched by the filter alone and with
+  the order named in `applied`, on this build, and a base build that does not list by
+  the filter refuses it with 422 `ORDER_RECENT_NEEDS_A_WORD` (`listing_filters_across`,
+  rule 756);
 - a `knowledge.catalog` chain of one pushed set a page, each page read on from the last
   one's `next` by the other process of this build (this build, then N+1, then this
   build), serves the whole answer's sets once and in order, and a base build sent this

@@ -19827,6 +19827,127 @@ async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller
     assert _hit_addresses(search(owner)) == set()
 
 
+async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
+    control_plane_url, mint_test_token, ch_client, monkeypatch
+) -> None:
+    """Fails when an empty-query search under listing filters lists or counts an item the
+    caller may not read. Its listing of the closed issues no visible change fixes, with
+    their components counted, keeps the issue fixed only from a namespace it cannot read,
+    and leaves the mirrored issue its list keeps it from out of the hits and the counts.
+    Items added out of its reach, a closed issue of that namespace, a fix stated there
+    and a component of the mirrored issue, leave each answer byte for byte as it was,
+    `missing` and `other_count` included, the listing by the closed state alone, with no
+    kind, among them. The controls: the person the copy's list admits finds the copy
+    listed and counted, and a caller who reads both namespaces sees the fixes stated there
+    leave their issues out and counts the closed issue there."""
+    from tests.integration._issue_tracker import (
+        ISSUE_BASE,
+        ISSUE_KIND,
+        UNFIXED,
+        UNFIXED_COMPONENTS,
+        UNFIXED_LISTING,
+        Tracker,
+        facet_row,
+        issues_with_facets_and_fixes,
+    )
+    from tests.integration._item_links import Link, write_links
+
+    world = await issues_with_facets_and_fixes(
+        control_plane_url, mint_test_token, ch_client, monkeypatch
+    )
+    org, home, restricted, copy = world.reader.org, world.reader.ns, world.restricted, world.copy
+    reader = world.reader.token
+    listing = {**UNFIXED_LISTING, "order": "recent"}
+    # Every issue of the kind, one component listed and the others in `other_count`.
+    by_kind = {
+        "order": "recent",
+        "kinds": [ISSUE_KIND],
+        "facet_counts": ["component"],
+        "facet_values": 1,
+    }
+    # Every closed item, by its facet alone: no kind leaves out the closed issue of the
+    # namespace the reader cannot read.
+    closed_only = {"order": "recent", "facets": {"state": "closed"}, "facet_counts": ["component"]}
+
+    def search(token: str, **body: Any) -> dict[str, Any]:
+        return _link_search(control_plane_url, token, org, home, "", **body)
+
+    def unified(token: str) -> tuple[list[str], Any]:
+        body = {"org": org, "namespace": home, **UNFIXED_LISTING}
+        r = _past_own_pace(control_plane_url, token, "search.query", body)
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        return [hit["source_uri"] for hit in answer["knowledge"]["results"]], answer["facet_counts"]
+
+    def probes() -> dict[str, Any]:
+        return {
+            "unfixed": search(reader, **listing),
+            "by_kind": search(reader, **by_kind),
+            "closed": search(reader, **closed_only),
+            "unified": unified(reader),
+        }
+
+    def uris(answer: dict[str, Any]) -> list[str]:
+        return [hit["source_uri"] for hit in answer["results"]]
+
+    before = probes()
+    assert uris(before["unfixed"]) == UNFIXED
+    assert before["unfixed"]["facet_counts"] == {"component": UNFIXED_COMPONENTS}
+    assert before["unified"] == (UNFIXED, {"component": UNFIXED_COMPONENTS})
+    issues = [ISSUE_BASE + n for n in ("8", "7", "6", "5", "4", "3", "2", "1")]
+    assert uris(before["by_kind"]) == issues
+    assert before["by_kind"]["facet_counts"]["component"] == {
+        "values": [{"value": "api", "count": 4}],
+        "other_count": 3,
+        "distinct_values": 2,
+        "missing": 1,
+    }
+    assert uris(before["closed"]) == [ISSUE_BASE + n for n in ("7", "6", "5", "4", "2", "1")]
+    assert before["closed"]["facet_counts"]["component"] == {
+        "values": [{"value": "api", "count": 3}, {"value": "web", "count": 2}],
+        "other_count": 0,
+        "distinct_values": 2,
+        "missing": 1,
+    }
+    owned = search(world.owner, **by_kind)
+    assert set(uris(owned)) & {copy.public_uri, copy.uri}, uris(owned)
+    assert owned["facet_counts"]["component"]["values"] == [{"value": "api", "count": 5}]
+
+    writer = Tracker(control_plane_url, org, restricted, world.writer)
+    for uri in ("issues/hidden.md", "changes/11.md"):
+        writer.ok("knowledge.add", source_uri=uri, title=uri, content="The checkout record.")
+    rows = [
+        facet_row(org, restricted, "issues/hidden.md", "state", "closed"),
+        facet_row(org, copy.mirror, copy.uri, "component", "db"),
+    ]
+    ch_client.insert(
+        "loom.document_facets", [list(r.values()) for r in rows], column_names=list(rows[0])
+    )
+    write_links(ch_client, org, Link(restricted, "changes/11.md", "changes/11.md", issues[-2]))
+    assert probes() == before
+
+    insider = mint_test_token(
+        org=org, namespaces=[home, restricted], roles=["viewer"], subject="issues-insider"
+    )
+    seen = search(insider, **listing)
+    assert uris(seen) == [ISSUE_BASE + "6", ISSUE_BASE + "4"]
+    assert seen["facet_counts"]["component"] == {
+        "values": [{"value": "web", "count": 1}],
+        "other_count": 0,
+        "distinct_values": 1,
+        "missing": 1,
+    }
+    closed = search(
+        insider,
+        order="recent",
+        facets={"state": "closed"},
+        facet_counts=["component"],
+        namespaces=[restricted],
+    )
+    assert (restricted, "issues/hidden.md") in _hits(closed)
+    assert closed["facet_counts"]["component"]["missing"] == 2
+
+
 def test_request_alerts_only_reach_the_signed_in_organization(
     control_plane_url, mint_test_token, ch_client
 ) -> None:

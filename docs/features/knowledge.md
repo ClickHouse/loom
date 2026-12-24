@@ -2762,10 +2762,11 @@ operation's own input and checks:
 | `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
 
 A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
-`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
-`search` part sets no `namespaces` and no `namespace_scope` other than `this`, a `fetch`
-part's `items` name no `namespace` of their own, and a `live` part never names another
-composite read.
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms`, `reply_chars` and
+`include_per_item`. Every part reads per-item content as the `live.query` call that runs
+it asks (`include_per_item`); a part cannot set its own. A `search` part sets no
+`namespaces` and no `namespace_scope` other than `this`, a `fetch` part's `items` name no
+`namespace` of their own, and a `live` part never names another composite read.
 
 A binding fills one field of a part's request when the composite runs. `path` is the
 field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
@@ -5958,8 +5959,10 @@ retrieval-quality metrics record no similarity for the page. A query that matche
 document answers an empty page. A request that sends
 [`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
 lists the documents with a chunk whose text holds the string. Nor does one that sends a
-filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`. With no word and no
-`contains` it lists every document the filters keep. `order` applies to the
+filter: `sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`. With no word and no `contains` it lists every document the
+filters keep, and each hit's `matched_by` is `["filter"]`; `facet_counts` still count
+every readable item the filters keep, not the page. `order` applies to the
 stored documents: the `live` section of a request that
 names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
@@ -5996,7 +5999,10 @@ key ([query shape](../architecture/clickhouse.md#vector-storage)).
 
 A request whose query holds no word, with no `contains` and no filter, is refused with 422
 `ORDER_RECENT_NEEDS_A_WORD`: `detail.admits` names the filters that let it list and
-`detail.list_op` names `knowledge.list`, which lists by date with none.
+`detail.list_op` names `knowledge.list`, which lists by date with none. `facet_counts`,
+`namespaces`, `lifecycle`, `tags_every` and the document filters (`formats`,
+`block_types`, `source_classes`, `session_ids`, `date`) list nothing alone. Without
+`order: "recent"`, a search with an empty query is ranked by relevance.
 
 On `search.query` under a [code scope](#how-do-agents-search-documents-beside-their-code),
 the scoped repository's documents do not join a search ordered by date: their search
@@ -7743,7 +7749,9 @@ over a field of another type; `facet_type_conflict` for a range over a field the
 declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply.
+`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
+search whose `sources` or `kinds` select no source reads no declared field, so it refuses
+none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
