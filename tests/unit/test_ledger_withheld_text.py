@@ -1359,7 +1359,9 @@ async def _bulk_receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) ->
         emitted.append(kw["subject"])
 
     monkeypatch.setattr(audit, "emit", emit)
-    await bulk_set._audit_bulk_write(SimpleNamespace(**_SCOPE), [row], BulkVerdictPlan())
+    await bulk_set._audit_bulk_write(
+        SimpleNamespace(**_SCOPE), [row], BulkVerdictPlan(), source_trace=""
+    )
     (subject,) = emitted
     return subject
 
