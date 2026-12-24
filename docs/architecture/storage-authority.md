@@ -3572,9 +3572,11 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   Under the ClickHouse authority `memory.set` must show its insert fences, which shows
   the flags see a KeeperMap statement; CI's ClickHouse server has no `LOOM_PG_DSN`, so a
   Postgres statement on one of these paths fails its request.
-- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op it
-  sends answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a lease.
-  Every other memory and knowledge op is exempt with its reason.
+- `tests/unit/test_pg_down_no_fallback.py` refuses every Postgres connection: each op of
+  its `BODIES` answers 503 `POSTGRES_UNAVAILABLE` and writes ClickHouse nothing but a
+  lease. Every other memory and knowledge op is exempt with its reason. The four ops of a
+  source worker's turn that refuse a caller that is no worker are sent as that caller,
+  which each refuses before any row, and as a worker, where each answers 503 the same way.
 
 Code reads the mode one way: a decision calls `pg.enabled()` on the module, never a by-name
 import of it, and code that shows or compares the mode's name calls `pg.authority()`, which

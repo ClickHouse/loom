@@ -4,10 +4,10 @@ POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
 ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
-its reason (`EXEMPT`), so a new op fails the census until it is classified. An op of a
-source worker's turn, which refuses the test's caller before any row, is sent once more
-as a worker and answers 503 the same way. ClickHouse
-answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
+its reason (`EXEMPT`), so a new op fails the census until it is classified. The four
+ops of a source worker's turn that refuse a caller that is no worker before any row
+(`_TURNS`) are sent as that caller and once more as a worker, where each answers 503
+the same way. ClickHouse answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
 of the configured repository, and the caller's open user-correction offers, a correction
 event and a decline, so a demotion, a document search, a grep, a covering read, a move and
 a user-correction decision reach the step that asks Postgres, and no other row. The only
@@ -281,7 +281,9 @@ _NO_WORKER = (
     "CLAIM_LOST before it reads the registry or any other row"
 )
 _NO_WORKER_CLAIM = (
-    "answers a caller that is no service account, as the test's is, `none` before it reads a source"
+    "answers a caller that is no service account, as the test's is, `none` before it reads "
+    "a source; the features it adds for a fleet at a migration are read from the "
+    "heartbeats, Postgres's under its authority, and a fleet it could not read adds none"
 )
 _DOCUMENTS_DROPPED = (
     "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
@@ -581,6 +583,9 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     async def admit(*_a: Any, **_k: Any) -> None:
         return None
 
+    async def consent_off(*_a: Any, **_k: Any) -> str:
+        return "off"
+
     recording = (
         RecordingCH(strict=False)
         .on("FROM loom.shared FINAL", [_SHARED])
@@ -608,6 +613,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(asyncpg, "connect", refused)
     monkeypatch.setattr(pg, "_pools", {})
     # The admission gates read their own registries; the op's storage path is the subject.
+    # So does the transport's read of a namespace's capture consent, Postgres's under
+    # its authority, for an op that keeps a payload: an unanswered one reads as off, and
+    # with it in, an attempt a case records need not be the handler's.
+    monkeypatch.setattr(capture_consent, "resolve_or_off", consent_off)
     monkeypatch.setattr("server.transport.gates.admitted", admit)
     monkeypatch.setattr("server.knowledge.app.session_admission.require", admit)
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
@@ -696,26 +705,12 @@ _TURNS: dict[str, dict[str, Any]] = {
 _POLL = {"org": "o", "readers": ["r"], "profile_digests": ["d"]}
 
 
-@pytest.fixture
-def no_consent_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """For an op that keeps a payload (`stored` and `renew` here) the transport reads the
-    namespace's capture consent, Postgres's under its authority, kept a minute per
-    process, and reads an unanswered one as off. With that read out, every attempt a
-    case records is the handler's, in whatever order the cases run."""
-
-    async def off(*_a: Any, **_k: Any) -> str:
-        return "off"
-
-    monkeypatch.setattr(capture_consent, "resolve_or_off", off)
-
-
 def test_every_op_exempt_as_no_worker_has_a_turn_to_send() -> None:
     # Fails when an op takes the reason with no case below that measures it.
     assert sorted(_TURNS) == sorted(op for op, why in EXEMPT.items() if why == _NO_WORKER)
 
 
 @pytest.mark.parametrize("op", list(_TURNS))
-@pytest.mark.usefixtures("no_consent_read")
 def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], op: str) -> None:
     # Fails when the op reads the registry or the turn's state, Postgres's under its
     # authority, or writes a ClickHouse row, before it has refused a caller that is no
@@ -728,7 +723,6 @@ def test_a_turn_op_of_no_worker_is_refused_before_any_row(down: dict[str, Any], 
 
 
 @pytest.mark.parametrize("op", list(_TURNS))
-@pytest.mark.usefixtures("no_consent_read")
 def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     down: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
