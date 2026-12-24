@@ -1,6 +1,8 @@
 """The originals a knowledge document commit still owes ClickHouse names, and those an
-open ingestion job reads, as Postgres fragments for the originals sweep and a user
-erasure's shared-originals check.
+open ingestion job reads, as Postgres fragments for the originals sweep, a user
+erasure's shared-originals check, and a user's release runner's read of the user's writes
+not yet stored (`steps_pg.users_unstored_originals`), which reads the three hashes a job
+names.
 
 `loom.knowledge_deliveries` holds each unpublished commit's row as JSON. A row needs
 what it names while it is a live document whose original is not erased (a JSON null or
