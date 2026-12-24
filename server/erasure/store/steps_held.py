@@ -1077,8 +1077,9 @@ class ReleaseKeys:
     versions: Mapping[int, str] = field(default_factory=dict)  # version_id -> source_uri
     # (namespace, sha) -> the documents that name the original: at their heads, or for a
     # user's runner in any stored version. A namespace's runner holds those no other head
-    # names; a user's, those no document still held and no other document of the user's
-    # names, whoever else names the bytes.
+    # names; a user's, those no document still held, no other document of the user's and
+    # no write of the user's not yet stored as a document version names, whoever else
+    # names the bytes.
     originals: Mapping[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
 
 
