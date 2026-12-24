@@ -413,10 +413,12 @@ def _own_paths(
     pattern that matches the subpath sends it to, which it reads instead; both count.
     Through a link in node_modules the compiler tries them before the package's fields, a
     module suffix after the name, where it reads no `exports` (tsc 5.9.3): for `.` under
-    Node10, under `bundler` where the package has no `exports` or with
-    `resolvePackageJsonExports: false`, and under `node16` and `nodenext` from a file of
-    CommonJS format, and for a subpath, which only an entry of `exports` names, under
-    Node10 and `bundler` with `resolvePackageJsonExports: false`, which read none."""
+    Node10 and `bundler` with `resolvePackageJsonExports: false`, and under `bundler`, and
+    `node16` and `nodenext` from a file of CommonJS format, where the entry at that
+    `node_modules` has no `exports`, or no directory of the name is there, as for a
+    nearer `src/node_modules/@x/lib.ts`; and for a subpath, which only an entry of
+    `exports` names, under Node10 and `bundler` with `resolvePackageJsonExports: false`,
+    which read none."""
     files: list[Path] = []
     if keys is None or "." in keys:
         for at in reached_at:

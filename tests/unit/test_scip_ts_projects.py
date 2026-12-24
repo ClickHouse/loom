@@ -6711,30 +6711,54 @@ def test_an_import_moves_by_a_copy_of_a_package_in_a_tracked_node_modules(
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
+@pytest.mark.parametrize("deletes", [False, True], ids=["added", "deleted"])
 @pytest.mark.parametrize(
-    ("name", "copy", "suffixes", "importer"),
+    ("name", "copy", "suffixes", "importer", "moves"),
     [
-        ("@x/chart.js", "@x/chart.ts", None, "src"),
-        ("@x/lib.v2", "@x/lib.d.v2.ts", None, "src"),
-        ("@x/lib", "@x/lib-native.ts", ["-native", ""], "src"),
-        ("lib", "lib/index.ts", None, "src"),
-        ("lib", "b/node_modules/lib/index.ts", None, "src/node_modules/b"),
+        ("@x/chart.js", "@x/chart.ts", None, "src", True),
+        ("@x/lib.v2", "@x/lib.d.v2.ts", None, "src", True),
+        ("@x/lib", "@x/lib-native.ts", ["-native", ""], "src", True),
+        ("lib", "lib/index.ts", None, "src", True),
+        ("lib", "b/node_modules/lib/index.ts", None, "src/node_modules/b", True),
+        ("@x/lib", "@types/x__lib/index.d.ts", None, "src", True),
+        ("lib", "@types/lib/index.d.ts", None, "src", True),
+        ("@x/lib", "@y/lib.ts", None, "src", False),
+        ("@x/lib", "@x/li.ts", None, "src", False),
     ],
-    ids=["js-name", "other-name", "suffix", "unscoped", "two-levels"],
+    ids=[
+        "js-name",
+        "other-name",
+        "suffix",
+        "unscoped",
+        "two-levels",
+        "types",
+        "unscoped-types",
+        "another-scope",
+        "a-shorter-name",
+    ],
 )
-def test_an_import_moves_by_a_deleted_copy_of_a_package_s_path_in_a_tracked_node_modules(
-    tmp_path: Path, name: str, copy: str, suffixes: list[str] | None, importer: str, rewrite: bool
+def test_an_import_moves_by_a_copy_of_a_package_s_own_path_in_a_tracked_node_modules(
+    tmp_path: Path,
+    name: str,
+    copy: str,
+    suffixes: list[str] | None,
+    importer: str,
+    moves: bool,
+    deletes: bool,
+    rewrite: bool,
 ) -> None:
     """`name` lies in `packages/<its last part>` and holds `index.ts`, and the root's
     `node_modules` leads to it; `.gitignore` names the root's `/node_modules/` alone, so
-    git tracks `apps/web/src/node_modules`, which holds `copy` and nothing else. A source
-    of `web` in `importer`, under Node10 and `suffixes`, imports `name`: the compiler
-    tries the package's own path as a file, less its extension, `chart` for `chart.js`
-    and `lib` for `lib.v2`, a suffix and an extension joined to it as text, so it takes
-    `@x/chart.ts`, `@x/lib.d.v2.ts` or `@x/lib-native.ts` in the nearer `node_modules`,
-    or the copy `lib/index.ts`, there or in a `node_modules` below it. The window deletes
-    the copy, and git the directories that empties, so the import takes
-    `packages/.../index.ts` at the head (tsc 5.9.3), which moves it."""
+    git tracks `apps/web/src/node_modules`, which holds `copy`, and the importing
+    `b/use.ts` for `two-levels`. A source of `web` in `importer`, under Node10 and
+    `suffixes`, imports `name`: the compiler tries the package's own path as a file, less
+    its extension, `chart` for `chart.js` and `lib` for `lib.v2`, with a suffix and an
+    extension after it, so it takes `@x/chart.ts`, `@x/lib.d.v2.ts` or `@x/lib-native.ts`
+    in the nearer `node_modules`, the copy `lib/index.ts` there or in a `node_modules`
+    below it, or the types `@types/x__lib` for `@x/lib` and `@types/lib` for `lib`. The
+    window adds or deletes the copy, and git the directories a deletion empties, so the
+    import takes it at one end and `packages/.../index.ts` at the other (tsc 5.9.3), which
+    moves it; `@y/lib.ts` and `@x/li.ts` it takes at neither end, which moves nothing."""
     _write(tmp_path, ".gitignore", "/node_modules/\n")
     group, _, leaf = name.rpartition("/")
     (tmp_path / "node_modules").mkdir()
@@ -6754,29 +6778,26 @@ def test_an_import_moves_by_a_deleted_copy_of_a_package_s_path_in_a_tracked_node
     if importer != "src":
         _write(tmp_path, "apps/web/src/main.ts", 'export * from "./node_modules/b/use";\n')
     at = tmp_path / "apps/web/src/node_modules" / copy
-    _write(tmp_path, str(at.relative_to(tmp_path)), "export const v = 9;\n")
+    rel = str(at.relative_to(tmp_path))
+    if deletes:
+        _write(tmp_path, rel, "export const v = 9;\n")
     base = _commit(tmp_path, "base")
-    at.unlink()
-    for up in at.parents:  # as a checkout of the head holds none, the emptied ones go
-        if any(up.iterdir()):
-            break
-        up.rmdir()
+    if deletes:
+        at.unlink()
+        for up in at.parents:  # as a checkout of the head holds none, the emptied ones go
+            if any(up.iterdir()):
+                break
+            up.rmdir()
+    else:
+        _write(tmp_path, rel, "export const v = 9;\n")
     _commit(tmp_path, "head")
-    gone = [str(at.relative_to(tmp_path))]
-    moved = _MOD.sources_moved_for(tmp_path, base, [], gone, ["apps/web"], paths=rewrite)
-    assert moved == (True, frozenset())
+    changed, gone = ([], [rel]) if deletes else ([rel], [])
+    moved = _MOD.sources_moved_for(tmp_path, base, changed, gone, ["apps/web"], paths=rewrite)
+    assert moved == (moves, frozenset())
     paths = ["--workspace-paths"] if rewrite else []
-    out = _run(
-        "has-config",
-        tmp_path,
-        gone[0],
-        "--base",
-        base,
-        *paths,
-        "apps/web",
-        listed_as="--deleted-file-list",
-    )
-    assert out.returncode == 0, out.stderr
+    listed_as = "--deleted-file-list" if deletes else "--changed-file-list"
+    out = _run("has-config", tmp_path, rel, "--base", base, *paths, "apps/web", listed_as=listed_as)
+    assert out.returncode == (0 if moves else 1), out.stderr
 
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])

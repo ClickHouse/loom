@@ -2193,9 +2193,9 @@ def sources_moved_for(
     patches, so the compiler resolves a package such a config reaches through a link as
     it does without the rewrite. So does a config the rewrite patches, for an entry it can
     resolve through a link (`_through_link`): one with no source at an end of the window,
-    the bare name, where the package's `exports` lists subpaths alone, which
-    Node10 and `bundler` with `resolvePackageJsonExports: false` resolve by
-    its fields, or a subpath below an entry of a pattern export, which it
+    the bare name, where the package's `exports` lists subpaths alone, which Node10 and
+    `bundler` with `resolvePackageJsonExports: false`, which read no `exports`, resolve by
+    its fields and `index`, or a subpath below an entry of a pattern export, which it
     never aliases; one an alias in effect for the config takes, its own or one its
     `extends` chain gives it, which the rewrite leaves as it is and which is not resolved
     here, so it counts whether it finds a file or not; or one whose alias names a file no
@@ -2403,7 +2403,7 @@ def sources_moved_for(
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        (relinked and links.passed(relinked))
+        (bool(relinked) and links.passed(relinked))
         or links.copied(touched)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
     )
@@ -2576,7 +2576,9 @@ def _extensionless(root: Path, own: Path) -> str:
 def _stem(name: str) -> str:
     """The file name `name` less a known extension (`_SUFFIXED_EXT`), or else less the text
     from its last dot, which the compiler reads as one: `chart` for `chart.js`, `lib` for
-    `lib.v2`, the text it joins a module suffix and an extension to (tsc 5.9.3)."""
+    `lib.v2`, the text every name it tries for the path as a file begins with, a module
+    suffix or a declaration's `.d` after it, `lib.d.v2-native.ts` for `lib.v2` under
+    `-native` (tsc 5.9.3). For a name that begins with its only dot it is empty."""
     if found := _SUFFIXED_EXT.search(name):
         return name[: found.start()]
     return name[: name.rfind(".")] if "." in name else name
@@ -3295,11 +3297,18 @@ class _Links:
                 self.groups.setdefault(group, {})[leaf] = name
             else:
                 self.odd.append(name)
-        # each last part of those names by its directory, less its extension (`_stem`)
-        self.stems = {
-            group: frozenset(_stem(leaf) or leaf for leaf in leaves)
-            for group, leaves in self.groups.items()
+        # each last part of those names by its directory, less its extension (`_stem`), `.`
+        # where that leaves none, as every name the compiler tries for `@x/.hidden` begins
+        # with one (`.d.hidden.ts`); and in `@types` each name as the types of a package
+        # spell it, `x__lib` for `@x/lib`, as the compiler tries them before the package
+        stems: dict[str, set[str]] = {
+            group: {_stem(leaf) or "." for leaf in leaves} for group, leaves in self.groups.items()
         }
+        for group, leaves in self.groups.items():
+            stems.setdefault("@types", set()).update(
+                _stem(f"{group[1:]}__{leaf}" if group else leaf) or "." for leaf in leaves
+            )
+        self.stems = {group: frozenset(names) for group, names in stems.items()}
         self.held: dict[str, frozenset[str] | None] = {}
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
@@ -3437,12 +3446,14 @@ class _Links:
         checkout less its extension (`_stem`): `<nm>/@x/lib/index.ts`, or `<nm>/@x/lib.ts`,
         `<nm>/@x/chart.ts` for `@x/chart.js` and `<nm>/@x/lib-native.ts` under `-native`, as
         the compiler tries the package's own path as a file, a suffix and an extension
-        joined to it as text. Such a copy of the package, which git tracks where
-        `.gitignore` names the root's `/node_modules/` alone, takes the import of its name
-        from a file below that directory before one further up (tsc 5.9.3), as a link
-        there does (`passed`); a name that begins so, `lib-extra` for `lib`, counts too,
-        which rebuilds more, never less. A path in a `node_modules` by any other name, as a
-        dependency a checkout commits, counts for nothing here."""
+        joined to it as text, or in `@types`, `@types/x__lib/index.d.ts`. Such a copy of
+        the package, which git tracks where `.gitignore` names the root's `/node_modules/`
+        alone, takes the import of its name from a file below that directory before one
+        further up (tsc 5.9.3), as a link there does (`passed`). A name that begins so
+        counts too, which rebuilds more than the copy needs: `lib-extra` for `lib`, and a
+        dependency the checkout commits, `webpack/` for a package `web`, `typescript/` for
+        `types`, or `@x/chart/` for `@x/chart.js`. A path in a `node_modules` by any other
+        name counts for nothing here."""
         for path in touched:
             parts = path.split("/")
             for at in (at for at, part in enumerate(parts[:-1]) if part == "node_modules"):
