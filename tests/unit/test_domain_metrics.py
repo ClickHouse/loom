@@ -1078,7 +1078,7 @@ def test_a_section_not_ready_counts_apart_from_a_cut(monkeypatch) -> None:
     cov = _coverage(
         legs=[
             LegCoverage(leg="mentor", state="cut_off", reason="not_ready"),
-            LegCoverage(leg="memory", state="cut_off", reason="deadline"),
+            LegCoverage(leg="memories", state="cut_off", reason="deadline"),
         ]
     )
     m.record_coverage("context.pack", cov)

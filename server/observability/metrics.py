@@ -2670,7 +2670,8 @@ def coverage_reasons(cov: Coverage) -> list[str]:
 
 
 def _leg_reason(leg: LegCoverage) -> str:
-    # A section not ready yet is no cut: `leg_cut_off` stays the deadline's.
+    # Advice not ready yet was stopped at no bound: `leg_cut_off` keeps counting the legs a
+    # deadline or a timeout cut.
     return "leg_not_ready" if leg.reason == "not_ready" else f"leg_{leg.state}"
 
 
