@@ -521,6 +521,9 @@ class PreviewItem(BaseModel):
     # The item's address; a mirrored copy's without its source suffix.
     source_uri: str
     title: Annotated[str, CONTENT] = ""
+    # How the item's text came to be stored (`imported` for one a source copied), so that
+    # over MCP the text this preview quotes of it is fenced as the item's own text is.
+    source_class: str = ""
     # The links it would gain, at most 20.
     added: list[PreviewLink] = Field(default_factory=list)
     # The links it keeps with a new authority, trust entry or attributes, as they would

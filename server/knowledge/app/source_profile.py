@@ -1474,6 +1474,7 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
                         row.title,
                         o,
                         keys[i] if keying else None,
+                        source_class=row.source_class,
                         stripped=strips[i],
                         refetch=_refetch(row, entries),
                     ):
@@ -1690,6 +1691,7 @@ class _Sample:
         o: Owned,
         keyed: KeyRun | None = None,
         *,
+        source_class: str,
         stripped: Sequence[PreviewStrip] = (),
         refetch: bool | None = None,
     ) -> bool:
@@ -1765,6 +1767,7 @@ class _Sample:
             PreviewItem(
                 source_uri=uri,
                 title=title,
+                source_class=source_class,
                 added=added[:PREVIEW_LINKS],
                 changed=changed[:PREVIEW_LINKS],
                 removed=removed[:PREVIEW_LINKS],

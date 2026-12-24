@@ -14353,6 +14353,7 @@ export interface ProfilePreview {
 export interface PreviewItem {
   source_uri: string;
   title?: string;
+  source_class?: string;
   added?: PreviewLink[];
   changed?: PreviewLink[];
   removed?: PreviewLink[];

@@ -22766,6 +22766,7 @@ type PreviewFacet struct {
 type PreviewItem struct {
 	SourceURI    string                   `json:"source_uri"`
 	Title        *string                  `json:"title,omitempty"`
+	SourceClass  *string                  `json:"source_class,omitempty"`
 	Added        *[]PreviewLink           `json:"added,omitempty"`
 	Changed      *[]PreviewLink           `json:"changed,omitempty"`
 	Removed      *[]PreviewLink           `json:"removed,omitempty"`

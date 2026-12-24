@@ -157,6 +157,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "speakers",
     "facets",
 )
+# The fields of `UNTRUSTED_TEXT_FIELDS` that may hold a list of records Loom builds: such
+# a list is fenced record by record, as records inside the untrusted one, so their own text
+# fields are fenced and the names, types and rules Loom wrote are left as they are (the
+# facet values a profile preview lists, `PreviewFacet`). A document's facet values by
+# field are no list and are fenced whole.
+RECORD_LIST_FIELDS: Final = frozenset({"facets"})
 # The cells of a list of items written as a table (a search reply's hits under `format:
 # "table"`): one array per item under `rows`, in the order `columns` names the items'
 # fields, a field that holds an object of plain values split into one `<field>.<key>`
@@ -202,18 +208,23 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
 # 4096 characters; the passage of a copied document's text or title a facet explanation
 # quotes, and the author its upstream names of the machine block a value was read from
-# (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
+# (`KnowledgeFacetExplain.excerpt`, `.author`); the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
-# writers chose, kept to a name's characters but up to 60 of them. Not every `name`
-# or `revision`: a source's, a coverage note's or a code place's name is Loom's, and so is
-# a document's revision number.
+# writers chose, kept to a name's characters but up to 60 of them; and what a source
+# profile's preview quotes of a copied item (`PreviewItem`): the text around an
+# extractor's match, the passage a strip rule removes and the author of a machine block.
+# Not every `name` or `revision`: a source's, a coverage note's or a code place's name is
+# Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
+    "matches": frozenset({"before", "after"}),
+    "stripped": frozenset({"excerpt"}),
+    "blocks": frozenset({"author"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its
@@ -247,7 +258,8 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
     memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
     an import; or when it names no class, or an empty one, inside an untrusted one (a
-    chat document's `discussion`, a draft whose write declared none). A table of items is
+    chat document's `discussion`, a draft whose write declared none). A list of records
+    under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is
     fenced as the items its rows stand for (`_fenced_table`). The fields of
     `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
@@ -260,9 +272,9 @@ def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> boo
     """Whether `fence_untrusted` can fence a cell of `rows`, items with the fields `names`
     in that order, held under no untrusted record and written as objects or as a table: a
     field names the item's class or is fenced on an item of any class
-    (`UNTRUSTED_ANY_CLASS_FIELDS`), or a cell holds a record or a list, which can name
-    either. False when fencing them changes nothing."""
-    if "source_class" in names or not UNTRUSTED_ANY_CLASS_FIELDS.isdisjoint(names):
+    (`_any_class_label`), or a cell holds a record or a list, which can name either.
+    False when fencing them changes nothing."""
+    if "source_class" in names or any(_any_class_label(name) for name in names):
         return True
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
 
@@ -284,7 +296,9 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
         for key, item in value.items():
             if key in headings or (columns is not None and key in _TABLE_CELLS):
                 continue
-            if untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
+            if untrusted and key in RECORD_LIST_FIELDS and _records(item):
+                new, n = _fence(item, nonce, untrusted, str(key))
+            elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
                 new, n = _fenced_text(item, str(key), nonce)
             elif key in UNTRUSTED_ANY_CLASS_FIELDS or key in any_class:
                 new, n = _fenced_text(item, str(key), nonce)
@@ -307,6 +321,11 @@ def _fence(value: Any, nonce: str, untrusted: bool, under: str) -> tuple[Any, in
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+def _records(value: Any) -> bool:
+    """Whether `value` is a list of records (`RECORD_LIST_FIELDS`), none other than one."""
+    return isinstance(value, list | tuple) and all(isinstance(v, Mapping) for v in value)
 
 
 def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
@@ -366,16 +385,16 @@ def _fenced_cells(
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
     are: the cell of a text column (`_text_label`) when the item is untrusted, under the
-    label its field takes in the item, the cell of a column of `UNTRUSTED_ANY_CLASS_FIELDS`
-    whatever the item's class, a record or a list in any other as held under its column
-    (`_fence`); and how many strings were fenced."""
+    label its field takes in the item, the cell of a column fenced on an item of any class
+    (`_any_class_label`) whatever the item's class, a record or a list in any other as held
+    under its column (`_fence`); and how many strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if untrusted and (label := _text_label(name)) is not None:
             new, n = _fenced_text(cell, label, nonce)
-        elif name in UNTRUSTED_ANY_CLASS_FIELDS:
-            new, n = _fenced_text(cell, name, nonce)
+        elif label := _any_class_label(name):
+            new, n = _fenced_text(cell, label, nonce)
         elif isinstance(cell, Mapping | list | tuple):
             new, n = _fence(cell, nonce, untrusted, name)
         else:
@@ -389,10 +408,24 @@ def _fenced_cells(
 
 def _text_label(name: str) -> str | None:
     """The label a table's column of an item's text is fenced under: a field of
-    `UNTRUSTED_TEXT_FIELDS`, or for a `<field>.<key>` column split from an object the
-    field, else the key, that is one, as the object's fence labels it. None for a column
-    of no text."""
+    `UNTRUSTED_TEXT_FIELDS`, or for a `<field>.<key>` column split from an object the key
+    the object fences under that field (`UNTRUSTED_FIELDS_UNDER`), else the field, else
+    the key, that is one, as the object's fence labels it. None for a column of no text."""
+    field, _, key = name.partition(".")
+    if key in UNTRUSTED_FIELDS_UNDER.get(field, ()):
+        return key
     return next((part for part in name.split(".") if part in UNTRUSTED_TEXT_FIELDS), None)
+
+
+def _any_class_label(name: str) -> str:
+    """The label a table's column is fenced under on an item of any class: a field of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, or for a `<field>.<key>` column split from an object the
+    key the object fences under that field on any class (`UNTRUSTED_ANY_CLASS_FIELDS_UNDER`);
+    '' for any other column."""
+    if name in UNTRUSTED_ANY_CLASS_FIELDS:
+        return name
+    field, _, key = name.partition(".")
+    return key if key in UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(field, ()) else ""
 
 
 def _untrusted_class(source_class: Any, default: bool) -> bool:

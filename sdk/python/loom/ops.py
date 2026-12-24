@@ -28549,6 +28549,7 @@ class PreviewItem(TypedDict, total=False):
 
     source_uri: Required[str]
     title: NotRequired[str]
+    source_class: NotRequired[str]
     added: NotRequired[list["PreviewLink"]]
     changed: NotRequired[list["PreviewLink"]]
     removed: NotRequired[list["PreviewLink"]]

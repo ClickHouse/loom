@@ -69,7 +69,7 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         reach,
         own.subjects,
         # A session's first recall comes before its client begins a run.
-        since=min((s.first_ts for s in page), default=until) - timedelta(hours=1),
+        since=min(s.first_ts for s in page) - timedelta(hours=1),
     )
     set_session_attributes(results=len(page))
     next_cursor = ""

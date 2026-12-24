@@ -283,6 +283,9 @@ def fit_dependencies(lessons: list[dict[str, Any]], room: int) -> list[dict[str,
 # Each path's read keeps this many rows.
 # not a setting: memory.for_file's own `top_k` ceiling (`le` on its input; a test pins it)
 PER_PATH_ROWS = 50
+# not a setting: the most a code answer keeps of a row's line (`CodeDecisionRef.line`),
+# which a copied row's fenced line fits in whole
+LINE_CHARS = 300
 
 
 class DecisionRows(NamedTuple):
@@ -317,7 +320,8 @@ async def decisions_for_paths(
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
     state was anchored at, `code_moved` its relocated links and `links` its links on every
     path, `found_on` the paths whose read returned it, in the order given, `line` (the
-    pre-edit block's line, the value cut) and `text` (the value as that read holds it:
+    pre-edit block's line, the value cut; a copied row's fenced whole within `LINE_CHARS`,
+    `for_file.listing_line`) and `text` (the value as that read holds it:
     cut at its ceiling when `value_truncated`). Each path's read keeps its
     top PER_PATH_ROWS rows. `narrowed`, and nothing read (no grant, memory row or link),
     for a request narrowed to one user or session or whose scope does not resolve: the
@@ -362,7 +366,10 @@ async def decisions_for_paths(
             if row is not hit:
                 row["code_moved"] = [*row.get("code_moved", []), *hit.get("code_moved", [])]
                 row["links"] = [*row.get("links", []), *hit.get("links", [])]
-    found = [r | {"line": listing_line(r), "text": value_text(r)} for r in rows.values()]
+    found = [
+        r | {"line": listing_line(r, chars=LINE_CHARS), "text": value_text(r)}
+        for r in rows.values()
+    ]
     found.sort(
         key=lambda r: (
             first is not None and not first(r),

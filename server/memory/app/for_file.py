@@ -663,12 +663,27 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
-def listing_line(hit: dict[str, Any]) -> str:
+# What fencing a copied row's listing line whole adds to it (`listing_line`).
+_LINE_FENCE_ROOM = len(
+    prompt_fence.fence_block("data", "content", "", "0" * prompt_fence.NONCE_CHARS)
+)
+
+
+def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     """A row as the block prints it, its value cut at the line length even for a decision
-    or constraint, and a copied row's text not fenced: for a listing over several files
-    that keeps its own budget."""
+    or constraint: for a listing over several files that keeps its own budget. The line
+    of a row copied from outside Loom holds its text and what it names of a replaced
+    decision, which writers chose, so it is fenced whole as data on every transport, on
+    one line (`prompt_fence.fence_data`), as the block fences such a row's text. It is
+    cut first, so the fenced line takes at most `chars` and a cut there never takes the
+    closing marker. Any other line is left as it is."""
     home = str(hit.get("namespace") or "")
-    return _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False, fence=False)
+    line = _row_line(hit, naive_utc_now(), home, _stage_of(hit), whole=False, fence=False)
+    if not _copied(hit):
+        return line
+    # Writing a link as text and neutralising a closing marker never lengthen the body.
+    body = _one_line(line, chars - _LINE_FENCE_ROOM)
+    return prompt_fence.fence_data("content", body, prompt_fence.new_nonce(body)).replace("\n", " ")
 
 
 class _RowMark(NamedTuple):
