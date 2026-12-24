@@ -964,6 +964,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.import_archive": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "knowledge.source.inspect": (
         "sdk_method",

@@ -1,7 +1,8 @@
 """`group_evidence` on `knowledge.source.update` over the in-memory registry: a namespace
 admin's call of its own, and a crawl source's operator's or an assigned source's
-registrant's, refused `org` on a source whose copies are not mirrored, and a widening
-confirmed only by the `preview_sha256` of its dry run."""
+registrant's, refused `org` on a source whose copies are not mirrored, a widening
+confirmed only by the `preview_sha256` of its dry run, and that dry run's read of the
+mirror's lists made on a marked request alone."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import diagnostics, request_work
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceGroupEvidence,
@@ -21,6 +23,8 @@ from server.knowledge.app import org_identity
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import GroupEvidence
+from server.operations.registry import OPERATIONS_BY_NAME
+from server.transport import arg_check
 from tests.unit import test_assigned_source as assigned
 from tests.unit.test_assigned_source import _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -30,6 +34,7 @@ from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 ORG_EVIDENCE = GroupEvidence("org")
+MIRROR = "acl-" + "0" * 24
 
 
 def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
@@ -60,6 +65,31 @@ def mirrored(fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatc
 
 def _reason(e: LoomServerError) -> str:
     return str(e.to_detail().get("reason") or e.extra.get("reason"))
+
+
+@pytest.fixture
+def copies(
+    fake: _Store, fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, bool]]:
+    """A mirrored source whose copies in the namespace's mirror name one group the
+    directory holds, with no org identity source designated; each read of the copies'
+    lists is recorded with the mirror it reads and whether it runs as private work."""
+    fake.rows[KEY] = dataclasses.replace(_added(fake), access=domain.MIRRORED_ACCESS)
+    read: list[tuple[str, bool]] = []
+
+    async def matches(org: str, mirror: str, source_id: str, **_: Any) -> Any:
+        read.append((mirror, diagnostics.codes_only()))
+        return [("g-eng", "g-eng", "id", 7)], 1
+
+    async def counts(org: str, mirror: str, source_id: str, pairs: Any) -> Any:
+        read.append((mirror, diagnostics.codes_only()))
+        return {pair: (3, 1) for pair in pairs}
+
+    monkeypatch.setattr(org_identity, "source_of", AsyncMock(return_value=None))
+    monkeypatch.setattr(org_identity.mirrors, "live_mirror", AsyncMock(return_value=MIRROR))
+    monkeypatch.setattr(org_identity.store, "evidence_matches", matches)
+    monkeypatch.setattr(org_identity.store, "evidence_counts", counts)
+    return read
 
 
 def test_org_evidence_on_a_source_that_mirrors_no_list_is_refused(
@@ -180,3 +210,57 @@ def test_on_an_assigned_source_only_the_subject_that_assigned_it_sets_it(
     _assigned_update(registry, monkeypatch, group_evidence=org, preview_sha256=digest)
     assert registry.rows["notes"].group_evidence == ORG_EVIDENCE
     assert [row.group_evidence for row in registry.written] == [ORG_EVIDENCE]
+
+
+def test_the_dry_run_reads_the_mirror_on_a_marked_request(
+    copies: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run answers the group entries a source's mirrored copies name on
+    an unmarked request: its answer goes out without `mirrored: true`, and what the
+    request writes after it is not held to the mirror's rule; or when its statements over
+    the mirror run as public work, which logs and traces them. A source with no mirror yet
+    marks it too, so the mark tells nothing of what the namespace holds."""
+    op = OPERATIONS_BY_NAME["knowledge.source.update"]
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        out = asyncio.run(app.handle_knowledge_source_update(_org(dry_run=True)))
+        body = arg_check.response_body(op, {}, out)
+    assert bag.mirror_marked and copies == [(MIRROR, True), (MIRROR, True)]
+    assert next(iter(body)) == "mirrored" and body["mirrored"] is True
+    [group] = body["group_evidence"]["groups"]
+    assert group == {
+        "entry": "g-eng",
+        "group_id": "g-eng",
+        "matched_by": "id",
+        "items": 7,
+        "members": 3,
+        "added": 1,
+    }
+    monkeypatch.setattr(org_identity.mirrors, "live_mirror", AsyncMock(return_value=""))
+    unmirrored = request_work.RequestWork()
+    with request_work.bind(unmirrored):
+        out = asyncio.run(app.handle_knowledge_source_update(_org(dry_run=True)))
+    assert unmirrored.mirror_marked and copies == [(MIRROR, True), (MIRROR, True)]
+    assert out.group_evidence is not None and out.group_evidence.groups == []
+
+
+def test_a_dry_run_on_a_request_that_cannot_be_marked_reads_no_copy(
+    copies: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(org_identity.request_work, "mark_mirrored", lambda: False)
+    e = _refused(app.handle_knowledge_source_update(_org(dry_run=True)))
+    assert e.status_code == 503
+    assert copies == []
+
+
+def test_the_dry_run_of_the_sources_own_evidence_reads_no_copy_and_marks_nothing(
+    copies: list[tuple[str, bool]],
+) -> None:
+    source = KnowledgeSourceGroupEvidence(mode="source")
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        out = asyncio.run(
+            app.handle_knowledge_source_update(_update(group_evidence=source, dry_run=True))
+        )
+    assert not bag.mirror_marked and copies == []
+    assert out.group_evidence is not None and out.group_evidence.groups == []

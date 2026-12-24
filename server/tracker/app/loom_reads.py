@@ -28,9 +28,11 @@ from server.knowledge.app.item_links_read import NodeLinks, SeedRef
 from server.tracker.domain import store_loom
 from server.tracker.domain.store_loom import EDGE_TYPE, StoreSpec
 
-# Refs one link read starts from, and the edges a reader call answers at most. Not
-# settings: the edge readers' own caps.
+# Refs one link read starts from.
 REFS_PER_READ: Final = 64
+# The edges a reader call answers at most.
+# not a setting: an external binding's `edges_from` answers at most as many (its
+# statement's LIMIT), and a binding on Loom's store serves the same contract
 EDGES_MAX: Final = 2000
 
 
