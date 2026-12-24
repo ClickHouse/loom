@@ -41848,7 +41848,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           }
          ]
@@ -42037,7 +42037,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           },
           {
@@ -42285,7 +42285,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           },
           {

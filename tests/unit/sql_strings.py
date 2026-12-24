@@ -19,6 +19,8 @@ class Literal:
     function: str  # the innermost enclosing function; "" outside any
     line: int
     text: str
+    # Where each replacement field of an f-string starts in `text`; any other `{` is text.
+    field_starts: frozenset[int] = frozenset()
 
 
 def _docstrings(tree: ast.Module) -> set[int]:
@@ -34,14 +36,17 @@ def _docstrings(tree: ast.Module) -> set[int]:
     }
 
 
-def joined(node: ast.JoinedStr) -> str:
-    """An f-string as its SQL reads: each replacement field as `{expression}`."""
-    return "".join(
-        "{" + ast.unparse(part.value) + "}"
-        if isinstance(part, ast.FormattedValue)
-        else str(getattr(part, "value", ""))
-        for part in node.values
-    )
+def joined(node: ast.JoinedStr) -> tuple[str, frozenset[int]]:
+    """An f-string as its SQL reads, each replacement field as `{expression}`, and where
+    each of those fields starts in that text."""
+    text, starts = "", set()
+    for part in node.values:
+        if isinstance(part, ast.FormattedValue):
+            starts.add(len(text))
+            text += "{" + ast.unparse(part.value) + "}"
+        else:
+            text += str(getattr(part, "value", ""))
+    return text, frozenset(starts)
 
 
 def literals(tree: ast.Module) -> list[Literal]:
@@ -55,7 +60,7 @@ def literals(tree: ast.Module) -> list[Literal]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             function = node.name
         if isinstance(node, ast.JoinedStr):
-            found.append(Literal(function, node.lineno, joined(node)))
+            found.append(Literal(function, node.lineno, *joined(node)))
             return  # its parts are read joined, never again on their own
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             found.append(Literal(function, node.lineno, node.value))

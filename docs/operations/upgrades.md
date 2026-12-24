@@ -1194,13 +1194,14 @@ reads a shadow as an ordinary namespace.
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
-`namespace.register` takes `label_person_writes`
+`namespace.register` and `collection.settings_set` take `label_person_writes`
 ([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
 follow from builds that predate them:
 
 - Turn `label_person_writes` on only once every replica runs this release. An older
-  replica ignores the setting and stores a person's write in that namespace without what
-  their run read.
+  replica ignores the setting and stores a person's write in that namespace or
+  collection without what their run read. An older replica names `label_person_writes`
+  in the `ignored_args` of a `collection.settings_set` and stores nothing for it.
 - Once every replica runs this release, run again each user erasure that ran during the
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count

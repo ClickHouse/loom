@@ -1345,8 +1345,9 @@ writer's run and what the write declares ([labels](../architecture/labels.md#com
   person) reads its run's record and the runs it continues; when that holds no read, its
   token run's. When the run did record reads, what only the token run read is left out
   and named in the write's audit row (`token_run_excluded`). A person's write (their own
-  token, a personal agent's, a public client's) reads its run only in a namespace whose
-  admin registered it with `label_person_writes: true`; there a run that lost reads
+  token, a personal agent's, a public client's) reads its run only in a namespace or
+  collection whose admin turned on `label_person_writes` (`namespace.register`,
+  `collection.settings_set`); there a run that lost reads
   refuses the write 503 `derivation_pending` until the person writes from a new run, and a
   personal agent's write that sends no run, `derived_from_run`, `derived_from` or `labels`
   is refused 422 `derivation_required` with `setting: label_person_writes`.

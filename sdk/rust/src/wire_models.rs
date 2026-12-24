@@ -3084,6 +3084,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("attribution_opt_out_remove", ""),
             ("dry_run", ""),
             ("facet_person_grouping", ""),
+            ("label_person_writes", "label_person_writes"),
         ],
     ),
     (
@@ -37604,6 +37605,8 @@ pub struct CollectionEntry {
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_collection_entry_facet_person_grouping")]
     pub facet_person_grouping: Option<CollectionEntryFacetPersonGrouping>,
+    #[serde(default = "default_collection_entry_label_person_writes")]
+    pub label_person_writes: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37856,6 +37859,8 @@ pub struct CollectionSettingsSetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
+    #[serde(default = "default_collection_settings_set_output_label_person_writes")]
+    pub label_person_writes: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37930,6 +37935,12 @@ pub struct CollectionSettingsSetInput {
         deserialize_with = "present_nullable"
     )]
     pub preview_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub label_person_writes: Option<Option<bool>>,
 }
 impl Default for CollectionSettingsSetInput {
     fn default() -> Self {
@@ -37949,6 +37960,7 @@ impl CollectionSettingsSetInput {
             facet_person_grouping: None,
             dry_run: None,
             preview_sha256: None,
+            label_person_writes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -38041,6 +38053,14 @@ impl CollectionSettingsSetInput {
     }
     pub fn preview_sha256_null(mut self) -> Self {
         self.preview_sha256 = Some(None);
+        self
+    }
+    pub fn label_person_writes(mut self, label_person_writes: bool) -> Self {
+        self.label_person_writes = Some(Some(label_person_writes));
+        self
+    }
+    pub fn label_person_writes_null(mut self) -> Self {
+        self.label_person_writes = Some(None);
         self
     }
     pub async fn send(
@@ -97854,6 +97874,8 @@ pub struct DemonstrationRow {
     pub text: String,
     pub label: String,
     pub similarity: f64,
+    #[serde(default = "default_demonstration_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97875,6 +97897,8 @@ pub struct MemoryDemonstrateOutput {
     pub abstain_reason: String,
     #[serde(default = "default_memory_demonstrate_output_few_shot_block")]
     pub few_shot_block: String,
+    #[serde(default = "default_memory_demonstrate_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_demonstrate_output_examined")]
     pub examined: Integer,
     #[serde(default = "default_memory_demonstrate_output_labelled")]
@@ -113024,6 +113048,8 @@ pub struct Suggestion {
     pub reason: String,
     #[serde(default = "default_suggestion_quote")]
     pub quote: String,
+    #[serde(default = "default_suggestion_source_class")]
+    pub source_class: String,
     pub said_by: SuggestionSaidBy,
     #[serde(default = "default_suggestion_said_by_person")]
     pub said_by_person: String,
@@ -114840,6 +114866,8 @@ pub struct UserCorrectionEvent {
     #[serde(default = "default_user_correction_event_dismissed")]
     pub dismissed: bool,
     pub offer_id: String,
+    #[serde(default = "default_user_correction_event_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114865,6 +114893,8 @@ pub struct UserCorrectionOffer {
     pub sessions: Vec<UserCorrectionSession>,
     #[serde(default = "default_user_correction_offer_reopened_at")]
     pub reopened_at: Option<String>,
+    #[serde(default = "default_user_correction_offer_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117447,6 +117477,8 @@ pub struct NamespaceGetOutput {
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_namespace_get_output_facet_person_grouping")]
     pub facet_person_grouping: Option<NamespaceGetOutputFacetPersonGrouping>,
+    #[serde(default = "default_namespace_get_output_label_person_writes")]
+    pub label_person_writes: Option<bool>,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -158974,6 +159006,9 @@ fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>>
 fn default_collection_entry_facet_person_grouping() -> Option<CollectionEntryFacetPersonGrouping> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_label_person_writes() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -159002,6 +159037,9 @@ fn default_attribution_preview_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_collection_settings_set_output_attribution_preview() -> Option<AttributionPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_compliance_export_output_scope() -> String {
@@ -168333,6 +168371,9 @@ fn default_memory_delete_version_output_dependents_downgraded() -> Integer {
 fn default_memory_demonstrate_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_demonstration_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_demonstrate_output_votes() -> std::collections::HashMap<String, f64> {
     serde_json::from_str("{}").expect("schema default")
 }
@@ -168349,6 +168390,9 @@ fn default_memory_demonstrate_output_abstain_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_demonstrate_output_few_shot_block() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_demonstrate_output_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_demonstrate_output_examined() -> Integer {
@@ -170546,6 +170590,9 @@ fn default_suggestion_target_set_aside() -> String {
 fn default_suggestion_quote() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_suggestion_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_suggestion_said_by_person() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -170783,6 +170830,9 @@ fn default_user_correction_event_msg_id() -> String {
 fn default_user_correction_event_dismissed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_user_correction_event_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_user_corrections_list_output_events() -> Vec<UserCorrectionEvent> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -170797,6 +170847,9 @@ fn default_user_correction_offer_sessions() -> Vec<UserCorrectionSession> {
 }
 fn default_user_correction_offer_reopened_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_user_correction_offer_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_user_corrections_list_output_offers() -> Vec<UserCorrectionOffer> {
     serde_json::from_str("[]").expect("schema default")
@@ -171248,6 +171301,9 @@ fn default_namespace_get_output_attribution_opt_out() -> Option<Vec<OptOutEntryO
 }
 fn default_namespace_get_output_facet_person_grouping(
 ) -> Option<NamespaceGetOutputFacetPersonGrouping> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_label_person_writes() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_created_at() -> Option<String> {

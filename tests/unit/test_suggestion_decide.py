@@ -105,6 +105,7 @@ def stored(
         "target_user_id": target.user_id if target else "-",
         "reason": "one rests on the other",
         "quote": "rests on the other" if target else "",
+        "source_class": "derived",
         "said_by": "user",
         "owners": [ANA],
         "capture_id": "c-1",
