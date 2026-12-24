@@ -2813,6 +2813,7 @@ the public fallback. No reranking provider receives the provisional pools.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the
     assistant writes nothing from that turn into anything it shares.
+
 - **The session rule** keeps a session that saw a mirrored answer from sending it on
   ([the session rule](#the-session-rule)).
 - **The sync and the workers write nothing outside the mirror.** The mirrored sync's
@@ -4458,9 +4459,10 @@ Each planned document meets, in order:
 - the source's refuse policy on the text the write would store, without the boilerplate
   the source's profile strips (`secret_refused`); a detector failure holds the text, as a
   write's screen does, so the item stays planned;
-- the room the source's document bound (`knowledge_source_max_documents`, less the
-  copies it holds) and the org's documents limit leave (`source_full`), the org's count
-  read once a leg.
+- the room the source's document bound leaves (`knowledge_source_max_documents`, less
+  the copies it holds: `source_full`), then the room the org's documents limit leaves
+  (its own limit, else `org_default_max_documents`: `org_full`), the org's count read
+  once a leg.
 
 A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on another
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
@@ -4497,8 +4499,9 @@ makes a resumed day file exact; any other copy holds the address (`exists_live`,
 `already_imported`), and a copy another writer holds refuses it (`write_refused`). A
 write the source's refuse policy stops counts as `secret_refused`, one the store or the
 source's rules refuse as `write_refused`, and one past the org's documents limit as
-`source_full`, and the import goes on. The leg saves after each day file it wrote from,
-so the checkpoint names the last day file whose writes all returned. A killed process or
+`org_full`, as is every later document of the leg, and the import goes on. The leg
+saves after each day file it wrote from, so the checkpoint names the last day file whose
+writes all returned. A killed process or
 a failed turn walks again the day files since the last save, and writes none of them
 twice, since each write reads the address's head first. A turn's leg writes at most `ARCHIVE_DOCUMENTS_PER_TURN`
 (2,000) documents, checked at each day file, an allowance of its own beside its leg time:

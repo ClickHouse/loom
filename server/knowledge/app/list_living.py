@@ -306,6 +306,7 @@ async def stale_since_page(
         after=after or document_marks.STALE_START,
         limit=input.limit + 1,
         uri_prefixes=input.uri_prefix,
+        uri_contains=input.uri_contains,
         documents_term=await selection.documents_term(input, namespaces, withheld),
     )
     page = keys[: input.limit]

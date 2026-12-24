@@ -531,6 +531,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.request": (
@@ -1214,6 +1215,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.brief": ("sdk_method",),
     "memory.bulk_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.bulk_set": (
@@ -1766,10 +1768,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "org.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.delete": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.domain.add": ("sdk_method",),
@@ -1778,6 +1782,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.domain.verify": ("sdk_method",),
     "org.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.identity_source": (
@@ -1812,6 +1817,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "org.sso.set": ("sdk_method",),
     "org.update": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "person.alias_add": (

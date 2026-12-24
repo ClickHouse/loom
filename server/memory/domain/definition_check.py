@@ -82,9 +82,15 @@ def source_lapse(
         valid_to=source.valid_to,
         now=now,
     )
-    if reason is None and source.served_sha256 != served_content_sha256(shared.value):
+    if reason is None and not holds_text(shared, source):
         return "changed"
     return reason
+
+
+def holds_text(shared: SharedDefinition, source: Source) -> bool:
+    """Whether `source` holds the text `shared` holds (the served hash of both): a copy
+    whose source changed since its promotion holds text the source no longer vouches for."""
+    return source.served_sha256 == served_content_sha256(shared.value)
 
 
 def liveness_lapse(
