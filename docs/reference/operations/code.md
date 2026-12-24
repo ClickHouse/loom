@@ -2928,7 +2928,7 @@ Verify one closed-form claim against the index and return a three-valued verdict
 | `evidence` | `list[dict[str, Any]]` | Positive rows behind the verdict: edges (a call chain, in order), symbol rows, or content excerpts — shape depends on kind. |
 | `floors` | `dict[str, Any]` | Why refutation was unavailable when the verdict is not_established: what was searched, how far, and which blind spots apply. |
 | `index_verdict` | `str` | The index's own verdict behind a `not_established` claim ('' otherwise). |
-| `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject is put in a table, an event emitter or a list, at most 20: what calls through those can call it, so it is not dead code. |
+| `registrations` | `list[RegistrationWire]` | With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5 of them, are put in a table, an event emitter or a list, at most 20: what calls through those can call them, so they are not dead code. |
 | `registrations_more` | `int` | How many registrations were read and not listed, a floor when more than 200 rows have the name; off the wire when 0. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 

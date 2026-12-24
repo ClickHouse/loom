@@ -101,10 +101,10 @@ class CodeVerifyOutput(AudienceEcho):
     # `no_match`: it is, but its symbol table or chunk set cannot refute (both abstain).
     # Named apart from `verdict`, which stays the three-valued claim verdict.
     index_verdict: str = ""
-    # With `no_caller_edges` (an `unused` claim): where the subject is put in a table, an
-    # event emitter or a list, at most 20: what calls through those can call it, so it is not
-    # dead code. It changes no verdict. Absent when it is registered nowhere the index knows
-    # of.
+    # With `no_caller_edges` (an `unused` claim): where the subject's definitions, the first 5
+    # of them, are put in a table, an event emitter or a list, at most 20: what calls through
+    # those can call them, so they are not dead code. It changes no verdict. Absent when none
+    # of them is registered anywhere the index knows of.
     registrations: list[RegistrationWire] = Field(default_factory=list)
     # How many registrations were read and not listed, a floor when more than 200 rows have
     # the name; off the wire when 0.

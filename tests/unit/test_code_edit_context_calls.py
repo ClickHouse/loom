@@ -211,9 +211,12 @@ def test_a_batch_reads_each_names_calls():
 
 
 class _RegisteredRepo(CallsRepo):
-    """CallsRepo whose `Reader.get` handles an event."""
+    """CallsRepo whose `Reader.get` handles an event; `fail="registrations"` makes that
+    read raise."""
 
     async def registrations_of(self, org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        if self.fail == "registrations":
+            raise RuntimeError("registrations read failed")
         row = {"role": "on", "key": "paid", "container": "bus", "receiver": "module:pkg#bus"}
         return [{**row, "symbol": "pkg.a.x::Reader::get", "path": "pkg/a/x.py", "line": 30}]
 
@@ -249,6 +252,20 @@ def test_a_definition_whose_callers_are_known_or_unread_says_no_registration(fai
     repo = _RegisteredRepo([GET_IN_X, PARSE], INTO_GET, fail=fail)
     wire = run_edit_context(repo, name="pkg/a/x.py:get").model_dump()
     assert not wire.keys() & {"registrations", "registrations_more"}
+
+
+@pytest.mark.usefixtures("_any_repository")
+@pytest.mark.parametrize(("edges", "noted"), [([], True), (INTO_GET, False)])
+def test_an_unread_registration_is_noted_only_where_it_would_be_served(edges, noted):
+    notes: list[str] = []
+    out = run_edit_context(
+        _RegisteredRepo([GET_IN_X, PARSE], edges, fail="registrations"),
+        after=lambda: notes.extend(degradations.current()),
+        name="pkg/a/x.py:get",
+    )
+    assert bool(out.definitions[0].callers["count"]) is not noted
+    assert not out.model_dump().keys() & {"registrations", "registrations_more"}
+    assert any("registrations_unread" in n for n in notes) is noted, notes
 
 
 @pytest.mark.usefixtures("_any_repository")

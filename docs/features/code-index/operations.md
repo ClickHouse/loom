@@ -950,10 +950,11 @@ rest, a floor when more than 200 places have the name.
 
 `code.impact`, `code.verify` and `code.edit_context` list them when no direct call is
 recorded: `code.impact` with the verdict `no_static_callers`, for the first five functions
-the change touches, `code.verify` for an `unused` claim that ends in `no_caller_edges`, and
-`code.edit_context` when `callers` counts none. `code.impact` does not list them when it has
-a radius. They are in no count and no verdict: the radius, `epistemic`, the claim's verdict,
-the tests `code.test_gate` obliges and fan-in are the same with and without them.
+the change touches, `code.verify` for an `unused` claim that ends in `no_caller_edges`, for
+the first five definitions of the subject, and `code.edit_context` when `callers` counts
+none. `code.impact` does not list them when it has a radius. They are in no count and no
+verdict: the radius, `epistemic`, the claim's verdict, the tests `code.test_gate` obliges and
+fan-in are the same with and without them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it
