@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from server.core import ch_names, ch_params
+from server.core import ch_params
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema.journal import sorted_migrations, split_statements
 from server.core.schema.vector_codec_ddl import (
@@ -97,6 +97,10 @@ def statement_db() -> str:
     and an instruction to run one on a table: bare when it is a plain identifier, else in
     double quotes, since the line that prints a statement wraps it in backticks. The tools'
     own statements say `loom.`, which their client maps there."""
+    # Imported here: settings load backup groups, which import this module, and ch_names
+    # reads settings.
+    from server.core import ch_names
+
     return ch_names.quote(ch_names.database(), mark='"')
 
 

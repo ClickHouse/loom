@@ -11,13 +11,13 @@ obeys are in [ClickHouse](clickhouse.md).
 
 ## Goals and non-goals
 
-| Goals                                                                                          | Non-goals                                                                                                |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| A writer reads its own point write on the next call, search included.                          | Atomic multi-row writes. `memory.bulk_set` and promotion are not transactional.                          |
-| Every write is judged against its peers (merge, duplicate, conflict, refines, rejected).       | Loom deciding truth. Verdicts flag and link rows; the owner or caller resolves.                          |
-| Derived work (entities, chunks, summaries, statistics) never fails or slows the primary write. | Derived rows current at every instant. They converge within a worker interval.                           |
-| Every version is recoverable (`memory_versions`); every write leaves a hash receipt.           | A complete reconstruction of every overwritten value at an arbitrary transaction time.                   |
-| Search explains itself: per-component scores, an abstain code, a retrieval risk.               | One ranking formula for all corpora. Modes, recipes and namespace defaults exist because corpora differ. |
+| Goals                                                                                                                                                                                          | Non-goals                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A writer reads its own point write on the next call, search included.                                                                                                                          | Atomic multi-row writes. `memory.bulk_set` and promotion are not transactional.                                                                                       |
+| Every write is judged against its peers (merge, duplicate, conflict, refines, rejected).                                                                                                       | Loom deciding truth. Verdicts flag and link rows; the owner or caller resolves.                                                                                       |
+| Derived work (entities, chunks, summaries, statistics) never fails or slows the primary write.                                                                                                 | Derived rows current at every instant. They converge within a worker interval.                                                                                        |
+| Every version is recoverable (`memory_versions`) and readable as it was recorded at a past time ([past-time reads](../features/memory/past-time-reads.md)); every write leaves a hash receipt. | Returning content removed on request or by a retention window, ranking by the vectors of a past embedding model, or the entity graph as it was at a past record time. |
+| Search explains itself: per-component scores, an abstain code, a retrieval risk.                                                                                                               | One ranking formula for all corpora. Modes, recipes and namespace defaults exist because corpora differ.                                                              |
 
 ## Components
 
@@ -70,8 +70,16 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 1. **Resolve the type** (`_set_resolve_type`). The namespace's type configuration may
    retype the row; the response names `retyped_from`.
 2. **Fetch the live row** (`_set_fetch_existing`), beside it the pinned row that holds the
-   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`), and
-   the namespace's write configuration.
+   key and scope under any agent or session (`conflict_candidates.pinned_key_holders`),
+   and the namespace's write configuration. A write whose label names a namespace
+   (`_write_label`) continues its key in the target's derived shadow, where its row lands
+   (`_stored_in`): the live row is read there, and a pin or a conditional write holds the
+   key lock there, a conditional write the target's key lock too. Its label set and
+   removal entries are stored right before the row (`_store_label_state`), and its version
+   row, search document and chunks land in the shadow with the label's columns. The write
+   configuration, the conflict check and every policy are the target's, and nothing the
+   write does flags, retires or projects into the target's rows
+   ([labels](labels.md#storing-a-labelled-write)).
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
@@ -100,7 +108,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    head already checked by the guards under the key's write lock. An expired physical
    row stays attached to the write, so its locks and pin still hold and Postgres
    admission checks that row's exact version before replacing it. Lifecycle status and
-   `valid_to` do not make an exact-key-readable row absent.
+   `valid_to` do not make an exact-key-readable row absent. A labelled write stored apart
+   compares a hash, when it continues no head, with the head a reader is served in place
+   of its row, and its `absent` fails over every such head
+   ([labels](labels.md#storing-a-labelled-write)).
    Pending proposals carry `requires_review` through revisions, rejection, deletion and
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
@@ -386,13 +397,47 @@ naming the org. Every vector leg filters `embedding_dim > 0`.
 
 A hold, for a refused key, a gateway's refusal or an unanswered probe, applies to the
 writer, not only to the call's rows. The next selections still take the writer's other
-rows and hold them without a call, each with the hold's retry time. The stub statement
+rows and hold them without a call, each with the hold's retry time. The stub selection
 reads the oldest `embedding_worker_batch_size` rows of the newest
-`embedding_worker_batch_size` x 4 by version. A writer held with more newer stubs than
-those selections set aside before the hold ends, about `embedding_worker_batch_size` x (30
-seconds / `embedding_worker_interval_seconds` + 4) for an unanswered probe, 1000 with the
-defaults, keeps the other writers' older rows out of every selection for as long as its
-calls go on being held.
+`embedding_worker_batch_size` x 4 by version, each key judged by its newest row: a key the
+worker has filled keeps its stub version in the table until a merge, newer than the stubs
+the same write queued that wait, and takes no place among them. A writer held with more
+newer stubs than those selections set aside before the hold ends, about
+`embedding_worker_batch_size` x (30 seconds / `embedding_worker_interval_seconds` + 4) for
+an unanswered probe, 1,000 with the defaults, keeps the other writers' older rows out of
+every selection for as long as its calls go on being held.
+
+The statement that picks the window keeps only the keys that hold a due stub row, its key
+set, and skips every row below the oldest due stub row's version, its floor. A key counts
+in the key set even once the worker filled it, until a merge drops its stub row.
+
+A stub row in another month's partition than the key's newest row never merges with it. A
+stub queued from its memory row takes the memory's month, and a write before the fill puts
+the key's newest row in the current month. These queue a stub from its memory row:
+
+- the orphan scan;
+- `memory.reindex`'s check of the heads it rewrote;
+- a profile's re-embed;
+- a Postgres lane's stub for a copied revision, such as a pin, a touch or a status;
+- `memory.move_to_team` when its search document write fails, since the team's row keeps
+  the note's `created_at`;
+- `namespace.restore`, `loom instance import` and `loom reconcile`.
+
+A row of the memory's month written above a stub of the current month strands that stub
+the same way: `memory.reindex`'s fills take the memory's month, while
+`namespace.rollback`, `memory.restore` when it brings a key back as a stub (a waiting
+stub, or a vector whose excerpt holds escapes), and a Postgres lane's stub document write
+theirs in the current month. A stub still waiting when its month ends is stranded the same
+way by a row of its key written in a later month's partition before the fill, as
+`memory.set`'s search document is. Every pass, an idle one too, reads the granules of each
+key with a stranded stub row, either way, and that row's version can set the floor.
+
+Past 10,000 keys with a due stub row, the key set no longer prunes the statement through
+the primary index. It then reads the key and flag columns, never the vectors, of the
+namespaces that hold a due stub row, from the oldest one's version on. A due stub as old
+as their rows (the orphan scan and `loom reconcile` queue one at its memory's version)
+makes it read those namespaces whole. Past 10,000 such namespaces, the namespace set stops
+pruning too, and the read takes those columns of every namespace from that version on.
 
 ### Repair walks
 
@@ -457,6 +502,13 @@ Deciding that takes a strong model (`LOOM_CONFLICT_RESOLVER_MODEL`, `gpt-6.1-sol
 call per row with all its peers), and a call takes seconds, so it runs on the leader,
 after the write (`memory/workers/conflict_resolver.py`, `memory/app/conflict_resolver.py`).
 
+Loom never moves a job that can retire, hide or drop a memory to another model by itself:
+the job runs on its shipped default or on a model the operator names. The resolver's
+limits are cut-offs on the model's own stated confidence, which does not carry over between
+models, so they belong to the model they were measured on. Without that model's key the
+resolver judges nothing, and `/v1/health` lists it (`server/llm/job_models.py`). A job that
+only advises may fall back, as the session brief does.
+
 What the resolver keeps, whatever runs beside it
 (`tests/integration/test_conflict_resolver_invariants_ch.py` checks each under concurrent
 memory.set, memory.pin, memory.delete, Undo and erasure requests):
@@ -513,7 +565,10 @@ never drains, and its latest writes are the ones reads need judged), the re-chec
 oldest. A row still owed after `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_OWED_AGE_DAYS` (30) days
 is no longer judged; it stays as it was written. The age is its vector row's, the write
 time of the revision owed. Neither reads a namespace that
-`namespace.delete` soft-deleted; its rows are judged if it is registered again.
+`namespace.delete` soft-deleted; its rows are judged if it is registered again. Neither
+reads a derived shadow: it holds rows of several label sets whose readers differ, and a
+cluster is read with no label set, so a row would be judged against another set's. No
+row there is ever flagged or left owed ([labels](labels.md#storing-a-labelled-write)).
 
 **The cluster.** A row is judged against up to `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS`
 (8) live peers of its `memory_type`, nearest first, at cosine
@@ -704,10 +759,10 @@ five minutes of a pass, instead of waiting the interval.
 the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or `none`, else on; an explicit
 value wins. Over `none` a Models & keys configuration resolves it again by the same rule,
 and the judge stays `LOOM_CONFLICT_RESOLVER_MODEL`, which that configuration does not set.
-Without the model's key (one boot warning), writes are still marked, and the judge never
-takes the fake client that stands in for the key: the pass reads nothing, the worker
-warns once (and logs once when the key is back), and the rows stay owed, so they are
-judged once the key is set, in the environment or the dashboard.
+Without the model's key (a boot warning and a `/v1/health` entry), writes are still
+marked, and the judge never takes the fake client that stands in for the key: the pass
+reads nothing, the worker warns once (and logs once when the key is back), and the rows
+stay owed, so they are judged once the key is set, in the environment or the dashboard.
 
 ## `memory.bulk_set` and `memory.set_from_messages`
 
@@ -760,9 +815,11 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing. Its dry run passes
-`dry_run=True`, and the bulk write returns once the verdicts are in: every check has run,
-and nothing is written but a blacklist pattern's hit count and the vectors it embedded,
-which land in `loom.embedding_cache`, as on a `memory.set` dry run. Category links go
+`dry_run=True`, and the bulk write returns once the verdicts are in and the rows it would
+insert have passed the commit's check of deleted values (`refusals.check_rows`,
+[memory consent](memory-consent.md)): every check has run, and nothing is written but a
+blacklist pattern's hit count and the vectors it embedded, which land in
+`loom.embedding_cache`, as on a `memory.set` dry run. Category links go
 through `memory/store/categories.py`, the statements `memory.assign_category` runs. The
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
@@ -788,7 +845,7 @@ it and the conflict check dates the entry by it, as for a `memory.set` with that
 | `loom.llm_extract`                | The extraction call; long transcripts are split and merged.                                                                                                                |
 | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                        |
 | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote or read.                                                                                                  |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome. Outside a coding session, only a sentence about the assistant or one that names code, files or Loom's tools.     |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping and plans.                                                                                                           |
 | `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
 | `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |
@@ -1813,7 +1870,12 @@ and shared duplicate selection by phrase completion.
    When the served rows are shaped, after the tiers and the body floor, a row whose
    linked code changed, was not found again or is gone moves down within them (`output.move_stale`,
    `code_change.rank_down`); the verdict has already been read, so a move never decides
-   whether the search abstains.
+   whether the search abstains. In `memory.search` and `search.query` a row that is undecided,
+   or that applies elsewhere than where the caller works, moves the same way, after the read
+   of its head, which knows a pin and a person's attestation (`settled_first.py`). When the
+   window holds such a row, the next settled rows of the ranked tail join it for that move,
+   and it is then cut back to its length; recall credit is booked after it, for the rows
+   served.
    Trace and query-node rows are inserted directly, fire-and-forget. The exposure row joins
    the process's read batch, sent every half second (`server/memory/app/read_batch.py`);
    one a breadth rule counts is a waited insert before the answer.
@@ -2082,17 +2144,19 @@ were last written at, `''` on a link they are not computed for.
 
 - **What counts.** One hop, over the calls and `reads` edges the index resolved
   (confidence 0.8 and over), from and to product code: test paths are left out on both
-  sides. A class calls what its methods in its own file call, less its own members; a method
-  defined in another file (a C++ `.cpp`, another file of a Go package) is not read. A link
-  to a file calls nothing. A class or another type is not a callee, because its text holds
-  its methods. An edit of comments, whitespace or a docstring's text is no change, and every
-  overload of a name counts as one function. A callee that was deleted or renamed is not
-  recorded: its caller had to change too, and the caller's own state says so. A C, C++ or Go
-  function or constant moved to another file under its name is not followed there, although
-  no caller changes: a link written before the move records no later change of it. A
-  function or constant that `code_symbol_uses_hub_fan_in` or more definitions outside tests
-  use, under all the signatures it had, is not recorded on the memories of its callers; a
-  definition that uses several overloads of it counts once for each.
+  sides. [Language support](../features/code-index/overview.md#language-support) says
+  which reads of a constant have an edge, by language. A class calls what its methods in
+  its own file call, less its own members; a method defined in another file (a C++ `.cpp`,
+  another file of a Go package) is not read. A link to a file calls nothing. A class or
+  another type is not a callee, because its text holds its methods. An edit of comments,
+  whitespace or a docstring's text is no change, and every overload of a name counts as
+  one function. A callee that was deleted or renamed is not recorded: its caller had to
+  change too, and the caller's own state says so. A C, C++ or Go function or constant
+  moved to another file under its name is not followed there, although no caller changes:
+  a link written before the move records no later change of it. A function or constant
+  that `code_symbol_uses_hub_fan_in` or more definitions outside tests use, under all the
+  signatures it had, is not recorded on the memories of its callers; a definition that
+  uses several overloads of it counts once for each.
 - **Which definition.** An edge names its callee by symbol id, which holds the name and
   the signature. Two C or C++ files may each define a function of one name and signature
   (a static function, one in an anonymous namespace, `main`) under one id, whose row in
@@ -2103,6 +2167,18 @@ were last written at, `''` on a link they are not computed for.
   two files (`init@L<n>`). Code calls the one in its own file: a Go file that defines it
   builds only where the other does not, and nothing calls `init`. A link to either takes
   the ids of its definition and what is declared inside it from the text of its own file.
+  The names of other languages hold a module path, which two files can share, and which a
+  Go package's scope can equal: `web/app.service.ts`, `web/app/service.ts` and package
+  `service` in `web/app/` all name `web.app.service::check`, and `lib/index.mjs` and
+  `lib/index.cjs` both name `lib.index::check`, so a function they define with one
+  signature has one id too. Code calls the one in its own file: the pass reads the
+  caller's file only where the callee has the same name inside its module there as in its
+  own file. A link outside C, C++ and Go takes the ids of its definition from its own file
+  when the index holds no id at its place. A link on a class that holds its own id does
+  not, so the calls of a method whose id's row names another file are not followed when
+  the link is computed whole: a change to what the method calls made between the link's
+  anchor and that computation is never marked, and a later range marks only the changes
+  of its own commits.
   The pass computes links in batches of up to 100 and the rest of the links on its last
   path. For each id the index has at the places of a batch's links, it reads up to 200
   call sites, those in the batch's linked files first, so the linked files that share the
@@ -2562,20 +2638,34 @@ to memory, so the history gets no TTL there.
 
 ## History, snapshot, restore and rollback
 
-| Operation              | Reads                                                                                                                                                                                 | Writes                                                                                                                                                                                                                                                                                                                                      |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.history`       | `memory_versions` for one key                                                                                                                                                         | Nothing.                                                                                                                                                                                                                                                                                                                                    |
-| `memory.redact`        | The rows for org-wide `(memory_id, version)` (`loom.memory_journal` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
-| `namespace.snapshot`   | Live `memory` rows, type configs, curated rows                                                                                                                                        | A portable payload with `version`, `content_sha256` and the attestation columns, plus a `loom.namespace_snapshots` audit row.                                                                                                                                                                                                               |
-| `namespace.restore`    | A snapshot payload                                                                                                                                                                    | Rows into a target namespace (created if missing; the caller, or a delegated token's creator, becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                     |
-| `namespace.rollback`   | `memory` heads and `memory_versions` at `as_of`                                                                                                                                       | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
-| `loom instance import` | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                              | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
+| Operation                                                                                                                                    | Reads                                                                                                                                                                                    | Writes                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.history`                                                                                                                             | `memory_versions` for one key                                                                                                                                                            | Nothing.                                                                                                                                                                                                                                                                                                                                    |
+| A read with a time field (`memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query`, `memory.ask`) | `memory_versions`, `shared_versions` on a search, and for the head check `memory` or, under the Postgres authority, its heads ([past-time reads](../features/memory/past-time-reads.md)) | No memory row. The record of a read: the exposure-ledger row of the keys served (none for `memory.get_by_id`), a read receipt marked with the record time for each item a read by key or a search served with its text and, for a `high` item, a `memory.sensitive_read` audit row.                                                         |
+| `memory.changes`                                                                                                                             | `memory_versions` between two record times                                                                                                                                               | No memory row. The exposure-ledger row of the keys a page named.                                                                                                                                                                                                                                                                            |
+| `namespace.history_coverage`                                                                                                                 | The oldest stamp of each kind and the retention window in force; no content                                                                                                              | Nothing.                                                                                                                                                                                                                                                                                                                                    |
+| `memory.amend`                                                                                                                               | The head, under the key's write fence                                                                                                                                                    | The bounded correction and the head again, in one insert ([a correction of a past period](#a-correction-of-a-past-period)).                                                                                                                                                                                                                 |
+| `memory.redact`                                                                                                                              | The rows for org-wide `(memory_id, version)` (`loom.memory_journal` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it    | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
+| `namespace.snapshot`                                                                                                                         | Live `memory` rows, type configs, curated rows                                                                                                                                           | A portable payload with `version`, `content_sha256` and the attestation columns, plus a `loom.namespace_snapshots` audit row.                                                                                                                                                                                                               |
+| `namespace.restore`                                                                                                                          | A snapshot payload                                                                                                                                                                       | Rows into a target namespace (created if missing; the caller, or a delegated token's creator, becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                     |
+| `namespace.rollback`                                                                                                                         | `memory` heads and `memory_versions` at `as_of`                                                                                                                                          | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
+| `loom instance import`                                                                                                                       | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                                 | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
 
 Restores, rollback reinstatements and consolidated summaries run the current target
 blacklist before writing. A namespace restore checks its payload before creating the
 target or its grants, then rechecks the values after its own grant writes. A rollback
 checks all planned live reinstatements in bounded slices before its first batch, then
-reads each batch's heads afresh. Under Postgres each commit holds the
+reads each batch's heads afresh. Both also read the refusal ledger for the rows they
+would write (`refusals.without_forgotten`) before their first batch: a restore a batch
+at a time after its grant writes, outside the claim on the target, and a rollback in the
+same slices as its blacklist check. A refusal of either kind names the refused rows by
+their identity in the namespace, `memory_key`, `agent`, `user_id` and `session_id`: a
+deletion refuses a text for one user's rows, so a key and an agent do not say which row
+is refused. `refused_rows` lists the first 50 in the order of the payload or the plan,
+each identity once, and `refused_rows_total` counts every refused row. Each row a
+pattern refuses counts one hit of that pattern, as each refused entry of a
+`memory.bulk_set` does. The write fence still refuses a deletion that lands after the
+read. Under Postgres each commit holds the
 policy generations captured before the guard; a changed policy refuses the commit.
 ClickHouse namespace restores write bounded batches so their Keeper holders remain
 live through admission and insertion. A failed later batch leaves earlier inserts in
@@ -3534,7 +3624,8 @@ person. Tags match as stored, case-sensitively.
   `branch:<b>` and, for a continued session, `lineage:<id>`. The MCP helper sends the
   repository and the client but no branch and no lineage: it runs once per connection,
   so a branch read then would go stale, and a plugin's `loom_search` needs
-  `include_scoped` for this task's notes. The extractor labels each fact
+  `include_scoped` for this task's notes, those its agent saved with `only_for` among
+  them. The extractor labels each fact
   (`ExtractedFact.scope`: `session`, `branch` or `everywhere`, parsed by
   `extract/scope_parse.py`; an unclear label applies everywhere), and the write stamps
   `scope:session`, or `scope:branch` when the capture carries a `branch:` and a `repo:`
@@ -3548,10 +3639,21 @@ person. Tags match as stored, case-sensitively.
 - **Direct saves.** `memory.set`, `memory.pin` and each `memory.bulk_set` entry take
   `stage` and `only_for`, and store them as `decision:proposed` and the tags above, which
   every reader already reads. `fact_scope.said_tags` adds them before any lock or read,
-  from the request's line, the call's `session_id` standing in for a lineage; a call that
-  names no such line is refused (422 `SCOPE_UNKNOWN`) rather than stored everywhere.
+  from the request's line. For a lineage the request does not name, the call's
+  `session_id` stands in, else the conversation the client declared
+  (`X-Loom-Conversation-Id`), which is all that the Claude Code plugin's MCP connection
+  sends; no read takes its line from it, since the connection outlives a `/clear`. For a
+  branch it does not name, the save's own `branch:` tag stands in, `main` and `master`
+  aside, and for a repository its one `repo:` tag (`request_repo.repo_of_save`), so a client
+  that sends no such header can save for a branch. The tag only says where the caller's own
+  row applies: the namespace is authorized as for any save. `loom call` sends both headers
+  for the checkout it runs in (`_checkout.work_line`), the branch as the plugins name it. A
+  save for a branch that stays unknown is stored for the session, as a captured branch fact
+  is, with the advisory `branch_unknown` (`fact_scope.branch_advisory`), unless the same
+  text is kept for a branch already; a call that names no session either is refused (422
+  `SCOPE_UNKNOWN`) rather than stored everywhere.
   `in_line` serves a row on any line its tags name, so a branch save keeps no `repo:` tag
-  but the request's (MCP adds the one of the connection's indexed repository), and a
+  but its repository's (MCP adds the one of the connection's indexed repository), and a
   restatement of the same bytes that names no scope keeps the row's and loses its own
   `repo:`, `branch:` and `lineage:` tags (`fact_scope.restated_tags`). So no direct save
   lifts a scope, `memory.apply_everywhere` does; one that names another scope or stage is

@@ -56,18 +56,24 @@ DELETED_ONLY_EXCLUSIVE: tuple[str, ...] = (
 )
 # The fields a `deleted_only` page applies: the scope, the page, the projection, the reply
 # budget, and `uri_prefix`, which finds one document's tombstone by its address (a prefix
-# of the table's sort key, so it narrows the read without changing the order).
+# of the table's sort key, so it narrows the read without changing the order). `audience`
+# is part of the scope: the gate admits the namespace only when the audience reads it too,
+# before any listing runs.
 # Every KnowledgeListInput field is in exactly one of the two tuples
 # (tests/unit/test_list_filters.py census).
 DELETED_ONLY_COMPATIBLE: tuple[str, ...] = (
     "org",
     "namespace",
+    "audience",
     "uri_prefix",
     "limit",
     "cursor",
     "fields",
     "deleted_only",
     "reply_chars",
+    # `include_per_item` is the per-item scope the transport binds before the handler
+    # runs; neither listing reads a mirrored copy, so it changes neither page.
+    "include_per_item",
 )
 
 ONE_FOLDER = "delimiter lists one folder: send at most one uri_prefix"

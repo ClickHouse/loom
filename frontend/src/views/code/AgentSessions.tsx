@@ -1,11 +1,11 @@
 /**
  * AgentSessions — the Agent use tab's sessions: the coding-agent sessions on the repository
- * the caller may see (everyone's where it maintains the repository, its own elsewhere), read
- * with the tab's filters and again at its Refresh, latest first, a page at a time. A row opens
- * the session's timeline; two checked rows open the first compared with the second. A filter
- * change drops the rows and their selection; a Refresh keeps them on screen until its answer
- * lands, and keeps them when it fails. The server decides who sees which session; the list
- * draws what it answers.
+ * the caller may see (everyone's where it maintains the repository, its own elsewhere), those
+ * that used only memory too, read with the tab's filters and again at its Refresh, latest
+ * first, a page at a time. A row opens the session's timeline; two checked rows open the
+ * first compared with the second. A filter change drops the rows and their selection; a
+ * Refresh keeps them on screen until its answer lands, and keeps them when it fails. The
+ * server decides who sees which session; the list draws what it answers.
  */
 import { memo, useCallback, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -18,12 +18,12 @@ import { ListRow, ListTime, LoadingSkeleton, SectionHeading } from "../../compon
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { ListToolbar } from "../../components/ui/ListToolbar";
-import { branchLabel, isReportTooBig } from "../../lib/agentUse";
-import { clientLabel } from "../../lib/agentUseWords";
+import { branchLabel, isReportTooBig, usedCode } from "../../lib/agentUse";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, hoursSince, listTime } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { memoriesServed, sessionClient } from "../../lib/sessionWords";
 import { useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRowNav } from "../../lib/useRowNav";
@@ -33,6 +33,7 @@ import { TooMuchActivity } from "./TooMuchActivity";
 /** The branches a row names before "+N". */
 const BRANCHES_SHOWN = 3;
 const SELECT_TWO = "Select two sessions to compare.";
+const NO_CODE = "A session that used only memory has no code step to compare.";
 
 /** The pages read for one set of filters, appended in order. */
 interface Read extends CodeAgentSessions {
@@ -158,6 +159,7 @@ export function AgentSessions({
     [navigate, back],
   );
   const picked = rows.filter((r) => selection.selected.has(r.session_id));
+  const noCompare = picked.length !== 2 ? SELECT_TWO : picked.every(usedCode) ? null : NO_CODE;
   const compare = () => {
     const [first, second] = picked;
     navigate("code", {
@@ -189,8 +191,8 @@ export function AgentSessions({
       {read && (
         <p className="mb-2 text-xs text-text-muted">
           {read.visible === "all"
-            ? "As a maintainer, you see everyone's sessions."
-            : "You see your own sessions. The counts above include everyone's; this repository's maintainers see every session."}
+            ? "As a maintainer, you see everyone's sessions that used the code index."
+            : "You see your own sessions, and those that used only memory in a namespace you administer. The counts above include everyone's; this repository's maintainers see every session that used the code index."}
         </p>
       )}
       {/* No Try again here: the tab's Refresh, beside the filters, reads the list again. */}
@@ -213,10 +215,10 @@ export function AgentSessions({
             </div>
           </LoadingSkeleton>
         )
-      ) : n === 0 ? (
+      ) : n === 0 && !more ? (
         <p className="py-2 text-sm text-text-muted">
           {read.empty_reason === "no_own_sessions"
-            ? "None of your sessions in this window. A maintainer of this repository sees everyone's."
+            ? "None of your sessions in this window. A maintainer of this repository sees everyone's that used the code index."
             : "No session in this window."}
         </p>
       ) : (
@@ -234,7 +236,7 @@ export function AgentSessions({
                       {
                         label: "Compare",
                         icon: "resize-arrows-horizontal",
-                        reason: picked.length === 2 ? null : SELECT_TWO,
+                        reason: noCompare,
                         onClick: compare,
                       },
                     ],
@@ -283,7 +285,14 @@ export function AgentSessions({
 
 /** Who ran a session, as its row and its checkbox name it. */
 function whose(row: AgentSessionRow): string {
-  return `the session of ${row.own ? "you" : row.actor}, ${clientLabel(row.client)}, last active ${listTime(row.last_ts)}`;
+  return `the session of ${row.own ? "you" : row.actor}, ${sessionClient(row.client)}, last active ${listTime(row.last_ts)}`;
+}
+
+/** What a session did: its code counts, unless it used only memory, and the memories served. */
+function counts(row: AgentSessionRow): string {
+  const served = row.memories_served ?? 0;
+  const code = `${fmtInt(row.checked)} checked · ${fmtInt(row.answered)} answered · ${fmtInt(row.re_ran + row.worked_around)} re-ran or worked around · ${fmtInt(row.mcp_calls)} code tool calls`;
+  return [usedCode(row) && code, served > 0 && memoriesServed(served)].filter(Boolean).join(" · ");
 }
 
 // Memoised, with stable callbacks: a page of rows of Click UI checkboxes and badges, drawn
@@ -330,14 +339,12 @@ const SessionRow = memo(function SessionRow({
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {/* The key leads: the session id, cut to 12. */}
           <code className="font-mono text-xs text-text">{row.session_id.slice(0, 12)}</code>
-          <span className="text-sm">{clientLabel(row.client)}</span>
+          <span className="min-w-0 break-words text-sm">{sessionClient(row.client)}</span>
           <span className="basis-full text-xs text-text-muted sm:ml-auto sm:basis-auto">
             <ListTime time={row.last_ts} quiet />
           </span>
         </span>
-        <span className="mt-1 block text-xs text-text-muted tabular">
-          {`${fmtInt(row.checked)} checked · ${fmtInt(row.answered)} answered · ${fmtInt(row.re_ran + row.worked_around)} re-ran or worked around · ${fmtInt(row.mcp_calls)} code tool calls`}
-        </span>
+        <span className="mt-1 block text-xs text-text-muted tabular">{counts(row)}</span>
       </button>
       <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
         {row.own ? <Badge text="you" state="neutral" size="sm" /> : <NameBadge name={row.actor} quiet />}

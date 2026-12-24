@@ -111,11 +111,17 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/service_accounts.py:agent_signup_tokens": (
             "pg:server.auth.pg_service_accounts.agent_signup_tokens"
         ),
+        "server/auth/service_accounts.py:_subjects_like": (
+            "pg:server.auth.pg_service_accounts.subjects_like"
+        ),
         "server/auth/service_accounts.py:_creator_row": (
             "pg:server.auth.pg_service_accounts.creator_row"
         ),
         "server/auth/service_accounts.py:inheriting_tokens_of": (
             "pg:server.auth.pg_service_accounts.inheriting_tokens"
+        ),
+        "server/auth/service_accounts.py:personal_tokens_of": (
+            "pg:server.auth.pg_service_accounts.personal_tokens"
         ),
         "server/auth/service_accounts.py:hand_down_lineage": (
             "pg:server.auth.pg_service_accounts.made_below"

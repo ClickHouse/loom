@@ -117,6 +117,20 @@ async def test_the_cursor_is_the_last_located_version_whichever_rows_are_served(
     )
     assert [r.version for r in out.rows] == served
     assert out.next_before_version == 20
+    assert out.next_version_cursor == "20"
+
+
+@pytest.mark.asyncio
+async def test_conflict_cursor_preserves_adjacent_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    version = 1780000000000000050
+    out = await _listed(
+        monkeypatch, [_located(version, '"a"'), _located(version - 1, '"b"')], limit=1
+    )
+    assert out.next_version_cursor == str(version)
+    request = ConflictsListInput.model_validate(
+        {"org": "org", "namespace": "ns", "before_version": out.next_version_cursor}
+    )
+    assert request.before_version == version
 
 
 @pytest.mark.asyncio

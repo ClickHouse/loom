@@ -19,14 +19,15 @@ of the org, for an org admin.
 
 `show` prints the settings a namespace's row holds, one line a field, each value as the
 token that sets it: the owner, the tags, the visibility, the retention, the review rule,
-the curator's mode, the reminder inbox, the proposal rule, the user-correction switch,
-the link-suggestion switch and the coverage sweep first, then every other field the
-server answers.
+the memory protection rule, the automatic clean-up, the curator's mode, the reminder
+inbox, the proposal rule, the user-correction switch, the link-suggestion switch and the
+coverage sweep first, then every other field the server answers.
 
 `set` changes settings of a registered namespace, written as `name=value` tokens. It
 reads the row and sends the stored owner and tags with only the fields that differ, so
 every other setting keeps its value. It is a dry run until `--apply`, which sends a
-person's change (`protected_prefixes`) only once the person at the terminal agrees.
+person's change (`protected_prefixes`, `document_review`, `memory_protection` or
+`classification`) only once the person at the terminal agrees.
 
 `tune` reads the drafts of changes to the namespace's guide, categories and other
 settings, and writes nothing. `--out FILE` keeps them with the values they were read
@@ -114,6 +115,7 @@ POLICY_FIELDS = (
     "retention_days",
     "review_policy",
     "memory_protection",
+    "clean_up_auto",
     "curator_mode",
     "reminder_inbox",
     "proposal_policy",
@@ -243,10 +245,11 @@ it; the answer also holds fields no setting changes, such as `own` and `guide_re
 classification=restricted --apply` changes it, and never back. A text is printed as it
 is; an empty text, a number, a switch, a list, an object and `null` are printed as JSON,
 the form `name:=json` takes. First come the owner, the tags, the visibility, the
-retention, the review rule, the curator's mode, the reminder inbox, the proposal rule,
-the user-correction switch, the link-suggestion switch and the coverage sweep; then,
-after a blank line, every other field the server answers, in its order. A field the
-server does not serve prints no line.
+retention, the review rule, the memory protection rule, the automatic clean-up, the
+curator's mode, the reminder inbox, the proposal rule, the user-correction switch, the
+link-suggestion switch and the coverage sweep; then, after a blank line, every other
+field the server answers, in its order. A field the server does not serve prints no
+line.
 
 `--json` prints the operation's answer. The caller is a viewer of the namespace.
 
@@ -285,6 +288,10 @@ What the settings `loom namespace show` prints first take:
   memory_protection `off` or `people`: with `people` only a person changes a memory
                     a person pinned or verified; only a signed-in person who
                     administers the namespace changes it
+  clean_up_auto     `misleading` or `misleading_and_unused`: once a day Loom
+                    expires those memories that no person wrote, changed, pinned
+                    or verified, at most 50, each restorable for 14 days;
+                    `clean_up_auto=` with nothing after it turns it off
   curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists
                     what `assist` sends to the deployment's model provider
   reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing
@@ -308,14 +315,14 @@ keeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken onl
 the inherited value. It is refused for every other setting, where the operation reads
 a null as "keep the stored value". `tag_registry` is not set here: the operation adds or
 replaces an entry and removes none, so it goes through `loom call namespace.register`.
-`protected_prefixes` is a person's change: `--apply` asks the person at the terminal
-before it sends one, and without a terminal sends nothing and exits 2.
-`classification=restricted` is one too, and permanent: after it, a read or write needs a
-token that names the namespace and a direct grant of the caller's own, so grants that
-are not direct, tokens whose namespace claim is `*` and org-readable rules stop reaching
-it. The dry run prints that, with how many people hold a direct grant there
-(`grants.list`); `--apply` prints it again and asks the person to type the namespace's
-name, and any other answer sends nothing.
+`protected_prefixes`, `document_review` and `memory_protection` are a person's changes:
+`--apply` asks the person at the terminal before it sends one, and without a terminal
+sends nothing and exits 2. `classification=restricted` is one too, and permanent: after
+it, a read or write needs a token that names the namespace and a direct grant of the
+caller's own, so grants that are not direct, tokens whose namespace claim is `*` and
+org-readable rules stop reaching it. The dry run prints that, with how many people hold
+a direct grant there (`grants.list`); `--apply` prints it again and asks the person to
+type the namespace's name, and any other answer sends nothing.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
 The attribution opt-out list is changed in two steps:

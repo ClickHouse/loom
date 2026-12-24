@@ -203,7 +203,6 @@ def _note(**more: Any) -> dict[str, Any]:
 async def team(
     monkeypatch: pytest.MonkeyPatch, mint_test_token: Callable[..., str]
 ) -> AsyncIterator[_Team]:
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", 1)
     async with _in_process.served(monkeypatch) as client:
         made = _Team(client, mint_test_token)
         await made.ok("bob", "namespace.register", owner_email="", conflict_threshold=0.5)
@@ -306,7 +305,7 @@ async def test_a_private_pin_is_a_pinned_note(team: _Team, monkeypatch: pytest.M
     out = await team.ok("ann", "memory.pin", **_note())
     assert (out["namespace"], out["private_to"], out["pinned"]) == (HOME, TEAM, True)
     assert (await team.head(HOME)).pinned
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", None)
+    an_older_server_answers(monkeypatch)
     refused = await team.refused("ann", "memory.pin", 503, "OVERLOADED", **_note())
     assert refused["reason"] == "rollout_incomplete"
     assert await team.held() == before
@@ -342,15 +341,23 @@ async def test_a_token_that_does_not_reach_the_home_saves_nothing(team: _Team) -
     assert await team.held() == before
 
 
+def an_older_server_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def behind(_migration: int) -> bool:
+        return False
+
+    monkeypatch.setattr(private_notes, "fleet_at_cached", behind)
+
+
 async def test_an_update_answers_before_the_gate(
     team: _Team, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While a server that keeps no private note may answer, the save is refused on both
-    transports, whoever asks, and nothing reads the team or the person."""
-    monkeypatch.setattr(private_notes, "PRIVATE_NOTES_MIGRATION", None)
+    transports, whoever asks and whatever they may read, and nothing is written."""
+    an_older_server_answers(monkeypatch)
     before = await team.held()
-    for who in ("ann", "bot"):
-        refused = await team.refused(who, "memory.set", 503, "OVERLOADED", **_note())
+    for who, named in (("ann", TEAM), ("bot", TEAM), ("tool", "audit")):
+        asked = _note(namespace=named)
+        refused = await team.refused(who, "memory.set", 503, "OVERLOADED", **asked)
         assert refused["reason"] == "rollout_incomplete"
         assert refused["message"].startswith("Not saved. ")
     (reply,) = await team.mcp(("memory.set", {**_note(), "namespace": TEAM}))

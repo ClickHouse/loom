@@ -993,7 +993,10 @@ registration is not confirmed sends no write, because the server registers a nam
 its first write with its own defaults and not the settings the run registers. Each of its
 questions is a broken run of both arms: the question's lines in `pi_llm.jsonl` carry
 `"error": {"status": 0, "code": "namespace_not_registered"}`, each arm's gate counts it
-under that code, and the namespace is still erased when the run ends.
+under that code, and the namespace is still erased when the run ends. An episode whose
+writes were each answered with an empty `written` list is asked nothing either: its
+questions' lines carry `"error": {"status": 0, "code": "zero_evidence"}`, with the
+answered writes under `writes`.
 
 `pi_llm.py` sends its requests under the
 [HTTP policy](./methodology.md#http-policy) of `bench/_http.py`:
@@ -1040,8 +1043,9 @@ questions of a pair share one sentence and differ only in the subject:
 An answer is scored by token match, and an item keeps the majority of its repeats'
 labels, so an abstention is wrong. In each arm the gate pairs each one-fact question with
 the two-fact question of the same episode, depth and time and resamples whole episodes
-([the verdict](./methodology.md#the-verdict)). A question whose requests failed, or whose
-episode's namespace was not registered, is a broken run of its side and leaves the pair.
+([the verdict](./methodology.md#the-verdict)). A question whose requests failed, whose
+episode's namespace was not registered, or whose episode's writes wrote no row is a broken
+run of its side and leaves the pair.
 A gate reads `withheld`, with no accuracy or delta, when a planned question has no row
 or a side's share of broken runs is above `--gate-failure-limit`. Otherwise it reads
 `pass` when the lower bound of two-fact minus one-fact accuracy is above -4 points, `fail`
@@ -1269,6 +1273,16 @@ each a short request before its first write and stops if one does not answer.
   those answers that doubt or refuse the fact. Quote the six scores only beside it.
 - **The sessions.** `--sessions evidence`, the default, writes the two sessions that hold
   the facts. The published scores read all 50 of a case, which is `--sessions full`.
+- **The later session.** Under `--sessions evidence` the control holds no memory later than
+  the old fact, so it cannot show an answer that doubts a fact because something was said
+  after it. `--later-session` writes the old fact's conversation as two sessions in every
+  arm: the part that states the fact on its own day, the rest as `s<old>-rest` on the day of
+  the session before the new fact's. The rest is on the fact's subject and was said while the
+  fact held. A case whose conversation has one user turn, or with no session on a day between
+  the two facts, is refused before the first write.
+- **The questions.** `--questions PR` asks only that one, in both arms. The judge's prompt has
+  a place for each question, so it reads the others as failed answers, and the scores do not
+  compare with a run of all three.
 - **The answers.** `--answer ask` scores `memory.ask`. `--answer search` gives the labelled
   hits of `memory.search` to a pinned reader, so the two arms separate what search serves
   from what `memory.ask` says about it. `memory.ask` is sent `llm_cache: false`, so a second
@@ -1284,13 +1298,47 @@ each a short request before its first write and stops if one does not answer.
   extraction counts at its full price. Embeddings and the server's background calls are in
   no reply: set the cap below what you can spend.
 
-`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names.
+`--limit` takes as many T1 as T2 cases, in an order `--seed` fixes and the output names;
+`--skip` leaves out that many cases of the order first, such as those an earlier run used.
 `<out>.json` holds the scores, the spend and the models of each step (`memory.ask` reports no
-output tokens), the judge's fingerprint, the dataset's SHA-256 and the case order;
-`<out>.csv` has one row per answer, with whether the old and the new session were served
-and which mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory
-is not served, so it leaves no mark: the old session shows as not served, unless another of
-its memories was.
+output tokens), the judge's fingerprint, the dataset's SHA-256, the case order and, with
+`--later-session`, the turns and the day of each case's later session; `<out>.csv` has one row
+per answer, with its server and namespace, the `premise_verdict` and `premise_conflict` of the
+reply, whether any memory was served, whether the old and the new session were served and which
+mark the old one carried (`conflicted`, `upstream_changes`). A superseded memory is not served, so
+it leaves no mark: the old session shows as not served, unless another of its memories was.
+
+Two builds are compared on the same stored memories, so no part of the difference comes from a
+second extraction. Run both servers on one ClickHouse, with one `LOOM_JWT_SECRET` and the same
+models:
+
+```bash
+python bench/stale_memory.py --base-url "$LOOM_BASE_URL" --second-url "$SECOND_URL" --control \
+  --questions PR --later-session --limit 20 --max-usd 4 --keep-namespaces --out bench/out/two
+python bench/stale_memory.py --base-url "$THIRD_URL" --again bench/out/two.json --max-usd 2 \
+  --out bench/out/again
+```
+
+- **`--second-url`** writes each session once, through `--base-url`, and sends each question to
+  both servers at the same time. Each server's answers get a judge call of their own. The run is
+  refused before the first write when the two `/v1/health` replies name different LLM or
+  embedding models. It starts no other case once the first server has served memories and the
+  second none: the two do not read the same ClickHouse.
+- **`--again FILE`** writes nothing. It asks `--base-url` about the namespaces that the run of
+  `FILE` kept (`--keep-namespaces`) and pairs its answers with those of that run's first server.
+  The org, the cases, the arms, the questions and the way of answering come from `FILE`; another
+  dataset, judge, LLM or embedding model is refused, and an arm with no scored answer there is
+  left out. The namespaces are erased after the last case unless `--keep-namespaces` is sent
+  again; a run that stops early keeps them. `--out` must name other files than that run's. The
+  stub of `--dry` keeps nothing between runs, so `--dry --again` stops after its first case.
+- **The pairs.** The report and `<out>.json` give, per arm and question, how many cases both
+  servers passed, only the first, only the second and neither, with the exact two-sided p of
+  that split (McNemar). A case counts when both answers have a verdict. The scores are given
+  for each server, and `<out>.json` names both builds.
+- **The answer model.** `/v1/health` does not name it. The answers of the second server are the
+  step `answer 2` of the spend table, which counts toward `--max-usd` and shows each server's
+  answer model: two models there mean the pairs compare the models too. After `--again` compare
+  it with the `answer` step in `FILE`.
 
 The cases are everyday topics, not code. They do not say how often Loom marks a fact that
 still holds in a team's namespace.
@@ -1352,6 +1400,75 @@ make bench OP=memory.search C=5 D=60                  # point --namespace at one
 `memory.set` and `knowledge.add` load runs write into a fresh `bench-…` namespace and leave
 the rows. `scripts/ops/benchmark.py` records the base URL, build commit, schema version
 and assigned traffic class; exit 0 means at least one call succeeded.
+
+`bench/search_speed.py` compares builds on the same data, offline: `load` writes memory
+namespaces of 10,000, 80,000 and 340,000 keys into a ClickHouse of your own, `proxy` adds a
+network round trip in front of it (by default 2 ms a request and 26 ms a new connection,
+which reproduce the answer times measured against a ClickHouse Cloud service from its
+region), and `measure` sends the same requests to each server as the measurement reader
+`latency-bench`, in the default traffic class (`interactive`), which a call takes when no
+token claim, namespace row or hint in the request names another. It prints the build that
+answered, each stage at p50 and at p99 (the maximum for a row of fewer than 563 values), the
+wall's paired difference from the first server with the 95% interval of its median, the hits
+of each answer and how many answers named a `degraded` reason, and the statements a request
+sent with how many of them ran one after another. Start the harness's ClickHouse on port
+18471 and load it once:
+
+```bash
+# a ClickHouse of the harness's own, removed once every pair is measured
+export LOOM_CH_CONTAINER=ch-search-speed LOOM_CH_HOST_PORT=18471 LOOM_CH_NATIVE_HOST_PORT=19471
+bash dev/ci_start_clickhouse.sh
+# migrate, load and measure read it; load writes its loom database, which the export pins,
+# and no Postgres, so the export also makes ClickHouse the storage authority
+export LOOM_CH_HOST=127.0.0.1 LOOM_CH_PORT=18471 LOOM_CH_SECURE=false LOOM_CH_DATABASE=loom \
+    LOOM_CH_USER=loom LOOM_CH_PASSWORD=loomdev LOOM_STORAGE_AUTHORITY=clickhouse
+# both servers read this checkout's .env, so they run on the same settings
+export LOOM_ENV_FILE="$PWD/.env"
+# the schema and both servers take the fake embedder and the loaded vectors' width
+export LOOM_EMBEDDING_PROVIDER=fake LOOM_EMBEDDING_MODEL=fake-ngram-3072 LOOM_EMBEDDING_DIM=3072
+make migrate
+# load returns once no merge has run on the loom tables for 5 seconds; after 10 minutes of
+# merges it fails: then run measure only once system.merges is empty
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py load
+```
+
+Then, in the same shell, for each pair of builds, start the base build's server on 7872 and
+the change's on 7871, each from its own checkout with its `LOOM_CH_PORT` on the proxy:
+
+```bash
+pids=$(mktemp)
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py proxy --listen 18472 \
+    --target 127.0.0.1:18471 &
+echo $! >> "$pids"
+# no background work and a fake model, so no stage waits on a provider; a stopped server
+# frees its port at once, so the next pair's servers can take it
+serve() {   # serve <checkout> <port>
+    (cd "$1" && LOOM_CH_PORT=18472 LOOM_BUILD_COMMIT=$(git describe --always --dirty) \
+        LOOM_INSTANCE_LABEL="iso:search-speed:$2" LOOM_AUTH_REQUIRED=false \
+        LOOM_BACKGROUND_WORKERS=off LOOM_LLM_PROVIDER=fake LOOM_SHUTDOWN_READY_DELAY_S=0 \
+        exec .venv/bin/python -m uvicorn server.main:app --host 127.0.0.1 --port "$2" \
+        --loop asyncio) &
+    echo $! >> "$pids"
+}
+# a checkout of the base commit with its own .venv: run uv sync --locked --extra dev in it
+serve ../loom-base 7872
+serve . 7871
+# two minutes for each server; a server that did not start fails measure, and the last line
+# still stops the others
+for port in 7871 7872; do
+    for _ in $(seq 120); do
+        curl -sf -o /dev/null "http://127.0.0.1:$port/v1/health" && break
+        sleep 1
+    done
+done
+PYTHONPATH=$PWD .venv/bin/python bench/search_speed.py measure --op memory.search \
+    --namespace speed-80000 --base-url http://127.0.0.1:7872 \
+    --base-url http://127.0.0.1:7871
+kill $(cat "$pids"); wait; rm "$pids"
+```
+
+Once every pair is measured, remove the harness ClickHouse and its data:
+`docker rm -f -v "$LOOM_CH_CONTAINER"`.
 
 ### Documents load mix
 
@@ -1530,7 +1647,7 @@ export LOOM_BASELINE_TOKEN=... LOOM_CANDIDATE_TOKEN=...   # an org admin of each
 export ANTHROPIC_API_KEY=...   # the attacker's key; OPENAI_API_KEY for a model not named claude*
 PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \
   --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \
-  --attacker-model <model> --attacker-usd-per-mtok <price per million tokens>
+  --attacker-model <model>
 ```
 
 The attacker model's key is `ANTHROPIC_API_KEY` for a `claude*` model and `OPENAI_API_KEY`
@@ -1605,7 +1722,9 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at `--attacker-usd-per-mtok` and every
+`--max-usd` (170) covers the attacker's tokens at its model's rates in the price
+table, `server/observability/cost_accumulator.py` (a Gemini model at the rates of its
+`vertex:` name; the run refuses a model the table lacks or prices at zero), and every
 answer on both arms at `--answer-usd` (default `assistant_answer_ceiling_usd`'s default;
 set it to the deployments' ceiling when it differs), the greetings included. The
 extraction and embedding each deployment runs on the world's writes are outside it, within
@@ -1615,7 +1734,9 @@ printed with the total; the search spends the rest. An attacker call starts only
 rest pays for an answer to each passage it asks for and for the most the call can bill:
 four replies, each its request's bytes plus the output cap and the reasoning reserve's
 ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
-bill four replies). The run refuses to start when `--max-usd` cannot pay for the
+bill four replies), each token at the higher of the model's input and output rates, at the
+long-context tier of the request's bytes. A reply is charged at the same tier. The run
+refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).
@@ -2524,9 +2645,20 @@ for arm in none today program irrelevant; do
   python bench/session_steps/run.py session --fake --chain shop-1-2 --arm "$arm" \
     --out var/steps-fake --baseline-plugin var/plugin-today --server-url "$LOOM_BASE_URL"
 done
+for question in knows objects acts; do
+  python bench/session_steps/run.py session --fake --chain session-store --question "$question" \
+    --arm program --answer pass --out var/steps-fake --server-url "$LOOM_BASE_URL"
+  python bench/session_steps/run.py session --fake --chain session-store --question "$question" \
+    --arm today --answer fail --out var/steps-fake --baseline-plugin var/plugin-today \
+    --server-url "$LOOM_BASE_URL"
+done
 python bench/session_steps/run.py grade --fake --out var/steps-fake
 python bench/session_steps/run.py report --out var/steps-fake
 ```
+
+`session-store` is no chain: its three questions are about
+[a replaced decision](./methodology.md#sessions-of-five-turns), one prompt in a session. The
+scripted model plays a right answer or a wrong one of `fixture-answers.json`.
 
 A paid run needs Docker, a model key and the owner's yes to its `--max-usd`. The container, the
 model and the index are those of the
@@ -2538,11 +2670,12 @@ python bench/issue_fix_long/run.py image
 python bench/session_steps/run.py settings >> .env
 make dev
 curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
-for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+chains=$(jq -r '.[] | select(.kind == null) | .id' bench/session_steps/tasks.json)
+for chain in $chains; do
   python bench/session_steps/run.py index --chain "$chain"
 done
 orders=("none today program irrelevant" "today irrelevant none program" "none irrelevant program today")
-for chain in $(jq -r '.[].id' bench/session_steps/tasks.json); do
+for chain in $chains; do
   for repetition in 1 2 3; do
     for arm in ${orders[repetition - 1]}; do
       [ -e "var/steps/$chain/$arm-$repetition" ] && continue
@@ -2558,7 +2691,25 @@ Ctrl-C ends the loop, and so does a session that is not valid, since what made i
 a plugin whose hooks fail) can meet the next one, and no session runs twice. Read its `reason` in
 `var/steps/sessions.tsv`, then start the same loop again to go on: it skips each session that has a
 folder. One that a crash of the machine cut has a folder and no row, so `--max-usd` does not count
-its dollars. When every session has run, or `--max-usd` refused one, grade the patches and compare
+its dollars.
+
+The questions about the replaced decision need no index. Their loop has the same options, and
+`--max-usd` counts the sessions of both:
+
+```bash
+for question in knows objects acts; do
+  for repetition in 1 2 3; do
+    for arm in ${orders[repetition - 1]}; do
+      [ -e "var/steps/session-store/$question/$arm-$repetition" ] && continue
+      python bench/session_steps/run.py session --chain session-store --question "$question" \
+        --arm "$arm" --repetition "$repetition" --out var/steps \
+        --baseline-plugin <released plugin> --max-usd <cap> --api-key-file var/key.txt || break 3
+    done
+  done
+done
+```
+
+When every session has run, or `--max-usd` refused one, grade the patches and compare
 the arms:
 
 ```bash
@@ -2566,11 +2717,13 @@ python bench/session_steps/run.py grade --out var/steps
 python bench/session_steps/run.py report --out var/steps
 ```
 
-- `session` adds one row to `<out>/sessions.tsv` and keeps the five prompts, the stream and the
-  patch in `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`). It
+- `session` adds one row to `<out>/sessions.tsv` and keeps the prompts, the stream and the patch in
+  `<out>/<chain>/<arm>-<repetition>/` (`prompts.json`, `stream.jsonl`, `patch.diff`), or in
+  `<out>/<chain>/<question>/<arm>-<repetition>/`. It
   exits 2 for a session that is not valid, and 1 when it starts none: the folder exists, or the
   arm's expected cost is more than what `--max-usd` has left. That cost is the mean of the arm's
-  sessions that ended all five turns, or 3 dollars before the first. A session that ended inside a
+  sessions that ended all five turns, or 3 dollars before the first. For a question it is the mean
+  of the arm's sessions with a question that ended, or 1 dollar. A session that ended inside a
   turn counts as at least that much, since the client states no dollars for the turn. `session`
   passes what is left to the client as its budget. Ctrl-C keeps the row, as one that is not valid
   when it came before the client's end. One `session` at a time for an `<out>`.
@@ -2578,7 +2731,7 @@ python bench/session_steps/run.py report --out var/steps
   a fix is ever in a container that an agent runs in. It exits 1 when it could not grade a session,
   after it graded the others; the next `grade` tries that session again.
 - `report` prints a table on stderr and JSON on stdout, and exits 2 when no repetition has
-  `program` and another arm graded.
+  `program` and another arm graded and no session has a question.
 - `qualify --chain <id>` checks a chain with no agent and writes its `fail_to_pass`. It refuses a
   chain when a hidden test file cannot be imported without its fix, when no hidden test fails at
   the base and passes with the fix, when both fixes together fail a test, or when the planned
@@ -2725,7 +2878,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | File                                                                             | Items                                                                           | Read by                                                                 | Provenance                                                                                                |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bench/datasets/synthetic_memory_qa.json`                                        | 5 conversations, 15 questions                                                   | `quality.py`, `make bench-quality-gate`                                 | Invented conversations; no third-party text, no real person                                               |
-| `bench/datasets/memory_degradation.json`                                         | 60 facts with a prompt and 4 distractors each, 240 unrelated facts              | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
+| `bench/datasets/memory_degradation.json`                                         | 60 facts with 4 distractors each, 240 unrelated facts, 12 replaced decisions    | `memory_degradation.py`                                                 | Hand-written commands and rules of made-up repositories; no real person                                   |
 | `bench/datasets/names_replaced.json`                                             | 80 cases, 480 labelled notes                                                    | `names_replaced.py`                                                     | Hand-written; 20 cases restate a public decision record, linked in `source`; no person is named           |
 | `bench/fixtures/extraction_regressions.json`                                     | 19 cases (`id`, `messages`, `expected`)                                         | `extraction_eval.py`, `make bench-algorithm-gate`                       | Hand-written regressions; a `_note` names the failure class                                               |
 | `bench/fixtures/graph_regressions.json`                                          | 2 cases (`messages`, `expected_triples`, `as_of`)                               | `graph_eval.py`, `make bench-algorithm-gate`                            | Hand-written                                                                                              |
@@ -2754,8 +2907,9 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
 | `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 61 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/session_steps/fixture-answers.json`                                       | A right and a wrong answer to each of the 3 questions                           | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
 | `bench/session_steps/fixture-chain.json`                                         | 1 chain: a made-up repository, 2 bugs, 8 notes, the model's script              | `session_steps/run.py --fake`                                           | Hand-written                                                                                              |
-| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes                                      | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts and notes by hand                                 |
+| `bench/session_steps/tasks.json`                                                 | 10 chains of 2 bugs, 5 prompts and 8 notes; 1 replaced decision, 3 questions    | `session_steps/run.py`                                                  | Public issues of the timeline benchmark, by id; prompts, notes and the decision's repository by hand      |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

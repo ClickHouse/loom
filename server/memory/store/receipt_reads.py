@@ -838,32 +838,31 @@ async def served_counts(
     org: str,
     session_ids: Sequence[str],
     *,
-    admin: Sequence[str],
     own_subjects: Sequence[str],
     since: datetime,
     ch: _CHClient | None = None,
-) -> list[tuple[str, str, int]]:
-    """(session, namespace, memories served) of each of `session_ids` since `since`, a
-    memory counted once for each answer it was in: every receipt of the `admin`
-    namespaces, those of `own_subjects` elsewhere. A read that named only a run is in no
-    count. The caller drops the namespaces it does not read."""
+) -> list[tuple[str, str, int, int]]:
+    """(session, namespace, memories served to everyone, to `own_subjects`) of each of
+    `session_ids` since `since`, a memory counted once for each answer it was in. A read
+    that named only a run is in no count. In every namespace of the org, since where a
+    session read is part of the question: the caller checks each and takes one count."""
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT session_id AS sid, namespace AS ns, uniqExact({_ANSWER}, item_key) AS served
+        SELECT session_id AS sid, namespace AS ns, uniqExact({_ANSWER}, item_key) AS served,
+               uniqExactIf({_ANSWER}, item_key, {own("actor")}) AS own_served
         FROM loom.read_receipts
         WHERE org = {{org:String}} AND session_id IN {{sids:Array(String)}}
-          AND kind = 'memory' AND ts >= {{since:DateTime}} AND {seen("actor")}
+          AND kind = 'memory' AND ts >= {{since:DateTime}}
         GROUP BY sid, ns
         LIMIT 10000
         """,
         {
             "org": org,
             "sids": list(session_ids),
-            "admin": list(admin),
             "own_subjects": list(own_subjects),
             "since": since,
         },
         "sids",
     )
-    return [(str(r["sid"]), str(r["ns"]), int(r["served"])) for r in rows]
+    return [(str(r["sid"]), str(r["ns"]), int(r["served"]), int(r["own_served"])) for r in rows]

@@ -1,4 +1,4 @@
-"""memory.promote + memory.demote — private → namespace-shared lifecycle."""
+"""memory.promote + memory.demote — one of the namespace's own rows ↔ its shared layer."""
 
 from __future__ import annotations
 

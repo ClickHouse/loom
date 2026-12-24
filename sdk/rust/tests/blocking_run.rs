@@ -585,6 +585,7 @@ fn completion_admission_refusal_allows_corrected_completion() {
         (429, "RATE_LIMITED"),
         (403, "AUTH_INSUFFICIENT"),
         (403, "POLICY_FORBIDDEN"),
+        (422, "UNKNOWN_ARGUMENT"),
     ] {
         let server = Server::new(vec![
             begin("run"),

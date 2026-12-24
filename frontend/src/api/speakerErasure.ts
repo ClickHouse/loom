@@ -16,8 +16,9 @@ export type UncheckedReason =
   | "no_author_ids"
   | "edits_unattributed";
 
-/** How a matched upstream id was found: stored beside an email, by the chat workspace's
- *  lookup of an email, or given. */
+/** How a matched upstream id was found: stored beside an email or held on a participant
+ *  whose stored identity holds its person key, by the chat workspace's lookup of an email,
+ *  or given. */
 export type MatchStep = "email" | "slack_id" | "supplied";
 
 /** What the person is to a document: a speaker of a meeting or chat, the author of a
@@ -30,7 +31,8 @@ export interface SpeakerIdentifiers {
   emails: string[];
   slack_user_ids: string[];
   speaker_names: string[];
-  /** KIND:ID accounts (github:octo); sent only when there is one. */
+  /** KIND:ID accounts (github:octo, github:id:<number>, linear:<user id>, notion:<user id>);
+   *  sent only when there is one. */
   upstream_ids?: string[];
   /** Slack member IDs the preview found from an email that are not this person's: they
    *  match no document, though one that stores the email beside them still matches by the
@@ -124,7 +126,8 @@ export interface SpeakerMirrorLine {
 export interface SpeakerResolved {
   email: string;
   /** The workspace whose lookup found them; "" for the IDs only a stored chat holds beside
-   *  the email, which `matched_ids` also answers. */
+   *  the email or on a participant whose stored identity holds its person key, which
+   *  `matched_ids` also answers. */
   workspace: string;
   member_ids: string[];
 }
@@ -160,6 +163,24 @@ export interface SpeakerNamingDecision {
   outcome: string;
 }
 
+/** A document, memory or shadow row built from the person's items, found through the
+ *  `derived_from` link or edge it records. */
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  /** Where it is served from: a shadow row's target namespace. */
+  namespace: string;
+  /** A document's address, or a memory's key. */
+  key: string;
+  memory_id: string;
+  /** `quotes`: it holds a run of the person's words from one of its sources; `names`: it
+   *  names them and quotes none. */
+  basis: "quotes" | "names";
+  /** The relation and the item address it names. */
+  path: string;
+  /** A document's title or a memory's value, cut to 200 characters. */
+  summary: string;
+}
+
 export interface SpeakerPreviewNamespace {
   namespace: string;
   documents: SpeakerPreviewDocument[];
@@ -181,6 +202,14 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  /** Derived rows that quote or name the person, within the erasure's reach and where the
+   *  caller may read them; at most 500 of each kind, each listed once across the blocks. */
+  derived_rows?: SpeakerDerivedRow[];
+  /** Derived rows within the erasure's reach that are not listed: past the 500 of their
+   *  kind, or where the caller may not read them. */
+  derived_more?: number;
+  /** Derived rows that quote or name the person outside the erasure's reach. */
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreview {
@@ -196,13 +225,18 @@ export interface SpeakerPreview {
   truncated: boolean;
   /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
    *  chat member IDs stored beside the person's emails than one read answers a namespace,
+   *  holding more than 100 accounts whose identity names the person's email (a shared address),
    *  holding more documents waiting for delivery to ClickHouse than one read lists,
    *  holding a mirror past the 200 whose copies one preview counts, or
-   *  whose chat member IDs would take the person's past the 20 an erasure request takes. */
+   *  whose chat member IDs, or other upstream IDs, would take the person's past the 20 of
+   *  a kind an erasure request takes. */
   unchecked_namespaces: string[];
   /** Every form a text may name the person by, emails then ids then names; absent from an
    *  older server's answer during an upgrade. */
   search_forms?: string[];
+  /** How an erasure judges derived rows: the same words on every preview and receipt;
+   *  absent from an older server's answer. */
+  derived_line?: string;
 }
 
 /** The op's `client_timeout_s` of 60 s plus a margin for the network. */
@@ -283,9 +317,10 @@ function added(values: string[], more: string[]): string[] {
  *  names ([] leaves it out), so the body never grows with the person's documents; and a
  *  choice per title it may rewrite (a Slack channel's name is never sent). Each matched
  *  chat member id joins `slack_user_ids`, as it keyed every block the request names; one
- *  the preview left out is matched in no block. Each other matched id (a code-host login)
- *  joins `upstream_ids` as `KIND:ID`: the erasure strips the change-history rows it wrote
- *  and keeps it out of later syncs. Each mirror line is included (`mirrors`), its copies
+ *  the preview left out is matched in no block. Each other matched id (a code-host login,
+ *  or a code-host, tracker or wiki user id) joins `upstream_ids` as `KIND:ID`: the erasure
+ *  strips the change-history rows a login wrote, erases the items a user id keys, and
+ *  keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
  *  erased too, unless `leaveMirrors` names its code. Throws for a kept title or a left
  *  mirror the answer does not list, and for a preview that names no identifier. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {
@@ -407,16 +442,20 @@ export function speakerScopeNamespaces(scopeValue: string): string[] {
   }
 }
 
-/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions". */
+/** A speaker erasure's counts in one line: "22 documents, 312 turns, 9 decisions", with
+ *  ", 3 derived records" after them when it erased any. */
 export function speakerCountsText(r: {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
 }): string {
+  const derived = Object.values(r.derived_erased ?? {}).reduce((sum, n) => sum + n, 0);
   return [
     count(r.documents_rewritten ?? 0, "document", "documents"),
     count(r.turns_removed ?? 0, "turn", "turns"),
     count(r.decisions_purged ?? 0, "decision", "decisions"),
+    ...(derived > 0 ? [count(derived, "derived record", "derived records")] : []),
   ].join(", ");
 }
 

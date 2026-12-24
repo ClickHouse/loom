@@ -29,7 +29,7 @@ class _Org:
         self.client = client
         self.org = unique_org("curator-mode")
         self._mint = mint_test_token
-        self.admin = self.token("org_admin", "admin", subject="mode-admin")
+        self.admin = self.token("org_admin", "admin", subject=OWNER)
 
     def token(self, *roles: str, subject: str, namespace: str = "*") -> str:
         return self._mint(org=self.org, namespaces=[namespace], roles=list(roles), subject=subject)
@@ -44,8 +44,18 @@ class _Org:
         return r.json()
 
     async def register(self, namespace: str, *, expect: int = 200, **fields: Any) -> Any:
-        body = {"namespace": namespace, "owner_email": OWNER, **fields}
-        return await self.call("namespace.register", expect=expect, **body)
+        # A fresh org has no directory entry for another owner. Register as the owner,
+        # including the person whose namespace takes its own name at signup.
+        owner = fields.pop("owner_email", OWNER)
+        token = self.admin if owner == OWNER else self.token("org_admin", "admin", subject=owner)
+        return await self.call(
+            "namespace.register",
+            token=token,
+            expect=expect,
+            namespace=namespace,
+            owner_email=owner,
+            **fields,
+        )
 
     async def mode(self, namespace: str) -> str:
         """The mode `namespace.get` serves; `namespace.list` serves the same one."""

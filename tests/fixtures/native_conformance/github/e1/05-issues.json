@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/repos/acme/handbook/issues",
+    "query": {
+      "state": "all",
+      "sort": "updated",
+      "direction": "asc",
+      "per_page": "100",
+      "since": "2026-01-07T05:59:00.000Z"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "[{\"number\":4,\"title\":\"Docs typo (4)\",\"state\":\"closed\",\"state_reason\":\"completed\",\"html_url\":\"https://github.com/acme/handbook/issues/4\",\"user\":{\"login\":\"acme-dev\",\"id\":502,\"type\":\"User\"},\"labels\":[],\"comments\":0,\"created_at\":\"2026-01-01T00:04:00Z\",\"updated_at\":\"2026-01-07T06:00:00Z\",\"body\":\"Steps for item 4.\"},{\"number\":150,\"title\":\"Flaky upload test (150)\",\"state\":\"open\",\"state_reason\":null,\"html_url\":\"https://github.com/acme/handbook/issues/150\",\"user\":{\"login\":\"acme-writer\",\"id\":501,\"type\":\"User\"},\"labels\":[{\"name\":\"docs\"}],\"comments\":0,\"created_at\":\"2026-01-01T02:30:00Z\",\"updated_at\":\"2026-01-07T06:00:00Z\",\"body\":\"Steps for item 150.\"},{\"number\":3,\"title\":\"Flaky upload test (3)\",\"state\":\"open\",\"state_reason\":null,\"html_url\":\"https://github.com/acme/handbook/issues/3\",\"user\":{\"login\":\"acme-writer\",\"id\":501,\"type\":\"User\"},\"labels\":[],\"comments\":2,\"created_at\":\"2026-01-01T00:03:00Z\",\"updated_at\":\"2026-01-08T00:00:00Z\",\"body\":\"Steps for item 3.\"}]"
+  }
+}

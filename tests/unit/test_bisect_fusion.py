@@ -287,3 +287,44 @@ async def test_rerank_puts_the_models_pick_first(monkeypatch) -> None:
     got, info = await cbf.rerank_stage([_cand(1), _cand(2)], text="report", force=True, carried=())
     assert [c.pr_number for c in got] == [2, 1] and got[0].why[0] == "llm_rerank"
     assert info["reranked"] == 1
+
+
+def _replies(monkeypatch, text: str) -> None:
+    """The rerank model answers `text`, as a fallback of the configured model does."""
+
+    class Reply:
+        async def complete(self, **_kw):
+            return SimpleNamespace(text=text, model="the-model-that-answered")
+
+    monkeypatch.setattr("server.llm.client.get_llm_client_for_model", lambda _m: Reply())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["{}", '{"answer": "2"}', '{"ranking": "2"}'])
+async def test_a_reply_with_no_ranking_is_a_failed_rerank(monkeypatch, reply: str) -> None:
+    from server.observability import degradations
+
+    _replies(monkeypatch, reply)
+    pool = [_cand(1), _cand(2)]
+    with degradations.unit():
+        got, info = await cbf.rerank_stage(pool, text="report", force=True, carried=())
+        notes = degradations.current()
+    assert got == pool and info == {"status": "failed", "trigger": "asked"}
+    assert notes == ["llm: bisect_rerank_skipped (ValueError)"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("ranking", "reranked"), [("[]", 0), ('[{"i": 2, "p": 0.8}]', 1)])
+async def test_a_rerank_names_the_model_that_answered(
+    monkeypatch, ranking: str, reranked: int
+) -> None:
+    """An empty ranking is an answer too."""
+    from server.observability import degradations
+
+    _replies(monkeypatch, f'{{"ranking": {ranking}}}')
+    with degradations.unit():
+        _, info = await cbf.rerank_stage(
+            [_cand(1), _cand(2)], text="report", force=True, carried=()
+        )
+        assert degradations.current() == []
+    assert info["model"] == "the-model-that-answered" and info["reranked"] == reranked

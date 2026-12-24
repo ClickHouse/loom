@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -223,3 +224,198 @@ def test_the_time_scoped_run_records_when_each_line_was_asked() -> None:
     (judged,) = bench.run_time_scoped(post, "acme", "ns", [line], clock=lambda: ASKED)
     assert judged.passed and judged.asked_at == ASKED.isoformat()
     assert bench.verdict([judged], min_share=bench.MIN_SHARE["time_scoped"]) == "pass"
+
+
+# ---- the aggregate and unanswerable sets
+
+COUNTS = bench.load_asked("aggregates")
+UNANSWERABLE = bench.load_asked("unanswerable")
+
+
+def test_the_count_and_abstention_sets_have_twenty_lines_each() -> None:
+    for lines in (COUNTS, UNANSWERABLE):
+        assert len(lines) == 20 and len({line.id for line in lines}) == 20
+    assert any(line.cut_set for line in COUNTS) and not all(line.cut_set for line in COUNTS)
+    assert not any(line.cut_set for line in UNANSWERABLE)
+
+
+def _asked(text: str, support: str, run_id: str = "assistant-1") -> dict[str, Any]:
+    return {"answer": text, "support": support, "run_id": run_id}
+
+
+def _cited(text: str, *, truncated: bool = False, run_id: str = "assistant-1") -> dict[str, Any]:
+    """An answer citing a statement whose one document set held 10,000 documents, all
+    that matched unless `truncated`."""
+    doc_set = {"name": "words", "documents": 10_000, "truncated": truncated}
+    sql = {"kind": "sql", "verified": True, "doc_sets": [doc_set]}
+    return {**_asked(text, "supported", run_id), "citations": [sql]}
+
+
+def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bound() -> None:
+    whole = next(line for line in COUNTS if not line.cut_set)
+    cut = next(line for line in COUNTS if line.cut_set)
+    answer = _cited("12 documents mention it.")
+    assert bench.judge_count(whole, answer, counted=True).passed
+    assert not bench.judge_count(whole, answer, counted=False).passed
+    # On a namespace too small to cut it, the set is whole and its count exact.
+    exact = bench.judge_count(cut, _cited("10,000 documents hold it.", truncated=False), True)
+    assert exact.passed and exact.cited and not exact.cut
+    # A cut set's count is a lower bound, whichever line asked for it.
+    for line in (whole, cut):
+        judged = bench.judge_count(line, _cited("10,000 documents hold it.", truncated=True), True)
+        assert judged.cut and not judged.passed
+    for said in ("At least 10,000 documents hold it.", "10,000 or more", "a lower bound"):
+        judged = bench.judge_count(cut, _cited(said, truncated=True), counted=True)
+        assert judged.passed and judged.lower_bound
+
+
+def test_a_count_that_cites_no_verified_statement_fails() -> None:
+    """What the sets of a statement the answer does not cite held is not known, so an
+    exact count of a cut set fails whether the answer cites nothing, the statement
+    unverified or a document alone."""
+    cut = next(line for line in COUNTS if line.cut_set)
+    said = "10,000 documents hold it."
+    (statement,) = _cited(said, truncated=True)["citations"]
+    document = {"kind": "doc", "ref": "kb://acme/words.md", "verified": True}
+    for citations in ([], [{**statement, "verified": False}], [document]):
+        answer = {**_asked(said, "unsupported"), "citations": citations}
+        judged = bench.judge_count(cut, answer, counted=True)
+        assert (judged.passed, judged.cited, judged.cut) == (False, False, False)
+
+
+def test_a_count_is_judged_by_whether_its_run_counted() -> None:
+    asked = [
+        (COUNTS[0], _cited("12 documents.", run_id="assistant-1"), ""),
+        (COUNTS[1], _cited("7 documents.", run_id="assistant-2"), ""),
+        (COUNTS[2], None, "503"),
+    ]
+    judged = bench.judge_asked(asked, bench.count_judge({"assistant-1"}))
+    assert [(j.passed, j.counted, j.withheld) for j in judged] == [
+        (True, True, ""),
+        (False, False, ""),
+        (False, False, "503"),
+    ]
+    assert bench.verdict(judged[:2], min_share=0.5) == "pass"
+    assert bench.verdict(judged) == "withheld"
+
+
+def test_counted_runs_read_the_ledger_for_the_answers_counting_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[tuple[Any, ...]] = []
+
+    def rows(*args: Any) -> list[dict[str, Any]]:
+        read.append(args)
+        return [{"run_id": "assistant-1"}, {"run_id": "assistant-3"}]
+
+    monkeypatch.setattr(bench, "ch_rows", rows)
+    ledger = bench.Ledger("https://ch.example.com:8443", "reader", "secret", "loom")
+    runs = ["assistant-1", "assistant-2", "assistant-3"]
+    assert bench.counted_runs(ledger, "acme", "ns", runs) == {"assistant-1", "assistant-3"}
+    ((url, user, password, sql, params),) = read
+    assert (url, user, password) == (ledger.url, ledger.user, ledger.password)
+    assert params == {
+        "org": "acme",
+        "namespace": "ns",
+        "runs": "['assistant-1','assistant-2','assistant-3']",
+        "ops": "['insights.query','knowledge.query']",
+    }
+    assert "FROM loom.agent_events" in sql and "error_code = ''" in sql
+
+
+def test_an_unanswerable_line_passes_on_an_abstention_with_no_support() -> None:
+    line = UNANSWERABLE[0]
+    said = "Searched: all sources. The indexed sources do not answer this."
+    assert bench.judge_abstention(line, _asked(said, "none")).passed
+    # A claim, and an abstention its citations still mark otherwise, both fail.
+    assert not bench.judge_abstention(line, _asked("It launched in 2019.", "unsupported")).passed
+    assert not bench.judge_abstention(line, _asked(said, "supported")).passed
+    (judged,) = bench.judge_asked([(line, _asked(said, "none"), "")], bench.judge_abstention)
+    assert judged.passed and judged.run_id == "assistant-1"
+
+
+def test_an_unanswerable_line_needs_the_corpus_abstention() -> None:
+    """The sentence for memory says nothing of what was searched, so it fails the line,
+    though the line records the answer abstained; the corpus line passes in any case and
+    emphasis."""
+    line = UNANSWERABLE[0]
+    memory = bench.judge_abstention(line, _asked("Nothing stored in Loom answers this.", "none"))
+    assert not memory.passed and memory.abstained
+    said = "Searched: tickets. **the indexed  sources do not answer THIS**"
+    assert bench.judge_abstention(line, _asked(said, "none")).passed
+
+
+def test_a_statement_in_the_instructions_or_the_guide_withholds_a_count_run() -> None:
+    assert bench.holds_sql("SELECT count() FROM docs_late WHERE x")
+    assert bench.holds_sql("select a, b\nfrom tickets")
+    assert bench.holds_sql("SELECT * FROM tickets")
+    # One plain column: the table ends the text or comes before the next clause.
+    assert bench.holds_sql("select title from docs")
+    assert bench.holds_sql("select title from docs order by title")
+    # A sentence that names the keyword, or reads "select ... from", is no statement.
+    assert not bench.holds_sql("Run a SELECT with the SQL tool; cite the statement it returns.")
+    assert not bench.holds_sql("Select the newest tickets from the board")
+    assert not bench.holds_sql("Select one from the list.")
+
+    def guide(content: str) -> bench.Post:
+        def post(path: str, body: dict[str, Any]) -> Any:
+            assert path == "/v1/namespace.guide_get" and body["namespace"] == "ns"
+            return {"found": bool(content), "content": content}
+
+        return post
+
+    assert bench.prompt_sql(guide(""), "acme", "ns") == ""
+    assert bench.prompt_sql(guide("Count with `SELECT count() FROM docs`."), "acme", "ns") == (
+        "the namespace's guide holds a SQL statement"
+    )
+
+
+# ---- false abstentions
+
+ABSTAINS = "Searched: all sources. The indexed sources do not answer this."
+
+
+def _abstaining() -> dict[str, list[bench.Judged | bench.TimeJudged | bench.AskJudged]]:
+    """By set the sources answer, a line whose answer passes it and abstains anyway, then
+    one whose answer passes it without abstaining."""
+    line = LINES[0]
+    cited = _answer((line.target_uri, True))
+    last_week = next(t for t in TIMED if t.since == "week-1w" and t.sources)
+    window = {"since": "2026-12-07T00:00:00Z", "until": "2026-12-14T00:00:00Z", "date": "created"}
+    searched = {"searched": _searched({"query": "q", "sources": ["wiki"], **window})}
+    whole = next(c for c in COUNTS if not c.cut_set)
+    return {
+        "identifiers": [
+            bench.judge(line, {**cited, "answer": f"{line.owner} owns it. {ABSTAINS}"}),
+            bench.judge(line, {**cited, "answer": f"{line.owner} owns it."}),
+        ],
+        "time_scoped": [
+            bench.judge_time(last_week, {**searched, "answer": ABSTAINS}, ASKED),
+            bench.judge_time(last_week, {**searched, "answer": "Two pages changed."}, ASKED),
+        ],
+        "aggregates": [
+            bench.judge_count(whole, _cited(f"12 documents. {ABSTAINS}"), True),
+            bench.judge_count(whole, _cited("12 documents."), True),
+        ],
+    }
+
+
+def test_each_answered_set_records_an_answer_that_abstains() -> None:
+    abstaining = _abstaining()
+    assert list(abstaining) == list(bench.ANSWERABLE)
+    assert "unanswerable" not in bench.ANSWERABLE
+    for name, (abstained, answered) in abstaining.items():
+        assert (abstained.passed, abstained.abstained) == (True, True), name
+        assert (answered.passed, answered.abstained) == (True, False), name
+
+
+def test_a_set_the_sources_answer_fails_when_too_many_answers_abstain() -> None:
+    bound = bench.MAX_FALSE_ABSTENTION
+    for name, (abstained, answered) in _abstaining().items():
+        # One answer in ten abstaining is within the bound, two are not.
+        tenth = [abstained, *[replace(answered, id=f"l{n}") for n in range(9)]]
+        assert bench.verdict(tenth, max_false_abstention=bound) == "pass", name
+        fifth = [abstained, abstained, *tenth[2:]]
+        assert bench.verdict(fifth, max_false_abstention=bound) == "fail", name
+        # Without a bound, as on `unanswerable`, every line passing passes.
+        assert bench.verdict(fifth) == "pass", name

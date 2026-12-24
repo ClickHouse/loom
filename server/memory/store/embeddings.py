@@ -550,7 +550,7 @@ async def stub_heads(
 async def conflict_marks(
     keys: list[IdentityKey], *, model: str, ch: _CHClient | None = None
 ) -> dict[IdentityKey, tuple[str, datetime | None]]:
-    """The content hash and conflict resolver mark of each identity key's live private
+    """The content hash and conflict resolver mark of each identity key's own live
     row of `model`, the row a stub of the key replaces (absent when there is none), at
     most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()

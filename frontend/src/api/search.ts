@@ -99,7 +99,8 @@ export interface SearchHit {
    *  that entity's cluster; absent otherwise. */
   entity_via?: string | null;
   // Only a hit of a search at another time carries the fields below.
-  /** What matched the hit: its stored vector (a text unchanged since) or its words. */
+  /** How the hit's similarity was measured: by the stored vector of a text unchanged
+   *  since (`vector`), or not at all (`words`). */
   matched_on?: "vector" | "words" | null;
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;
@@ -114,6 +115,8 @@ export interface SearchHit {
   /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
    *  names none. */
   author?: string | null;
+  /** The caller's own private note, which `namespace` holds. */
+  private?: boolean;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -167,6 +170,9 @@ export async function searchMemory(
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
   taken_up_results?: SearchHit[];
+  /** The reader's own private notes about the namespace that match, at most three, most
+   *  similar first, each with its `namespace`. */
+  private_results?: SearchHit[];
   /** The namespaces read: the addressed one, then each other one whose read completed. */
   namespaces_searched?: string[];
   /** The caller's namespaces the search did not read. */

@@ -200,6 +200,11 @@ module ClickHouse
       CODE = "BAD_SHA"
     end
 
+    # `BAD_STORE_SPEC`: Server code
+    class BadStoreSpec < Error
+      CODE = "BAD_STORE_SPEC"
+    end
+
     # `BAD_TIME`: Server code
     class BadTime < Error
       CODE = "BAD_TIME"
@@ -865,6 +870,11 @@ module ClickHouse
       CODE = "NOT_A_WORKSTREAM"
     end
 
+    # `NOT_EXTERNAL`: Server code
+    class NotExternal < Error
+      CODE = "NOT_EXTERNAL"
+    end
+
     # `NOT_FOUND`: Server code
     class NotFound < Error
       CODE = "NOT_FOUND"
@@ -1185,6 +1195,11 @@ module ClickHouse
       CODE = "RESTRICTED_NOT_OPEN"
     end
 
+    # `RETENTION_APPLIES`: HTTP 422. 422 — a `namespace.register` turns the automatic clean-up on (`clean_up_auto`) in a namespace that removes memories by age (its own `retention_days`, its org's default or `retention_memory_days`)…
+    class RetentionApplies < Error
+      CODE = "RETENTION_APPLIES"
+    end
+
     # `RETRY_BUDGET_EXHAUSTED`: HTTP 503. 503 — this server's retries to a model or embedding provider are past their share of its first attempts, so no retry was sent.
     class RetryBudgetExhausted < Error
       CODE = "RETRY_BUDGET_EXHAUSTED"
@@ -1255,7 +1270,7 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
-    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` `session` or `branch` and the call names none: a session is the `X-Loom-Lineage` header or the `session_id`, a branch the…
+    # `SCOPE_UNKNOWN`: HTTP 422. 422 — a save with `only_for` names no session, nor, for `branch`, a branch and its repository: add the tags `branch:<name>` and `repo:<id>`, or pass `session_id`.
     class ScopeUnknown < Error
       CODE = "SCOPE_UNKNOWN"
     end
@@ -1656,6 +1671,7 @@ module ClickHouse
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
+      "BAD_STORE_SPEC" => BadStoreSpec,
       "BAD_TIME" => BadTime,
       "BATCH_CONFLICT" => BatchConflict,
       "BATCH_NOT_STARTED" => BatchNotStarted,
@@ -1789,6 +1805,7 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_A_WORKSTREAM" => NotAWorkstream,
+      "NOT_EXTERNAL" => NotExternal,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NOT_PROTECTED" => NotProtected,
@@ -1853,6 +1870,7 @@ module ClickHouse
       "RESERVED_BLOB_KEY" => ReservedBlobKey,
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
+      "RETENTION_APPLIES" => RetentionApplies,
       "RETRY_BUDGET_EXHAUSTED" => RetryBudgetExhausted,
       "ROLE_CEILING" => RoleCeiling,
       "RULE_UNCHECKABLE" => RuleUncheckable,

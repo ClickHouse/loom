@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from typing import Any, NoReturn
 
-from loom.errors import NotAppliedError, OlderReplicaError
+from loom.errors import NotAppliedError, OlderReplicaError, PrivateNotKept
 
 #: The guard field: an answer that did not apply it raises `OlderReplicaError`.
 GUARD_FIELD = "expected_revision"
@@ -21,6 +21,8 @@ AUDIENCE = "audience"
 #: The request header that names the audience; an op whose row names `audience` counts
 #: a non-blank one as an audience sent.
 AUDIENCE_HEADER = "X-Loom-Audience"
+# The ops whose `private` asks for a private note.
+_PRIVATE_SAVES = ("memory.set", "memory.pin")
 # How `APPLIED_FIELDS` writes a field of each item of the request's `entries`.
 _EACH = "entries[]."
 #: The route outside the op endpoint that serves content for an audience, which it
@@ -112,18 +114,27 @@ def check_applied(
 ) -> None:
     """Raise when the answer shows a field of `loom.ops.APPLIED_FIELDS[op]` the request
     sent was not applied (`missing_fields`); `headers` are the headers the request went
-    out with. `stored` is True for an op that is not read-only. The error carries the
-    answer's `request_id` and HTTP `status`."""
+    out with. `stored` is True for an op that is not read-only. A private save stored where
+    others read it raises `PrivateNotKept`. The error carries the answer's `request_id` and
+    HTTP `status`."""
     from loom.ops import APPLIED_FIELDS, OPS  # generated; imported lazily to keep import time low
 
+    asked = op in _PRIVATE_SAVES and payload.get("private") and not payload.get("dry_run")
+    if asked and not answer.get("private"):
+        key = answer.get("merged_into_key") or payload.get("memory_key")
+        where = answer.get("namespace") or payload.get("namespace")
+        said = (
+            f"{op}: not kept private: the text is in the namespace {where!r} under "
+            f"{key!r}, for everyone who reads it. Delete it there or tell the person"
+        )
+        _raise(PrivateNotKept(said, ("private",), True, answer), request_id, status)
     checked = APPLIED_FIELDS.get(op)
     if not checked:
         return
     missing = missing_fields(checked, payload, answer, audience_header=audience_sent(headers))
     if missing:
         fields = [f.removeprefix(_EACH) for f in missing]
-        stored = not OPS[op].read_only
-        _raise_not_applied(op, fields, stored=stored, request_id=request_id, status=status)
+        _raise(not_applied_error(op, fields, not OPS[op].read_only), request_id, status)
 
 
 def check_download_audience(
@@ -141,17 +152,11 @@ def check_download_audience(
     if path.partition("?")[0] != DOWNLOAD_ROUTE or not audience_sent(sent):
         return
     if not audience_sent(answered):
-        _raise_not_applied(
-            "knowledge.download", [AUDIENCE], stored=False, request_id=request_id, status=status
-        )
+        _raise(not_applied_error("knowledge.download", [AUDIENCE], False), request_id, status)
 
 
-def _raise_not_applied(
-    op: str, fields: Sequence[str], *, stored: bool, request_id: str, status: int
-) -> NoReturn:
-    """Raise `not_applied_error` for `op`, carrying the answer's `request_id` and HTTP
-    `status`."""
-    err = not_applied_error(op, fields, stored)
+def _raise(err: NotAppliedError, request_id: str, status: int) -> NoReturn:
+    """Raise `err`, carrying the answer's `request_id` and HTTP `status`."""
     err.request_id = request_id
     err.status = status
     raise err

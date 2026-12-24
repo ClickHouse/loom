@@ -18,7 +18,7 @@ import { MEMORY_SERVED_TOOL_RE } from "./after-tool.mjs";
 import { ownWords } from "./error-recall.mjs";
 import { commandsNamed, commandsRun } from "./error-signature.mjs";
 import { resolveScope } from "./loom-client.mjs";
-import { rowKeys } from "./prompt-recall.mjs";
+import { PRIVATE_SECTION, rowKeys } from "./prompt-recall.mjs";
 import { servedMemoryRows } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { callFiles } from "./session-paths.mjs";
@@ -93,7 +93,7 @@ export function memoryKeys(cite, home, { isPrivate = false } = {}) {
  *  takes them. */
 export const packRecords = (printed, home) =>
   printed.map(({ cite, text, section }) => ({
-    keys: memoryKeys(cite, home, { isPrivate: section === "private_notes" }),
+    keys: memoryKeys(cite, home, { isPrivate: section === PRIVATE_SECTION }),
     text,
   }));
 

@@ -1180,10 +1180,15 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
     async def spellings(org: str, subject: str) -> list[str]:
         return [subject, "alice"]
 
+    async def contact_keys(org: str, user_id: str) -> list[str]:
+        return ["k1"]
+
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr(saga_steps, "verified_contact_keys", contact_keys)
     monkeypatch.setattr(saga_steps.erasure_census, "residue_census", residue)
     await saga_steps._step_verify_residue("o", "user_id", "Alice@x.io", {})
     assert seen["spellings"] == ["alice", "alice@x.io"]
+    assert seen["contact_keys"] == ["k1"]
 
     class _CH:
         def __init__(self) -> None:
@@ -1204,7 +1209,7 @@ async def test_the_residue_census_counts_misses_under_every_spelling(
     ch = _CH()
     # The caller folds them (census_spellings): the census counts exactly those.
     await census.table_residue(
-        "o", "user_id", "Alice@x.io", ch=ch, spellings=["alice", "alice@x.io"]
+        "o", "user_id", "Alice@x.io", ch=ch, contact_keys=[], spellings=["alice", "alice@x.io"]
     )
     assert ch.params[0]["spellings"] == ["alice", "alice@x.io"]
 
@@ -1622,6 +1627,21 @@ async def test_the_fence_reads_the_askers_spellings_once_however_many_erasures_a
     looked_up.clear()
     assert not await gaps_app.erasure_since("o", "ns", 0, {"bob", "Bob"})
     assert looked_up == ["bob"]
+
+
+async def test_a_speaker_erasure_counts_only_for_a_reader_of_mention_links_it_reaches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Its entity step deletes mention links and their checks in its reach; every other
+    # reader of the namespace goes on while it runs.
+    async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        value = '{"v":"speaker:fence","namespaces":["eng"],"decisions_reach":"scope","mirrors":{}}'
+        return [{"scope_type": "speaker", "scope_value": value}]
+
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
+    assert await gaps_app.erasure_since("o", "eng", 0, None, links=True) is True
+    assert await gaps_app.erasure_since("o", "eng", 0, None) is False
+    assert await gaps_app.erasure_since("o", "ops", 0, None, links=True) is False
 
 
 async def test_an_unreadable_directory_during_the_fence_keeps_no_miss(

@@ -350,7 +350,7 @@ describe("Bots detail", () => {
       page([bot({ reads_as: [{ label: "support", sources: [{ namespace: "team", name: "handbook" }] }] })]),
     );
     api.previewBotReadsAs.mockRejectedValueOnce(
-      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down" }),
+      new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down", requestId: "req-c1" }),
     );
     api.previewBotReadsAs.mockResolvedValue({
       reads_as: [
@@ -364,7 +364,10 @@ describe("Bots detail", () => {
     render(<Bots />);
     const reads = field(await openDetail(), "Reads as");
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
-    expect(await within(reads).findByRole("alert")).toHaveTextContent("Couldn't count what b1 reads as");
+    // The line's own lead-in, then the server's words and the request id: no second lead-in.
+    expect((await within(reads).findByRole("alert")).textContent).toBe(
+      "Couldn't count what b1 reads as: down. Request id req-c1.",
+    );
     // A server a release behind, or one that cannot count, still shows what maps the labels.
     expect(reads).toHaveTextContent("support: team/handbook");
     await userEvent.click(within(reads).getByRole("button", { name: "Count items" }));
@@ -482,6 +485,27 @@ describe("Bots delegations", () => {
     const plain = await openDetail();
     expect(within(plain).queryByText("Group consent", { selector: "dt" })).toBeNull();
     expect(delegations.listGroupConsents).not.toHaveBeenCalled();
+  });
+
+  // Fails when the failed read's line carries a second lead-in or no request id, or Retry
+  // does not read the list again.
+  it("words a failed read of the delegations after its own lead-in, and reads again on Retry", async () => {
+    api.adminListBots.mockResolvedValue(page([bot()]));
+    delegations.listDelegations
+      .mockRejectedValueOnce(
+        new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "down", requestId: "req-d1" }),
+      )
+      .mockResolvedValue(delegationPage([consent("ada@example.com")]));
+    render(<Bots />);
+    const region = await openDetail();
+    const alert = await within(region).findByRole("alert");
+    expect(within(alert).getByText(/^Couldn't load the delegations:/).textContent).toBe(
+      "Couldn't load the delegations: down. Request id req-d1.",
+    );
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await within(region).findByText("ada@example.com")).toBeInTheDocument();
+    expect(within(region).queryByRole("alert")).toBeNull();
+    expect(delegations.listDelegations).toHaveBeenCalledTimes(2);
   });
 
   it("says when the bot holds no delegation", async () => {

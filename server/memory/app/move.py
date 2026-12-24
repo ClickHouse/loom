@@ -73,6 +73,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.memory_types import KIND_TYPES, is_searchable_type
 from server.memory.domain.record_kinds import (
+    CLEAN_UP,
     EVIDENCE_RELATIONS,
     PRIVATE_TO,
     RESERVED,
@@ -159,9 +160,9 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
     set-aside and decision people) are the source's own when it is a kind row
-    (`_carries_state`), else only the team of a private note; never the caller's. Raises
-    the 422 of a write where the value to carry is a string the source does not hold
-    (`serves_unread_text`)."""
+    (`_carries_state`), else only the team of a private note and the mark of the automatic
+    clean-up; never the caller's. Raises the 422 of a write where the value to carry is a
+    string the source does not hold (`serves_unread_text`)."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain.proposal_review import pending_review
 
@@ -171,7 +172,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         raise write_mod.nested_value_refusal()
     source_class = str(getattr(source, "source_class", "") or "")
     tags = list(source.tags or []) if input.tags is None else list(input.tags)
-    kept = RESERVED if _carries_state(source) else PRIVATE_TO
+    kept = RESERVED if _carries_state(source) else (PRIVATE_TO, CLEAN_UP)
     tags = [
         *(t for t in tags if not is_reserved(t)),
         *(t for t in source.tags if t.startswith(kept)),

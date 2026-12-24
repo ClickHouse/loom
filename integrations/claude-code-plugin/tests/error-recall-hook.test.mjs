@@ -13,8 +13,10 @@ import { fileURLToPath } from "node:url";
 import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { addShown, clearShown, shown } from "../lib/shown-records.mjs";
+import { cleanedUp } from "./hook-session.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
+import { settled } from "./mode-session.mjs";
 import { noIds } from "./recalled-block.mjs";
 
 const LAUNCHER = fileURLToPath(new URL("../hooks/loom-record.mjs", import.meta.url));
@@ -53,12 +55,18 @@ async function fixture(t, response = pack(), switches = {}) {
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    // On Windows the capture process can still hold the directory.
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  });
+  t.after(() =>
+    cleanedUp(
+      // The capture process outlives the hook, and on Windows holds the directory it runs in.
+      () => settled(tmp, () => requests.length),
+      async () => {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+        // Node 22's rmSync does not try a busy directory again.
+        await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      },
+    ),
+  );
   const env = hostEnv({
     PATH: process.env.PATH,
     HOME: tmp,
@@ -132,6 +140,35 @@ test("a failed command brings the note that names its port", async (t) => {
     assert.deepEqual({ calls, errors, notes }, { calls: 1, errors: 1, notes: 1 });
     assert.deepEqual(shown("session", "", { by: "error" }), ["memory:acme/ch-port"]);
   });
+});
+
+test("an error answered by a private note shows it", async (t) => {
+  const cite = "memory:personal-ann/ch-port";
+  const head = "Private notes (only for ann@acme.dev; do not repeat them in team notes)";
+  const note =
+    `- [${cite} by=human:ann@acme.dev date=2026-12-20] (private) ` +
+    '"On my laptop port 9000 is taken: run `make ch-alt`."';
+  const answer = {
+    section_meta: {
+      memories: { abstain: true, retrieval_confidence: 0.1, citations: ["memory:acme/ch-port"] },
+      private_notes: { abstain: false, retrieval_confidence: 0.8, citations: [cite] },
+    },
+    blocks: [
+      ...pack().blocks,
+      { section: "private_notes", label: "recall.private_notes", rendered: `${head}\n${note}`, citations: [cite] },
+    ],
+  };
+  const { asked, fail, payload, start, state } = await fixture(t, answer);
+  const text = context(await start(HOOK, payload("make test-unit", refused())));
+  assert.ok(text.startsWith('Loom recall for this error: a saved note also names "port 9000" (by you, 2026-12-20). '));
+  assert.ok(text.includes(`\n${head}\n${note}\n`), text);
+  assert.deepEqual(asked()[0].body.only_sections, ["memories", "decisions"]);
+  // Its key goes to the person's likely used keys, as the team's do.
+  const noted = state(() => readLog("likely-used", "session")).map(({ e, k }) => [e, k]);
+  assert.deepEqual(noted.at(-1), ["served", ["ch-port"]]);
+  // A team memory that names the port comes before the note.
+  answer.section_meta.memories = { abstain: false, retrieval_confidence: 0.8, citations: ["memory:acme/ch-port"] };
+  assert.match(context(await fail("make test-unit", refused(), { session_id: "other" })), /\(by dana, 2026-11-20\)/);
 });
 
 test("the note is noted after the command that brought it, for the run's likely used keys", async (t) => {

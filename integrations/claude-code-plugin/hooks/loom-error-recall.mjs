@@ -4,12 +4,13 @@
 //
 // A shell command that failed with an environment error (a port in use, a missing package or
 // variable, a refused connection) is looked up in memory: one bounded context.pack of the
-// home namespace's memories and decisions, whose query is the program, its subcommand and at
-// most three error lines, redacted (lib/error-signature.mjs). The agent gets at most one
-// record, and only when the pack is confident and the record names the same port, package,
-// variable, error code or command (lib/error-recall.mjs). Each agent asks once for one
-// failure between two compactions, and five times a session. A record that the session's
-// start or a prompt gave may come back once here, where it is needed.
+// home namespace's memories and decisions, which brings the person's private notes too. Its
+// query is the program, its subcommand and at most three error lines, redacted
+// (lib/error-signature.mjs). The agent gets at most one record, and only when the pack is
+// confident and the record names the same port, package, variable, error code or command
+// (lib/error-recall.mjs). Each agent asks once for one failure between two compactions, and
+// five times a session. A record that the session's start or a prompt gave may come back
+// once here, where it is needed.
 //
 // Off the record, under `loom: no-recall`, for a memory-free subagent, in the holdout and
 // while the session's recall is paused it asks nothing (lib/recall-gate.mjs).
@@ -89,7 +90,7 @@ async function answer(wait) {
   if (wait?.aborted) return undefined;
   addShown(session, agentId, [found.cite], { by: "error" });
   noteAdded(session, { kind: "error", notes: 1 });
-  const printed = [{ cite: found.cite, text: found.line }];
+  const printed = [{ cite: found.cite, text: found.line, section: found.section }];
   likely?.noteServed(session, agentId, likely.packRecords(printed, scope.namespace), { call: payload });
   return recallPayload(found.text, "PostToolUseFailure");
 }

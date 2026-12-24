@@ -119,6 +119,20 @@ and/or database.  Title to copyright in this software, database and
 any associated documentation shall at all times remain with
 Princeton University and LICENSEE agrees to preserve same.
 
+AMI Meeting Corpus excerpt transcripts
+--------------------------------------
+
+Files: tests/fixtures/transcripts/ami-es2002b-whisper.json,
+tests/fixtures/transcripts/ami-es2002b-whisper.vtt (test data)
+Project: AMI Meeting Corpus, the AMI project, https://groups.inf.ed.ac.uk/ami/corpus/
+Source material: meeting ES2002b, file ES2002b.Mix-Headset.wav, seconds 1,200
+to 1,440
+License: Creative Commons Attribution 4.0 International
+License URI: https://creativecommons.org/licenses/by/4.0/
+Changes: the files are a speech recognition model's transcript of that
+excerpt, not the recording; tests/fixtures/transcripts/README.md says how
+they were made.
+
 SCIP schema
 -----------
 

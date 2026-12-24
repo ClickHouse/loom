@@ -37,7 +37,13 @@ def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.namespace_grants (", 1)
     lines = body[1].split("\n)", 1)[0].splitlines()
     names = [re.match(r" {4}(\w+) ", line) for line in lines]
-    return [m.group(1) for m in names if m and m.group(1) != "PRIMARY"]
+    added = [
+        m.group(1)
+        for path in sorted(MIGRATION.parent.glob("*.sql"))
+        if "ALTER TABLE loom.namespace_grants\n" in (text := path.read_text())
+        for m in re.finditer(r"ADD COLUMN IF NOT EXISTS (\w+) ", text)
+    ]
+    return [m.group(1) for m in names if m and m.group(1) != "PRIMARY"] + added
 
 
 def test_the_head_has_the_clickhouse_columns_in_its_order() -> None:
@@ -164,9 +170,10 @@ async def test_the_store_sends_an_erasures_rewrite_to_the_head_with_its_date_kep
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(grant_cache, "writing", writing)
-    await grants.insert_row(_row(role="viewer", granted_by=""), keep_date=True)
-    await grants.insert_row(_row(role="viewer"))
-    await grants.insert_rows([_row(role="viewer")])
+    # Each row names its field classes, so none reads the classes it would carry.
+    await grants.insert_row(_row(role="viewer", granted_by="", field_classes=[]), keep_date=True)
+    await grants.insert_row(_row(role="viewer", field_classes=[]))
+    await grants.insert_rows([_row(role="viewer", field_classes=[])])
     assert [sql for sql, _ in w.sent] == [
         pg_grants._UPSERT_KEPT_DATE,
         pg_grants._UPSERT,
@@ -302,8 +309,9 @@ async def test_clickhouse_only_writes_and_reads_grants_in_clickhouse(
     monkeypatch.setattr(pg_grants, "write", refused)
     monkeypatch.setattr(grant_cache, "changed", changed)
     ch = _Recorder()
-    await grants.insert_rows([_row(role="viewer")], ch=ch)  # type: ignore[arg-type]
-    assert ch.inserts == [("loom.namespace_grants", [_row(role="viewer")])]
+    row = _row(role="viewer", field_classes=[])
+    await grants.insert_rows([row], ch=ch)  # type: ignore[arg-type]
+    assert ch.inserts == [("loom.namespace_grants", [row])]
     pg_answered = ledger_reads.pg_answered_tables()
     await namespace_census.in_use("acme", "ns", [], ch=ch, pg_answered=pg_answered)  # type: ignore[arg-type]
     assert "loom.namespace_grants FINAL" in ch.reads[0]
@@ -403,7 +411,9 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(ch, "get_client", no_clickhouse)
     for subject in ("agent:bot", "sa:ci", "group:eng", "*"):
-        fetch.rows = [{"held": [subject], "capping": [], "namespaces": ["ns"], "ranks": [2]}]
+        fetch.rows = [
+            {"held": [subject], "capping": [], "namespaces": ["ns"], "ranks": [2], "classes": [""]}
+        ]
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)
         assert found.spellings == frozenset([subject])

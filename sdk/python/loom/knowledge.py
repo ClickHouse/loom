@@ -97,6 +97,17 @@ class SearchHit:
     # The read that opens more of the hit (`op`, `arguments`): on a cut hit, the
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
+    # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
+    # `unknown` when the server could not read it or does not label hits. Check it before
+    # repeating the hit to other people.
+    audience_label: str = "unknown"
+    # True when a program wrote a passage the hit cites; False when none did, or none is
+    # known.
+    machine_authored: bool = False
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
+    # '' for a document stored before its class was kept.
+    source_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         snippet_truncated=bool(payload.get("snippet_truncated")),
         text_range=payload.get("text_range") or None,
         next=payload.get("next") or None,
+        audience_label=str(payload.get("audience_label") or "unknown"),
+        machine_authored=bool(payload.get("machine_authored")),
+        source_class=str(payload.get("source_class") or ""),
     )
 
 
@@ -232,6 +246,13 @@ def _links(derived_from: list[dict[str, Any]] | None, replaces: list[str] | None
     return {name: list(value) for name, value in given.items() if value is not None}
 
 
+def _label_fields(labels: list[str] | None, derived_from_run: str) -> dict[str, Any]:
+    """The `labels` and `derived_from_run` of a write, each sent only when given: `[]`
+    declares content from outside Loom."""
+    out: dict[str, Any] = {} if labels is None else {"labels": list(labels)}
+    return out | ({"derived_from_run": derived_from_run} if derived_from_run else {})
+
+
 def _draft_fields(change_note: str | None, expected_draft_sha256: str | None) -> dict[str, str]:
     """The `change_note` and `expected_draft_sha256` of a text write, each sent only when
     given, so a write without them carries no field a server a release behind would name
@@ -286,8 +307,9 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
     (`fields`), and `bidi_controls` when it is 0. The last page says whether the pages
     cover the whole text (`complete`) and how the read ended (`truncated`, `cut`);
     `set_changed` is true when any page read another version of the text than the
-    first. The first page's `fresh` or `fresh_unavailable` stands: a later page does not
-    read the source again."""
+    first, and `machine_authored`, in the answer and its `_meta` label, when a program
+    wrote text any page serves. The first page's `fresh` or `fresh_unavailable` stands: a
+    later page does not read the source again."""
     if len(pages) == 1:
         return pages[0]
     contents = [str(page.get("content") or "") for page in pages]
@@ -310,6 +332,10 @@ def _join_pages(pages: list[dict[str, Any]]) -> dict[str, Any]:
         joined["bidi_controls"] = controls
     if any(page.get("set_changed") for page in pages):
         joined["set_changed"] = True
+    if any(page.get("machine_authored") for page in pages):
+        joined["machine_authored"] = True
+        if meta := first.get("_meta"):
+            joined["_meta"] = {**meta, "ifc": {**meta["ifc"], "machine_authored": True}}
     start, end = first.get("range"), last.get("range")
     if start and end:
         joined["range"] = {
@@ -479,6 +505,8 @@ class KnowledgeClient:
         change_note: str | None = None,
         expected_draft_sha256: str | None = None,
         decisions: list[str] | None = None,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
@@ -515,7 +543,14 @@ class KnowledgeClient:
         on it; on `draft` the edit waits for a person, and the next one sends the
         answer's `content_sha256` as `expected_draft_sha256`. `change_note` is as `add`
         takes it. Raises `OlderReplicaError` when the server that answered did not
-        check `expected_revision`."""
+        check `expected_revision`.
+
+        `labels` names the namespaces the text came from beyond what the run read,
+        `[]` for content from outside Loom; `derived_from_run` names a run whose reads
+        it derives from. A bot's upsert that read nothing and sends neither, nor
+        `derived_from`, is refused 422 `derivation_required` once every live replica
+        records runs' reads. A server a release behind ignores them and the SDK raises
+        `NotAppliedError`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -532,6 +567,7 @@ class KnowledgeClient:
         payload.update(_links(derived_from, replaces))
         payload.update(_draft_fields(change_note, expected_draft_sha256))
         payload.update(_decisions(decisions))
+        payload.update(_label_fields(labels, derived_from_run))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -1029,10 +1065,12 @@ class KnowledgeClient:
                 return status
             left = deadline - time.monotonic()
             if left <= 0:
+                # Only a job no run has taken yet reports no stage.
+                stage = f" ({status['stage']})" if status.get("stage") else ""
                 raise TimeoutError(
-                    f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
-                    "the server, and knowledge.ingest_status follows it"
+                    f"ingestion {ingestion_id} is still {status.get('state')}{stage} after "
+                    f"{timeout_s:g}s; it continues on the server, and knowledge.ingest_status "
+                    "follows it"
                 )
             transcribing = status.get("stage") == "transcribe"
             if not transcribing:

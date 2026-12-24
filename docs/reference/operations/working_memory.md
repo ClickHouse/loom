@@ -24,7 +24,7 @@ Append text to a working-memory block, creating it when missing.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `block_key` | `str` | `'scratchpad'` | The block to append to; a missing block is created with the default size cap. |
 | `addition` | `str` | required | Text added at the end of the block. |
-| `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when the block is new. |
+| `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when either is empty. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

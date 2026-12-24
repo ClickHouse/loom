@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
@@ -68,6 +68,7 @@ vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true), Conf
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   getMemory: vi.fn(),
+  getNamespace: vi.fn(),
   verifyMemory: vi.fn(),
   memoryBacklinks: vi.fn(async () => ({ links_in: [], links_out: [] })),
   conflictKeys: vi.fn(async (): Promise<string[]> => []),
@@ -211,6 +212,61 @@ describe("MemoryInspector code mark", () => {
     const button = stillTrue((await open(CHANGED, "viewer")) as HTMLElement);
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+  });
+
+  describe("when all the linked code is gone", () => {
+    const LEFT_OUT = "Search and recall leave out a memory when all its linked code is gone.";
+    const GONE: MemoryDetail = {
+      ...CHANGED,
+      code: CHANGED.code?.map((l) => ({ ...l, state: "missing" as const })),
+    };
+    const policy = (code_change_policy?: string) =>
+      vi.mocked(api.getNamespace).mockResolvedValue({ namespace: "team", code_change_policy } as api.NamespaceInfo);
+
+    // Fails when the drawer does not say why search cannot find the memory, or how to bring it back.
+    it("says that search leaves the memory out, and that Still true brings it back", async () => {
+      policy();
+      const mark = (await open(GONE)) as HTMLElement;
+      expect(await within(mark).findByText(`${LEFT_OUT} Still true brings it back.`)).toBeInTheDocument();
+      expect(vi.mocked(api.getNamespace).mock.calls[0][0]).toEqual({ org: "dev", namespace: "team" });
+      expect(await axeViolations(mark)).toEqual([]);
+      cleanup();
+
+      // The one Still true stands beside the event, on the same drawer.
+      const beside = (await open({ ...GONE, events: [EVENT] })) as HTMLElement;
+      expect(await within(beside).findByText(`${LEFT_OUT} Still true brings it back.`)).toBeInTheDocument();
+      cleanup();
+
+      // A decision that offers Confirm has no Still true.
+      const decision = (await open({ ...DECISION, code: GONE.code })) as HTMLElement;
+      expect(await within(decision).findByText(LEFT_OUT)).toBeInTheDocument();
+    });
+
+    it("shows the mark alone while the policy loads, when it cannot be read and under flag", async () => {
+      vi.mocked(api.getNamespace).mockReturnValue(new Promise(() => {}));
+      expect(await open(GONE)).not.toHaveTextContent(LEFT_OUT);
+      cleanup();
+
+      for (const answer of [
+        () => vi.mocked(api.getNamespace).mockRejectedValue(new Error("refused")),
+        () => policy("flag"),
+      ]) {
+        answer();
+        const mark = (await open(GONE)) as HTMLElement;
+        await act(async () => {});
+        expect(mark).toHaveTextContent("Code removed: refresh_token in src/auth.py");
+        expect(mark).not.toHaveTextContent(LEFT_OUT);
+        cleanup();
+      }
+    });
+
+    it("reads no policy for a memory that the server serves", async () => {
+      policy();
+      const mark = await open({ ...GONE, pinned: true });
+      await act(async () => {});
+      expect(mark).not.toHaveTextContent(LEFT_OUT);
+      expect(api.getNamespace).not.toHaveBeenCalled();
+    });
   });
 
   it("draws no mark for current or moved code", async () => {

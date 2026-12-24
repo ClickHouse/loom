@@ -256,6 +256,18 @@ def test_no_read_is_said_only_of_a_session_read_whole(coverage: dict[str, Any], 
     assert (said in served) is bool(coverage)
 
 
+@pytest.mark.parametrize("client", ["codex", ""])
+def test_a_client_whose_calls_name_no_session_is_not_said_to_have_been_served_none(
+    client: str,
+) -> None:
+    answer = _with(client=client, silent_known=False)
+    _, first, second, *_ = cli_session.render(answer, cost=False).splitlines()
+    assert first == session_words.SESSIONLESS
+    assert second.startswith("Memory served: 9 in 5 reads")
+    bare = answer | {"reads": []}
+    assert cli_session.render(bare, cost=False).splitlines()[1:] == [session_words.SESSIONLESS]
+
+
 def test_a_cut_receipt_says_so_above_the_cost_too() -> None:
     cut = _with(coverage=RECEIPT["coverage"] | {"truncated": True})
     head, *rest = SAMPLE.splitlines()
@@ -377,9 +389,14 @@ def test_no_such_session_exits_1(wired, capsys) -> None:
 
 
 @pytest.mark.parametrize("action", [("show", SID), ("list",)])
-def test_an_older_server_is_named(wired, capsys, action: tuple[str, ...]) -> None:
-    unserved = {"detail": {"code": "UNKNOWN_OP", "message": "no operation of that name"}}
-    wired(lambda _: httpx.Response(404, json=unserved))
+@pytest.mark.parametrize(
+    "detail",
+    # The second is FastAPI's own, from a server that does not answer a missed route itself.
+    [{"code": "UNKNOWN_OP", "message": "no operation of that name"}, "Not Found"],
+    ids=["coded", "uncoded"],
+)
+def test_an_older_server_is_named(wired, capsys, detail: object, action: tuple[str, ...]) -> None:
+    wired(lambda _: httpx.Response(404, json={"detail": detail}))
     assert _run(capsys, *action) == (
         1,
         "",

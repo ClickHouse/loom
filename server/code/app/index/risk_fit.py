@@ -6,8 +6,10 @@ The fit is JSON under `loom.code_index_state` key `jit_risk_fit` for the CODE na
 `code_graph_stats` once a week for every configured namespace bound to a tracker
 namespace that is NOT restricted: the fit carries author logins and per-author counts
 derived from the QA record and is cached under the code namespace, so the gate is the
-pack's and the brief's. The read side is `stored_fit`, one point read; a namespace
-without a fit gets an `EMPTY` risk section with cause `no_fit` (or `not_bound`).
+pack's and the brief's. A namespace bound to a tracker on Loom's store gets no fit either:
+that binding reads only for a signed-in caller. The read side is `stored_fit`, one point
+read; a namespace without a fit gets an `EMPTY` risk section with cause `no_fit` (or
+`not_bound`).
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ STATE_KEY = "jit_risk_fit"
 @dataclass
 class RefitOutcome:
     namespace: str
-    status: str  # written | fresh | not_bound | restricted | no_rows | failed
+    status: str  # written | fresh | not_bound | loom_store | restricted | no_rows | failed
     n: int = 0
     positives: int = 0
     holdout_auc: float = 0.0
@@ -62,14 +64,18 @@ def refit_due(fit: dict[str, Any] | None, *, now: datetime | None = None) -> boo
 
 async def _bound_tracker_namespace(org: str, ns: str) -> tuple[str, str]:
     """(tracker_namespace, reason): the tracker namespace whose record may feed a fit
-    cached under this code namespace, or "" with `not_bound` / `restricted`."""
+    cached under this code namespace, or "" with `not_bound` / `loom_store` /
+    `restricted`."""
     from server.identity.app.namespace_classification import is_restricted
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
+    from server.tracker.app.source import tracker_source
 
     await refresh_overrides()  # the links as of the refresh interval, branches included
     tracker_ns = tracker_namespace_for(org, ns)
     if not tracker_ns:
         return "", "not_bound"
+    if await tracker_source(org, tracker_ns).reads_loom():
+        return "", "loom_store"
     if await is_restricted(org, tracker_ns):
         return "", "restricted"
     return tracker_ns, ""

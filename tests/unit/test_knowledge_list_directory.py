@@ -64,6 +64,20 @@ def _entries(*inserts: str, namespaces: tuple[str, ...] = ("team",), **kw: Any) 
     return [tuple(e) for e in found]
 
 
+def _paged(tree: list[str], size: int, **kw: Any) -> list[Any]:
+    """The entries of a folder of `tree` read `size` a page, each page after the bound of
+    the last entry of the page before it, up to the first page that is not full."""
+    paged: list[Any] = []
+    after: PathBound | None = None
+    while True:
+        page = _entries(*tree, after=after, limit=size, **kw)
+        paged += page
+        if len(page) < size:
+            return paged
+        ns, entry, is_prefix, _ = page[-1]
+        after = list_order.after_path_entry(ns, entry, is_prefix)
+
+
 @needs_clickhouse
 def test_folder_lists_documents_directly_under_and_next_segments_with_counts() -> None:
     tree = [_doc(uri) for uri in TREE]
@@ -98,6 +112,81 @@ def test_the_top_is_listed_without_a_prefix() -> None:
         ("team", "docs/", True, 6),
         ("team", "notes/", True, 1),
     ]
+
+
+@needs_clickhouse
+def test_the_slashes_after_a_scheme_end_no_folder() -> None:
+    """The first folder of `doc://kb/…` is `doc://kb/`, from the top and from every
+    prefix that ends inside `doc://`. Fails when the cut is the first '/' after the
+    prefix: the top then lists `doc:/`, which lists `doc://`, a folder with an empty
+    name, and the address is three listings away."""
+    uris = ("doc://kb/policy.md", "doc://kb/hr/leave.md", "doc://ops/x.md")
+    tree = [_doc(u) for u in (*uris, "docs/a.md", "file:///srv/runbook.md", "file:/etc/hosts")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "doc://kb/", True, 2),
+        ("team", "doc://ops/", True, 1),
+        ("team", "docs/", True, 1),
+        ("team", "file:///srv/", True, 1),
+        ("team", "file:/etc/", True, 1),
+    ]
+    under_scheme = [("team", "doc://kb/", True, 2), ("team", "doc://ops/", True, 1)]
+    for prefix in ("doc:", "doc:/", "doc://"):
+        assert _entries(*tree, prefix=prefix) == under_scheme, prefix
+    assert _entries(*tree, prefix="doc://k") == under_scheme[:1]
+    assert _entries(*tree, prefix="doc://kb/") == [
+        ("team", "doc://kb/hr/", True, 1),
+        ("team", "doc://kb/policy.md", False, 1),
+    ]
+    assert _entries(*tree, prefix="file://") == [("team", "file:///srv/", True, 1)]
+
+
+@needs_clickhouse
+def test_a_scheme_is_an_ascii_letter_then_ascii_letters_digits_plus_dot_or_hyphen() -> None:
+    """Each character a scheme holds, in each place it holds it: the five addresses that
+    start with a scheme, one of a single letter among them, are counted under their
+    first folder, and the two that start with a digit or with letters outside ASCII
+    under the folder that ends at their first '/'. Fails when the pattern takes fewer
+    characters (lowercase letters alone list `s3:/`, `git+ssh:/`, `X-a.1:/` and `HTTP:/`;
+    two characters or more list `c:/`) or more (a digit first lists `1a://h/`, any letter
+    lists `док://kb/`)."""
+    schemes = ("s3://bucket/key.md", "git+ssh://host/r.md", "X-a.1://h/p.md", "HTTP://h/p.md")
+    tree = [_doc(u) for u in (*schemes, "c:/data/a.md", "1a://h/p.md", "док://kb/a.md")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "1a:/", True, 1),
+        ("team", "HTTP://h/", True, 1),
+        ("team", "X-a.1://h/", True, 1),
+        ("team", "c:/data/", True, 1),
+        ("team", "git+ssh://host/", True, 1),
+        ("team", "s3://bucket/", True, 1),
+        ("team", "док:/", True, 1),
+    ]
+
+
+@needs_clickhouse
+def test_an_empty_segment_past_the_scheme_is_a_folder() -> None:
+    """A doubled '/' inside a path names a folder with an empty name, which lists what is
+    under it, and an address that ends at its authority is a document of the top. Fails
+    when the scheme's rule reaches past the start of an address (`m/doc://kb/z.md`, whose
+    first segment is shorter than a scheme start, then lists under `m/doc:/` at the top),
+    or when an address with no '/' after its scheme is listed as a folder."""
+    uris = ("docs//x.md", "docs/y.md", "https://example.com", "https://example.com/a//b.md")
+    tree = [_doc(u) for u in (*uris, "m/doc://kb/z.md")]
+    assert _entries(*tree, prefix="") == [
+        ("team", "docs/", True, 2),
+        ("team", "https://example.com", False, 1),
+        ("team", "https://example.com/", True, 1),
+        ("team", "m/", True, 1),
+    ]
+    assert _entries(*tree, prefix="docs/") == [
+        ("team", "docs//", True, 1),
+        ("team", "docs/y.md", False, 1),
+    ]
+    assert _entries(*tree, prefix="docs//") == [("team", "docs//x.md", False, 1)]
+    assert _entries(*tree, prefix="https://example.com/a/") == [
+        ("team", "https://example.com/a//", True, 1)
+    ]
+    assert _entries(*tree, prefix="m/") == [("team", "m/doc:/", True, 1)]
+    assert _entries(*tree, prefix="m/doc:/") == [("team", "m/doc://", True, 1)]
 
 
 @needs_clickhouse
@@ -139,16 +228,37 @@ def test_pages_cover_every_entry_once() -> None:
     whole = _entries(*tree, namespaces=("n1", "n2"), prefix="")
     assert len(whole) == 10
     for size in range(1, 6):
-        paged: list[Any] = []
-        after: PathBound | None = None
-        while True:
-            page = _entries(*tree, namespaces=("n1", "n2"), prefix="", after=after, limit=size)
-            paged += page
-            if len(page) < size:
-                break
-            ns, entry, is_prefix, _ = page[-1]
-            after = list_order.after_path_entry(ns, entry, is_prefix)
-        assert paged == whole, size
+        assert _paged(tree, size, namespaces=("n1", "n2"), prefix="") == whole, size
+
+
+@needs_clickhouse
+def test_pages_cover_every_entry_once_under_schemes() -> None:
+    """Addresses of one scheme with one, two and three slashes after it, read 1 to 4
+    entries a page: the pages hold each entry of one page of 500 once. Fails when only
+    a scheme's `//` ends no folder: `ab:/z/w.md` is then listed under `ab:/`, a prefix
+    of the addresses under `ab://x/`, and the page after it continues at `ab:0`, past
+    every `ab://` address.
+
+    From `ab:/`, a prefix that ends at the scheme start of `ab:/z/w.md` and inside those
+    of the other four `ab:` addresses, pages of one entry hold the four entries of the
+    five addresses once, and their counts add up to five. Fails when the '/' is looked
+    for after the prefix whenever there is one: `ab://` then counts four of them."""
+    uris = ["ab.md", "ab:/z/w.md", "ab://solo", "ab://x/y.md", "ab://x/z.md", "ab:///q/r.md"]
+    tree = [_doc(u) for u in (*uris, "abc/d.md")]
+    whole = _entries(*tree, prefix="")
+    assert whole == [
+        ("team", "ab.md", False, 1),
+        ("team", "ab:///q/", True, 1),
+        ("team", "ab://solo", False, 1),
+        ("team", "ab://x/", True, 2),
+        ("team", "ab:/z/", True, 1),
+        ("team", "abc/", True, 1),
+    ]
+    for size in range(1, 5):
+        assert _paged(tree, size, prefix="") == whole, size
+    paged = _paged(tree, 1, prefix="ab:/")
+    assert paged == whole[1:5]
+    assert sum(count for *_, count in paged) == 5
 
 
 @needs_clickhouse
@@ -256,7 +366,9 @@ class _Capture:
         return []
 
 
-# The list statement by time with every term, as `list_with_chunk_counts` writes it.
+# The list statement by time with every term, as `list_with_chunk_counts` writes it. Its
+# namespace term is the label scope's (`label_scope.where`): the plain filter of the one
+# namespace listed, with nothing to leave out of it.
 _LIST_STATEMENT = (
     "\n"
     "        SELECT namespace, source_uri, superseded_at, tags,\n"
@@ -274,7 +386,7 @@ _LIST_STATEMENT = (
     "               JSONExtractString(metadata, 'ingested_format') AS ingested_format,\n"
     "               version, protected_at, revision\n"
     "        FROM loom.documents FINAL\n"
-    "        WHERE org = {org:String} AND namespace IN {ns:Array(String)}\n"
+    "        WHERE org = {org:String} AND (namespace = {ls_t0:String})\n"
     "               AND hasAll(arrayMap(t -> lowerUTF8(t), tags), arrayMap(t -> lowerUTF8(t), "
     "{tags:Array(String)})) AND NOT hasAny(tags, {tags_none:Array(String)}) AND dated_at >= "
     "{dated_since:DateTime} AND dated_at <= {dated_until:DateTime} AND (startsWith(source_uri,"

@@ -101,6 +101,25 @@ RECENT = ("skipped", "order_recent")
                 "catalog": FILTERED,
             },
         ),
+        *(
+            (
+                {"query": "", name: value},
+                {
+                    "memory": FILTERED,
+                    "knowledge": None,
+                    "profile": FILTERED,
+                    "conversations": FILTERED,
+                    "tracker": FILTERED,
+                    "live": FILTERED,
+                    "catalog": FILTERED,
+                },
+            )
+            for name, value in (
+                ("facets", {"state": "closed"}),
+                ("linked_to", {"address": "issues/1.md"}),
+                ("not_linked", {"relations": ["fixes"], "direction": "in"}),
+            )
+        ),
         (
             {"query": "", "contains": "ERR_42"},
             {

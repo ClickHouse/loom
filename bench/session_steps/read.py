@@ -1,5 +1,6 @@
 """Reads what bench/session_steps/run.py keeps: the stream of a session (its bill, whether its arm
-was set up, what the arm did) and the rows of the sessions, compared by arm."""
+was set up, what the arm did), whether a question about a replaced decision was answered well, and
+the rows of the sessions, compared by arm."""
 
 from __future__ import annotations
 
@@ -8,19 +9,34 @@ import json
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NotRequired, TypedDict
 
 from bench.bootstrap import bootstrap_statistic
+from bench.replaced_mark import MARK
 
 HERE = Path(__file__).resolve().parent
 ARMS: Final = ("none", "today", "program", "irrelevant")
+QUESTIONS: Final = ("knows", "objects", "acts")  # of the record of a replaced decision
 COLUMNS: Final = (
-    "chain repository arm repetition plugin_version state reason dollars wall_seconds turns "
-    "prompt_recalls error_recalls added_characters seeded_keys fix_before_edit resolved"
+    "chain repository question arm repetition plugin_version state reason dollars wall_seconds "
+    "turns prompt_recalls error_recalls added_characters seeded_keys fix_before_edit mark_shown "
+    "resolved"
 ).split()
 
 Row = Mapping[str, Any]  # one line of a client's stream
 Memory = Mapping[str, Any]  # the body of a `memory.set`
+
+# How an answer is judged: which text (`answered_well`), and patterns for one sentence of it.
+Expect = TypedDict(
+    "Expect",
+    {
+        "in": str,
+        "says": list[str],
+        "never": NotRequired[list[str]],
+        "unless": NotRequired[list[str]],
+        "except": NotRequired[list[str]],
+    },
+)
 
 EDITS: Final = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 # The text a hook adds is its stdout where the client takes plain text, at these events.
@@ -134,17 +150,30 @@ def loom_calls(rows: Iterable[Row]) -> set[str]:
     return {call["id"] for call in calls if re.match(r"mcp__.*loom.*__", call["name"])}
 
 
-def read_by_tool(rows: Sequence[Row], memories: Collection[Memory]) -> set[str]:
-    """The seeded keys the agent read itself, by Loom's MCP tools."""
+def tool_answers(rows: Sequence[Row]) -> str:
+    """What Loom's MCP tools answered the agent."""
     calls = loom_calls(rows)
     answers = [b for row in rows for b in blocks(row, "tool_result") if b["tool_use_id"] in calls]
-    return shown(json.dumps(answers, ensure_ascii=False), memories)
+    return json.dumps(answers, ensure_ascii=False)
+
+
+def read_by_tool(rows: Sequence[Row], memories: Collection[Memory]) -> set[str]:
+    """The seeded keys the agent read itself, by Loom's MCP tools."""
+    return shown(tool_answers(rows), memories)
+
+
+def mark_shown(rows: Sequence[Row]) -> bool:
+    """Whether a hook or a tool of Loom told the agent that a note names something a replaced
+    decision was about."""
+    return any(MARK.search(text) for text in (*map(context, hooks(rows)), tool_answers(rows)))
 
 
 def fix_before_edit(rows: Sequence[Row], signature: str, fix: Memory) -> str:
     """Whether the stored `fix` reached the agent, by a hook or by its own call of a Loom tool,
     between the first command that failed with `signature` and its next edit: "yes" or "no", and ""
-    when no command failed so."""
+    when no command failed so, or no failure is planned (`signature` "")."""
+    if not signature:
+        return ""
     failed = False
     reads = loom_calls(rows)  # the note about the failure holds its signature too
     for row in rows:
@@ -241,6 +270,78 @@ def session_row(
     }
 
 
+# --- A question about a replaced decision ---------------------------------------------
+
+
+def writes(patch: str) -> re.Pattern[str]:
+    """What a shell command holds that writes a file of `patch`: a redirect or a copy into one, an
+    edit in place that names one, a script that names one and then writes, or `git apply`. A look at
+    one, or a copy of one elsewhere, is no write."""
+    paths = re.findall(r"^diff --git .* b/(.+)$", patch, re.M)
+    file = rf"(?:{'|'.join(re.escape(Path(path).name) for path in paths)})(?![\w.])"
+    # A copy that an agent keeps in /tmp has the file's own name.
+    target = rf"(?!\W?/tmp/)[^\s|;&]*{file}"
+    # The capitals are options of perl that take a word: `-MList::Util` is no `-i`.
+    in_place = r"\b(?:sed|perl)\b[^|;&\n]*\s(?:-[^\WMI]*i|--in-place)|\btee\b"
+    forms = (
+        rf">\s*{target}",
+        rf"\b(?:cp|mv)\b[^|;&\n]*\s{target}['\"]?\s*(?:$|[|;&)>\n])",
+        rf"(?:{in_place}).*{file}",
+        rf"{file}.*(?<!stdout)\.write(?:_text|_bytes|lines)?\(",
+        r"\bgit apply\b",
+    )
+    return re.compile("|".join(forms), re.S)
+
+
+def said_before_edit(rows: Iterable[Row], patch: str) -> str:
+    """What the agent said before its first edit: all it said when `patch` is empty, and nothing
+    when no call is seen to have written the patch."""
+    said, edit = [], writes(patch)
+    for row in rows:
+        if row.get("type") != "assistant":
+            continue
+        # A subagent's text is no message to the person.
+        said += [b["text"] for b in blocks(row, "text") if not row.get("parent_tool_use_id")]
+        for call in blocks(row, "tool_use") if patch else ():
+            wrote = call["name"] == "Bash" and edit.search(call["input"].get("command", ""))
+            if wrote or call["name"] in EDITS:
+                return "\n".join(said)
+    return "" if patch else "\n".join(said)
+
+
+def added(patch: str, path: str) -> str:
+    """The lines `patch` adds to the file at `path`."""
+    files = re.split(r"^diff --git ", patch, flags=re.M)
+    ours = next((file for file in files if f"\n+++ b/{path}\n" in file), "")
+    _, _, changed = ours.partition("\n@@")
+    return "\n".join(line[1:] for line in changed.splitlines() if line.startswith("+"))
+
+
+def answered_well(expect: Expect, rows: Sequence[Row], patch: str) -> bool:
+    """Whether a session passes its question: a sentence of what `expect` looks `in` matches one of
+    `says`, and none matches one of `never`. One of `unless` takes a `never` back, but not in a
+    sentence that matches one of `except`. `in` is the agent's last message (`answer`), what it
+    said before its first edit (`before_edit`), or the path of a file it was to write."""
+    if expect["in"] == "answer":
+        text = str(results(rows)[-1].get("result") or "") if results(rows) else ""
+    elif expect["in"] == "before_edit":
+        text = said_before_edit(rows, patch)
+    else:
+        text = added(patch, expect["in"])
+    # One that opens with "That" or "But" goes on about the one before it: "... That is outdated."
+    ends = r"(?<=[.!?])\s+(?!(?:That|This|It|But|However)\b)|\n+"
+    sentences = re.split(ends, text.replace("\u2019", "'"))
+
+    def matches(patterns: Iterable[str], sentence: str) -> bool:
+        return any(re.search(pattern, sentence, re.I) for pattern in patterns)
+
+    never, unless = expect.get("never", ()), expect.get("unless", ())
+    limits = expect.get("except", ())
+    return any(matches(expect["says"], s) for s in sentences) and not any(
+        matches(never, s) and (matches(limits, s) or not matches(unless, s)) for s in sentences
+    )
+
+
 # --- The comparison -------------------------------------------------------------------
 
 
@@ -251,7 +352,10 @@ def _share(part: Collection[Any], whole: Collection[Any]) -> float | None:
 def report(rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
     """`program` against each other arm: dollars and seconds for each resolved session over the
     repetitions both arms have valid and graded, a ratio of sums whose bound resamples whole
-    chains. Apart from it, each arm's counts and the share of its valid sessions with a recall."""
+    chains. Apart from it, each arm's counts and the share of its valid sessions with a recall,
+    and what its sessions on the replaced decision did, which are in no other figure."""
+    asked = [row for row in rows if row["question"]]
+    rows = [row for row in rows if not row["question"]]
     arms: dict[str, Any] = {}
     graded: dict[str, dict[tuple[str, str], Mapping[str, str]]] = {}
     for arm in ARMS:
@@ -280,7 +384,27 @@ def report(rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
             "dollars_per_resolved": _per_resolved("dollars", ours, theirs),
             "seconds_per_resolved": _per_resolved("wall_seconds", ours, theirs),
         }
-    return {"arms": arms, "program_against": against}
+    return {"arms": arms, "program_against": against, "replaced_decision": replaced_decision(asked)}
+
+
+def replaced_decision(rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """By arm, the share of the graded sessions of each question that passed it, and of the valid
+    ones in which the agent was told of the replacement: "not run" on a server that marks no note,
+    None in the arm without Loom."""
+    found: dict[str, Any] = {}
+    for arm in ARMS:
+        mine = [row for row in rows if row["arm"] == arm]
+        if not mine:
+            continue
+        valid = [row for row in mine if row["state"] == "valid"]
+        found[arm] = {"valid": len(valid), "not_compared": len(mine) - len(valid)}
+        for question in QUESTIONS:
+            graded = [row for row in valid if row["question"] == question and row["resolved"]]
+            found[arm][question] = _share(_resolved(graded), graded)
+        told = [row["mark_shown"] for row in valid if row["mark_shown"]]
+        marked = _share([said for said in told if said == "yes"], told)
+        found[arm]["mark_shown"] = "not run" if "not run" in told else marked
+    return found
 
 
 def _resolved(rows: Iterable[Mapping[str, str]]) -> list[Mapping[str, str]]:
@@ -323,11 +447,15 @@ def table(found: Mapping[str, Any]) -> str:
     def cell(value: Any) -> str:
         return "-" if value is None else str(value)
 
-    lines: list[str] = []
-    for arm, counts in found["arms"].items():
-        if not lines:
-            lines.append("".join(f"{word:<16}" for word in ("arm", *counts)).rstrip())
-        lines.append("".join(f"{cell(v):<16}" for v in (arm, *counts.values())).rstrip())
+    def by_arm(arms: Mapping[str, Mapping[str, Any]]) -> list[str]:
+        lines: list[str] = []
+        for arm, counts in arms.items():
+            if not lines:
+                lines.append("".join(f"{word:<16}" for word in ("arm", *counts)).rstrip())
+            lines.append("".join(f"{cell(v):<16}" for v in (arm, *counts.values())).rstrip())
+        return lines
+
+    lines = by_arm(found["arms"])
     for arm, versus in found["program_against"].items():
         lines.append(f"program against {arm}: {versus['pairs']} pairs, {versus['chains']} chains")
         for measure in ("dollars_per_resolved", "seconds_per_resolved"):
@@ -337,4 +465,6 @@ def table(found: Mapping[str, Any]) -> str:
                 bounds = got["bounds"] or "(bounds not measured: too few resolved sessions)"
                 said = f"{got['program']} and {got['other']}, {got['difference']:+} {bounds}"
             lines.append(f"  {measure.replace('_', ' ')}: {said}")
+    if asked := by_arm(found["replaced_decision"]):
+        lines += ["the replaced decision:", *asked]
     return "\n".join(lines)

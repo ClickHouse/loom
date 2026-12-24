@@ -146,7 +146,9 @@ that answered, and their matches stay.
 native search: Drive full-text, Notion titles and Linear documents in registered
 projects. It requires the existing session-protection contract and mirrored-source
 configuration. Another person's registration or a shared ingestion credential is
-never used for this leg.
+never used for this leg. The asker is a person's own sign-in session, or their personal
+agent token ("My coding agent") that carries `live_accounts` and that token's assistant
+answers ([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)).
 
 The optional `live` section contains hits marked `live=true`, with their provider,
 identifier, title and URL, and the connected source each came from (`source`: its
@@ -214,17 +216,20 @@ and the text summary names them; a held-back memory row leaves the reader block 
 
 1. **Precision floor.** Memory hits below the floor are withheld; hits from another namespace need
    `LOOM_MCP_LOOM_SEARCH_FOREIGN_MARGIN` (0.08) more. `LOOM_MCP_LOOM_SEARCH_PRECISION_FLOOR` below 0 (the default)
-   derives the floor from the embedder's calibration; 0 turns it off.
+   derives the floor from the embedder's calibration; 0 turns it off. At [another time](#at-another-time) a hit with no
+   measured similarity (`matched_on: words`, `similarity` 0, for the reasons the
+   [past-time page](memory/past-time-reads.md#search-and-ask) gives) has nothing to be judged by: this step and the
+   next keep it.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
-   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
-   drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
-   knowledge hits and the past-session turns after the best two, which quote why the fact holds (`recipe`
-   `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
-   similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
-   its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
-   another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included. A
-   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
-   recall or as Loom's output.
+   home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first; no fact is lifted
+   over a lead, or by a similarity, that was not measured. The response then drops foreign memory hits more than 0.03
+   below it, home hits more than 0.15 below it, quoted Loom recalls, foreign knowledge hits and the past-session turns
+   after the best two, which quote why the fact holds (`recipe` `verbatim` keeps every turn). At most one transcript
+   chunk stays as evidence. The comparison uses similarity, not rank, because rank includes recency and reinforcement
+   boosts. A fact the search ranks down because its code changed (moved, or left in place with nothing below it to
+   pass) never leads, even from the top, where another home fact within 0.03 of it may lead instead; it withholds
+   nothing, transcript chunks included. A session's hint note (`hint:<session>`) holds several claims: it never leads,
+   and it is not dropped as a quoted recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -337,7 +342,7 @@ ordered it in `ranked_by`. The MCP listing leaves the field out. A server a rele
 The memory section has one paragraph per hit, `[date] [key] (type) excerpt`, in the order `memory.ask` would read
 them. A decision from the scoped repository names its namespace beside its type, `(decision, <namespace>)`, and is
 placed by similarity among the home hits its search did not rank down, then moved down like a home hit when its code
-changed. A home hit ranked down for stale code (moved, or left in place with nothing below it to pass) holds no place
+changed, or when it is undecided or applies elsewhere. A home hit ranked down (moved, or left in place with nothing below it to pass) holds no place
 for a decision: a decision lands after it only when a hit below it that the search did not rank down is at least as
 similar, and the hit's `code_changed_places` counts only the home rows. A hit served short, a `kind:summary` hit served
 by its head or a `bodies="unit"` value over the body budget or whose body no read returned, ends with
@@ -446,8 +451,8 @@ answer holds or their order:
   addresses it (a document's `source_uri`, a memory's `memory_key`, an issue's `kind`,
   `number` and `url`, a catalogue card's `type` and `name`, a connected source's result's
   `id` and `url`), its `namespace`, `ref`, `next` and `source_class` where it has them,
-  and a knowledge hit under `expand` its `linked` and `linked_cut`
-  ([linked items](#linked-items)). A name that no section's hits carry answers 422
+  a knowledge hit its label (`audience_label`, `machine_authored`, `_meta`) and, under
+  `expand`, its `linked` and `linked_cut` ([linked items](#linked-items)). A name that no section's hits carry answers 422
   `VALIDATION_FAILED` with reason `unknown_field`, before any section runs. Profile hits
   and the live section's `op_results` stay whole, and a field name only they carry is
   refused.
@@ -871,34 +876,50 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 `order: "recent"` lists newest first by each document's date. A query with no word (no
 run of letters or digits) is ordered by date when the request sends `contains` or a
-filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since` or `until`), and the answer
-names it in `applied` (`field: order`, `reason: no_query`); with neither it is refused
-with 422 `ORDER_RECENT_NEEDS_A_WORD`, whose `detail.admits` names those filters and whose
-`detail.list_op` names `knowledge.list`. Each section answers the order on its own terms:
+filter (`sources`, `kinds`, `uri_prefix`, `tags`, `since`, `until`, `facets`,
+`linked_to` or `not_linked`), and the answer names it in `applied` (`field: order`,
+`reason: no_query`); with neither it is refused with 422 `ORDER_RECENT_NEEDS_A_WORD`,
+whose `detail.admits` names those filters and whose `detail.list_op` names
+`knowledge.list`. `namespaces`, `sections`, `lifecycle`, `tags_every`, `facet_counts` and
+the document filters (`formats`, `block_types`, `source_classes`, `session_ids`, `date`)
+list nothing alone. Each section answers the order on its own terms, and checks the
+filters first: one that cannot apply `sources`, `kinds`, `facets`, `linked_to` or
+`not_linked` is skipped with `filtered_out`, whatever the query holds:
 
-| Section                  | Under `sources` or `kinds`          | No word in the query                                                   | `order: "recent"` with a word                          |
-| ------------------------ | ----------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
-| Knowledge                | Applied                             | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
-| Conversations            | `skipped`, `filtered_out`           | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
-| Memory, profile, tracker | `skipped`, `filtered_out`           | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
-| Live                     | Only the selected sources are asked | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Section                  | Under `sources`, `kinds`, `facets` or a link filter                                            | No word in the query                                                   | `order: "recent"` with a word                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| Knowledge                | Applied                                                                                        | Lists every document the filters keep, newest first                    | The documents holding a word, newest first             |
+| Conversations            | `skipped`, `filtered_out`                                                                      | The turns holding `contains`, newest first; else `skipped`, `no_query` | The turns holding a word, by words alone, newest first |
+| Memory, profile, tracker | `skipped`, `filtered_out`                                                                      | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
+| Live                     | Only the selected sources are asked; `skipped`, `filtered_out` under `facets` or a link filter | `skipped`, `no_query`                                                  | `skipped`, `order_recent`                              |
 
 Ordered by date, the knowledge section reads by words alone, as `knowledge.search` does
 ([ordering by date](./knowledge.md#ordering-by-date)): no vector, no reranker, no
-similarity floor, and its leg names the reranker `skipped` with `order_recent`. Under a
-code scope the scoped repository's documents do not join it: their search ranks by
-relevance and reads no cursor. The conversations section reads by words alone too, and
-matches them as `conversation.search` does, so a query whose every word is shorter than
-three bytes finds no turn there. Each skipped leg leaves the answer `complete`. The
-knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)), and such a
-search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither the order
-nor the filters of this section apply at another time: beside `known_as_of` or `as_of`
-they are refused with 422 `PAST_TIME_UNSUPPORTED`.
+similarity floor, and its leg names the reranker `skipped` with `order_recent`. With no
+word and no `contains` it lists every document its filters keep, one hit per document,
+each unscored with `matched_by: ["filter"]`. Under `facet_counts` the counts cover every
+readable item the filters keep, whatever `top_k` and the page (`coverage.facet_counts_scope`
+is `filters`). Under a code scope the scoped repository's documents do not join it: their
+search ranks by relevance and reads no cursor. The conversations section reads by words
+alone too, and matches them as `conversation.search` does, so a query whose every word is
+shorter than three bytes finds no turn there. Each skipped leg leaves the answer
+`complete`. The knowledge section pages past `top_k` by its `cut.next` ([paging](#paging)),
+and such a search records no [knowledge gap](../architecture/knowledge-gaps.md). Neither
+the order nor the filters of this section apply at another time: beside `known_as_of` or
+`as_of` they are refused with 422 `PAST_TIME_UNSUPPORTED`.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "", "kinds": ["notion"], "top_k": 50}'
+```
+
+The open issues no change fixes yet, with their count per component:
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "", "facets": {"type": "issue", "state": "open"}, "not_linked": {"relations": ["fixes"], "direction": "in"}, "facet_counts": ["component"]}'
 ```
 
 ### Tag filters
@@ -982,6 +1003,32 @@ raise their not-applied error on such an answer.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "login timeout", "tags": ["state:closed"], "not_linked": {"relations": ["fixes"], "direction": "in"}}'
+```
+
+### Facet filters and counts
+
+`facets`, `facet_counts` and `facet_values` filter and count the knowledge section as
+they do on `knowledge.search` ([facets](./knowledge.md#facets)). Only knowledge items
+carry facets, so under `facets` memory, profile, conversations, tracker, catalogue cards
+and live sources are not searched: each leg is `skipped` with `filtered_out`. `facet_counts`
+alone filters nothing and skips no section. The counts are the answer's top-level
+`facet_counts`, over every readable item that passes the filters and exact-text
+predicates, whatever the ranking; a count that left items out, could not be read or ran
+past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
+facet that `knowledge.search` would refuse fails the call with the same 422 and reason
+before any section runs, and a time field beside either is refused with 422
+`facet_past_time`. A count over a person field where a namespace the search reads turned
+[person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
+`person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
+naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'
+`loom_search` schemas do not list the fields; a call that sends them is served.
+`loom_search`'s text prints each counted field's first values fenced as data, since the
+values come from the items' own text.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "checkout outage", "facets": {"severity": "high"}, "facet_counts": ["component"]}'
 ```
 
 ### Reviewed rows only
@@ -1108,7 +1155,7 @@ working memory, profile, pins or a guide change.
   `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
   cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 - `private_notes` holds the caller's own
-  [private notes](../architecture/security.md#private-notes) about the pack's namespace. Only their owner's pack has
+  [private notes](namespaces-and-sharing.md#private-notes) about the pack's namespace. Only their owner's pack has
   the section: anybody else's is, byte for byte, the one without notes. It opens with the line
   `Private notes (only for PERSON; do not repeat them in team notes)`, and a note reads
   `- [memory:<home>/<key> by=<writer>] (private) <text>`; one kept for a branch reads

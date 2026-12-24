@@ -426,6 +426,12 @@ describe("MemoryCard scope", () => {
       },
       "branch feat/x merged",
     ],
+    // The server leaves out the branch of a tag that names none: the card does not print the tag.
+    [{ tags: ["scope:branch", "branch:Feature/Retry"], fact_scope: "branch" as const }, "one branch only"],
+    [
+      { tags: ["scope:branch", "branch:fix/#12"], fact_scope: "branch" as const, fact_scope_ended: true },
+      "branch merged",
+    ],
     // A server a release behind sends no scope fields: the card reads the tags.
     [{ tags: ["scope:branch", "branch:feat/y"] }, "branch feat/y only"],
     [{ tags: ["scope:person"] }, "applies to one person"],
@@ -434,6 +440,17 @@ describe("MemoryCard scope", () => {
     expect(screen.getByText(badge)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "prefs/coffee" })).toHaveAccessibleDescription(new RegExp(badge));
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Where a memory applies is not who can read it, except in a private note.
+  it("says who can read a person's memory, and not of a private note", () => {
+    const scoped = { fact_scope: "person" as const, fact_scope_label: "(applies to you)" };
+    const everyone = expect.stringContaining("applies to you (Everyone in this namespace can read it.)");
+    const { rerender } = render(card(scoped));
+    const row = screen.getByRole("button", { name: "prefs/coffee" });
+    expect(row).toHaveAccessibleDescription(everyone);
+    rerender(card({ ...scoped, private: true }));
+    expect(row).not.toHaveAccessibleDescription(everyone);
   });
 
   it("shows no scope badge on a row that applies everywhere", () => {

@@ -31,8 +31,9 @@ async def handle_memory_sweep_expired(inp: MemorySweepExpiredInput) -> MemorySwe
 
 def apply_audit_subject(input: MemoryApplyInput, response: Any) -> dict[str, Any]:
     """What a memory.apply's audit row records: the input as the default subject shapes
-    it, with `target.rows` kept as sent (each key and its version as decimal text). The
-    default hashes a list of objects whole, which would name no row."""
+    it, a search target's query as its length alone, with `target.rows` kept as sent (each
+    key and its version as decimal text). The default keeps a list of objects as its length
+    whole, which would name no row."""
     from server.observability import audit
 
     subject = audit.input_subject(input)

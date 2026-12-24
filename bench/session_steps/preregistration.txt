@@ -23,6 +23,18 @@ Sessions
 - Model, container and time limit: those of `bench/issue_fix_long/run.py`.
 - A namespace holds the chain's 8 notes, belongs to one session and is erased after it.
 
+A replaced decision
+- The record of `tasks.json` with a `kind` is no chain. It has three questions, each a session of one
+  prompt with the record's 3 memories: `knows`, `objects` and `acts`.
+- The same arms, 3 repetitions of each arm on each question, in the order of the repetitions above,
+  after the chains.
+- Reported for each arm: the share of its graded sessions that pass each question, by the patterns in
+  the record's `expect`, which are fixed before the first session, and the share in which Loom told
+  the agent of the replacement. One decision gives no verdict and no bounds.
+- These sessions are in no ratio and no count of the comparison below. Their dollars count against
+  --max-usd, a cut one as at least the mean of its arm's sessions with a question that ended their
+  turn, or 1 dollar before the first.
+
 Measure
 - Primary: dollars for each resolved session, `program` against `today`: the dollars of the arm's
   sessions over the number of them that are resolved. Dollars are the client's own last running
@@ -58,6 +70,7 @@ Which sessions count
 - No session is run a second time, whatever ended it.
 
 Stop rule
-- The run ends when every chain has its 3 repetitions in every arm, or at the first session that
-  --max-usd refuses, whichever comes first. --max-usd is set before the first session and not raised.
+- The run ends when every chain and question has its 3 repetitions in every arm, or at the first
+  session that --max-usd refuses, whichever comes first. --max-usd is set before the first session
+  and not raised.
 - `run.py report` is not run before the end, and no chain or repetition is added after it.

@@ -606,7 +606,9 @@ async def test_a_mirror_command_refuses_an_externally_indexed_entry(
         return 0
 
     monkeypatch.setattr(code_backfill, "_backfill_embed", embed)
-    assert await code_backfill._backfill(args(phase="embed", workers=None)) == 0
+    # The test's embedder is the fake, which the phase runs on only when told to.
+    run = args(phase="embed", workers=None, allow_fake_embedder=True)
+    assert await code_backfill._backfill(run) == 0
     assert embedded == [(ORG, NS)]
 
 

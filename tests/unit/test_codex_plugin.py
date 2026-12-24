@@ -91,6 +91,20 @@ def test_codex_wiring_matches_on_codex_tool_names() -> None:
     assert not any(m in {"Read", "Grep", "Read|Grep|Bash"} for m in pre)
 
 
+def test_the_code_note_starts_after_the_code_tools_and_loom_op() -> None:
+    """An op the listing leaves out, such as `code.callees`, is reached only through
+    `loom_op`: a matcher without it leaves that answer with no line on edited files."""
+    (group,) = (
+        g
+        for g in _hooks(CODEX / "hooks" / "hooks.json")["PostToolUse"]
+        if "loom-code-note.mjs" in g["hooks"][0]["command"]
+    )
+    for tool in ("loom_code_symbol", "loom_op"):
+        assert re.fullmatch(group["matcher"], f"mcp__loom__{tool}"), tool
+    for other in ("mcp__loom__loom_search", "mcp__github__loom_op"):
+        assert not re.search(group["matcher"], other), other
+
+
 def test_session_start_matcher_takes_every_source() -> None:
     """Codex matches a SessionStart group on the start's `source`, and starts a forked
     thread with `fork`: a matcher without it never runs the start hook for a fork, which

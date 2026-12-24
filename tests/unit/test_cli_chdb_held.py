@@ -13,7 +13,6 @@ that connect would end instead."""
 from __future__ import annotations
 
 import argparse
-import asyncio
 import sys
 import types
 from collections.abc import Callable
@@ -32,7 +31,7 @@ from server.settings import settings
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     """LOOM_STORAGE=chdb on a directory whose engine refuses the open with the code a held
-    one gives (76), behind a fresh client: the line a command exits with."""
+    one gives (76), behind a fresh client: the reason Loom gives."""
 
     def refuse(**_: object) -> Any:
         raise RuntimeError("Code: 76. DB::Exception: Cannot lock file /x/status")
@@ -44,10 +43,7 @@ def held(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     monkeypatch.setattr(clickhouse_connect, "get_client", refuse)
     monkeypatch.setattr(core_ch, "get_client", lambda: client)
     monkeypatch.setattr(background, "_buffer_drainers", {})
-    return (
-        f"  ✗ could not start chDB: another process has {chdb.data_path()} open: "
-        "Loom Lite is already running there"
-    )
+    return f"another process (such as Loom Lite) has {chdb.data_path()} open"
 
 
 def _sql_access_grant(_tmp: Path) -> int:
@@ -71,10 +67,10 @@ def _provider_lock_clear(_tmp: Path) -> int:
     return provider_lock._cmd_clear(argparse.Namespace(holder="h"))
 
 
-def _tracker_feed_init(_tmp: Path) -> Any:
+def _tracker_feed_init(_tmp: Path) -> int:
     from server.cli import tracker_feed
 
-    return asyncio.run(tracker_feed._run(argparse.Namespace(feed_command="init", org="team")))
+    return tracker_feed._command(argparse.Namespace(feed_command="init", org="team"))
 
 
 @pytest.mark.parametrize(
@@ -97,7 +93,7 @@ def test_a_command_exits_with_chdbs_refusal_on_one_line(
     """A SystemExit whose code is text: the interpreter prints it and exits 1."""
     with pytest.raises(ClickHouseUnreachable) as exited:
         command(tmp_path)
-    assert exited.value.code == held
+    assert exited.value.code == f"  ✗ could not start chDB: {held}"
 
 
 def test_a_code_command_returns_its_own_exit_for_a_store_it_cannot_open(
@@ -110,13 +106,19 @@ def test_a_code_command_returns_its_own_exit_for_a_store_it_cannot_open(
 
     monkeypatch.setattr(code_run, "_setup_cli_logging", lambda: None)
     assert code_ship._cmd_ship(argparse.Namespace()) == code_ship.RETRY
-    assert capsys.readouterr().err.splitlines() == [f"loom code ship: {held.strip()}"]
+    assert capsys.readouterr().err.splitlines() == [
+        f"loom code ship: ✗ could not start chDB: {held}"
+    ]
 
 
-@pytest.mark.doctor_models_read
-def test_a_doctor_check_reports_the_refusal_as_its_line(held: str) -> None:
+def test_a_doctor_check_reports_the_refusal_on_its_line(held: str) -> None:
     """The doctor goes on past a check whose store cannot be opened: its connect, which is
-    not `connect_verified`, raises the error the check turns into its line."""
+    not `connect_verified`, raises the refusal at the pairing check (`check_authority`),
+    and the check makes it its line."""
     from server.cli import doctor
 
-    assert str(doctor._doctor_saved_configurations()).startswith("ChdbUnavailable")
+    assert doctor._doctor_settings_notices_check() == (
+        "settings_notices",
+        doctor.WARN,
+        f"not checked: ChdbUnavailable: {held}",
+    )

@@ -14,6 +14,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -685,6 +686,47 @@ def test_bodies_none_keeps_a_knowledge_hit_to_its_source() -> None:
     assert _knowledge_text("none").splitlines()[-1] == "  - [docs/retention.md]"
 
 
+def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None:
+    """Fails when a client that reads the text alone gets no facet counts, or a value the
+    text does not list is left out of its `other`."""
+    from server.transport.mcp_tools import search_answer
+
+    many = [{"value": f"part-{i}", "count": 20 - i} for i in range(12)]
+    counted = {
+        "component": {"values": many, "other_count": 5, "distinct_values": 14, "missing": 2},
+        "severity": {
+            "values": [{"value": "high", "count": 3}],
+            "other_count": 0,
+            "distinct_values": 1,
+            "missing": 0,
+        },
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    out = search_answer(payload, {"query": "q"}, "team")
+    text = str(out["content"][0]["text"]).splitlines()
+    at = text.index("Facet counts (every readable item that passes the filters):")
+    shown = ", ".join(f"part-{i} {20 - i}" for i in range(10))
+    # Each field's values are fenced as data on its line (`test_untrusted_fence.py`); the
+    # two values past the first ten (10 and 9) join the answer's own other_count.
+    unfenced = [
+        re.sub(r"<<data content [0-9a-f]{8}>> (.*) <</data [0-9a-f]{8}>>", r"\1", line)
+        for line in text[at + 1 : at + 4]
+    ]
+    assert unfenced == [
+        f"  - component: {shown}; other 24; no value 2",
+        "  - severity: high 3",
+        "  - owner: none",
+    ]
+    assert out["structuredContent"]["facet_counts"]["component"] == counted["component"]
+    # An answer without counts prints no block.
+    plain = search_answer({**payload, "facet_counts": None}, {"query": "q"}, "team")
+    assert "Facet counts" not in plain["content"][0]["text"]
+
+
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
@@ -1202,8 +1244,8 @@ def test_the_request_id_rule(answer: Any, shown: bool) -> None:
 
 
 def test_a_search_with_hits_is_unchanged() -> None:
-    """Fails when a byte of a usable result changes: it is the renderer's answer, with no
-    line and no key added."""
+    """Fails when a byte of a usable result changes: it is the renderer's answer and the
+    result's label, with no line and no other key added."""
     from server.transport import mcp_tools
 
     payload = _payload("no_block")
@@ -1212,6 +1254,19 @@ def test_a_search_with_hits_is_unchanged() -> None:
     plain["structuredContent"]["memory"]["cut"]["next"] = {
         "tool": "loom_search",
         "arguments": payload["memory"]["cut"]["next"]["arguments"],
+    }
+    # And labels the result (`_meta.ifc`, no model text): the knowledge hit carries no
+    # label, so it is listed unknown, and the two memory hits, the profile entry and the
+    # two conversation hits are counted unlabelled.
+    unknown = {"source_class": "unknown", "audience_label": "unknown", "machine_authored": False}
+    plain["_meta"] = {
+        "ifc": {
+            "source_classes": ["unknown"],
+            "audience_labels": ["unknown"],
+            "machine_authored": False,
+            "items": [{"ref": "", "namespace": "team", **unknown}],
+            "unlabelled": 5,
+        }
     }
     served = _rendered(payload)
     assert json.dumps(served, default=str) == json.dumps(plain, default=str)

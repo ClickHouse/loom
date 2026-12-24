@@ -24,6 +24,7 @@ from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK
+from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
@@ -283,6 +284,13 @@ USER_SHARED_COPY_ROWS = (
 # (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
+# The org identity source's membership rows (namespace '', `org-identity` and
+# `org-identity-direct`, `server.knowledge.domain.org_identity`) that name any of the
+# user's spellings (`spellings`, lower-cased, as the members are stored).
+ORG_IDENTITY_MEMBERS = (
+    "namespace = '' AND source_id IN ('org-identity', 'org-identity-direct') "
+    "AND hasAny(members, {spellings:Array(String)})"
+)
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased
@@ -556,6 +564,15 @@ DECISION_PERSON = (
     f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
     f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
 )
+# An entity record of the user: one holding a person key of one of their verified emails
+# (`saga_steps.verified_contact_keys`), or written under their user id. Every version
+# counts: an older version that held the email is theirs too. No one skip index serves the
+# OR of the two columns, so the census counts each branch apart (`Substrate.user_branches`).
+ENTITY_PERSON_BRANCHES = (PERSON_KEYS_SQL, USER_RECORD_SQL)
+ENTITY_PERSON = f"({' OR '.join(ENTITY_PERSON_BRANCHES)})"
+# An entity pair of the user: one naming a record of theirs (a pair copies its records'
+# person keys), or one the user decided or revoked.
+ENTITY_PAIR_PERSON = f"({PERSON_KEYS_SQL} OR {DECISION_PERSON})"
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
@@ -614,6 +631,22 @@ def label_actors(spellings: Iterable[str]) -> list[str]:
     mutation."""
     kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
     return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
+def user_params(
+    org: str, uid: object, spellings: Sequence[str], contact_keys: Sequence[str]
+) -> dict[str, Any]:
+    """What the user predicates of a user-scope census bind (`census.table_residue`,
+    `census.document_residue`): the user id, the user's spellings lower-cased, the
+    principals their labels carry, their person entity's ends and their entity person
+    keys."""
+    return {
+        "uid": uid,
+        "spellings": list(spellings),
+        "label_actors": label_actors(spellings),
+        **person_ends(org, spellings),
+        "contact_keys": list(contact_keys),
+    }
 
 
 def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:

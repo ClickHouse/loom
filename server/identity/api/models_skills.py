@@ -302,6 +302,8 @@ class SkillGetInput(ReplyResume, PerItemInput, AudienceInput):
     revision: int = Field(default=0, ge=0, le=2**32 - 1)
     # Fill `history` with every act recorded on a namespace's skill; default false.
     history: bool = False
+    # Include the approvals of this revision in a writer's history read.
+    include_reviews: bool = False
     # A record time: read the revision of a namespace's skill that was published at
     # that time. Its text is under `content` only while it is still the published
     # revision, and under `unserved_content` otherwise. Not with a `revision`, and not
@@ -386,6 +388,13 @@ class SkillEvidenceEntry(BaseModel):
     # consolidation into a summary that exists is available; a deleted, rejected or
     # redacted one is not.
     available: bool
+
+
+class SkillApproval(BaseModel):
+    # The person who approved the revision and whether they did so as an administrator.
+    actor: str
+    admin: bool
+    at: datetime
 
 
 class SkillGetOutput(AudienceEcho):
@@ -497,6 +506,12 @@ class SkillGetOutput(AudienceEcho):
     # its note; empty for a caller who may not write to the namespace. With
     # `known_as_of`, the acts recorded by that time.
     history: list[SkillHistoryEntry] = Field(default_factory=list)
+    # With history and include_reviews, the approvals of this revision alone.
+    approvals: list[SkillApproval] = Field(default_factory=list)
+    # Whether this caller can approve another person's draft.
+    can_approve: bool = False
+    # Whether this author can publish the revision an administrator approved.
+    can_publish_approved: bool = False
     # With `known_as_of`: when the answered revision became the published one.
     recorded_at: datetime | None = None
     # With `known_as_of`: `current` when the revision published then is the published
@@ -681,6 +696,34 @@ class SkillDeleteOutput(BaseModel):
     # Whether the table holds no row this delete removes. False while its removal,
     # started by this call or an earlier one, is not done: repeat the call to check.
     text_removed: bool
+
+
+class SkillReviewInput(BaseModel):
+    """Approve another person's draft or publish your draft after an administrator approved it.
+
+    A writer's approval records their review. An administrator's approval also lets
+    the author publish that exact revision. Both actions require a personal call.
+    """
+
+    org: str
+    namespace: str
+    # The skill name in the namespace that owns the draft.
+    name: str = Field(min_length=1, max_length=512)
+    # The open draft's revision number from `skill.get`.
+    revision: int = Field(gt=0, le=2**32 - 1)
+    # The `content_sha256` returned by `skill.get` for the files you reviewed.
+    approved_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # Use `approve` to record a review or `publish` to serve your approved draft.
+    action: Literal["approve", "publish"]
+
+
+class SkillReviewOutput(BaseModel):
+    # The revision reviewed.
+    revision: int
+    # Whether an administrator approved this revision.
+    admin_approved: bool
+    # Whether readers can now use this revision.
+    published: bool
 
 
 class SkillDecideInput(PerItemInput, AudienceInput):

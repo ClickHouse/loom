@@ -12,6 +12,7 @@ import {
   kindLabel,
   LAST_FULL_LISTING,
   linearDataSetNames,
+  missingScopesLines,
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
@@ -24,11 +25,14 @@ import {
   ROLLING_NOT_MINED,
   rpsWords,
   SHOW_ITS_DOCUMENTS,
+  recordingReadsRows,
   sourceConfigText,
   sourceItemText,
   syncBadge,
   trackerItemText,
   turnTimesLine,
+  UNSHARE_BOUND_LABEL,
+  unshareLine,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
@@ -102,6 +106,8 @@ export function Overview({
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
   const copyAge = rolling ? rollingAgeLine(detail) : "";
+  // A page store source's bound on serving a page unshared from its integration.
+  const unshare = hidden ? null : unshareLine(detail);
   return (
     <div className="space-y-4">
       <CardBlock
@@ -115,6 +121,12 @@ export function Overview({
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
+      {detail.kind === "recording" &&
+        missingScopesLines(detail).map((line) => (
+          <p key={line} className="text-sm">
+            {line}
+          </p>
+        ))}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
         {archived && (
@@ -190,6 +202,12 @@ export function Overview({
               ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
+        ) : detail.kind === "recording" ? (
+          recordingReadsRows(detail.config).map((row) => (
+            <MetaRow key={row.label} label={row.label}>
+              {row.value}
+            </MetaRow>
+          ))
         ) : detail.items?.length ? (
           <MetaRow label="Reads" mono>
             {detail.items.map((item) => {
@@ -215,6 +233,12 @@ export function Overview({
           ))}
         {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
         {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {unshare && (
+          <MetaRow label={UNSHARE_BOUND_LABEL} tone={unshare.warn ? "warn" : "default"}>
+            {unshare.text}
+            {unshare.warn && <div>{unshare.warn}</div>}
+          </MetaRow>
+        )}
         {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
           <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
         )}

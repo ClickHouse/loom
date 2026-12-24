@@ -32,6 +32,7 @@ async def run_pass() -> PassResult:
         )
     if pg.enabled():
         await _read_slack_follow()
+        await _read_unshare()
     return result
 
 
@@ -49,6 +50,20 @@ async def _read_slack_follow() -> None:
         logger.warning("slack follow times unread: %s", e)
         return
     otel_probes.hold_slack_follow([_follow_times(d) for d in details])
+
+
+async def _read_unshare() -> None:
+    """When each active page store source passes its unshare bound, for
+    `loom.knowledge.unshare_pass_overdue_seconds`, read from Postgres as the Slack follow
+    times are (`_read_slack_follow`)."""
+    from server.observability import otel_probes
+
+    try:
+        dues = await sources.unshare_due_bys(limit=otel_probes.UNSHARE_LIMIT)
+    except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
+        logger.warning("unshare times unread: %s", e)
+        return
+    otel_probes.hold_unshare(dues)
 
 
 def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:

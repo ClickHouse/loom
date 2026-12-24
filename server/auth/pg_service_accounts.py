@@ -16,7 +16,7 @@ from typing import Any
 from server.core import mode_steps, pg
 from server.core.errors import ValidationError
 from server.core.grant_sql import LIVE_GRANT
-from server.core.pg_registry import folded
+from server.core.pg_registry import folded, folded_or_wide
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +166,20 @@ async def creator_row(
         max_bytes,
     )
     return None if row is None else _naive(row)
+
+
+async def subjects_like(org: str, subject: str) -> list[str]:
+    """The Postgres read of `service_accounts._subjects_like`."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org, subject]):
+        return []
+    rows = await pg.fetch(
+        "SELECT sa_subject FROM loom.service_accounts WHERE org = $1 "
+        f"AND {folded_or_wide('sa_subject', '$2')}",
+        org,
+        subject,
+    )
+    return [str(r["sa_subject"]) for r in rows]
 
 
 # The unrevoked tokens of org `$1` that `$2`, a lower-cased creator, made and that read

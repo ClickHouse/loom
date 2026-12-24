@@ -2,7 +2,14 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, post } from "../api";
-import type { AttributionPreview, GrantRole, OptOutEntry, RequestOpts, SharedSettingsFields } from "../api";
+import type {
+  AttributionPreview,
+  GrantRole,
+  OptOutEntry,
+  PersonGrouping,
+  RequestOpts,
+  SharedSettingsFields,
+} from "../api";
 import type { DocumentRulesOut } from "./knowledge";
 import { COLLECTIONS_PAGE } from "../lib/collections";
 
@@ -51,6 +58,9 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** "deny" when facet counts and group-by on its person facets are refused; null when it
+   *  could not be read, absent from a server a release behind. */
+  facet_person_grouping?: PersonGrouping | null;
 }
 
 /** `collection.settings_set`'s answer: the archive as stored, and the count of the call's

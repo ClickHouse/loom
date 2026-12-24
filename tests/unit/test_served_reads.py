@@ -144,7 +144,7 @@ def test_a_sentinel_agent_with_a_named_consumer_records_the_consumer(
     written: list[dict[str, Any]],
 ) -> None:
     """`*` is the SDK's and MCP's cross-agent read and a pack's own: the named consumer
-    behind it is who read, so the inspector's "Recalled by" can name it."""
+    behind it is who read, so the inspector's "Served to" can name it."""
     out = SimpleNamespace(results=[_hit("a")])
     _run(_wrapped(served_reads.ask_keys, out), _search_input(agent="*"), consumer="codex")
     assert [w["agent"] for w in written] == ["codex"]

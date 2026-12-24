@@ -22,16 +22,19 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
   erasure.py         every saga step (namespace / list / user, lightweight /
-                     rewrite), census, exports, ledger reads
+                     rewrite), census, exports, ledger reads, a person's entity
+                     rows (the plan's reads, the step's deletes and counts)
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
                      checked sources: mirror access reads, chunk and search-candidate
                      statements, document reads and discovery, source history,
-                     item link end and alias reads
+                     item link end and alias reads, field-class declarations and the
+                     values items hold under a hidden field
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads
-  tracker.py         tracker links, daily roll-up, backport report and record-vector readers
+  tracker.py         tracker links, daily roll-up, backport report and record-vector
+                     readers, and the projections of a tracker binding on Loom's store
   auth.py            server/auth/: grant and revocation reads, the sign-in state's
                      compare-and-set, the JIT registry reads, SCIM reads, the
                      namespace label state reads

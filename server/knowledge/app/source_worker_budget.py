@@ -4,7 +4,8 @@
 A worker calls its upstream itself, outside every Loom process, so it cannot draw a call
 at a time as a native turn does: its turn holds a reservation instead. The claim reserves
 a share for the turn, each later exchange that asks for one renews it (`put`, `stored`,
-`commit` and `knowledge.source.worker.renew`), and the turn's last commit releases it.
+`commit`, `put_identities` and `knowledge.source.worker.renew`), and the turn's last
+commit, or an identity turn's last page, releases it.
 The share is the `sync` principal's, so every turn on one worker connection, and a native
 turn on the same budget, split one share; it runs at the rate a namespace admin declared
 for the source when there is one. The rate-limit answers an exchange reports are counted
@@ -59,12 +60,22 @@ class TurnBudget:
     declared: Declared | None
 
     @classmethod
-    def of(cls, src: KnowledgeSource, holder: str, detail: Mapping[str, Any]) -> TurnBudget:
+    def of(
+        cls,
+        src: KnowledgeSource,
+        holder: str,
+        detail: Mapping[str, Any],
+        *,
+        method_class: str = "default",
+    ) -> TurnBudget:
         """The hold of the turn `holder` on `src`, with the rate declared in `detail`, the
-        sync state its caller read. A worker turn draws one method class."""
+        sync state its caller read. A worker turn draws one method class: a document turn
+        `default`, an identity turn `identity`, so reading users and groups never spends
+        the share of the source's document reads. Both are paced to the source's declared
+        rate."""
         credential, upstream = source_draw.key_parts(src)
         declared = source_draw.declared_of(src, detail).get("default")
-        return cls(BudgetKey(src.org, credential, upstream), holder, declared)
+        return cls(BudgetKey(src.org, credential, upstream, method_class), holder, declared)
 
     async def observe(self, answers: Sequence[KnowledgeSourceWorkerRateLimitAnswer]) -> None:
         """Count each rate-limit answer of an exchange, then teach the budget all of them

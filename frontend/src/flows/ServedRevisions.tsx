@@ -1132,7 +1132,7 @@ function Figures({
 }) {
   // The server answers the reliance of a memory alone.
   const reliance: Figure[] = [
-    ["Reported as relied on", (side) => count(side.reported)],
+    ["Reported as used", (side) => count(side.reported)],
     ["Retrieved only", (side) => count(side.retrieved_only)],
     ["Reliance unknown", (side) => count(side.reliance_unknown)],
   ];

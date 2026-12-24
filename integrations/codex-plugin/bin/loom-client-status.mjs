@@ -64,6 +64,7 @@ import { lastSyncOutcome, syncGapLine } from "../lib/instructions.mjs";
 import { lastLookup } from "../lib/repo-scope.mjs";
 import { nativeMarkPath, nativeMemoryMode, nativeState, nativeStatusLine } from "../lib/native-memory.mjs";
 import { outOfDateCheck } from "../lib/out-of-date.mjs";
+import { recallSettings } from "../lib/prompt-recall.mjs";
 import { noRecallAgents, recallCounts, recallLine } from "../lib/recall-gate.mjs";
 import { readJsonFile } from "../lib/tmp-state.mjs";
 import { serverVersionMessage } from "../lib/server-version.mjs";
@@ -128,6 +129,9 @@ export async function clientStatus({
   // A prompt-recall setting that names no mode (`unknownRecallValue`); "" for
   // one that does.
   unknownRecall = "",
+  // How a recalled record is printed (`recallSettings`), where the memory plane runs: only
+  // `pointers` gets a line, whole records being the default.
+  recallFormat = "",
   // What a failed shell command does (`errorRecallSetting`), where the memory plane runs
   // in Claude Code; unset, the check is left out.
   errorRecall,
@@ -310,6 +314,8 @@ export async function clientStatus({
         "set the `prompt_recall` option or LOOM_PROMPT_RECALL to one of them",
     );
   }
+  if (recallFormat === "pointers")
+    add("recall format", "PASS", "pointers (LOOM_PROMPT_RECALL_FORMAT): one line for each record");
   if (errorRecall) add("error recall", "PASS", `${errorRecall.mode} (${errorRecall.source})`);
   if (memoryFreeAgents.length) add("memory-free subagents", "PASS", memoryFreeAgents.join(", "));
   const syncGap = syncGapLine(instructionsSync);
@@ -416,6 +422,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
               LOOM_PROMPT_RECALL: process.env.LOOM_PROMPT_RECALL,
               CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: process.env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || installRecall(),
             }),
+      recallFormat: memory ? recallSettings().format : "",
       // Codex tells no hook that a command failed.
       errorRecall:
         memory && !fixed

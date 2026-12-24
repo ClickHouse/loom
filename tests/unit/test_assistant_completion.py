@@ -113,7 +113,7 @@ def test_a_failed_check_ends_the_stream_without_a_completion(
     """The completion goes out once the checks passed: a refusal in them is the stream's
     error event, and the answer's row carries no outcome of an answer that ended."""
 
-    async def unreadable(_text: str) -> list[str]:
+    async def unreadable(_text: str, _receipts: object) -> list[str]:
         raise AssistantUpstreamError("the citation check could not run", reason="model_failed")
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)

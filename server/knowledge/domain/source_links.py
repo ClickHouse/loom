@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
-from server.knowledge.domain.sources import parse_items
+from server.knowledge.domain.sources import page_store_id, parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
 _DRIVE_FILE_RE = re.compile(r"/file(?:/u/\d+)?/d/([^/]+)")
@@ -143,6 +143,15 @@ def _notion(path: str, query: dict[str, list[str]]) -> tuple[str, dict[str, Any]
     return "notion", {"type": item_type, "id": m.group(1)}
 
 
+def notion_id(value: str) -> str:
+    """The dashed lower-case id `value` names: an id with or without its dashes, or the
+    one a page-store link names; '' for anything else, another host's link included."""
+    if found := page_store_id(value):
+        return found
+    link = _parse(value)
+    return str(link.item["id"]) if link.kind == "notion" else ""
+
+
 def _linear(path: str) -> tuple[str, dict[str, Any]] | str:
     m = _LINEAR_RE.match(path)
     if not m:
@@ -241,6 +250,7 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
+    "notion_id",
     "parse_links",
     "slack_link_addresses",
 ]

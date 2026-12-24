@@ -364,7 +364,7 @@ def _keeping_catch_up(
     """The registered code.catch_up, receipts on and every process at the coverage gate,
     its read stood in by one that lists a decision of memory `k` and keeps the position
     once the reply may leave (`keep`, given the input and the answer; by default it marks
-    the answer remembered); with the list of positions the default kept."""
+    the answer remembered); with one True per position the default kept."""
     from server.code.api.models_history import CodeCatchUpOutput
     from server.operations.registry import OPERATIONS_BY_NAME
 

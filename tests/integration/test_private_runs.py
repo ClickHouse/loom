@@ -54,20 +54,25 @@ async def _complete(team: _Team, who: str = "ann", run_id: str = RUN, **more: An
 
 
 async def _naming(team: _Team, note: dict[str, Any], namespace: str) -> set[str]:
-    """The tables with a row in `namespace` that holds the note's key or id, once every
-    write landed."""
+    """The tables with a row in `namespace` that holds the note's key or id."""
+    return await tables_holding(team, namespace, NOTE_KEY, note["memory_id"])
+
+
+async def tables_holding(team: _Team, namespace: str, *texts: str) -> set[str]:
+    """The tables with a row in `namespace` that holds one of `texts` in any column, in any
+    case, once every write landed."""
     # In a task of its own: it tags the statements of its context as the server's.
     await asyncio.create_task(read_batch._send_queued())
     await usage.drain()
     tables = (await team.held(namespace)).keys() - {"memory_current"}
     rows = await get_client().query_all(
         " UNION ALL ".join(
-            f"SELECT '{t}' AS t, countIf(multiSearchAny(formatRow('JSONEachRow', *),"
-            f" {{names:Array(String)}})) AS n FROM loom.{t}"
+            f"SELECT '{t}' AS t, countIf(multiSearchAnyCaseInsensitive(formatRow('JSONEachRow', *),"
+            f" {{texts:Array(String)}})) AS n FROM loom.{t}"
             f" WHERE org = {{org:String}} AND namespace = {{ns:String}}"
             for t in tables
         ),
-        params={"org": team.org, "ns": namespace, "names": [NOTE_KEY, note["memory_id"]]},
+        params={"org": team.org, "ns": namespace, "texts": list(texts)},
     )
     return {str(r["t"]) for r in rows if r["n"]}
 

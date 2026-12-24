@@ -308,7 +308,7 @@ def thread_turns(
 class NamespacePolicy:
     recording: bool
     retention_days: int  # the namespace's effective conversation retention; 0 = none
-    own: bool  # the caller's own namespace: only they read its sessions
+    own: bool  # the caller's own namespace
     owner_email: str
 
 

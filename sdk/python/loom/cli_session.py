@@ -49,7 +49,7 @@ from typing import Any
 from loom import _checkout
 from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import (
-    UNKNOWN_OP,
+    op_not_served,
     print_notes,
     printed_command,
     session_words,
@@ -66,6 +66,8 @@ from loom.session_words import (
     OUTCOME_WORDS,
     PARTIAL_WORDS,
     RECEIPTS_OFF,
+    SESSION_CLIENT,
+    SESSIONLESS,
     SILENT_OTHER,
     SILENT_RUNNING,
     SILENT_WORDS,
@@ -233,6 +235,8 @@ def _memory_lines(answer: Mapping[str, Any]) -> list[str]:
         lines.append(KEPT_SINCE.format(day=f"{day.day} {day:%B}"))
     if coverage["starts_before"]:
         lines.append(STARTS_BEFORE)
+    if answer["client"] != SESSION_CLIENT:
+        lines.append(SESSIONLESS)
     if not reads:
         # Each line above, and `render`'s for a cut receipt, says why a read may be missing.
         return lines if lines or coverage["truncated"] else [NOTHING_SERVED]
@@ -397,7 +401,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         return asyncio.run(_run(args, base_url, repo, branch))
     except NotFound as e:
-        if e.code != UNKNOWN_OP:
+        if not op_not_served(e):
             raise
         print(
             f"loom session {args.action}: this server has no session receipts yet", file=sys.stderr

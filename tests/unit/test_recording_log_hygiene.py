@@ -164,6 +164,45 @@ def test_nothing_a_scoped_turn_tells_holds_meeting_text_a_person_or_a_page_token
     assert [s for s in (*USERS, *store.tokens) if s.casefold() in held] == []
 
 
+SUMMARY = "## Decisions\n\nThe pricing change ships after the audit.\n\nOwner: Mira Stone"
+
+
+@pytest.mark.usefixtures("quiet_http_client")
+def test_nothing_a_turn_tells_holds_a_summary_or_a_meeting_transcript_line(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    telemetry: Any,
+    draw_scope: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A meeting with no cloud recording read from its meeting transcript and copied with
+    its summary, and a summary of a recorded meeting, tell no text of either."""
+    caplog.set_level(logging.DEBUG)
+    store.scopes = (
+        f"{SCOPES} {recording.MEETING_TRANSCRIPT_SCOPES[0]} {recording.SUMMARY_SCOPES[0]} "
+        f"{recording.SUMMARY_LIST_SCOPES[0]}"
+    )
+    world.sources = [_scoped(summaries=True)]
+    user = ORDER[0]
+    store.add_meeting(user, store.meeting("m-a", _days_ago(3), topic=TOPICS[0]))
+    store.add_summary(user, "m-a", _days_ago(3), SUMMARY, topic=TOPICS[0])
+    store.add_summary(user, "m-b", _days_ago(4), SUMMARY, topic=TOPICS[1])
+    store.meeting_transcripts["m-b"] = store.ready("m-b", _days_ago(4), topic=TOPICS[1])
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world, NAME)["summaries_written"] == 2
+    assert len(world.upserts) == 4
+    secrets = _secrets(store) + [line.casefold() for line in SUMMARY.splitlines() if len(line) > 8]
+    assert [s for s in secrets if s in _logged(caplog)] == []
+    spans, _ = telemetry
+    finished = spans.get_finished_spans()
+    urls = {s.attributes.get("http.url") or s.attributes.get("url.full") for s in finished}
+    assert f"{USER_SPAN}/meeting_summaries" in urls
+    traced = "\n".join(s.to_json() for s in finished).casefold()
+    assert [s for s in secrets if s in traced] == []
+    held = json.dumps(world.states).casefold()
+    assert [s for s in secrets if s in held] == []
+
+
 def test_the_server_traces_its_http_clients_with_the_span_url_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

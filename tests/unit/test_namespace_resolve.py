@@ -137,6 +137,34 @@ def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     assert sorted(named) == ["tracker-docs", "tracker-ops"]
 
 
+def test_past_the_stale_bound_only_a_named_namespace_is_suggested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, once the org's classification snapshot was read longer ago than the
+    stale bound, a suggestion still names a namespace that snapshot held as open."""
+    import server.identity.app.namespace_classification as nc
+    from server.settings import settings
+
+    trackers = [
+        SimpleNamespace(org="clickhouse", namespace="tracker-ops", restricted=False),
+        SimpleNamespace(org="clickhouse", namespace="tracker-docs", restricted=False),
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
+    monkeypatch.setattr(
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: {t.namespace: t for t in trackers if t.org == org},
+    )
+    now = [1000.0]
+    monkeypatch.setattr(nc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(nc, "_closed", {"clickhouse": frozenset()})
+    monkeypatch.setattr(nc, "_read_began", {"clickhouse": now[0]})
+    nobody = nr.suggestable("clickhouse", lambda org, ns: False)
+    assert sorted(nobody) == ["tracker-docs", "tracker-ops"]
+    now[0] += settings.jwt_revocation_max_stale_seconds
+    assert nr.suggestable("clickhouse", lambda org, ns: False) == []
+    assert nr.suggestable("clickhouse", lambda org, ns: ns == "tracker-ops") == ["tracker-ops"]
+
+
 # ---- the MCP gate ------------------------------------------------------------------
 
 

@@ -60,7 +60,12 @@ SILENT_WORDS: Mapping[str, str] = {
 }
 SILENT_OTHER = "for another reason"
 
+# The one client whose MCP calls name their session. A memory search that another client's agent
+# makes is filed under its connection, and in no session's receipt.
+SESSION_CLIENT = "claude-code"
+
 NOTHING_SERVED = "Loom served no memory in this session."
+SESSIONLESS = "Memory calls that named no session are not listed."
 RECEIPTS_OFF = "Memory reads are not recorded on this server. An operator can turn that on."
 KEPT_SINCE = "Memory reads before {day} are no longer kept."
 STARTS_BEFORE = "The session began before what was read; earlier steps are missing."

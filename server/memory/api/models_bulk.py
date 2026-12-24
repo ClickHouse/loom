@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -147,6 +148,8 @@ class _BulkSetEntry(BaseModel):
     # (`memory.set_from_messages`), answered once its row states its facts; None when the
     # bulk write reads them itself.
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
+    # Not on the wire: as MemorySetInput's.
+    _branch_unknown: str = PrivateAttr(default="")
 
     @field_validator("source_trace")
     @classmethod
@@ -452,6 +455,9 @@ class MemorySetFromMessagesOutput(AudienceEcho):
     # Stored undecided memories this capture's user turns decided: each a new version of
     # that memory (an adoption, memory.history shows both), not a new row.
     adopted: int = 0
+    # Extracted facts not written because they repeat one of the caller's private notes,
+    # which the team does not get.
+    dropped_private: int = 0
     # Request fields the server did not apply: unknown keys, `agent_learnings=true`
     # while memory_extract_agent_learnings is off or with a `source_class`, and
     # `proposed` and `expire_offered_before` outside the caller's own namespace.
@@ -597,6 +603,9 @@ class _BulkSetResult(BaseModel):
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
     pinned_blocker_id: str = ""
+    # What the writer should know about the entry: `branch_unknown: ...` for one with
+    # `only_for: "branch"` kept for its session, as memory.set says it. Left out when empty.
+    advisories: list[str] = Field(default_factory=list, exclude_if=operator.not_)
     # Notes on terms this entry used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, for an entry whose row states no fact: refused, locked,
@@ -695,9 +704,9 @@ class MemoryBulkGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # search reads its parent fact when no row is stored under that key, and the
     # parent answers under the id it was asked by.
     memory_keys: list[str] = Field(..., min_length=1, max_length=1000)
-    # Whitelist of output field names applied to every entry
-    # in `results` (each keeps `found`, and `resolved_from` when set). Empty = every field.
-    # See MemoryGetInput.fields.
+    # Whitelist of output field names applied to every entry in `results` (each keeps
+    # `found` and `source_class`, and `resolved_from` when set). Empty = every field. See
+    # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Record time and world time, as on memory.get: every key is answered from its
     # version history, each entry with its verdict, under one coverage block.

@@ -1,6 +1,7 @@
 """`entity.history`: a name's cluster, the decisions people made, the automatic joins and
 the joins the upgrade separated; by name (`entity`), by name prefix (`prefix`) or for
-the whole namespace.
+the whole namespace. An entity address in `entity` lists its decisions and suggestions
+(`server.memory.app.entity_address_decide.history_for_address`).
 
 Three lists page, each with its own position in one cursor
 (`server.memory.domain.entity_history_cursor`): `decisions`, `automatic_joins` and
@@ -35,6 +36,7 @@ from server.memory.api.models_entity import (
     UpgradeSeparated,
 )
 from server.memory.app import identity as identity_app
+from server.memory.app.entity_address_decide import history_for_address
 from server.memory.app.entity_views import (
     by_id,
     by_parts,
@@ -61,7 +63,7 @@ from server.memory.domain.entity_identity import (
     star,
     strategy_label,
 )
-from server.memory.domain.entity_kinds import refuse_entity_addresses
+from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import fold_case
 from server.memory.store import entity_identity as store
 from server.observability import degradations
@@ -128,7 +130,8 @@ def _lists(input: EntityHistoryInput, decided_by: str, prefix: str | None) -> se
 
 
 async def handle_entity_history(input: EntityHistoryInput) -> EntityHistoryOutput:
-    refuse_entity_addresses(entity=input.entity)
+    if names_entity_address(input.entity):
+        return await history_for_address(input)
     entity = stored_name(input.entity or "", "entity")
     prefix = fold_case(input.prefix) if input.prefix is not None else None
     decided_by = _decided_by(input, entity)

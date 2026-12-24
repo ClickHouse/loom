@@ -111,6 +111,42 @@ def test_a_statement_reads_the_sets_named_after_from_or_join(sql: str, names: se
     assert domain.referenced_sets(sql) == names
 
 
+@pytest.mark.parametrize(
+    ("sql", "may"),
+    [
+        # the table, however it is named
+        ("SELECT title FROM documents", True),
+        ("SELECT title FROM loom.documents", True),
+        ("SELECT title FROM `documents`", True),
+        ('SELECT title FROM "Documents"', True),
+        ("SELECT count() FROM memory, documents", True),
+        ("SELECT 1 FROM memory WHERE source_uri IN documents", True),
+        # an alias or a column
+        ("SELECT count() AS documents FROM memory", True),
+        # an escape, which can spell any name
+        ("SELECT title FROM `\\x64ocuments`", True),
+        ("SELECT count() FROM memory WHERE key = 'a\\d'", True),
+        # forms ClickHouse lexes otherwise than a scan of quotes and comments would: Unicode
+        # quotes, which open a literal or a name, and `$` inside a bare word
+        ("SELECT \u2018--\u2019 AS x, title FROM documents", True),
+        ("SELECT 1 AS \u201ca'\u201d, title FROM documents WHERE 'b' = 'b'", True),
+        ("SELECT 1 AS a$t$, title FROM documents WHERE a$t$ = 1", True),
+        # a literal, a comment or a longer name, which a statement may hold in vain
+        ("SELECT count() FROM memory WHERE namespace = 'documents'", True),
+        ("SELECT count() FROM memory -- documents\n", True),
+        ("SELECT count() AS documents_seen FROM docs_documents", True),
+        # no spelling of the name
+        ("SELECT count() FROM memory", False),
+        ("SELECT title FROM docs_a JOIN analysis_agent_events USING (namespace)", False),
+        ("SELECT 'docu' || 'ments' AS name FROM memory", False),
+    ],
+)
+def test_a_statement_may_read_the_documents_table_when_its_text_names_it(
+    sql: str, may: bool
+) -> None:
+    assert domain.may_read_documents(sql) is may
+
+
 # Statements of about 20,000 characters, the most `sql` takes, that open a literal,
 # a comment or a quoted name again and again and never close one.
 _UNCLOSED = {
@@ -384,6 +420,77 @@ def test_a_set_keeps_the_chunks_that_hold_its_query_under_a_key_kind(
         "kinds",
         "z",
     )
+
+
+def test_a_set_filters_by_the_facets_its_sources_declare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`wiki` declares `points` a number and `docs` a keyword. Fails when a set's
+    `facets` do not reach its reads as `knowledge.search`'s predicates, are checked
+    against other fields than those the namespace's sources, or the ones the set
+    selects, declare, are read again for a second set of one selection, or a facet the
+    set cannot apply is not refused with its name before any document is read."""
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.domain.docset import FacetPredicate
+    from server.knowledge.domain.facet_counts import DeclaredField
+
+    wiki = KnowledgeSource(org="acme", namespace="ns", name="wiki", kind="wiki", source_id="w")
+    docs = dataclasses.replace(wiki, name="docs", source_id="d")
+    points = {"wiki": "number", "docs": "keyword"}
+    reads: list[list[str]] = []
+
+    async def live(org: str, namespaces: Any, *, kinds: Any = ()) -> dict[tuple[str, str], str]:
+        return {} if kinds else {("ns", "wiki"): "w", ("ns", "docs"): "d"}
+
+    async def declared_facets(
+        org: str, sources: Any, **_: Any
+    ) -> tuple[dict[str, DeclaredField], bool]:
+        names = sorted(name for _, name, _ in sources)
+        reads.append(names)
+        types = frozenset(points[n] for n in names)
+        return {
+            "component": DeclaredField(frozenset({"keyword"})),
+            "points": DeclaredField(types),
+        }, False
+
+    monkeypatch.setattr(
+        resolver.source_filter.store, "selectable_sources_in", _returns([wiki, docs])
+    )
+    monkeypatch.setattr(coverage_sources, "live_sources", live)
+    monkeypatch.setattr(rules_store, "declared_facets", declared_facets)
+    specs = {
+        "a": DocSetSpec(facets={"component": "A"}),
+        "b": DocSetSpec(sources=["wiki"], facets={"points": {"gte": 3}}),
+        "c": DocSetSpec(facets={"component": ["B", "A"]}),
+    }
+    a, b, c = asyncio.run(resolver.check("acme", "ns", specs)).values()
+    # The namespace's sources once for the sets that select none, the wiki's for `b`.
+    assert reads == [["docs", "wiki"], ["wiki"]]
+    assert resolver._query("ns", a, top_k=10).docset.facets == (
+        FacetPredicate("component", values=("A",)),
+    )
+    assert c.facets == (FacetPredicate("component", values=("A", "B")),)
+    (ranged,) = resolver._query("ns", b, top_k=10).docset.facets
+    assert (ranged.field, ranged.column, ranged.lo, ranged.hi) == (
+        "points",
+        "value_number",
+        3.0,
+        None,
+    )
+    # The sent facets head the statement with the set's other fields.
+    assert doc_sets.statement_of("SELECT 1", {"b": specs["b"]}).startswith(
+        '-- doc_set b: {"facets":{"points":{"gte":3}},"sources":["wiki"]}\n'
+    )
+    # Over both sources `points` has two types, so a range over it is refused, by name.
+    with pytest.raises(ValidationError) as conflict:
+        asyncio.run(resolver.check("acme", "ns", {"z": DocSetSpec(facets={"points": {"gte": 3}})}))
+    assert (conflict.value.extra["reason"], conflict.value.extra["name"]) == (
+        "facet_type_conflict",
+        "z",
+    )
+    with pytest.raises(ValidationError) as unknown:
+        asyncio.run(resolver.check("acme", "ns", {"y": DocSetSpec(facets={"nope": "x"})}))
+    assert (unknown.value.extra["reason"], unknown.value.extra["name"]) == ("unknown_facet", "y")
 
 
 # --- the two forms --------------------------------------------------------------------

@@ -279,11 +279,11 @@ function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
               size="sm"
               onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
             >
-              Open Stewardship
+              Open Owners & review dates
             </Link>
           ) : URL_RE.test(said.url) ? (
             <ExternalLink href={said.url} size="sm">
-              Open Stewardship of {said.namespace}
+              Open Owners & review dates of {said.namespace}
             </ExternalLink>
           ) : (
             <p className="m-0 text-text-muted">The items are in {said.namespace}.</p>

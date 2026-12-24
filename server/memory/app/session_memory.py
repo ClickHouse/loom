@@ -1,6 +1,7 @@
 """What a coding session was served of memory, for the reads of one session and of the list
-of them. Nothing here checks a role: the caller passes the namespaces it checked, and the
-statements keep to the caller's own receipts outside those it administers."""
+of them. Nothing here checks a role. The reads of one session take the namespaces the caller
+checked and keep to its own receipts outside those it administers; `served_namespaces` and
+`served_counts` find namespaces, which the caller checks before it answers with them."""
 
 from __future__ import annotations
 
@@ -53,12 +54,13 @@ async def served_counts(
     org: str,
     session_ids: Sequence[str],
     *,
-    admin: Sequence[str],
     own_subjects: Sequence[str],
     since: datetime,
-) -> list[tuple[str, str, int]]:
-    """(session, namespace, memories served) of each of `session_ids`, a memory counted once
-    for each answer it was in. The caller drops the namespaces it does not read."""
+) -> list[tuple[str, str, int, int]]:
+    """(session, namespace, memories served to everyone, to `own_subjects`) of each of
+    `session_ids`, a memory counted once for each answer it was in. In every namespace of the
+    org, unchecked: the caller answers with the first count only where it is an
+    administrator, and with neither where it does not read."""
     return await receipt_reads.served_counts(
-        org, session_ids, admin=admin, own_subjects=own_subjects, since=since
+        org, session_ids, own_subjects=own_subjects, since=since
     )

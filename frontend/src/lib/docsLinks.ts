@@ -17,3 +17,6 @@ export function helpAddressDocs({ pathname, search, hash }: Pick<Location, "path
   if (!help) return null;
   return docsUrl(query.get("page") || "index.md", hash.slice(1));
 }
+
+/** The knowledge page's section on a recording source: its scopes, audience and notice. */
+export const DOCS_RECORDING_SOURCE = docsUrl("features/knowledge.md", "a-recording-source");

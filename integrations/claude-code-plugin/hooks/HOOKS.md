@@ -361,7 +361,7 @@ receives on stdout.
 | SubagentStart                                                                                                                              | loom-subagent-recall  | agent_type, agent_id, transcript, cwd, session_id     | JSON additionalContext                              | context.pack with the prompt of the parent's pending Agent call of the subagent's type as the query, read from its transcript's last 1 MB, at every subagent start, with the prompt's bounds, less the records this subagent was shown; none off the record, under `loom: no-recall` or in the recall holdout; holds the records it gave whole for that subagent's reads; first, the team vocabulary terms the task names, as the server matches them: in the pack, or by namespace.try_ontology with the recall off; before any switch, on the record and with the run ledger on, notes the start in the `recall-gate` log and what the task names in the `likely-used` log                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_PROMPT_RECALL=off` (the recall alone); `LOOM_VOCABULARY=off` (the vocabulary alone); `LOOM_PROMPT_CONTEXT=off`; `LOOM_NO_RECALL_AGENTS` (its types); `LOOM_RECALL_HOLDOUT` (its share of sessions)             |
 | PostToolUse Read\|Grep\|Bash, in loom-record                                                                                               | loom-file-context     | tool_*, cwd, session_id, agent_id                     | JSON additionalContext                              | memory.for_file for each file of the checkout the call read that this agent context has not been shown: at most three per call, 40 per session; the block ends with the sections that cover the file; then the team vocabulary terms whose refs point at the files read, with no request                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `LOOM_FILE_CONTEXT=off`; `LOOM_NO_RECALL_AGENTS` (for the types it names); `LOOM_RECALL_HOLDOUT` (in its share of sessions); `LOOM_VOCABULARY=off` (the vocabulary alone)                                            |
 | PostToolUse loom tools, in loom-record                                                                                                     | loom-mentor-hint      | tool_name, tool_response                              | JSON additionalContext                              | none                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `LOOM_MENTOR_HINTS=off`                                                                                                                                                                                              |
-| PostToolUse Loom code tools (`loom_code_*`), in loom-record                                                                                | loom-code-note        | tool_*, cwd, session_id, agent_id                     | JSON additionalContext                              | none by default: `git` compares the files the answer names, and for a list of callers the files it lacks, with the checkout. With `working_tree` `send`: the same op again with the changed source files, and code.changed_paths where the checkout lacks the indexed commit; $TMPDIR code-local, code-note, code-note-session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | none                                                                                                                                                                                                                 |
+| PostToolUse Loom code tools (`loom_code_*`), and `loom_op` for a code op, in loom-record                                                   | loom-code-note        | tool_*, cwd, session_id, agent_id                     | JSON additionalContext                              | none by default: `git` compares the files the answer names, and for a list of callers the files it lacks, with the checkout. With `working_tree` `send`: the same op again with the changed source files, and code.changed_paths where the checkout lacks the indexed commit; $TMPDIR code-local, code-note, code-note-session                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | none                                                                                                                                                                                                                 |
 | PostToolUse Edit\|Write\|MultiEdit, in loom-record                                                                                         | loom-blast-radius     | tool_input, cwd, transcript                           | JSON additionalContext                              | code.impact; code.test_gate for a file's first edit (`LOOM_TEST_GATE=off` or `block` stops that one); run.intent with the edit's diff headers, while the server serves it, and a line for each other active run that changes the changed symbols, or whose code calls them or is called by them, once per run and symbol (**loom-blast-radius, other runs**)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `LOOM_BLAST_RADIUS=off` (code.impact); `LOOM_RUN_LEDGER=off` (the intent)                                                                                                                                            |
 | PostToolUse Bash\|PowerShell, in loom-record                                                                                               | loom-test-gate        | tool_input, cwd, transcript                           | JSON additionalContext                              | code.test_gate for each changed file the command names, once per file; not loaded for a command that only reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `LOOM_TEST_GATE=off` or `block`                                                                                                                                                                                      |
 | PostToolUse, PostToolUseFailure Bash, in loom-record                                                                                       | loom-test-report      | tool_input, tool_response, error                      | JSON additionalContext                              | none: reads the result file a pytest run of the command wrote for the session, at most 2 MB, and notes in the session's state what a run of one test file cost; not loaded for a command that starts no test runner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `LOOM_TEST_REPORT=off`                                                                                                                                                                                               |
@@ -853,6 +853,9 @@ in.
   pin's followed by `#`, so a key `a#b` goes too when `a` is pinned; a
   fenced section keeps its markers around what is left, and a fence with no
   line left goes with its section (`primerPackText`).
+  The person's own private notes about the namespace print where the pack has
+  them, under `private_notes`: a first line says whose they are and not to
+  repeat them in team notes, and each is labelled `(private)`.
   When a new or cleared conversation (`source`
   `startup` or `clear`) is served a working-memory note that names another
   branch than `git symbolic-ref HEAD` does under `refs/heads/`, the hook asks
@@ -895,7 +898,13 @@ in.
   the conversation tools itself); where the client's wiring applies switches
   (every wiring with a prompt hook), the switches line, which tells the agent
   to give a person who asks it not to save or recall something
-  `loom: off-record` or `loom: no-recall` to type; and a once-a-day notice when
+  `loom: off-record` or `loom: no-recall` to type; with the memory plane, the
+  `only_for` line, which gives the agent the `session_id` to pass when it keeps
+  a memory for this session or branch only (in Codex at every start, whose MCP
+  connection names no session; in Claude Code after a `/clear`, after a
+  `/resume` typed in a running session, after a compaction and in a fork,
+  where the connection may name another one than recall does); and a
+  once-a-day notice when
   ~/.claude.json also mounts the same server. Outside an indexed checkout the
   code line says why no index is read, as the server answered it: no
   checkout, no remote, no answer in time, a repository this Loom does not
@@ -1272,7 +1281,9 @@ in.
   of the memory namespaces the person took up, which the request does not
   name: each prints inside the block on one line that names its namespace
   and author, `- Team rule (namespace "team-pay", by lee, 3 days ago) …`,
-  and is `binding`. The removal guidance names where to delete: the
+  and is `binding`. A private note of the person's about the file prints in the
+  server's words too, `- Your note (namespace "…", by ann, 3 days ago): (private) …`.
+  The removal guidance names where to delete: the
   team-rules namespace by name, `<the namespace its line names>` when the
   server's footer says so and the checkout has no team-rules namespace, and
   `<the namespace its line names, else "<team-rules namespace>">` when it
@@ -1615,9 +1626,14 @@ in.
   by default, each code once. The hook hands on each code once a session and
   six lines at most, whatever the namespace, and makes no request of its own.
 - **loom-code-note.** A Loom code answer holds the text of the indexed commit.
-  After one, the hook compares the files it names with the checkout, by `git`
-  alone, and hands back at most three lines (`lib/code-note.mjs`), and with
-  `working_tree` set to `send` one more (below):
+  After one, also one asked through `loom_op`, the hook compares the files it
+  names with the checkout, by `git` alone, and hands back at most three lines
+  (`lib/code-note.mjs`), and with `working_tree` set to `send` one more (below).
+  Of a `loom_op` call it reads the op and the `arguments` that the call names
+  (`codeCall`, `lib/code-answer.mjs`), so the rules below hold for that op. Under
+  Claude Code a `loom_op` call that names no code op does not load the hook;
+  under Codex, whose matcher sees only the tool's name, the hook starts, prints
+  nothing and ends.
   - the named files that differ: "you have newer versions", or "other
     versions" where one of them changed only in the indexed branch. A file
     added, deleted or changed only by commits says so. The first time, and
@@ -1655,11 +1671,13 @@ in.
   briefing (`loom_code_context_pack` with a `task`) where it gives lines of a
   file. An answer that names files and shows no line of them (`loom_code_map`,
   a pack without a `task`, `loom_code_files`, `loom_code_history`,
-  `loom_code_bisect_candidates`, `loom_code_test_home`) gets no line, nor does
-  a rename plan, which runs with the changed files left out. A file the
-  answer says is not in the index is not named. Git gets 2.4 s; after two
-  answers in a row that it did not compare in time, the hook starts no git in
-  the session for 10 minutes.
+  `loom_code_bisect_candidates`, `loom_code_test_home`,
+  `code.repo.set_documents`) gets no line. A rename plan gets one for each
+  changed file it edits: none when loom-code-shunt left those files out of it
+  (above), and any when it ran as sent, as every plan asked through `loom_op`
+  does. A file the answer says is not in the index is not named. Git gets
+  2.4 s; after two answers in a row that it did not compare in time, the hook
+  starts no git in the session for 10 minutes.
 
   **The second ask.** `working_tree` (`LOOM_WORKING_TREE`) is `note` by
   default: the lines above and no request. With `send`, after `loom_code_symbol`,
@@ -1837,6 +1855,14 @@ in.
   follow the home namespace's memory planes under their own tag
   (`recall.taken_up_memories`), in the room those leave inside the same cap,
   and before the past-session turns; their citations join the shown records.
+  The person's own private notes about the namespace come with `memories` too
+  (`private_notes`, which the request never names), after the memories and
+  under their own tag (`recall.private_notes`), whose first line says whose
+  they are; each is labelled `(private)`. They are taken on the verdict of
+  their own search (`section_meta.private_notes`) by the memories' rule, so a
+  note can answer where the team's memories do not. The two share three
+  places: with a new note that fits, the memories give up one, and the notes
+  take what the memories leave.
   The repository's test cost row, command conventions row and command cost
   row are memories
   of the namespace the pack reads and match every prompt about the
@@ -1976,7 +2002,9 @@ in.
   a record that does not fit is left out and the next one is tried.
   Past-session turns are one line each by the same rule, under their section's
   header, which names the call that reads one and is not counted; without a
-  record the closing sentence is left out. No record is left to
+  record the closing sentence is left out. The private notes keep the first
+  line of their section too, which says whose they are and not to repeat
+  them, and is not counted either. No record is left to
   loom-file-context for one line with its file. A pointer joins the shown
   records and is not kept as handed over whole, so a read of the record's file
   prints it. loom-subagent-recall follows the same setting; the session start
@@ -2045,7 +2073,10 @@ in.
   run at once.
   The request is one `context.pack` of the home namespace's memories and
   decisions with 1.5 s, inside the launcher's wait of 2 s. The rows of the
-  namespaces the user took up are not asked for: they carry no confidence.
+  namespaces the user took up are not asked for: they carry no confidence. The
+  person's private notes come with the memories, and are read after the
+  decisions, on the confidence of their own search; the line above such a note
+  says it is `by you`.
   At most one record is added (`lib/error-recall.mjs`): the first of a pack at
   or above `LOOM_PROMPT_RECALL_MIN_CONF` whose text or key names the failure's
   port, package, variable or error code. A package counts only in a note that
@@ -4203,7 +4234,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_MCP_CODE_SCOPE` (on)                                                                                                                    | headers helper, session-start, loom-code-note                                                                | the X-Loom-Code-Scope header; off, `loom-code-note` adds no line to an answer whose call names no `namespace`                                                                                                                                                                                                                                                                        |
 | `LOOM_MCP_HOOK_WAIT_MS` (5000)                                                                                                                | headers helper                                                                                               | how long a helper with no token waits for the hook to save one                                                                                                                                                                                                                                                                                                                       |
 | `LOOM_MCP_CONTEXT_WAIT_MS` (1500)                                                                                                             | headers helper                                                                                               | how long the helper waits for the checkout context SessionStart publishes                                                                                                                                                                                                                                                                                                            |
-| `LOOM_SHUNT_REPORT` (on)                                                                                                                      | code hook, headers helper, session-start                                                                     | off: the code hook records no event, the MCP connection names no session (`X-Loom-Conversation-Id`), and no recording notice is shown                                                                                                                                                                                                                                                |
+| `LOOM_SHUNT_REPORT` (on)                                                                                                                      | code hook, headers helper, session-start                                                                     | off: the code hook records no event, the MCP connection names no session (`X-Loom-Conversation-Id`), so a save with `only_for` that passes no `session_id` is refused, and no recording notice is shown                                                                                                                                                                              |
 | `LOOM_CODE_REPO` (unset), the `code_repo` option / config key                                                                                 | repo-scope, every code hook                                                                                  | the fallback repository for the index: outside a checkout, or when the checkout has none                                                                                                                                                                                                                                                                                             |
 
 The code-plane hooks' own settings (`LOOM_CODE_SHUNT`, `LOOM_SHUNT_*`,

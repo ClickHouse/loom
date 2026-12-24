@@ -485,8 +485,29 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
 
 
 @pytest.mark.asyncio
-async def test_include_top_n_unmatched_fetches_recency_pool() -> None:
-    """include_top_n_unmatched adds a bounded fallback pool after primary miss."""
+@pytest.mark.parametrize(
+    ("asked", "order", "reinforcement"),
+    [
+        (
+            {"search_mode": "rrf"},
+            "ORDER BY reinforcement_count DESC, confidence DESC, freshness DESC",
+            0.01 * 3,
+        ),
+        ({"search_mode": "semantic"}, "ORDER BY confidence DESC, freshness DESC", 0.0),
+        (
+            {"search_mode": "rrf", "personalization": "none"},
+            "ORDER BY confidence DESC, freshness DESC",
+            0.0,
+        ),
+    ],
+    ids=["by_use", "semantic_takes_no_priors", "personalization_none_takes_no_priors"],
+)
+async def test_include_top_n_unmatched_fetches_recency_pool(
+    asked: dict[str, str], order: str, reinforcement: float
+) -> None:
+    """include_top_n_unmatched adds a bounded fallback pool after primary miss, sorted by
+    use first unless the query ranks on relevance alone. The row's three uses add 0.01
+    each to its score only when the pool is sorted by use."""
     ch = StubCH()
     ch.query_all_returns.extend(
         [
@@ -509,14 +530,15 @@ async def test_include_top_n_unmatched_fetches_recency_pool() -> None:
     )
 
     out = await vector_search(
-        _q(query_text="", include_top_n_unmatched=1, search_mode="semantic"),
+        _q(query_text="", include_top_n_unmatched=1, **asked),
         ch=ch,
     )
 
     assert [h.memory_key for h in out] == ["older_but_useful"]
     assert out[0].score_components["unmatched_confidence"] > 0
+    assert out[0].score_components["unmatched_reinforcement"] == reinforcement
     unmatched_sql, unmatched_params = ch.query_all_calls[-1]
-    assert "ORDER BY reinforcement_count DESC, confidence DESC, freshness DESC" in unmatched_sql
+    assert order in unmatched_sql
     assert unmatched_params["unmatched_limit"] == 1
 
 

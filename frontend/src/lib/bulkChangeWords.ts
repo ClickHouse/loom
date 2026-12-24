@@ -2,6 +2,13 @@
 // confidence of the ticked rows) and of what both expiry forms do at expiry.
 import { fmtInt } from "./format";
 
+/** A count of memories with its noun. */
+export const memories = (n: number) => `${fmtInt(n)} ${n === 1 ? "memory" : "memories"}`;
+
+/** How `memory.apply` words the refusal of a row that was written again, or went, since the
+ *  version the request names. */
+export const CHANGED = /^(PRECONDITION_FAILED|NOT_FOUND)/;
+
 /** The selection bar's action, and why a narrowed token cannot use it. */
 export const CHANGE = "Change…";
 export const NARROWED_CHANGE =

@@ -540,6 +540,7 @@ def child_stubs(monkeypatch) -> SimpleNamespace:
     """The child's services stubbed to start without ClickHouse. `tags` holds the
     query tag each tracker-registry refresh saw; `second_refresh` is set on the second."""
     from server import boot
+    from server.auth import revocation
     from server.code.app.index import repo_registry
     from server.core import runtime_overrides
     from server.core.ch import current_query_tag
@@ -568,6 +569,10 @@ def child_stubs(monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(provider_runtime, "load_active_configuration", _noop)
     monkeypatch.setattr(provider_runtime, "refresh_loop", lambda: asyncio.sleep(3600))
     monkeypatch.setattr(registry_sources, "refresh_db_sources", _refresh)
+    monkeypatch.setattr(revocation, "load_at_boot", _noop)
+    monkeypatch.setattr(
+        revocation, "start_refresh_loop", lambda _s: asyncio.create_task(asyncio.sleep(3600))
+    )
     monkeypatch.setattr(repo_registry, "start_refresher", _refresher)
     monkeypatch.setattr(egress_hosts, "start_refresher", _refresher)
     monkeypatch.setattr(boot, "calibrate_similarity_gates", _noop)
@@ -606,6 +611,40 @@ async def test_the_child_adopts_the_runtime_overrides_before_its_workers_start(
     finally:
         await _stop(tasks)
         settings_overrides.adopt({})
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+async def test_the_child_holds_the_revocation_list_before_its_workers_start(monkeypatch) -> None:
+    """Fails when the child starts its workers without reading the revocation list, or
+    without keeping it current: the reminder pass tells who can act from this process's
+    list and posts nothing while it holds none."""
+    from server import worker_main
+    from server.auth import revocation
+    from server.core.ch import current_query_tag
+    from server.settings import settings
+
+    seen: list[tuple[str, object]] = []
+
+    async def _load() -> None:
+        seen.append(("read", current_query_tag()))
+
+    def _loop(interval_s: float) -> asyncio.Task[None]:
+        seen.append(("loop", interval_s))
+        return asyncio.create_task(asyncio.sleep(3600), name="revocation-refresh")
+
+    monkeypatch.setattr(revocation, "load_at_boot", _load)
+    monkeypatch.setattr(revocation, "start_refresh_loop", _loop)
+    tasks = await worker_main._start_services(object())
+    try:
+        assert seen == [
+            ("read", "revocation.refresh"),
+            ("loop", settings.jwt_revocation_cache_ttl_seconds),
+        ]
+        # The loop is one of the services the child cancels when it stops.
+        assert "revocation-refresh" in {t.get_name() for t in tasks}
+    finally:
+        await _stop(tasks)
 
 
 @pytest.mark.asyncio

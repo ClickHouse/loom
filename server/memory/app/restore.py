@@ -784,6 +784,8 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             tombstoned_at=None,
             invalid_at=_invalid_at_after_restore(existing, status),
             expires_at=None,
+            on_expire="",
+            expire_reason="",
             # A move's tombstone names the row it moved to; the restored row stays at its
             # key. A restored duplicate keeps naming its original, and so does a retired
             # row a by-id tombstone removed, which keeps the row's own for an Undo.

@@ -278,6 +278,15 @@ def _source(w: GovWorld, days: int = 30) -> KnowledgeSource:
     return src
 
 
+def _two_threads(chat: Chat, src: KnowledgeSource) -> tuple[str, str]:
+    """Two threads with messages past retention, the second's head at revision 4, so the
+    revision a purge goes below is each thread's own."""
+    first, second = chat.thread(src, 1, [40, 2]), chat.thread(src, 2, [40, 2])
+    d = chat.heads[second]
+    chat.heads[second] = replace(d, row=d.row.model_copy(update={"revision": 4}))
+    return first, second
+
+
 def test_a_long_lived_thread_loses_its_messages_past_retention_and_every_earlier_version(
     w: GovWorld, chat: Chat
 ) -> None:
@@ -731,6 +740,24 @@ def test_a_hold_placed_after_the_pass_read_its_holds_keeps_the_thread_as_it_is(
     assert w.count("held set") == 2  # the pass's own read, then the one beside the chunk
 
 
+def test_a_hold_placed_on_one_thread_of_a_chunk_leaves_the_other_rewritten_and_purged(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The read beside a chunk takes the threads a hold covers out of it, and the rest of
+    the chunk goes on: the other thread is rewritten and purged below its own new
+    revision, and the held one is neither written nor owed."""
+    src = _source(w)
+    held, free = _two_threads(chat, src)
+    # Placed once the pass has read the namespace's holds and the page of threads.
+    w.before["load current"] = lambda: w.held.__setitem__(NS, HeldSet({}, {held: (7,)}))
+    tally, _ = _pass()
+    assert tally.shortened == 1
+    assert [write["body"].source_uri for write in chat.writes] == [free]
+    assert chat.purges == [{"uris": [free], "below_revision": {free: 5}, "vectors": "now"}]
+    assert "message 1.0" in chat.heads[held].text
+    assert "purge_owed" not in w.detail(src)
+
+
 def test_a_hold_placed_while_a_thread_is_written_keeps_its_earlier_versions(
     w: GovWorld, chat: Chat
 ) -> None:
@@ -754,6 +781,23 @@ def test_a_hold_placed_while_a_thread_is_written_keeps_its_earlier_versions(
     assert "purge_owed" not in w.detail(src) and len(chat.writes) == 1
 
 
+def test_a_hold_placed_on_one_address_of_a_purge_call_leaves_the_other_purged(
+    w: GovWorld, chat: Chat
+) -> None:
+    """The read before a purge call takes the addresses a hold covers out of it, and the
+    rest of the call goes on: the purge names the other address alone, below its own
+    revision, and the held one stays owed in the governance row."""
+    src = _source(w)
+    held, free = _two_threads(chat, src)
+    # Placed after the read beside the chunk, while its threads are written.
+    w.before["upsert"] = lambda: w.held.__setitem__(NS, HeldSet({}, {held: (7,)}))
+    _, ctx = _pass()
+    assert len(chat.writes) == 2
+    assert chat.purges == [{"uris": [free], "below_revision": {free: 5}, "vectors": "now"}]
+    assert w.detail(src)["purge_owed"] == {held: 2}
+    assert ctx.failures == []
+
+
 def test_a_hold_placed_after_the_pass_read_its_holds_keeps_an_owed_purge_waiting(
     w: GovWorld, chat: Chat
 ) -> None:
@@ -773,6 +817,28 @@ def test_a_hold_placed_after_the_pass_read_its_holds_keeps_an_owed_purge_waiting
     assert chat.purges == []
     assert w.detail(src)["purge_owed"] == {uri: 1}
     assert w.count("held set") == 2  # the pass's own read, then the one beside the purge
+
+
+def test_each_purge_call_of_a_visit_reads_the_holds_before_it(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holds are read before each purge call of a visit, not once for all of them: an
+    address a hold covers once the first call has begun is not purged by the second, and
+    stays owed."""
+    src = _source(w)
+    # Within retention: only the purges owed from earlier visits are left to run.
+    first, second = sorted(chat.thread(src, n, [20, 2]) for n in (1, 2))
+    w.row(src, purge_owed={first: 1, second: 1})
+    monkeypatch.setattr(document_purge, "MAX_ADDRESSES", 1)  # one address a call
+    # Placed while the first call runs.
+    w.before["purge"] = lambda: w.held.__setitem__(NS, HeldSet({}, {second: (7,)}))
+    _, ctx = _pass()
+    assert chat.purges == [{"uris": [first], "below_revision": {first: 1}, "vectors": "now"}]
+    assert w.detail(src)["purge_owed"] == {second: 1}
+    assert ctx.failures == []
+    # The pass's own read, then one before each of the two calls.
+    reads_and_purges = [s for s, _ in w.sent if s in ("held set", "purge")]
+    assert reads_and_purges == ["held set", "held set", "purge", "held set"]
 
 
 def test_holds_unread_beside_a_page_rewrite_nothing(w: GovWorld, chat: Chat) -> None:

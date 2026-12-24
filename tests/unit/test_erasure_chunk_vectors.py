@@ -411,11 +411,12 @@ async def test_the_namespace_scope_deletes_the_state_rows(
 
 @pytest.fixture
 def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
-    """Records the copy step's waits, leases, centroid deletes, state writes and
-    deletes; `kb` is the org's one namespace whose method is `ivf`, and both `kb` and
-    `plain` hold copy rows of the user, of model `m`. Every namespace's copy back-fill
-    batches are waited out first (`copy wait`). No state row names a generation, and
-    each namespace holds one, so every generation delete is sent."""
+    """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
+    reads of the org's build states; `kb` is the org's one namespace whose method is
+    `ivf`, and both `kb` and `plain` hold copy rows of the user, of model `m`. Every
+    namespace's copy back-fill batches are waited out first (`copy wait`). No state row
+    names a generation, and each namespace holds one, so every generation delete is
+    sent."""
     events: list[tuple[Any, ...]] = []
     states = [
         vi.index_state({"org": "o", "namespace": "kb", "method": vi.IVF}),
@@ -423,6 +424,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     ]
 
     async def org_build_states(spec: Any, org: str, *, ch: Any = None) -> list[vi.IndexState]:
+        events.append(("states", org))
         return states
 
     async def request_reset(spec: Any, org: str, namespaces: Any, reason: str, **kw: Any) -> None:
@@ -576,12 +578,14 @@ async def test_a_held_namespace_erasure_takes_the_recorded_clusters_of_its_names
 async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
     copy_step: list[tuple[Any, ...]],
 ) -> None:
+    """With no centroid to delete, the org's build states are read once."""
     assert await saga_steps._step_delete_chunk_ivf_by_user("o", "alice") == 6
     alices = saga_steps.memory_steps.chunk_ivf_of_user("alice")
     assert copy_step == [
         ("wait", None),
         ("copy wait", None),
         ("erased", UID, ("uid",)),
+        ("states", "o"),
         ("documents of", "alice", ()),
         ("lease", "kb"),
         ("generations", "kb", 0),
@@ -702,8 +706,9 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
     """`plain` is copied by centroids the copy back-fill trained on a sample of its
     chunks, which may hold the user's vectors, and no read serves yet: its centroids are
     deleted, then its copy's row loses the generation, before the copy rows go; its
-    `generation` row, which names none, is not written. `served` serves its generation,
-    which the erasure re-centres instead, and `kb` is its `ivf` build's."""
+    `generation` row, which names none, is not written. The org's build states are read
+    again after that delete. `served` serves its generation, which the erasure re-centres
+    instead, and `kb` is its `ivf` build's."""
     copy_slot = saga_steps.vector_copy_backfill.COPY_SLOT
     generation_slot = saga_steps.vector_copy_backfill.GENERATION_SLOT
     rows = [
@@ -737,12 +742,14 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
-    assert copy_step[:5] == [
+    assert copy_step[:7] == [
         ("wait", None),
         ("copy wait", None),
         ("erased",),
+        ("states", "o"),
         ("centroids", "o", ("plain",)),
         ("copy row", "plain", {"model": "m"}),
+        ("states", "o"),
     ]
     assert ("slot", "plain", generation_slot, "") not in copy_step
     assert [e for e in copy_step if e[0] == "erased"] == [("erased",)]

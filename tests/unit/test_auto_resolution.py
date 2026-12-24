@@ -457,6 +457,8 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
 
 class _Input:
     org, namespace, agent = "o", "ns", "a"
+    # One entry with no trace: not an import's batch.
+    entries = (SimpleNamespace(source_trace=""),)
 
 
 async def test_intra_batch_newest_wins_records_the_earlier_row(emitted) -> None:
@@ -607,7 +609,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
     result = _BulkSetResult(memory_key="k", version=1, memory_id=row["memory_id"])
     entry = _BulkSetEntry(memory_key="k", value="v")
     _keep_row(state, row, entry, result, own_level="", base_tags=[])
-    assert _bulk_skip_gate(entry, "s2", state, {})
+    assert _bulk_skip_gate(entry, "s2", state, None)
     plan = await bulk_set._apply_verdicts(None, state, [], {0: verdict})
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, plan)
     return reinforced
@@ -1157,6 +1159,29 @@ async def test_a_definition_is_never_owed_for_a_key_another_session_holds(monkey
     assert mark is None
 
 
+@pytest.mark.parametrize("review", [True, False])
+async def test_a_row_in_a_derived_shadow_is_never_owed(monkeypatch, review: bool) -> None:
+    # The resolver reads no shadow row: neither the check's ask nor a key another session
+    # holds marks one owed.
+    from server.memory.app import conflicts, key_supersession
+    from server.memory.domain.conflicts import ConflictResult
+    from server.settings import settings
+
+    async def keys_held_elsewhere(**kw: Any) -> set[str]:
+        raise AssertionError("a row in a shadow reads no other session's rows")
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    monkeypatch.setattr(key_supersession, "keys_held_elsewhere", keys_held_elsewhere)
+    mark = await conflicts.same_key_mark(
+        ConflictResult(verdict="conflict" if review else "clear", peers=[], review=review),
+        org="o",
+        namespace="ns~derived",
+        memory_row=_live("n1"),
+        policy="auto_reinforce",
+    )
+    assert mark is None
+
+
 async def test_a_record_that_fails_is_owed_to_the_repair(monkeypatch) -> None:
     """Every path that records a retirement (value updates, bulk writes, the triples
     repair, point writes) goes through record_or_owe: a failed record is an intent."""
@@ -1364,6 +1389,7 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
         "applied_policy": "",
         "winner_capture_origin": "",
         "retired_capture_origin": "",
+        "detail": "",
     }
     assert second.unconfirmed is True and second.judge_confidence is None
     assert out.next_cursor is None

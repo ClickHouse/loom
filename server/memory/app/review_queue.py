@@ -32,6 +32,7 @@ from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import CursorFiltersChangedError, OverloadedError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.ifc import copied_class
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -566,6 +567,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         memory_id=mid,
         namespace=head.namespace,
         memory_key=head.memory_key,
+        source_class=copied_class(head.source_class),
         sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),

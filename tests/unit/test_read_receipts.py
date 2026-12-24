@@ -92,6 +92,7 @@ RECEIPTED_BEFORE = {
     "knowledge.list",
     "memory.list",
     "skill.get",
+    "knowledge.links.audit",
 }
 # The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
 # an older release serves with no receipt.
@@ -152,6 +153,35 @@ def test_an_item_without_a_version_takes_what_the_notes_of_its_key_agree_on() ->
     assert revision_of(Item(MEMORY, "n", "k"), passage) == NOT_RECORDED
     # no read of the op held a row of this key
     assert revision_of(Item(MEMORY, "n", "other"), one) is None
+
+
+def test_a_row_named_alone_takes_no_revision_the_answer_carries_by_its_version() -> None:
+    """A listed definition whose key another listed definition's guidance carries at a
+    later version. Fails when the receipts name the later revision alone (the listing
+    printed the earlier one), or when the note of a carried revision settles a row named
+    alone that no read of its own noted."""
+    notes = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)),
+    )
+    listed, claim = Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 8)
+    assert revision_of(listed, notes) == Noted(3, SHA)
+    assert receipts([listed, claim], notes) == [
+        (listed, Noted(3, SHA)),
+        (claim, Noted(8, OTHER_SHA)),
+    ]
+    # the listing read the revision the guidance carries: one receipt, whichever note
+    # was made first
+    for first, second in itertools.permutations([Noted(8, OTHER_SHA), Noted(8, by_version=True)]):
+        same = _notes((MEMORY, "n", "k", first), (MEMORY, "n", "k", second))
+        assert revision_of(listed, same) == Noted(8, OTHER_SHA)
+        assert receipts([listed, claim], same) == [(listed, Noted(8, OTHER_SHA))]
+    # no read noted the row named alone: its revision is not recorded, and the carried
+    # one is the answer's receipt of the key
+    only = _notes((MEMORY, "n", "k", Noted(8, OTHER_SHA, by_version=True)))
+    assert revision_of(listed, only) == NOT_RECORDED
+    assert receipts([listed, claim], only) == [(claim, Noted(8, OTHER_SHA))]
+    assert every_noted(only) == [(claim, Noted(8, OTHER_SHA))]
 
 
 def test_a_second_note_of_a_version_adds_what_the_first_lacked() -> None:
@@ -1065,6 +1095,7 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "knowledge.get",
         "knowledge.list",
         "knowledge.grep",
+        "knowledge.links.audit",
         "search.query",
         "memory.get_by_id",
         "memory.for_file",
@@ -2376,7 +2407,6 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     notes the revision it read, and no hash of a redacted row."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     stored = {
         "memory_id": "id-k",
@@ -2388,6 +2418,8 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
         "pinned": 0,
         "status_text": "active",
         "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
         "matched_files": ["src/a.py"],
         "version": 6,
         "content_sha256": SHA,
@@ -2395,7 +2427,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
     }
     monkeypatch.setattr(for_file, "get_client", lambda: _Selected(stored))
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     _run(handler, input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 6, "" if redacted else SHA)]
 
@@ -2408,7 +2440,6 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     names the revision its guidance was built on."""
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.app import for_file
-    from server.memory.app.served_reads import printed_rows
 
     def stored(key: str) -> dict[str, Any]:
         return {
@@ -2449,7 +2480,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
         for_file, "get_client", lambda: _Selected(stored("served"), stored("behind"))
     )
     input = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    handler = rr.records_receipts(rr.memory_rows(printed_rows))(for_file.handle_memory_for_file)
+    handler = rr.records_receipts(rr.for_file_items)(for_file.handle_memory_for_file)
     out = _run(handler, input)
     assert [(h.memory_key, h.use_guidance.lifecycle.status) for h in out.hits] == [
         ("served", "conflicted")
@@ -2548,6 +2579,10 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         KnowledgeSearchInput,
         KnowledgeSearchOutput,
     )
+    from server.knowledge.api.models_link_audits import (
+        KnowledgeLinksAuditInput,
+        KnowledgeLinksAuditOutput,
+    )
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
@@ -2629,6 +2664,35 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
         }
     )
     both._memory_hits = search.results
+    owner = {"address": "doc://a", "title": "a", "namespace": "n", "state": "live"}
+    audited = KnowledgeLinksAuditOutput.model_validate(
+        {
+            "source": "s",
+            "extractor": "refs",
+            "version": 1,
+            "origin": "deployment",
+            "serving": "lead",
+            "verdict": "undecided",
+            "labels": 0,
+            "correct": 0,
+            "incorrect": 0,
+            "unlabelled": 1,
+            "floor": 0.95,
+            "min_labels": 50,
+            "samples": [
+                {
+                    "sample_id": "0" * 16,
+                    "owner": owner,
+                    "owner_revision": 3,
+                    "relation": "references",
+                    "from": owner,
+                    "to": {"address": "doc://b", "title": "b", "namespace": "n", "state": "live"},
+                    "span": {"start": 0, "end": 1, "text": "a", "before": "", "after": ""},
+                    "label": "unlabelled",
+                }
+            ],
+        }
+    )
     listed = KnowledgeListOutput.model_validate(
         {
             "rows": [
@@ -2694,6 +2758,15 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             listed,
             note_document,
             [_receipt(LIST_ENTRY, "n", "doc://a", 3)],
+        ),
+        # A sample shows a span of its owner's text, which the read notes.
+        "knowledge.links.audit": (
+            KnowledgeLinksAuditInput(
+                org="o", namespace="n", action="sample", source="s", extractor="refs"
+            ),
+            audited,
+            note_document,
+            document,
         ),
         "memory.list": (
             MemoryListInput(**ident),
@@ -3038,13 +3111,17 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     transport added would narrow the read to that run's rows. A receipted write is
     stamped, and its receipts take the run it names."""
     from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_op import is_hidden
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
-    assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
-    assert {name for name in RECEIPTED if stamps_run(ops[name])} == _WRITES
-    assert {name for name in RECEIPTED if not ops[name].read_only} == _WRITES
-    without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
+    # MCP keeps the extractor audit off, so no session calls it.
+    assert is_hidden("knowledge.links.audit")
+    served = RECEIPTED - {"knowledge.links.audit"}
+    assert {name for name in served if not takes_run(ops[name])} == set()
+    assert {name for name in served if stamps_run(ops[name])} == _WRITES
+    assert {name for name in served if not ops[name].read_only} == _WRITES
+    without_field = {n for n in served if "run_id" not in ops[n].input_model.model_fields}
     assert (
         without_field | {"run.get"}
         == _LABELLED_READS
@@ -3089,6 +3166,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
             "memory.bulk_get",
             "knowledge.get",
             "skill.get",
+            "knowledge.links.audit",
         }
         if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)

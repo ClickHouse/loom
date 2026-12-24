@@ -67,6 +67,15 @@ from server.knowledge.api.models_docset import (
     clean_uri_prefixes,
     known_source_classes,
 )
+from server.knowledge.api.models_facets import (
+    FACET_COUNT_FIELDS_WIRE,
+    FACET_COUNTS_DESCRIPTION,
+    FACET_VALUES_DESCRIPTION,
+    FACETS_DESCRIPTION,
+    FacetField,
+    FacetFieldCounts,
+    FacetFilters,
+)
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
@@ -94,6 +103,7 @@ from server.memory.domain.search_types import RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
+from server.operations.read_projection import wire_names
 from server.operations.reply_shape import ReplyChars
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
@@ -119,8 +129,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     org: str
     namespace: str
     agent: str = "-"
-    # The question, searched in every plane at once. Empty lists documents newest first
-    # under `contains` or a filter (`order`).
+    # The question, searched in every plane at once. Leave empty to list items matching
+    # the filters newest first (`order`).
     query: str
     # Keep only hits whose text holds this exact string, in any case (1-200 characters):
     # an error code, an id, a quoted line. The knowledge section filters by it, and the
@@ -221,7 +231,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `cut.next`, conversations list newest first, and memory, profile and tracker are
     # skipped (`order_recent`). Unset: relevance when the query holds a word; with none,
     # recent when `contains` or a filter (`sources`, `kinds`, `uri_prefix`, `tags`,
-    # `since`, `until`) is sent, else refused (ORDER_RECENT_NEEDS_A_WORD).
+    # `since`, `until`, `facets`, `linked_to`, `not_linked`) is sent, else refused
+    # (ORDER_RECENT_NEEDS_A_WORD).
     order: Literal["relevance", "recent"] | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
@@ -297,8 +308,9 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
-    # `ref`, `next` and `source_class`. An unknown name is refused (reason
-    # `unknown_field`). Unset = every field.
+    # `ref`, `next` and `source_class`, and a knowledge hit its label (`audience_label`,
+    # `machine_authored`, `_meta`). An unknown name is refused (reason `unknown_field`).
+    # Unset = every field but a knowledge hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default
@@ -386,6 +398,23 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `links` adds the links of its document you may read under `linked`. Refused with a
     # time field; unset adds nothing.
     expand: ExpandRequest | None = None
+    # Facet conditions, as on knowledge.search: only the knowledge section reads them,
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field, and
+    # one on a field whose class your access does not include with 403
+    # `field_class_not_granted`, naming it in `field`.
+    facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
+    # Facet fields to count over every readable knowledge item that passes the filters,
+    # answered under the top-level `facet_counts`; as on knowledge.search.
+    facet_counts: list[FacetField] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=FACET_COUNT_FIELDS_WIRE,
+        fail_fast=True,
+        description=FACET_COUNTS_DESCRIPTION,
+    )
+    facet_values: int | None = Field(
+        default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
+    )
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -622,8 +651,8 @@ class CatalogSearchHit(BaseModel):
     card under its type, such as `catalog://<namespace>/registration/<live source>`); an
     item's fetches its source's card, and an operation's calls it."""
 
-    # source, item, registration (a live source) or operation (one of its approved
-    # operations).
+    # source, item, registration (a live source), operation (one of its approved
+    # operations) or composite (an approved composite read).
     type: IndexCardType
     name: str
     namespace: str
@@ -703,7 +732,14 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "live", "catalog", "set_changed", "namespaces_unread_count"):
+        for key in (
+            "tracker",
+            "live",
+            "catalog",
+            "set_changed",
+            "namespaces_unread_count",
+            "facet_counts",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
         if not data.get("applied"):
@@ -739,6 +775,11 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # what they did not search in time; absent when neither ran. Over MCP an answer whose
     # memory section abstains and whose other sections are empty says it too.
     searched: str = Field(default="", exclude_if=operator.not_)
+    # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
+    # them, a field whose class your access does not include counted under `masked`;
+    # absent otherwise, or when the counts could not be read or ran past the section's
+    # deadline (coverage says why).
+    facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)
@@ -793,14 +834,21 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
-# The hit fields `fields` may name: those of a hit of any section but the profile's, and
-# not those only the live section's `op_results` carry, which `fields` leaves whole.
+# The hits `fields` projects on `search.query`: a hit of any section but the profile's and
+# the tracker's, whose records `TRACKER_HIT_FIELDS` names. A memory or knowledge hit also
+# carries `SearchSectionHit`'s keys.
+SEARCH_HIT_MODELS: tuple[type[BaseModel], ...] = (
+    _SearchHit,
+    _MemorySearchHit,
+    _ConversationHit,
+    LiveSearchHit,
+    CatalogSearchHit,
+)
+# The hit fields `fields` may name, as they are served (`_meta`): those of a hit of any
+# section but the profile's, and not those only the live section's `op_results` carry,
+# which `fields` leaves whole.
 SEARCH_HIT_FIELDS: frozenset[str] = frozenset().union(
-    _SearchHit.model_fields,
-    _MemorySearchHit.model_fields,
-    _ConversationHit.model_fields,
-    LiveSearchHit.model_fields,
-    CatalogSearchHit.model_fields,
+    *(wire_names(m) for m in SEARCH_HIT_MODELS),
     SearchSectionHit.__annotations__,
     TRACKER_HIT_FIELDS,
 )

@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { HOOK_DEADLINE_MS } from "../lib/code-contract.mjs";
 import { durablePath } from "../lib/durable-state.mjs";
 import { agentTokenPath, proofHash, repoIdentity } from "../lib/loom-client.mjs";
 import { offholdPath } from "../lib/session-lineage.mjs";
@@ -276,9 +277,8 @@ test("a policy that fails to load leaves no hook: every call runs", async () => 
 // dispose; prints what each
 // did, the ms each event took, and every child started of the host's own
 // binary (process.execPath, which under OpenCode is OpenCode). With
-// LOOM_TEST_STALL_MS set, its event loop stalls as OpenCode's own work can:
-// the end of a code.outline answer holds it until that many ms after the
-// event's step started.
+// LOOM_TEST_SKIP_MS set, the end of a code.outline answer moves its clock on
+// by that many ms, as a stall of its event loop by OpenCode's own work does.
 const HOST = `
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -294,15 +294,14 @@ for (const name of ["execFile", "execFileSync", "spawn", "spawnSync", "fork"]) {
   };
 }
 syncBuiltinESMExports();
-let started = 0;
-const stallMs = Number(process.env.LOOM_TEST_STALL_MS || 0);
+const now = Date.now;
+let skipped = 0;
+Date.now = () => now() + skipped;
 const request = http.request;
-const stall = () => {
-  while (Date.now() < started + stallMs);
-};
 http.request = (target, options, reply) =>
   request(target, options, (res) => {
-    if (stallMs && target.pathname === "/v1/code.outline") res.on("end", stall);
+    if (target.pathname === "/v1/code.outline")
+      res.on("end", () => (skipped = Number(process.env.LOOM_TEST_SKIP_MS || 0)));
     reply(res);
   });
 const steps = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -325,7 +324,7 @@ for (const step of steps) {
     results.push({ disposed: true });
   }
   else {
-    started = Date.now();
+    const started = Date.now();
     try {
       await hooks[0][1](step.event);
       results.push({ ran: true });
@@ -478,12 +477,16 @@ for (const [when, last] of [
 
 test("in OpenCode's process an answer the policy has only past its deadline lets the call run, is recorded as none in time and is not kept", async () => {
   await besideIndexed(async ({ tmp, server, event, run }) => {
-    // The outline arrives at once, and the host's event loop then stalls past
-    // the policy's deadline (3,850 ms) and short of the call's (4,000 ms).
-    const got = await run([event("read"), { dispose: true }], { LOOM_API_KEY: TOKEN, LOOM_TEST_STALL_MS: "3950" });
+    // The outline arrives at once, and the clock then passes the policy's
+    // deadline. The call's own wait is a timer, which the clock does not move,
+    // so it is the policy's answer that lets the call run.
+    const got = await run([event("read"), { dispose: true }], {
+      LOOM_API_KEY: TOKEN,
+      LOOM_TEST_SKIP_MS: String(HOOK_DEADLINE_MS),
+    });
     assert.deepEqual([got.status, got.stderr, got.exits], [0, "", []]);
     assert.deepEqual(got.results, [{ ran: true }, { disposed: true }]);
-    assert.ok(got.ms[0] >= 3950, String(got.ms));
+    assert.ok(got.ms[0] >= HOOK_DEADLINE_MS, String(got.ms));
     assert.equal(server.seen.filter((s) => s.url === "/v1/code.outline").length, 1);
     const posted = server.seen.filter((s) => s.url === "/v1/code.hook_events").map((s) => s.body);
     assert.deepEqual(

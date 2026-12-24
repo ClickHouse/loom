@@ -32,6 +32,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hmac
+import itertools
 import json
 import logging
 import time
@@ -48,7 +49,7 @@ from collections.abc import (
     Set,
 )
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
 from server.auth import authz, machines
 from server.auth.context import current_auth
@@ -58,6 +59,7 @@ from server.auth.reader_identity import check_persons, refused_persons
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients import _vendor
+from server.clients import notion as notion_client
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
@@ -80,13 +82,16 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
+from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import namespace_classification
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
@@ -96,18 +101,24 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
     KnowledgeSourceChannel,
+    KnowledgeSourceCheck,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
     KnowledgeSourceCopyCounts,
     KnowledgeSourceDerivation,
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
+    KnowledgeSourceEvidenceGroup,
     KnowledgeSourceExclusion,
+    KnowledgeSourceGroupEvidencePreview,
+    KnowledgeSourceGroupEvidenceShown,
+    KnowledgeSourceIdentities,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceKindOptions,
     KnowledgeSourceListInput,
     KnowledgeSourceListOutput,
+    KnowledgeSourceMissingScope,
     KnowledgeSourceParsedLink,
     KnowledgeSourceParseLinksInput,
     KnowledgeSourceParseLinksOutput,
@@ -123,10 +134,12 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
     ListingDecision,
+    MissingScopeFeature,
     ProfilePreview,
     ReadsAsLabel,
     RetirementCount,
@@ -143,8 +156,11 @@ from server.knowledge.app import (
     copy_freshness,
     document_rules,
     document_state,
+    facet_reads,
+    field_masking,
     item_links_write,
     legal_holds,
+    link_checks,
     mode_advice,
     screening,
     source_access,
@@ -160,6 +176,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
+from server.knowledge.app.removal_audit import audit_requester
 from server.knowledge.app.source_reads_as import (
     READS_AS_PERSON,
     items_named,
@@ -167,8 +184,10 @@ from server.knowledge.app.source_reads_as import (
     target_counts,
 )
 from server.knowledge.domain import (
+    catalog_card,
     failures,
     kinds,
+    modes,
     rate_budget,
     recording_scope,
     reference_rules,
@@ -190,9 +209,12 @@ from server.knowledge.domain.assigned_source import (
     assigned_prefix,
     decode_assigned_source,
 )
+from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.item_links import ExtractorCount
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds import linear as linear_kind
+from server.knowledge.domain.kinds import notion as notion_kind
 from server.knowledge.domain.kinds.slack import AUDIENCE_ATTESTATION
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.domain.mcp_identity import ResourceIdentity
@@ -203,7 +225,8 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.removal_request import audit_requester, requester_of
+from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
+from server.knowledge.domain.removal_request import requester_of
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
     document_addresses,
@@ -211,13 +234,14 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.source_rules import Rule, parse_rule
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock, revocation_queue
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import held_items as held_store
+from server.knowledge.store import link_audits as audit_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -280,6 +304,10 @@ _RECHECK_PER_ITEM = (
     "item through each copy's access list, which a live re-read can ask; a crawl's "
     "copies are never re-read live, and a source assigned to a worker bounds its lists "
     "with permission_lag_bound_s instead"
+)
+_EVIDENCE_WORKER = (
+    "group_evidence applies to a source whose copies the namespace's readers read; a "
+    "source worker's own registration keeps its copies for its owner"
 )
 # The days of retirements inspect counts, inside the 120 days a finished removal record
 # is kept.
@@ -506,11 +534,11 @@ def _include(include: list[str] | None, kind: str) -> list[str] | None:
 
 
 async def _require_customer_requests(
-    org: str, namespace: str, items: Sequence[Mapping[str, Any]]
+    org: str, namespace: str, kind: str, items: Sequence[Mapping[str, Any]]
 ) -> None:
     """A tracker item that names customer requests goes only to a restricted namespace;
     a classification that cannot be read refuses."""
-    if not any(
+    if kind != "linear" or not any(
         i.get("type") in ("team", "workspace") and "customer_requests" in domain.item_data_sets(i)
         for i in items
     ):
@@ -551,7 +579,10 @@ def _registration(
         raise BadConfigError(f"{' and '.join(sent)}: {domain.item_bounds(kind)}")
     domain.require_propose_patterns(items, "items")
     _require_count(kind, items, sent)
-    domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    if kind == "linear":
+        domain.check_tracker_items(items, credential_mode=input.credential_mode)
+    elif kind == "notion":
+        domain.notion_item_rules(items, credential_mode=input.credential_mode)
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
 
@@ -597,11 +628,16 @@ async def _probe_items(
 ) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]]]:
     """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
     the store names them, each once (a recursive folder the probe found is a shared
-    drive's root becomes that drive). A refusal about one item ends with `suffix`."""
+    drive's root becomes that drive). A refusal about one item ends with `suffix`. A page
+    store source's excluded data sources are checked within the probe's bound, and are
+    none of the items it samples."""
     checked = source_probes.sample(items, kind)
+    excluded = domain.item_ids(items, "exclude_data_source")
     with _store_refusals(suffix):
-        found = await source_probes.probe(kind, config, credential, items=checked)
-    if refused := source_probes.unknown_user_refusal(found):
+        found = await source_probes.probe(
+            kind, config, credential, items=checked, excluded=excluded
+        )
+    if refused := _scope_refusal(found):
         raise refused
     if found.trashed:
         message = f"the source could not be listed: file {found.trashed[0]}: in the trash"
@@ -612,7 +648,29 @@ async def _probe_items(
         raise BadConfigError(message + suffix)
     if found.items:
         items = domain.unique_items(items[: len(items) - len(checked)] + found.items)
-    return _probe_answer(found, len(checked), len(items)), items
+    return _sample_answer(found, checked, kind, items), items
+
+
+def _sample_answer(
+    found: source_probes.Probe,
+    checked: list[dict[str, Any]],
+    kind: str,
+    items: list[dict[str, Any]],
+) -> KnowledgeSourceProbe:
+    """What a probe of the `checked` sample of a source's `items` found, weighed against
+    the items a probe samples from (`domain.probed_items`)."""
+    return _probe_answer(found, len(checked), len(domain.probed_items(kind, items)))
+
+
+def _scope_refusal(found: source_probes.Probe) -> BadConfigError | None:
+    """The refusal of a recording probe that found a person the store does not know, an
+    account scope's credential that cannot list its users, or an account with more active
+    users than a source may read; None for any other probe."""
+    return (
+        source_probes.unknown_user_refusal(found)
+        or source_probes.users_scope_refusal(found)
+        or source_probes.too_many_users_refusal(found)
+    )
 
 
 def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> KnowledgeSourceProbe:
@@ -630,9 +688,30 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         ],
         participants=found.participants,
         missing_scope=found.missing_scope,
+        missing_scopes=[
+            KnowledgeSourceMissingScope.model_validate(m) for m in found.missing_scopes
+        ],
         users=found.users,
+        users_estimated=found.users_estimated,
         repositories=[KnowledgeSourceRepository(**r) for r in found.repositories],
+        checks=[
+            KnowledgeSourceCheck(name=c.name, outcome=c.outcome, detail=c.detail)
+            for c in found.checks
+        ],
     )
+
+
+def _mode_check(src: KnowledgeSource) -> KnowledgeSourceCheck:
+    """The last line of a github check: the mode the source reads at as its kind's proven
+    words and its terms allow (`modes.mode`), before any choice of an admin's."""
+    standing = contract_view.standing(src, {}, CardContract())
+    rung = min((m.computed for _, _, m in standing.data_sets), key=modes.rung_key)
+    if rung.name == "index":
+        detail = "Index: every issue is copied and kept current"
+        return KnowledgeSourceCheck(name="mode", outcome="passed", detail=detail)
+    shown = catalog_card.rung_text(rung).capitalize()
+    detail = f"{shown}: below index, so issues are not all copied and kept current"
+    return KnowledgeSourceCheck(name="mode", outcome="attention", detail=detail)
 
 
 def _probe_options(
@@ -649,28 +728,38 @@ def _private(probe: KnowledgeSourceProbe) -> list[KnowledgeSourceRepository]:
     return [r for r in probe.repositories if r.private]
 
 
-def _require_attested(attested: bool, private: Sequence[KnowledgeSourceRepository]) -> None:
+def _require_attested(
+    attested: bool,
+    private: Sequence[KnowledgeSourceRepository],
+    checks: Sequence[KnowledgeSourceCheck],
+) -> None:
     """BAD_CONFIG (reason private_not_attested) naming each of `private`, unless a person
-    `attested` in this call that the namespace's readers are their intended audience."""
+    `attested` in this call that the namespace's readers are their intended audience. Its
+    `checks` are the probe's lines up to the private repositories' one, which reads
+    refused."""
     if attested or not private:
         return
     names = [r.repository for r in private]
+    refused = KnowledgeSourceCheck(
+        name="private_repositories", outcome="refused", detail=source_probes.private_detail(names)
+    )
+    reached = list(itertools.takewhile(lambda c: c.name != refused.name, checks))
     raise BadConfigError(
         "private repositories need a person's attestation that this namespace's "
         "readers are their intended audience: " + ", ".join(names),
         reason="private_not_attested",
         repositories=names,
+        checks=[c.model_dump() for c in (*reached, refused)] if checks else [],
     )
 
 
-def _attestation(
-    options: dict[str, Any], private: Sequence[KnowledgeSourceRepository]
-) -> dict[str, Any]:
-    """A github source's kind `options` once its probe found `private`: the attestation
-    given in this call completed with what it covers (`github.attestation`). BAD_CONFIG
-    (reason private_not_attested) when none was given and `private` names one."""
+def _attestation(options: dict[str, Any], probe: KnowledgeSourceProbe) -> dict[str, Any]:
+    """A github source's kind `options` once its `probe` answered: the attestation given in
+    this call completed with the private repositories it covers (`github.attestation`).
+    BAD_CONFIG (reason private_not_attested) when none was given and the probe found one."""
+    private = _private(probe)
     given = github.attested(options)
-    _require_attested(given, private)
+    _require_attested(given, private, probe.checks)
     if not given:
         return options
     key = github.PRIVATE_REPOSITORIES_ATTESTED.key
@@ -689,7 +778,7 @@ def _options_probed(
     attestation can be asked."""
     if kind != "github" or input.dry_run:
         return options
-    return _attestation(options, _private(probe))
+    return _attestation(options, probe)
 
 
 async def _attested_update(
@@ -709,7 +798,8 @@ async def _attested_update(
     if key not in sent:
         covered = github.attested_ids(src.kind_options)
         found = _private(plan.probe) if plan is not None else []
-        _require_attested(False, [r for r in found if r.id not in covered])
+        checks = plan.probe.checks if plan is not None else []
+        _require_attested(False, [r for r in found if r.id not in covered], checks)
         return {}, None
     items = (
         _updated(src, plan.added, plan.removed, plan.include).source.items
@@ -718,7 +808,7 @@ async def _attested_update(
     )
     probed = _probe_options(src.kind, src.config, True)
     probe, _ = await _probe_items(src.kind, items, probed, _stored_credential(src))
-    return {key: _attestation(options, _private(probe))[key]}, probe
+    return {key: _attestation(options, probe)[key]}, probe
 
 
 def _attestation_audit(
@@ -829,10 +919,16 @@ async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
 
 
 def _require_served(src: KnowledgeSource) -> None:
-    """This build's ops serve sources shown to every reader of the namespace, and a slack
-    source of private channels kept for their members; its sync worker writes a mirrored
+    """This build's ops serve sources shown to every reader of the namespace, a slack or
+    tracker source of private channels or teams kept for their members, and a recording
+    source whose meetings are kept for their attendees; its sync worker writes a mirrored
     `gdrive` one into the mirror (`mirror_synced`), and a later build serves it."""
-    if not (domain.served(src) or domain.slack_mirrored(src)):
+    if not (
+        domain.served(src)
+        or domain.slack_mirrored(src)
+        or domain.linear_mirrored(src)
+        or domain.recording_mirrored(src)
+    ):
         raise ValidationError(
             f"source {src.name!r} is not served by this server yet (access "
             f"{src.access!r}); retry once the deployment's upgrade completes",
@@ -847,6 +943,82 @@ async def require_source_admin(
 ) -> None:
     if not await authz.row_in_scope(org, namespace, Role.ADMIN):
         raise await authz.scope_refusal(refused, Role.ADMIN, org, namespace)
+
+
+_PRIVATE_TEAMS_FIXED = "private_teams: set when the source is added; add a new source to change it"
+_PRIVATE_TEAMS_UNATTESTED = (
+    "private_teams access namespace: needs private_teams_attested, which a person gives in "
+    "the dashboard (Add a source, Private teams) or with loom knowledge source add "
+    "--namespace <ns> --name <source> --private-teams-attested"
+)
+
+
+def _require_team_options(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
+    """A tracker source's lifecycle options (`options`, as sent) on a source of team or
+    workspace `items` alone, whose turn reads teams (`kinds.items_take`); BAD_CONFIG
+    naming the first one sent to a source of project items."""
+    specs = (kinds.option_spec("linear", k) for k in options)
+    if sent := next((o.key for o in specs if o and not kinds.items_take(o, items)), None):
+        raise BadConfigError(
+            f"kind_options.{sent}: a linear source of team or workspace items takes it",
+            reason="kind_options",
+        )
+
+
+def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
+    """A tracker add's private-team options (`options`, parsed), before any tracker
+    request: member access runs with sign-in and mirrored sources on, since its copies
+    live in the namespace's mirror; namespace access carries a person's attestation, and
+    an attestation goes with namespace access alone."""
+    _require_team_options(items, options)
+    access = domain.private_access("linear", options)
+    if access == "members" and (refused := _team_members_refusal()) is not None:
+        raise refused
+    attested = "private_teams_attested" in options
+    if access == "namespace" and not attested:
+        raise BadConfigError(_PRIVATE_TEAMS_UNATTESTED, reason="private_teams_not_attested")
+    if attested and access != "namespace":
+        raise BadConfigError(
+            "private_teams_attested goes with private_teams access namespace",
+            reason="private_teams_attested",
+        )
+
+
+def _team_members_refusal() -> BadConfigError | None:
+    """Why this deployment refuses a tracker source whose private teams are kept for their
+    members, or None where it offers one: its copies live in the namespace's mirror, which
+    needs sign-in and mirrored sources on. The add check and the list's
+    `linear_private_team_members` both read it."""
+    if not settings.auth_actually_required():
+        return BadConfigError(
+            "member access needs sign-in; this deployment runs without auth",
+            reason="members_need_auth",
+        )
+    if not settings.knowledge_mirrored_sources_enabled:
+        return BadConfigError(
+            "member access keeps each private team's copies in the namespace's mirror, and "
+            "mirrored sources are off on this deployment (knowledge_mirrored_sources_enabled)",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
+    return None
+
+
+def _update_options(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The kind options an update leaves `src` with: `sent` parsed over the stored ones,
+    a tracker source's private-team options refused first. Its lifecycle options are
+    checked on the items the update leaves (`_commit_update`)."""
+    if src.kind == "linear":
+        _require_private_teams_unchanged(sent)
+    return kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+
+
+def _require_private_teams_unchanged(sent: Mapping[str, Any]) -> None:
+    """A tracker update never sets a private-team option: both are fixed at add, and the
+    attestation is withdrawn by removing the source."""
+    if "private_teams" in sent:
+        raise BadConfigError(_PRIVATE_TEAMS_FIXED, reason="access_fixed")
+    if "private_teams_attested" in sent:
+        raise BadConfigError(linear_kind.WITHDRAW_HINT, reason="access_fixed")
 
 
 def _require_native(src: KnowledgeSource) -> None:
@@ -925,14 +1097,21 @@ async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
 
 
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
-    """`participants` and `missing_scope` as the source's last sync pass found its
-    credential, from its sync-state `detail`; none before the first."""
+    """`participants`, `missing_scope` and `missing_scopes` as the source's last sync pass
+    found its credential, from its sync-state `detail`; none before the first. A stored
+    `missing_scopes` entry this build does not read is left out."""
     found = detail.get("participants")
     if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
         return {}
+    stored = detail.get("missing_scopes")
     return {
         "participants": str(found["state"]),
         "missing_scope": str(found.get("missing_scope") or ""),
+        "missing_scopes": [
+            KnowledgeSourceMissingScope(feature=m["feature"], scope=str(m.get("scope") or ""))
+            for m in (stored if isinstance(stored, list) else ())
+            if isinstance(m, dict) and m.get("feature") in get_args(MissingScopeFeature)
+        ],
     }
 
 
@@ -1123,7 +1302,33 @@ def _assigned_sync(
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
     if counted:
         shown.update(domain.checks_held_shown(detail))
+    if src.identity_stream:
+        shown["identities"] = _identities_shown(
+            detail, bound_s=assigned_bound_s(config), now=now, designated=src.org_identity
+        )
     return KnowledgeSourceSync(**_held_as_read(shown))
+
+
+def _identities_shown(
+    detail: dict[str, Any], *, bound_s: int, now: datetime, designated: bool = False
+) -> KnowledgeSourceIdentities:
+    """The identity clock of a source whose worker reads its users and groups, and for the
+    org's designated identity source the counts of its last complete turn under the org's
+    key."""
+    state = schedule.identity_state(detail)
+    due = schedule.identities_due_at(state, bound_s=bound_s, now=now)
+    return KnowledgeSourceIdentities(
+        read_at=state.read_at,
+        status=state.status,
+        users=state.users,
+        groups=state.groups,
+        users_status=state.users_status,
+        due_at=due.replace(microsecond=0).isoformat(),
+        org_identity=designated,
+        kept_out=state.org_turn.kept_out if designated else None,
+        depth_cut=state.org_turn.depth_cut if designated else None,
+        cycle_cut=state.org_turn.cycle_cut if designated else None,
+    )
 
 
 def _exclusions(
@@ -1166,6 +1371,11 @@ def _shown_sync(
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
         sync.next_due_at = ""
+    # A source this build does not serve shows no count of the copies it holds.
+    if details and src.kind == "notion" and domain.served(src):
+        bound = kinds.option(src, notion_kind.UNSHARE_BOUND.key)
+        if (unshare := notion_kind.unshare_shown(detail, bound, now)) is not None:
+            sync.unshare = KnowledgeSourceUnshare(**unshare)
     return sync
 
 
@@ -1538,12 +1748,12 @@ async def _reads_as_shown(src: KnowledgeSource, viewer: _WorkerViewer) -> _Reads
 
 
 async def _channel_admin(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
-    """Whether the caller reads `src`'s channels as an administrator of its namespace, who
-    is shown a channel no copy admits it to by name and state (`source_items_view`): a
-    mirrored source's, whose state its mirror keeps, as the listing state is shown
-    (`_admin_reads`); one every reader of the namespace reads, whose state the namespace
-    keeps, on the admin grant alone, sign-in off included, as the update that confirms a
-    waiting channel and the work list that names it ask."""
+    """Whether the caller reads `src`'s chat channels or tracker teams as an administrator
+    of its namespace, who is shown one no copy admits it to by name and state
+    (`source_items_view`): a mirrored source's, whose state its mirror keeps, as the
+    listing state is shown (`_admin_reads`); one every reader of the namespace reads,
+    whose state the namespace keeps, on the admin grant alone, sign-in off included, as
+    the update that confirms a waiting channel and the work list that names it ask."""
     if src.access == domain.NAMESPACE_ACCESS:
         return await viewer.admin(src)
     return await _admin_reads(src, viewer)
@@ -1626,9 +1836,10 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
         op="knowledge.source.list",
     )
-    # What the caller is shown of the chat sources' channels, read once for the page: the
-    # catalogue's count rows of the namespace and of its mirror (a clocks and a rows
-    # statement each), and for a mirrored source a mirror plan and its evidence read again.
+    # What the caller is shown of the chat sources' channels and the tracker sources'
+    # teams, read once for the page: the catalogue's count rows of the namespace and of its
+    # mirror (a clocks and a rows statement each), and for a mirrored source a mirror plan
+    # and its evidence read again.
     seen = await source_items_view.read(
         input.org,
         input.namespace,
@@ -1654,7 +1865,7 @@ async def handle_knowledge_source_list(
         # A slack or tracker source answers the items its viewer is shown.
         shown = (
             await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
-            | await tracker_sources.listed(s, states.get(s.name))
+            | await tracker_sources.listed(s, states.get(s.name), seen)
             if details
             else {}
         )
@@ -1695,19 +1906,7 @@ async def handle_knowledge_source_list(
             )
         )
     rates = await _list_rates(input.org, rated, viewer)
-    # Judged as the org-wide list judges them, from the states read above, for the sources
-    # whose sync block the namespace's readers are shown: one whose rate the caller is shown
-    # also reads paused while that budget's pause runs.
-    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
-    served = [s for s in found if domain.served(s)]
-    health = sync_health.health_of_details(
-        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
-    )
-    for s, entry in zip(found, entries, strict=True):
-        entry.rate = rates.get(s.source_id)
-        if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+    _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
     await _fill_revocations(
         input.org,
@@ -1725,34 +1924,111 @@ async def handle_knowledge_source_list(
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
-    await _fill_profiles(input.org, input.namespace, found, entries, states, counted)
+    applied = await _fill_unresolved(input, found, entries)
+    await _fill_profiles(
+        input.org,
+        input.namespace,
+        found,
+        entries,
+        states,
+        counted,
+        admin=lambda: viewer.admin(found[0]),
+    )
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
+    offered = await _private_offered(input, accepts and self_service)
     return KnowledgeSourceListOutput(
         accepts_sources=accepts,
         sources=entries,
+        applied=applied,
         revoked_sources=revoked,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
         self_service=self_service,
-        slack_private_channels=await _private_channels_offered(input, accepts and self_service),
+        slack_private_channels=offered.channels,
+        linear_private_team_members=offered.team_members,
         extractor_defaults=[
             ExtractorDefault(id=r.id, version=r.version)
             for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
         ],
+        facet_fields=await _facet_fields(input.org, input.namespace),
+        facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
 
 
-async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool) -> bool:
-    """Whether a list answers that a slack source of private channels may be added here:
-    the deployment's switch is on and the caller may add sources (`adds`, and namespace
-    administration). Whether the namespace is restricted is namespace.get's to say."""
-    if not (settings.knowledge_slack_private_channels_enabled and adds):
-        return False
+def _fill_rates(
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+    rates: Mapping[str, KnowledgeSourceRate],
+    sync_details: Mapping[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
+    org-wide list judges it, from the sync details read for the list, for the sources whose
+    sync block the namespace's readers are shown: one whose rate the caller is shown also
+    reads paused while that budget's pause runs."""
+    pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
+    served = [s for s in found if domain.served(s)]
+    health = sync_health.health_of_details(
+        served, {s.source_id: sync_details[s.name] for s in served}, pauses, now
+    )
+    for s, entry in zip(found, entries, strict=True):
+        entry.rate = rates.get(s.source_id)
+        if (h := health.get(s.source_id)) is not None:
+            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
+            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+
+
+async def _fill_unresolved(
+    input: KnowledgeSourceListInput,
+    found: Sequence[KnowledgeSource],
+    entries: Sequence[KnowledgeSourceEntry],
+) -> list[Applied]:
+    """With `unresolved`, each source's unresolved-reference report
+    (`link_checks.fill_unresolved`); the answer's `applied` entries."""
+    if not input.unresolved:
+        return []
+    note = await link_checks.fill_unresolved(input.org, input.namespace, found, entries)
+    return [] if note is None else [note]
+
+
+class _PrivateOffered(NamedTuple):
+    channels: bool
+    team_members: bool
+
+
+async def _private_offered(input: KnowledgeSourceListInput, adds: bool) -> _PrivateOffered:
+    """What a list answers may be added here to a caller who may add sources (`adds`, and
+    namespace administration): a slack source of private channels where the deployment's
+    switch is on, and a tracker source whose private teams are kept for their members
+    where the deployment runs what that needs (`_team_members_refusal`). Whether the
+    namespace is restricted is namespace.get's to say."""
+    channels = bool(settings.knowledge_slack_private_channels_enabled)
+    team_members = _team_members_refusal() is None
+    if not (adds and (channels or team_members)):
+        return _PrivateOffered(channels=False, team_members=False)
     from server.knowledge.app import source_controls  # it imports this module
 
-    return await source_controls.is_admin(input.org, input.namespace)
+    admin = await source_controls.is_admin(input.org, input.namespace)
+    return _PrivateOffered(channels=channels and admin, team_members=team_members and admin)
+
+
+async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
+    """The facets the namespace's active sources declare, by field, each `masked` whose
+    class is hidden from the caller there; None, and noted, when they or the masking could
+    not be read, which an empty list would read as none declared."""
+    try:
+        found = await facet_reads.declared(org, [namespace])
+        masking = await field_masking.masking_for(org, [namespace]) if found else NO_MASKING
+    except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
+        degradations.partial("knowledge.source.list", "facets_unread", e)
+        return None
+    hidden = masking.names(namespace)
+    return [
+        FacetFieldDeclared(field=f, types=sorted(found[f].types), masked=f in hidden)
+        for f in sorted(found)
+    ]
 
 
 async def _fill_profiles(
@@ -1762,12 +2038,15 @@ async def _fill_profiles(
     entries: Sequence[KnowledgeSourceEntry],
     states: Mapping[str, Mapping[str, str]],
     counted: Set[str],
+    *,
+    admin: Callable[[], Awaitable[bool]],
 ) -> None:
     """Each listed source's reference extractors and re-derivation, from its stored
     profile, read for every source this server syncs in one statement per batch of
     sources (`source_profile.read_profile_rows`). Its extractors: id, version and origin
-    wherever the source is listed, and the counters its sync state holds since each
-    version first ran for the sources in `counted`, zero for the others; its
+    wherever the source is listed, the counters its sync state holds since each
+    version first ran for the sources in `counted`, zero for the others, and each one's
+    audit for a namespace admin (`admin`, `link_audits.fill_serving`); its
     re-derivation from the same profiles (`_fill_derivations`).
     A failed read, or a source's row that does not decode, leaves both empty and is
     noted."""
@@ -1802,6 +2081,11 @@ async def _fill_profiles(
             for spec in profiles.extractor_specs(stored.profile.extractors, shipped)
         ]
     await _fill_derivations(org, found, entries, out, counted)
+    if any(e.extractors for e in entries) and await admin():
+        # Imported here: the audit reads links, whose readers import this module.
+        from server.knowledge.app import link_audits
+
+        await link_audits.fill_serving(org, namespace, entries)
 
 
 async def _fill_derivations(
@@ -1849,14 +2133,17 @@ async def _governance(
 def _fill_governance(
     found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view;
-    a source whose retention or rules cannot be read shows blocked."""
+    """Each served source's retention, reaction and exclusion rule fields from its view,
+    and a recording source's held store deletions in its sync block; a source whose
+    retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
         if view is None:
             continue
         for field, value in view.fields().items():
             setattr(entry, field, value)
+        if entry.sync is not None and view.store_deleted_held:
+            entry.sync.store_deleted_held = view.store_deleted_held
         if view.unreadable and entry.sync is not None:
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RETENTION_UNREADABLE
@@ -1970,7 +2257,7 @@ async def handle_knowledge_source_inspect(
 ) -> KnowledgeSourceInspectOutput:
     from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
-    plan = await source_access.prepare(input.org, [input.namespace])
+    plan = await _inspect_plan(input)
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
@@ -2004,7 +2291,7 @@ async def handle_knowledge_source_inspect(
             await slack_sources.listed(
                 src, states.get(src.name), {}, views.get(src.name), seen, whole=True
             )
-            | await tracker_sources.listed(src, states.get(src.name))
+            | await tracker_sources.listed(src, states.get(src.name), seen)
             if details
             else {}
         )
@@ -2047,6 +2334,9 @@ async def handle_knowledge_source_inspect(
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
             reads_as_unchecked=mapped.unchecked,
+            group_evidence=await _group_evidence_shown(src, viewer),
+            identity_stream=src.identity_stream,
+            identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,
@@ -2142,6 +2432,14 @@ async def handle_knowledge_source_inspect(
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
+    """The read plan of `knowledge.source.inspect`, refused where a field class is hidden
+    from the caller: the source's profile's facet rules spell the values they derive, and
+    its documents' titles are served as stored."""
+    await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.source.inspect")
+    return await source_access.prepare(input.org, [input.namespace])
 
 
 async def _fill_profile(
@@ -2326,14 +2624,19 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if input.profile is None:
         return await _add(input)
     # Checked before the source is stored: a refused profile stores no source, so its
-    # retry is no duplicate name. The apply after the store checks again under the lease.
+    # retry is no duplicate name. The apply after the store checks again under the lease,
+    # writes the rules, and then moves the field class watermark if they change a class.
     # A dry run writes no profile row, so it does not wait for the gate.
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
+    merged = profiles.merge(profiles.SourceProfile(), input.profile)
     if not input.dry_run:
         await source_profile.require_open()
-    await source_profile.validate_all(
-        input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
-    )
+    await source_profile.validate_all(input.org, input.namespace, merged, kind=_kind_of(input))
+    if not input.dry_run:
+        name = domain.normalize_name(input.name)
+        await source_profile.check_classes(input.org, input.namespace, name, merged)
+        await source_profile.require_backports_open(merged)
+        await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:
         return out
@@ -2349,6 +2652,11 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     return out
 
 
+def _kind_of(input: KnowledgeSourceAddInput) -> str:
+    """The kind an add stores: what its profile is checked under and its source holds."""
+    return input.kind.strip().lower()
+
+
 async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
     from server.knowledge.app import slack_sources  # it imports this module
 
@@ -2359,7 +2667,7 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
             "source name: 2-32 lower-case letters, digits, - or _, starting with a letter",
             code="BAD_NAME",
         )
-    kind = input.kind.strip().lower()
+    kind = _kind_of(input)
     _require_kind(kind)
     controls, rules = _add_controls(input, name, kind), _add_rules(input, name, kind)
     backfill = slack_sources.require_add_fields(input, kind)
@@ -2374,6 +2682,11 @@ async def _add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
+    if notion_kind.UNSHARE_BOUND.key in options:
+        # A new source stores and lists no page yet: its sync turns' floor alone.
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key], notion_kind.unshare_turn_floor_s(), 0
+        )
     budget = await _added_rate_budget(input, kind)
     if input.discover_org_wide:
         await _require_discovery(input.org, input.namespace, dry_run=input.dry_run)
@@ -2467,10 +2780,13 @@ async def _add_shared(
     mine = _mined_on_add(input, kind, options)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
+    if kind == "linear":
+        _require_private_teams(items, options)
     # Before any store request: the notice is what the person must give first.
     await slack_sources.require_attested(
         input, kind, backfill, items, retention_days=_retention_days(controls)
     )
+    attendees = _recording_attendees(input, kind)
     notice = await _recording_add_notice(input, kind)
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
@@ -2507,6 +2823,8 @@ async def _add_shared(
     probe, items, config, initial = await _probe_new(
         input, kind, items, config, backfill, private=bool(private)
     )
+    if attendees:
+        _require_participants_readable(probe)
     if kind == "slack":
         await slack_sources.require_one_audience(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
@@ -2525,12 +2843,17 @@ async def _add_shared(
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
         created_by=acting_subject(),
-        # Member access keeps each copy in the namespace's mirror, for the channel's
-        # current members.
-        access=domain.MIRRORED_ACCESS if private == "members" else domain.NAMESPACE_ACCESS,
+        # Member access keeps each copy in the namespace's mirror, for the channel's or
+        # the team's current members, and a participants audience each meeting's for its
+        # attendees.
+        access=(
+            domain.MIRRORED_ACCESS if private == "members" or attendees else domain.NAMESPACE_ACCESS
+        ),
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
+    if kind == "github":
+        probe = probe.model_copy(update={"checks": [*probe.checks, _mode_check(src)]})
     shown = {"notice": notice} | await slack_sources.add_answer(
         input, src, probe, initial, backfill, retention_days=_retention_days(controls)
     )
@@ -2612,9 +2935,9 @@ async def _land_add(
 
 
 async def _mirror_for_add(src: KnowledgeSource) -> str:
-    """The mirror a new mirrored slack source's channels start in, made when the namespace
-    has none; '' for every other source."""
-    if not domain.slack_mirrored(src):
+    """The mirror a new mirrored slack or recording source's state starts in, made when
+    the namespace has none; '' for every other source."""
+    if not (domain.slack_mirrored(src) or domain.recording_mirrored(src)):
         return ""
     from server.knowledge.app import mirrors  # it imports this module
 
@@ -2623,6 +2946,41 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
         await _require_no_erasure(src.org, src.namespace)
 
     return await mirrors.ensure_mirror(src.org, src.namespace, still_current=still_current)
+
+
+def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
+    """Whether a recording add keeps each meeting's copy for its attendees (`audience:
+    participants`), in the namespace's mirror: refused (`mirrored_sources_off`) before
+    any store request on a deployment that serves no mirrored source."""
+    if kind != "recording" or input.config is None:
+        return False
+    if recording_scope.parse(input.config)[0].audience != "participants":
+        return False
+    _require_mirrors_on()
+    return True
+
+
+def _require_mirrors_on() -> None:
+    """A participants audience's copies are read only from the namespace's mirror, which
+    a deployment serves with mirrored sources on and sign-in required."""
+    if not (settings.knowledge_mirrored_sources_enabled and settings.auth_actually_required()):
+        raise BadConfigError(
+            "config.audience: participants needs mirrored sources, which this deployment has "
+            "off or cannot check without sign-in",
+            reason=domain.REASON_MIRRORED_SOURCES_OFF,
+        )
+
+
+def _require_participants_readable(probe: KnowledgeSourceProbe) -> None:
+    """A participants audience's access lists name each meeting's participants, which only
+    a credential that reads them can give."""
+    from server.clients import recording
+
+    if probe.participants != "available":
+        raise BadConfigError(
+            f"config.audience: participants needs the {recording.PARTICIPANTS_SCOPE_NAMED} scope",
+            reason="participants_scope_required",
+        )
 
 
 async def _recording_add_notice(input: KnowledgeSourceAddInput, kind: str) -> str:
@@ -2708,9 +3066,14 @@ def _require_governable_add(
     controls: tuple[controls_domain.Controls, str] | None,
     rules: Sequence[Rule],
 ) -> None:
-    """Controls and rules apply to a source Loom serves from its own copies."""
-    if (controls is not None or rules) and not domain.served(src):
+    """Rules apply to a source Loom serves from its own copies or writes into the mirror
+    (`governed`), retention and recording links only to one it serves from the namespace.
+    A recording source kept for each meeting's attendees answers why with the sentence
+    its form shows."""
+    if rules and not domain.governed(src):
         raise controls_domain.not_governable(src.name)
+    if controls is not None and not domain.served(src):
+        raise controls_domain.retention_not_governable(src)
 
 
 async def _require_governance_fleet(
@@ -2771,10 +3134,10 @@ def _add_controls(
     input: KnowledgeSourceAddInput, name: str, kind: str
 ) -> tuple[controls_domain.Controls, str] | None:
     """The controls an add sets, its `retention` (follow-the-store included: a new source
-    stores nothing to check, so it is on at once, unless it reads people's meetings) and
-    `recording_links`, validated before any probe (a dry run validates and writes
-    nothing), with the scope it sent; None when it sets nothing. A crawl or connected
-    source keeps its copies elsewhere and takes none."""
+    stores nothing to check, so it is on at once) and `recording_links`, validated before
+    any probe (a dry run validates and writes nothing), with the scope it sent; None when
+    it sets nothing. A crawl or connected source keeps its copies elsewhere and takes
+    none."""
     if input.recording_links and kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
     asked = input.retention
@@ -2793,10 +3156,6 @@ def _add_controls(
         )
         controls = controls_domain.merge(kind, blank, request)
         raw_scope = asked.retention_scope or ""
-        if controls.follow_store and (
-            refused := controls_domain.store_scope_refused(input.config or {}, "follow_store")
-        ):
-            raise refused
     if controls.retention_days and kind not in controls_domain.RETENTION_KINDS:
         raise controls_domain.kind_not_ready(kind)
     return dataclasses.replace(controls, recording_links=input.recording_links), raw_scope
@@ -2820,12 +3179,8 @@ async def sources_lease(
     past `wait_s`: OVERLOADED, retry; a lease store that cannot answer refuses
     (LeaseUnavailable), and a Postgres outage taking the source lock answers 503,
     never writing unlocked."""
-    end = time.monotonic() + wait_s
-    async with sources_queue.queued(org, namespace, wait_s) as admitted:
-        if not admitted:
-            raise _busy(namespace)
-        async with _held_sources_lease(org, namespace, end, ch):
-            yield
+    async with sources_leases(org, namespace, wait_s=wait_s, ch=ch):
+        yield
 
 
 # The sources lease's TTL: it outlives the few reads and inserts of one write with room to
@@ -2834,23 +3189,38 @@ SOURCES_LEASE_TTL_S = 60.0  # not a setting: a bound on one write, not a knob
 
 
 @contextlib.asynccontextmanager
-async def _held_sources_lease(org: str, namespace: str, end: float, ch: Any) -> AsyncIterator[None]:
-    async with leases.holding(
-        _sources_lease_name(org, namespace),
-        ttl_s=SOURCES_LEASE_TTL_S,
-        wait_s=max(0.0, end - time.monotonic()),
-        ch=ch,
-        settle_writes=True,
-    ) as held:
-        if not held:
-            raise _busy(namespace)
+async def sources_leases(
+    org: str,
+    *namespaces: str,
+    wait_s: float = SOURCES_LEASE_WAIT_S,
+    ch: Any = None,
+) -> AsyncIterator[None]:
+    """`sources_lease` of each of `namespaces`, taken in name order so two writes that
+    cross never each hold one and wait for the other. Under Postgres their source locks
+    share one lock session: a write holds one short session however many namespaces it
+    locks. Their queue, lease and lock waits share the one `wait_s`."""
+    end = time.monotonic() + wait_s
+    names = sorted(set(namespaces))
+    async with contextlib.AsyncExitStack() as held:
+        for namespace in names:
+            queue = sources_queue.queued(org, namespace, max(0.0, end - time.monotonic()))
+            if not await held.enter_async_context(queue):
+                raise _busy(namespace)
+            lease = leases.holding(
+                _sources_lease_name(org, namespace),
+                ttl_s=SOURCES_LEASE_TTL_S,
+                wait_s=max(0.0, end - time.monotonic()),
+                ch=ch,
+                settle_writes=True,
+            )
+            if not await held.enter_async_context(lease):
+                raise _busy(namespace)
         if not pg.enabled():
             yield
             return
         # Live source frames hold this lock shared while they hand off a source's bytes.
-        # The lease wait and the lock wait share one wait_s (see pg_source_lock).
         remaining = max(0.0, end - time.monotonic())
-        async with pg_source_lock.exclusive(org, namespace, wait_s=remaining) as lock:
+        async with pg_source_lock.exclusive(org, *names, wait_s=remaining) as lock:
             try:
                 yield
             finally:
@@ -2896,7 +3266,13 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
         # name is free once its retirement entry is cleared; until then the retirement
         # holds the turn lease the name's next source would sync under.
         freed = earlier is not None and domain.is_assigned(earlier)
-        if earlier is not None and freed and await _retirement_pending(earlier):
+        # A removed org identity source's row holds the option until the retirement
+        # pass has retired its evidence; a new row of the name would hide it from that pass.
+        if (
+            earlier is not None
+            and freed
+            and (earlier.org_identity or await _retirement_pending(earlier))
+        ):
             raise SourceRetiringError(
                 f"the removed source {name!r} is still being retired; "
                 "retry once that is done, or use another name"
@@ -3018,14 +3394,19 @@ async def _check_by_mode(
             reachable=False,
             summary=f"credential refused: {e}",
             checked_at=checked_at,
+            checks=e.detail.get("checks", []),
         )
     except source_probes.SourceUnreachable as e:
         return KnowledgeSourceCheckOutput(
-            name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
+            name=src.name,
+            reachable=False,
+            summary=f"unreachable: {e}",
+            checked_at=checked_at,
+            checks=e.detail.get("checks", []),
         )
-    if refused := source_probes.unknown_user_refusal(found):
-        # A recording scope's person the store no longer knows answers, as an unreachable
-        # store does.
+    if refused := _scope_refusal(found):
+        # A recording scope's person the store no longer knows, or an account over the
+        # users bound, answers as an unreachable store does.
         return KnowledgeSourceCheckOutput(
             name=src.name,
             reachable=False,
@@ -3034,16 +3415,17 @@ async def _check_by_mode(
         )
     await release_disabled(src, checked_at)
     plus = "+" if found.more else ""
-    answer = _probe_answer(found, len(checked), _probed_of(src))
+    answer = _sample_answer(found, checked, src.kind, src.items)
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
         # Reachable whatever the channels' states: each is answered with its own.
         summary = check_summary(found)
     elif found.users is not None:
+        about = "about " if found.users_estimated else ""
         summary = (
-            f"reads the meetings of {recording_scope.people(found.users)}; {found.documents}{plus} "
-            "documents in the newest month of the first of them"
+            f"reads the meetings of {about}{recording_scope.people(found.users)}; "
+            f"{found.documents}{plus} documents in the newest month of the first of them"
         )
     else:
         summary = f"{found.documents}{plus} documents listed"
@@ -3063,8 +3445,11 @@ async def _check_by_mode(
         channels=answer.channels,
         participants=answer.participants,
         missing_scope=answer.missing_scope,
+        missing_scopes=answer.missing_scopes,
         users=answer.users,
+        users_estimated=answer.users_estimated,
         repositories=answer.repositories,
+        checks=[*answer.checks, _mode_check(src)] if src.kind == "github" else answer.checks,
     )
 
 
@@ -3117,12 +3502,6 @@ async def _held_disabled(src: KnowledgeSource) -> bool:
     return _state_detail(states.get(src.name)).get("status") == domain.UPSTREAM_DISABLED
 
 
-def _probed_of(src: KnowledgeSource) -> int:
-    """The items a probe of a stored source samples from: a slack source's channel items,
-    since its follow item's channels are checked by each sync turn."""
-    return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
-
-
 async def probe_config(
     src: KnowledgeSource, detail: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -3172,8 +3551,15 @@ async def _rotate(
             src.kind, config, input.credential, items=checked, private=domain.private_slack(src)
         )
     # A person of the stored config whom the store no longer knows refuses nothing here:
-    # the walk counts them (`source_probes.unknown_user_refusal`).
-    probe = _probe_answer(found, len(checked), _probed_of(src))
+    # the walk counts them (`source_probes.unknown_user_refusal`). A credential that cannot
+    # list an account scope's users would end every turn.
+    if refused := source_probes.users_scope_refusal(found):
+        raise refused
+    probe = _sample_answer(found, checked, src.kind, src.items)
+    if domain.recording_mirrored(src):
+        # A credential that reads no participants would write each later copy for its
+        # host and groups alone.
+        _require_participants_readable(probe)
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -3290,13 +3676,17 @@ async def _set_profile(
     """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
     worker source's items are its worker's: it takes no profile. A preview answers the
     text of the items it lists, so it leaves a read receipt of each, at the revision it
-    read, as a read of the items would (`records_receipts`). An apply that changed the
+    read, as a read of the items would (`records_receipts`), and it masks none of it, so
+    it is refused where a field class is hidden from the caller. An apply that changed the
     profile of a source this build re-derives answers the backfill it starts, which runs
     only where its copies live: none for a mirrored source in a namespace with no live
     mirror."""
     _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
+        await field_masking.refuse_hidden(
+            src.org, [src.namespace], "knowledge.source.update's profile preview"
+        )
 
         async def dry_run(_: KnowledgeSourceUpdateInput) -> ProfilePreview:
             return await source_profile.preview(src, sent)
@@ -3314,15 +3704,64 @@ async def _set_profile(
     )
 
 
+async def _require_kind_options_settable(
+    src: KnowledgeSource, sent: dict[str, Any], options: dict[str, Any]
+) -> None:
+    """Refuse the kind options an update `sent` that cannot be set: a page store source's
+    unshare bound that it cannot hold at its rate for the pages it stores (counted here, as
+    a turn counts them) and those its last id pass listed (from its sync state), then any
+    option until every process runs the build that reads them. The value goes first, as on
+    an add."""
+    if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
+        pages = await store.count_items(src.org, *domain.home(src))
+        last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
+        rps = source_draw.default_rps(src, notion_client.DOCUMENTED)
+        _require_unshare_held(
+            options[notion_kind.UNSHARE_BOUND.key],
+            notion_kind.unshare_min_bound(pages, last.listed, rps),
+            max(pages, last.listed),
+        )
+    # The items a change writes are gated in `_update_plan`, after it builds them.
+    await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
+
+
+def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
+    """Refuse a page store source's unshare bound below `smallest`, the smallest it holds
+    (`kinds.notion.unshare_min_bound`), saying which binds: its sync turns, which an id
+    pass due every half bound waits for, or its rate budget, a quarter of which two passes
+    a bound over `listing` page ids fit in."""
+    if bound_s >= smallest:
+        return
+    binds = notion_kind.unshare_binds(smallest)
+    if binds == "rate":
+        why = (
+            f"two id passes a bound must list the {listing:,} pages its integration shares "
+            "within a quarter of its rate budget"
+        )
+    else:
+        why = (
+            "an id pass is due every half bound and runs in a sync turn, and a source's next "
+            f"turn can end {notion_kind.unshare_turn_gap_s():,} s after the last one starts "
+            "(knowledge_source_sync_interval_seconds plus twice "
+            "knowledge_source_sync_max_pass_seconds)"
+        )
+    raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # A dry run previews a `reads_as` mapping or a profile (`_set_profile`): no other change
-    # runs as one.
-    if input.reads_as is None and (input.dry_run or input.preview_sha256):
+    # A dry run previews a `reads_as` mapping, a group evidence change or a profile
+    # (`_set_profile`): no other change runs as one.
+    if (
+        input.reads_as is None
+        and input.group_evidence is None
+        and (input.dry_run or input.preview_sha256)
+    ):
         raise BadConfigError(
-            "dry_run previews a reads_as mapping or a profile, and preview_sha256 confirms "
-            "a reads_as mapping: send them with reads_as or profile",
+            "dry_run previews a reads_as mapping, a group_evidence change or a profile, and "
+            "preview_sha256 confirms a reads_as mapping or a group_evidence change: send "
+            "them with reads_as, group_evidence or profile",
             reason="nothing_to_preview",
         )
     # First: the secret policy, of a source of any kind, set in a call of its own.
@@ -3332,12 +3771,8 @@ async def _update(
     # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
-    if input.reads_as is not None:
-        return await _set_reads_as(src, input, input.reads_as)
-    if input.discover_org_wide is not None:
-        return await _set_discovery(src, input, input.discover_org_wide)
-    if input.recheck_after_s is not None:
-        return await _set_recheck_age(src, input, input.recheck_after_s)
+    if (alone := await _set_alone(src, input)) is not None:
+        return alone
     # Before `paused`, which a source assigned to a worker takes beside it.
     if (budget := _sent_rate_budget(input.rate_budget)) is not None:
         return await _set_rate_budget(src, input, budget)
@@ -3372,12 +3807,9 @@ async def _update(
         return await slack_sources.update(src, input)
     config = await _config_change(src, input.config) if input.config is not None else None
     sent = sent_options(input.kind_options)
-    options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+    options = _update_options(src, sent)
     if sent:
-        # The items a change writes are gated in `_update_plan`, after it builds them.
-        await source_gates.require_fleet(
-            source_gates.gate_of(src.kind, src.items, sent, src.config)
-        )
+        await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
@@ -3441,6 +3873,23 @@ async def _update(
     )
 
 
+async def _set_alone(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput | None:
+    """The answer of a change set in a call of its own, beside only its dry run and its
+    confirm: the `reads_as` mapping, the discovery switch, the recheck age or the group
+    evidence. None when the call sends none of them."""
+    if input.reads_as is not None:
+        return await _set_reads_as(src, input, input.reads_as)
+    if input.discover_org_wide is not None:
+        return await _set_discovery(src, input, input.discover_org_wide)
+    if input.recheck_after_s is not None:
+        return await _set_recheck_age(src, input, input.recheck_after_s)
+    if input.group_evidence is not None:
+        return await _set_group_evidence(src, input)
+    return None
+
+
 class _ConfigChange(NamedTuple):
     config: dict[str, Any]  # as stored
     probe: KnowledgeSourceProbe
@@ -3456,17 +3905,20 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     if config == src.config:
         return None
     after, notified = recording_scope.parse(sent)
-    from server.knowledge.app import source_controls  # it imports this module
-
-    await source_controls.require_unfollowed(src, config)
+    before = recording_scope.stored_or_none(src.config)
+    if after.audience != (before.audience if before is not None else "namespace"):
+        # Its copies would have to move between the namespace and its mirror.
+        raise BadConfigError(recording_scope.AUDIENCE_CHANGE_TEXT, reason="audience_change")
+    if after.audience == "participants":
+        _require_mirrors_on()
     await source_gates.require_fleet(source_gates.gate_of(src.kind, [], {}, config))
     notice = ""
-    if after.scope != "ids" and recording_scope.widens(
-        recording_scope.stored_or_none(src.config), after
-    ):
+    if after.scope != "ids" and recording_scope.widens(before, after):
         notice = await _recording_notice(src.org, src.namespace, after, notified, dry_run=False)
     # Probed as sent, as an add's is.
     probe, _ = await _probe_items(src.kind, [], sent, _stored_credential(src))
+    if after.audience == "participants":
+        _require_participants_readable(probe)
     return _ConfigChange(config, probe, notice)
 
 
@@ -3696,6 +4148,134 @@ def _require_reads_as_confirmed(
         )
 
 
+async def _group_evidence_shown(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> KnowledgeSourceGroupEvidenceShown | None:
+    """A mirrored source's group evidence, and with `org`, to the namespace's admin, the
+    designated identity source and when its last complete turn started: what its card
+    shows. The designated source may sit in a namespace the reader cannot reach, so no
+    other caller is told its name."""
+    from server.knowledge.app import org_identity  # it imports this module
+
+    if src.access != domain.MIRRORED_ACCESS:
+        return None
+    evidence = src.group_evidence
+    shown = KnowledgeSourceGroupEvidenceShown(
+        mode=evidence.mode,
+        authoritative_directory=evidence.authoritative_directory,
+    )
+    if evidence.org and await viewer.admin(src):
+        found = await org_identity.answer(src.org)
+        if found.namespace is not None and found.name is not None:
+            shown.identity_source = [found.namespace, found.name]
+            at = found.last_complete_turn_at
+            shown.identity_read_at = at.replace(microsecond=0).isoformat() if at else ""
+    return shown
+
+
+_EVIDENCE_CALL = frozenset({"group_evidence", "dry_run", "preview_sha256"})
+_EVIDENCE_ADMIN = "group_evidence is set by a namespace administrator"
+_EVIDENCE_PREVIEWED = 100  # not a setting: the groups a group_evidence dry run lists
+
+
+def _evidence_widens(was: GroupEvidence, now: GroupEvidence) -> bool:
+    """Whether a source going from `was` to `now` admits a member it did not: the org's
+    directory where it read its own groups, or the directory's addresses where it did not
+    match them."""
+    return (now.org and not was.org) or (
+        now.authoritative_directory and not was.authoritative_directory
+    )
+
+
+async def _set_group_evidence(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
+    """Set where the source's group entries find their members, sent with no other change
+    but `dry_run` and `preview_sha256`, for a namespace administrator, and for a crawl
+    source its current operator, as every change of one needs; under the sources lease,
+    and a value the source holds writes nothing. A source assigned to a worker keeps it in
+    its stored options, changed only by the subject that assigned it
+    (`assigned_sources.registrant_change`), as its access and `discover_org_wide` are. The
+    dry run answers the most named of the matches between the group entries the source's
+    copies name and the org identity source's groups, how many matches there are and the
+    hash a confirm sends; a change that widens needs it (`preview_required`,
+    `preview_changed`). A source worker's own registration refuses it: its copies are its
+    owner's. A source whose copies are not mirrored, which no group entry admits to, is
+    refused `org`: a preview of no group would otherwise confirm what a later switch to
+    mirrored access admits."""
+    from server.knowledge.app import org_identity  # it imports this module
+    from server.knowledge.app.assigned_sources import registrant_change
+
+    sent = input.group_evidence
+    if sent is None:
+        raise ValidationError("send group_evidence", field="group_evidence")
+    if domain.is_worker_source(src) and not domain.is_assigned(src):
+        raise ValidationError(_EVIDENCE_WORKER, code="SOURCE_WORKER_OWNED")
+    if other := sorted(catalog_admin.sent_fields(input) - _EVIDENCE_CALL):
+        raise BadConfigError(
+            f"group_evidence is set in its own call: send it without {', '.join(other)}",
+            reason="group_evidence_alone",
+        )
+    if src.credential_mode == "crawl":
+        from server.knowledge.app.crawl_sources import require_operator as crawl_operator
+
+        await crawl_operator(src)
+    await require_source_admin(input.org, input.namespace, refused=_EVIDENCE_ADMIN)
+    wanted = GroupEvidence(sent.mode, sent.mode == "org" and sent.authoritative_directory)
+    if wanted.org:
+        _require_mirrored_evidence(src)
+        # An older build ignores the option and reads the source's own groups (narrower),
+        # but a crawl source's options must parse there.
+        await machines.require_fleet(ch.get_client(), ORG_IDENTITY_MIGRATION)
+    if input.dry_run:
+        shown = await org_identity.evidence_preview(src, wanted, limit=_EVIDENCE_PREVIEWED)
+        designated = shown.designated
+        preview = KnowledgeSourceGroupEvidencePreview(
+            mode=wanted.mode,
+            authoritative_directory=wanted.authoritative_directory,
+            identity_source=None if designated is None else [designated.namespace, designated.name],
+            groups=[KnowledgeSourceEvidenceGroup(**dataclasses.asdict(g)) for g in shown.groups],
+            groups_matched=shown.matched,
+            preview_sha256=shown.preview_sha256,
+        )
+        return KnowledgeSourceUpdateOutput(
+            name=src.name, group_evidence=preview, **await card_update_registration(src)
+        )
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if wanted.org:
+            _require_mirrored_evidence(fresh)
+        assigned = domain.is_assigned(fresh)
+        row = (
+            registrant_change(fresh, group_evidence=wanted)
+            if assigned
+            else dataclasses.replace(fresh, group_evidence=wanted)
+        )
+        if row is not None and fresh.group_evidence != wanted:
+            if _evidence_widens(fresh.group_evidence, wanted):
+                designated = await org_identity.source_of(fresh.org)
+                widening.require_preview(
+                    input.preview_sha256,
+                    org_identity.evidence_hash(fresh, wanted, designated),
+                    needs="trusting the org's directory for a source's groups needs the "
+                    "preview_sha256 of the same call with dry_run",
+                )
+            if assigned:
+                await store.insert_assigned_source(row)
+            else:
+                await store.insert_source(row)
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _require_mirrored_evidence(src: KnowledgeSource) -> None:
+    if src.access != domain.MIRRORED_ACCESS:
+        raise ValidationError(
+            f"source {src.name!r} does not mirror its copies' access lists, so no group entry "
+            "admits to them; switch it to mirrored access first",
+            reason="group_evidence_unmirrored",
+        )
+
+
 async def _reads_as_preview(
     src: KnowledgeSource, mapping: Mapping[str, Sequence[str]], added: Mapping[str, Sequence[str]]
 ) -> KnowledgeSourceUpdateOutput:
@@ -3889,6 +4469,8 @@ async def _recording_links_asked(
     switch as it was."""
     if input.recording_links is None:
         return _LinksAsked(await recording_links_in_force(src), write=False)
+    if input.recording_links and domain.recording_mirrored(src):
+        raise controls_domain.retention_not_governable(src)
     from server.knowledge.app import source_controls  # it imports this module
 
     await source_controls.require_controls_fleet()
@@ -3944,8 +4526,9 @@ async def _commit_update(
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
-    its probe as completed (an attestation with the hash of what it covers). Returns the
-    source as written and the items added and removed."""
+    its probe as completed (an attestation with the hash of what it covers), a tracker
+    source's lifecycle options refused on items that read no team. Returns the source as
+    written and the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -3965,20 +4548,19 @@ async def _commit_update(
         # among those it covers.
         if (plan is not None or config is not None or completed) and _moved(fresh, src):
             raise OverloadedError("the source changed during the probe; retry", retry_after_s=1)
-        if config is not None:
-            from server.knowledge.app import source_controls  # it imports this module
-
-            # Following turned on during the probe, under this lease (`require_unfollowed`).
-            await source_controls.require_unfollowed(fresh, config)
-        # After every refusal, so a refused update leaves the links switch as it was.
-        if links.write:
-            await _write_recording_links(fresh, links.value)
         change = (
             _updated(fresh, plan.added, plan.removed, plan.include)
             if plan is not None
             else _Change(fresh, [], [])
         )
         updated = change.source
+        if fresh.kind == "linear":
+            # On the items the update leaves, as the source is now: this update's own item
+            # change, or another one since, may leave no team to read.
+            _require_team_options(updated.items, sent)
+        # After every refusal, so a refused update leaves the links switch as it was.
+        if links.write:
+            await _write_recording_links(fresh, links.value)
         if input.mine_decisions is not None:
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
         if repo is not None:
@@ -4012,7 +4594,7 @@ async def _commit_update(
                 updated,
                 state,
                 request_for_change(detail, full=updated.kind != "github"),
-                dropped=domain.stale_walk_keys(updated),
+                dropped=domain.stale_walk_keys(updated, was=fresh),
             )
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
@@ -4279,7 +4861,7 @@ async def _update_plan(
     pending, new = change.source, change.added
     if pending.items == src.items and include is None:
         return None  # every added item is held as it is, as a retried call sends them
-    await _require_customer_requests(src.org, src.namespace, new)
+    await _require_customer_requests(src.org, src.namespace, src.kind, new)
     await source_gates.require_fleet(
         source_gates.gate_of(pending.kind, pending.items, {}, pending.config)
     )
@@ -4322,7 +4904,7 @@ async def _resolved_new(
     key, and the store's id is the UUID. Customer requests need a restricted namespace."""
     items = domain.unique_items(await _resolved(kind, items, input.credential))
     _require_count(kind, items, sent)
-    await _require_customer_requests(input.org, input.namespace, items)
+    await _require_customer_requests(input.org, input.namespace, kind, items)
     return items
 
 
@@ -4408,7 +4990,10 @@ def _updated(
     if not items:
         raise BadConfigError("that removes every item; knowledge.source.remove ends a source")
     domain.check_item_counts(src.kind, items, "items")
-    domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    if src.kind == "linear":
+        domain.check_tracker_items(items, credential_mode=src.credential_mode)
+    elif src.kind == "notion":
+        domain.notion_item_rules(items, credential_mode=src.credential_mode)
     config = _stored_options(src.kind, items, include or domain.include_in(src.config))
     return _Change(dataclasses.replace(src, items=items, config=config), added_now, dropped)
 
@@ -4500,6 +5085,7 @@ async def handle_knowledge_source_remove(
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
             await _drop_exclusions(src)
+            await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
             if src.kind in ARCHIVE_KINDS:
@@ -4799,6 +5385,14 @@ async def _drop_exclusions(src: KnowledgeSource) -> None:
         stored = (await exclusion_store.read(src.org, src.namespace, [src.name])).get(src.name)
     if stored is not None and stored.detail:
         await exclusion_store.write(src.org, src.namespace, src.name, source_id="", detail="")
+
+
+async def _drop_audits(org: str, namespace: str, srcs: Sequence[KnowledgeSource]) -> None:
+    """The extractor audits of sources that were removed or retired go with them, after
+    their rows went inactive: the samples and labels are keyed by the source's name, so a
+    source added again under it would otherwise take on labels of rules its profile never
+    ran. The caller holds the sources lease."""
+    await audit_store.retire_sources(org, namespace, [s.name for s in srcs])
 
 
 async def _drop_governance(
@@ -5388,7 +5982,8 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
     config and items unchanged and its credentials cleared (and a crawl row's selected
     addresses, approval and registrant); a mirrored one, worker sources included, and one
     assigned to a worker subject have their copies queued for retirement, and a source's
-    exclusion list goes with it. The caller holds `sources_lease`. The names retired."""
+    exclusion list and extractor audits go with it. The caller holds `sources_lease`. The
+    names retired."""
     with sequential_reads():
         found = await store.list_sources(org, namespace)
     from server.knowledge.app.source_push import retire
@@ -5399,6 +5994,7 @@ async def deactivate_namespace_sources(org: str, namespace: str) -> list[str]:
         await retire(src)
         await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
         await _drop_exclusions(src)
+    await _drop_audits(org, namespace, found)
     # Once for every source: the orphan rows' ids are cancelled by governance's next pass.
     await _drop_governance(org, namespace, found)
     return sorted(src.name for src in found)
@@ -5412,6 +6008,7 @@ async def retire_owner_inactive(src: KnowledgeSource) -> None:
 
     await retire(src)
     await _write_removed(domain.retired(src, queued is not None or src.pending_delete), queued)
+    await _drop_audits(src.org, src.namespace, [src])
     await store.write_state(
         src.org,
         src.namespace,
@@ -5690,6 +6287,14 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         if input.kind_options is not None and input.kind_options.audience_attested:
             # Which statement the person attested, by its hash; the row's time is when.
             subject["audience_attestation"] = {"sha256": sha256_text(AUDIENCE_ATTESTATION)}
+    if (
+        response["kind"] == "linear"
+        and input.kind_options is not None
+        and input.kind_options.private_teams_attested
+    ):
+        # Which statement the person attested, by its hash; the row's time is when.
+        sha = sha256_text(linear_kind.PRIVATE_TEAMS_ATTESTATION)
+        subject["private_teams_attestation"] = {"sha256": sha}
     subject |= _attestation_audit(input.kind_options, response)
     return subject
 
@@ -5775,7 +6380,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
 
 def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any) -> dict[str, Any]:
     """Which source was removed and, for a removal with its documents, why, the requester
-    sent (`audit_requester`: a principal, or an email address's person hash), what is left
+    sent (`audit_requester`: a principal, or an email address's keyed hash), what is left
     and the change that records it, which holds the requester in full. A mirrored source's
     count is withheld."""
     subject: dict[str, Any] = {
@@ -5789,7 +6394,7 @@ def source_remove_audit_subject(input: KnowledgeSourceRemoveInput, response: Any
     withheld = bool(response.get("documents_withheld"))
     return subject | {
         "reason": input.reason or "privacy",
-        **audit_requester(input.org, input.requester),
+        **audit_requester(input.org, input.namespace, input.requester),
         "documents_pending": None if withheld else response.get("documents_pending", 0),
         "documents_on_hold": response.get("documents_on_hold", 0),
         "change_id": response.get("change_id", ""),

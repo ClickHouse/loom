@@ -1,13 +1,13 @@
 """Audit client. Surfaces tenant-scoped rows from loom.audit_log, and the read
 receipts of the namespaces the caller administers.
 
-page = await admin.audit.list(event_type="memory.deleted", limit=100)
+page = await admin.audit.list(event_type="memory.delete", limit=100)
 for row in page["rows"]:
     ...
 while page.get("next_cursor"):
     # the cursor carries only the position: pass the filters again
     page = await admin.audit.list(
-        event_type="memory.deleted", cursor=page["next_cursor"], limit=100
+        event_type="memory.delete", cursor=page["next_cursor"], limit=100
     )
 
 async for receipt in admin.audit.reads(bot="desk", since=week_ago):
@@ -35,6 +35,7 @@ class AuditClient:
         self,
         *,
         event_type: str | None = None,
+        resolver_memory_ids: list[str] | None = None,
         actor: list[str] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
@@ -60,6 +61,8 @@ class AuditClient:
         }
         if event_type is not None:
             payload["event_type"] = event_type
+        if resolver_memory_ids is not None:
+            payload["resolver_memory_ids"] = resolver_memory_ids
         if actor is not None:
             # Exact actors, at most 20; pass them again with every cursor.
             payload["actor"] = actor

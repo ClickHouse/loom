@@ -22,11 +22,21 @@ import type {
   VerifyResult,
 } from "../api";
 
+/** Where a page of the list starts and what follows it, profile rows included: its first row
+ *  and the next page's. */
+export interface PageBounds {
+  first: MemoryListEntry | null;
+  next: MemoryListEntry | null;
+}
+
 export async function listMemories(
   id: Identity,
   limit: number = 200,
   opts: {
     include_tombstoned?: boolean;
+    // Only the rows a restore can bring back: the deleted ones and the expired ones. A
+    // server a release behind ignores it.
+    deletedOnly?: boolean;
     include_profile?: boolean;
     source_trace?: string;
     offset?: number;
@@ -59,8 +69,12 @@ export async function listMemories(
     knownAsOf?: string;
     asOf?: string;
     cursor?: string;
+    // Of the reader's own namespace: only their private notes about this one.
+    privateTo?: string;
+    // Read one row past the page, answered in `bounds` and never in `entries`.
+    peek?: boolean;
   } & RequestOpts = {},
-): Promise<MemoryListResponse & { hiddenProfiles?: number }> {
+): Promise<MemoryListResponse & { hiddenProfiles?: number; bounds?: PageBounds }> {
   // Without an agent the Memories view shows every agent's rows, so it sends `agent=*` to
   // drop the server's per-agent filter.
   const out = await post<MemoryListResponse>(
@@ -68,9 +82,10 @@ export async function listMemories(
     {
       ...id,
       agent: opts.agent || "*",
-      limit,
+      limit: opts.peek ? limit + 1 : limit,
       ...(opts.offset ? { offset: opts.offset } : {}),
       include_tombstoned: opts.include_tombstoned ?? false,
+      ...(opts.deletedOnly ? { deleted_only: true } : {}),
       ...(opts.source_trace ? { source_trace: opts.source_trace } : {}),
       // a poll sends the version it has; unchanged → no rows
       ...(opts.known_version ? { known_version: opts.known_version } : {}),
@@ -86,6 +101,7 @@ export async function listMemories(
       ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
       ...(opts.marker ? { marker: opts.marker } : {}),
       ...(opts.applies ? { applies: opts.applies } : {}),
+      ...(opts.privateTo ? { private_to: opts.privateTo } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.asOf ? { as_of: opts.asOf } : {}),
       ...(opts.cursor ? { cursor: opts.cursor } : {}),
@@ -96,15 +112,17 @@ export async function listMemories(
     },
     opts.signal,
   );
+  const read = out.entries ?? [];
+  const rows = opts.peek ? read.slice(0, limit) : read;
+  const bounds = opts.peek ? { first: read[0] ?? null, next: read[limit] ?? null } : undefined;
   // Profile sections have their own /profile view — exclude from the
   // generic Memories list by default. Pass include_profile=true to opt in.
   if (!opts.include_profile) {
-    const rows = out.entries ?? [];
     const entries = rows.filter((e) => e.memory_type !== "profile");
     // The pager still advances over these rows and the server counts them.
-    return { ...out, entries, hiddenProfiles: rows.length - entries.length };
+    return { ...out, entries, hiddenProfiles: rows.length - entries.length, bounds };
   }
-  return out;
+  return { ...out, entries: rows, bounds };
 }
 
 /** The keys of the namespace that changed after `since` (a record time) and, with `until`,
@@ -178,6 +196,15 @@ export async function restoreMemory(
   });
 }
 
+/** Clears the expiry of a memory that is not deleted yet; `touched` is false once it is. */
+export async function clearMemoryExpiry(
+  id: Identity,
+  key: string,
+  opts: { user_id: string; session_id: string },
+): Promise<{ touched: boolean }> {
+  return post("/v1/memory.touch", { ...id, ...opts, memory_key: key, clear_expiry: true });
+}
+
 export async function getMemory(
   id: Identity,
   key: string,
@@ -232,6 +259,19 @@ export async function bulkGetMemories(
   return post("/v1/memory.bulk_get", { ...id, memory_keys: keys }, opts.signal);
 }
 
+interface SetResult {
+  version: number;
+  pinned: boolean;
+  /** The namespace the row is in. */
+  namespace?: string;
+  /** True when a save that asked for it was kept private. */
+  private?: boolean;
+  /** Who reads a private note and what to do with it, for the person. */
+  next?: string;
+  /** Said when the namespace keeps conversation records, which hold what the person typed. */
+  recorded_conversation_note?: string;
+}
+
 export async function setMemory(
   id: Identity,
   key: string,
@@ -251,8 +291,10 @@ export async function setMemory(
      *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
      *  overflow. */
     charLimit?: number | null;
+    /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
+    private?: boolean;
   } = {},
-): Promise<{ version: number; pinned: boolean }> {
+): Promise<SetResult> {
   const body: Record<string, unknown> = {
     ...id,
     memory_key: key,
@@ -272,7 +314,33 @@ export async function setMemory(
   if (opts.charLimit != null) {
     body.char_limit = opts.charLimit;
   }
-  return post<{ version: number; pinned: boolean }>("/v1/memory.set", body);
+  if (opts.private) body.private = true;
+  return post<SetResult>("/v1/memory.set", body);
+}
+
+/** Move the caller's own private note to the team's namespace `team`, whose every reader then
+ *  sees it with the caller's name. A key the team holds with another text, with the same one
+ *  in another scope or repository, or in a row no read serves, answers 409 `KEY_TAKEN` with
+ *  both texts (`KeyTakenDetail`); `newKey` moves the note under another. */
+export async function moveToTeam(
+  org: string,
+  team: string,
+  key: string,
+  newKey?: string,
+): Promise<{ moved: boolean; memory_key: string; already_there?: boolean }> {
+  return post("/v1/memory.move_to_team", {
+    org,
+    namespace: team,
+    memory_key: key,
+    ...(newKey ? { new_key: newKey } : {}),
+  });
+}
+
+/** The `detail` of a refused move: the note, and what the team holds under its key. The
+ *  team's text is null when it is not shown, and its `memory_id` is "" when it has none. */
+export interface KeyTakenDetail {
+  private: { key: string; value: unknown };
+  team: { key: string; value: unknown; memory_id: string };
 }
 
 /** The source classes a write may declare (`server.memory.domain.provenance`); the
