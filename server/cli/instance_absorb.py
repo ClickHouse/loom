@@ -354,7 +354,6 @@ class _Checked:
     moved_away: _Taken | None = None
 
     def close(self) -> None:
-        """Close both clients."""
         from server.cli import move_ch
 
         move_ch.close_quietly(self.there[0], self.here[0])

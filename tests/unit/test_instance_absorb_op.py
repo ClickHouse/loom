@@ -1257,8 +1257,9 @@ def test_a_pass_closes_the_clients_its_checks_opened(
     assert (checked.there[0].closed, checked.here[0].closed) == (True, True)
 
 
-def test_a_client_that_fails_to_close_leaves_the_passs_refusal_reported(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_client_that_fails_to_close_leaves_the_pass_s_answer_reported(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     """The worker answers a refusal as a refusal and announces a landed pass: a close's own
     error must not replace either."""
@@ -1274,12 +1275,18 @@ def test_a_client_that_fails_to_close_leaves_the_passs_refusal_reported(
     )
     monkeypatch.setattr(ia, "_checked", lambda request, say: checked)
 
-    def refused(c: Any, request: Any, say: Any, stop: Any) -> Any:
-        raise ia.AbsorbRefused("an abandon of the absorb began here")
+    def run(c: Any, request: Any, say: Any, stop: Any) -> Any:
+        if fails:
+            raise ia.AbsorbRefused("an abandon of the absorb began here")
+        return "landed"
 
-    monkeypatch.setattr(ia, "_absorb_checked", refused)
-    with pytest.raises(ia.AbsorbRefused, match="abandon"):
-        ia.absorb(ia.Request(clickhouse="https://team-a:8443/loom"))
+    monkeypatch.setattr(ia, "_absorb_checked", run)
+    request = ia.Request(clickhouse="https://team-a:8443/loom")
+    if fails:
+        with pytest.raises(ia.AbsorbRefused, match="abandon"):
+            ia.absorb(request)
+    else:
+        assert ia.absorb(request) == "landed"
     assert here.closed
 
 
