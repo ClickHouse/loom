@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 
 from server import __version__, boot
-from server.core.errors import shown_unauthenticated
+from server.core.errors import BackendTimeoutError, shown_unauthenticated
 from server.operations.capabilities import SCHEMA_VERSION
 from server.settings import OUTBOUND_HOSTS_MODE_SETTING, settings
 
@@ -267,13 +267,28 @@ def health_problems() -> list[dict[str, object]]:
 
 
 async def _ping_clickhouse() -> tuple[bool, str | None]:
-    """(answered, error): `SELECT 1`, the check that sets the status code."""
-    from server.core.ch import get_client
+    """(answered, error): `SELECT 1`, the check that sets the status code. It runs under
+    a readiness check's bound on both sides, as the statement's deadline and as the wait
+    for the whole call, a reconnect included, so a store that stops answering fails the
+    ping within that bound, not at the read deadline. Either cut is `BACKEND_TIMEOUT`:
+    a store that is up and busy, or one that accepted no connection within the bound (a
+    paused service, a network that drops packets), which the wait cuts ahead of the
+    driver's own connect error. The `clickhouse_unreachable` problem names both."""
+    from server.core.ch import get_client, statement_timeout
 
+    bound = settings.readiness_check_timeout_s
     try:
-        row = await get_client().query_one("SELECT 1 AS one")
+        async with asyncio.timeout(bound) as wait:
+            with statement_timeout(bound):
+                row = await get_client().query_one("SELECT 1 AS one")
         return bool(row and row["one"] == 1), None
     except Exception as e:  # noqa: BLE001 — health reports any CH failure
+        if isinstance(e, TimeoutError) and wait.expired():
+            e = BackendTimeoutError(
+                f"the ClickHouse ping did not answer in {bound:g} s",
+                statement_class="read",
+                timeout_s=bound,
+            )
         return False, _shown_error(e, "the ClickHouse ping")
 
 
@@ -478,7 +493,9 @@ async def health_ready(response: Response) -> dict[str, object]:
     version against Loom's floor, migrations, token state, warm-up loads,
     calibration, config drift, the sandbox, not draining); 503 with the failing
     checks otherwise. The ClickHouse and migrations checks are startup gates: read
-    until they first pass, then not again in this process. Each check reads
+    until they first pass, then not again in this process. A check that is reported
+    and not required, such as `keeper` (whether a KeeperMap read answers), is
+    listed with `required: false` and never turns the answer 503. Each check reads
     in-memory state or a cached answer, so a probe a second is cheap."""
     from server.core import readiness
 
@@ -503,20 +520,24 @@ async def health(
     status. The JSON body always carries the detail; the status code says
     whether this process's ClickHouse ping answered: 200 when it answers, **503
     when it does not**, so a monitor that reads only the code (an uptime check,
-    a blackbox probe) sees the outage. A full pool fails the ping too, so it is
-    no liveness probe: liveness is `/v1/health/live` and readiness
-    `/v1/health/ready`, which the image's healthcheck reads.
+    a blackbox probe) sees the outage. The ping waits at most a readiness check's
+    bound (`readiness_check_timeout_s`) and the readiness checks run beside it, so a
+    store that stops answering turns the answer 503 within that bound. A full pool
+    fails the ping too, so it is no liveness probe: liveness is `/v1/health/live`
+    and readiness `/v1/health/ready`, which the image's healthcheck reads.
 
     `?include=workers,langfuse,events,embedding_cache,llm_cache,otel,mirrors,postgres,capacity`
     opts in to per-subsystem checks, each reported independently: only `clickhouse` makes
     the whole response degraded. `capacity` answers only an unscoped platform admin.
     """
-    from server.core import pg
+    from server.core import pg, readiness
     from server.core.provider_process import process_identity
     from server.observability import instance as _instance
 
     requested = {s.strip() for s in include.split(",") if s.strip()}
-    ch_ok, ch_error = await _ping_clickhouse()
+    # Side by side: under a store that stops answering, the ping and a check that reads
+    # the store each wait the bound, and the answer comes after one bound, not their sum.
+    (ch_ok, ch_error), ready = await asyncio.gather(_ping_clickhouse(), readiness.evaluate())
     admin = await _platform_admin(request)
     platform_admin = admin is not None
     prov = _health_provider_fields(
@@ -576,10 +597,8 @@ async def health(
         from server.core.schema.status import schema_status
 
         out["schema"] = await schema_status()
-    from server.core import readiness
-
     # The same answer /v1/health/ready gives, with the reason for each check.
-    out["readiness"] = (await readiness.evaluate()).as_dict()
+    out["readiness"] = ready.as_dict()
     out["adaptive_thresholds"] = _calibration_block(bool(prov["fake_embedding"]))
     out["ratelimit"] = _ratelimit_block()
     if "mirrors" in requested and settings.code_intel_enabled:
