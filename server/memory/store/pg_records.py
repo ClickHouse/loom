@@ -43,6 +43,12 @@ _TIME = "$loom_time"
 # entry, with the columns that pair it with the rest of its row.
 _PRIOR_HALF = ("prior_value", "prior_memory_id")
 _PAIRED_BY = ("incoming_record_id", "field_name")
+# A record row's and a conflict row's class ride beside the rows of their entry, one a row
+# in its order (`record_classes`, `conflict_classes`), not in the rows: a publisher joins
+# many jobs' rows in one insert, which refuses rows of different columns, and a build that
+# predates the column decodes rows without it. A row with no class decodes with ''.
+_CLASS = "source_class"
+_ENTRY_CLASSES = {"records": "record_classes", "conflicts": "conflict_classes"}
 
 
 class Head(NamedTuple):
@@ -100,7 +106,7 @@ def encode_payload(
             entries[rid] = {}
             by_user = memories.setdefault(str(row["namespace"]), {})
             by_user.setdefault(str(row["user_id"]), {})[rid] = entries[rid]
-        entries[rid].setdefault("records", []).append(_encoded(row))
+        _put_classed(entries[rid], "records", row)
     for row in fields:
         _entry(entries, row["record_id"], "field").setdefault("fields", []).append(_encoded(row))
     for row in conflicts:
@@ -108,9 +114,24 @@ def encode_payload(
         prior = {col: row[col] for col in (*_PAIRED_BY, *_PRIOR_HALF)}
         incoming = _entry(entries, row["incoming_record_id"], "conflict")
         held = _entry(entries, row["prior_record_id"], "conflict")
-        incoming.setdefault("conflicts", []).append(_encoded(rest))
+        _put_classed(incoming, "conflicts", rest)
         held.setdefault("priors", []).append(_encoded(prior))
     return {"memories": memories}
+
+
+def _put_classed(entry: dict[str, Any], key: str, row: Mapping[str, Any]) -> None:
+    """`row` under the entry's `key` without its class, which goes in its place beside."""
+    entry.setdefault(key, []).append(_encoded({c: v for c, v in row.items() if c != _CLASS}))
+    entry.setdefault(_ENTRY_CLASSES[key], []).append(str(row.get(_CLASS) or ""))
+
+
+def _classed(entry: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    """The rows under the entry's `key`, decoded, each with its class ('' for none)."""
+    classes = entry.get(_ENTRY_CLASSES[key], ())
+    return [
+        _decoded(r) | {_CLASS: classes[i] if i < len(classes) else ""}
+        for i, r in enumerate(entry.get(key, ()))
+    ]
 
 
 def _entry(entries: dict[str, dict[str, Any]], record_id: Any, kind: str) -> dict[str, Any]:
@@ -132,9 +153,9 @@ def decode_payload(
     for by_user in payload.get("memories", {}).values():
         for by_id in by_user.values():
             for entry in by_id.values():
-                records += [_decoded(r) for r in entry.get("records", ())]
+                records += _classed(entry, "records")
                 fields += [_decoded(r) for r in entry.get("fields", ())]
-                halves += [_decoded(r) for r in entry.get("conflicts", ())]
+                halves += _classed(entry, "conflicts")
                 for prior in map(_decoded, entry.get("priors", ())):
                     priors[(str(prior["incoming_record_id"]), str(prior["field_name"]))] = prior
     conflicts = []
@@ -692,7 +713,7 @@ async def restamp_heads(
                     namespace,
                     UUID(rid),
                     entry[namespace][str(row["user_id"])][rid],
-                    drop=("conflicts", "priors") if scrub else (),
+                    drop=("conflicts", "conflict_classes", "priors") if scrub else (),
                 )
     return HeadRestamp(frozenset(left), leases)
 

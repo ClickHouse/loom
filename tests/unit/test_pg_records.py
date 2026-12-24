@@ -91,6 +91,7 @@ def _conflict(**over: Any) -> dict[str, Any]:
         "resolved_at": None,
         "version": 2,
         "tombstoned_at": None,
+        "source_class": "imported",
     }
     return row | over
 
@@ -213,6 +214,39 @@ def _batch() -> list[jobs.Job]:
         _job(pg_records.encode_payload(records, fields, [_conflict()])),
         _job(pg_records.encode_payload([_record(str(UUID(int=5)))])),
     ]
+
+
+def _older_build_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """`payload` as a build before records stored a class enqueues it: no class anywhere."""
+    for by_user in payload["memories"].values():
+        for by_id in by_user.values():
+            for entry in by_id.values():
+                entry.pop("record_classes", None)
+                entry.pop("conflict_classes", None)
+    return payload
+
+
+async def test_a_class_rides_beside_the_rows_so_jobs_of_either_build_share_an_insert() -> None:
+    """Fails when a record or conflict row carries its class in the payload: a build that
+    predates the column decodes the rows alone and sends them in one insert with its own
+    jobs' rows, which ClickHouse's client refuses for their different columns, and so does
+    this build for an older job's rows that lack the class."""
+    records = [_record(PRIOR, user_id="u1", version=1, source_class="external")]
+    records.append(_record(NEW, user_id="u2", source_class="asserted"))
+    payload = _jsonb(pg_records.encode_payload(records, [_field(NEW)], [_conflict()]))
+    held = json.dumps(payload["memories"]["team"])
+    assert '"source_class"' not in held
+
+    got_records, _, (conflict,) = pg_records.decode_payload(payload)
+    assert [r["source_class"] for r in got_records] == ["external", "asserted"]
+    assert conflict["source_class"] == "imported"
+
+    older = _older_build_payload(pg_records.encode_payload([_record(str(UUID(int=5)))], [], []))
+    batch = [_job(older), _job(payload)]
+    for table, rows in [p async for p in pg_records.publish_rows(batch, 100)]:
+        assert len({frozenset(r) for r in rows}) == 1, table
+    (old_row,), _, _ = pg_records.decode_payload(_jsonb(older))
+    assert old_row["source_class"] == ""
 
 
 # A page of at most two rows: the records, the fields, then the conflict.

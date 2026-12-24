@@ -56,12 +56,12 @@ def fenced_class(stored: str) -> str:
     return stored if stored in SOURCE_CLASSES else "imported"
 
 
-def strictest_class(first: str, *others: str) -> str:
-    """The class of text drawn from rows of the stored classes `first` and `others`: the
-    first that names text copied from outside Loom once read through `fenced_class` (a
-    row that names none counts as `imported`), else `first`."""
-    read = [fenced_class(c) for c in (first, *others)]
-    return next((c for c in read if c in UNTRUSTED_CLASSES), read[0])
+def strictest_class(own: str, other: str) -> str:
+    """The class of text drawn from a row of the stored class `own` and one of `other`,
+    each read through `fenced_class` (a row that names none counts as `imported`): the
+    first of them that names text copied from outside Loom, else `own`'s."""
+    mine, theirs = fenced_class(own), fenced_class(other)
+    return theirs if mine not in UNTRUSTED_CLASSES and theirs in UNTRUSTED_CLASSES else mine
 
 
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row

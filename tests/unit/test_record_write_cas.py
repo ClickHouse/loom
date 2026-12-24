@@ -295,6 +295,55 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
     assert committed[0].record["source_class"] == "asserted"
 
 
+async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres write folds over the head it read under the record lock by
+    the writer's class alone: a write that keeps a value of a copied head stores the
+    head's class, and its conflict rows and answer name it."""
+    import json
+    from datetime import datetime
+
+    from server.memory.app import record_publish
+    from server.memory.store import pg_records
+
+    committed: list[Any] = []
+
+    async def write(build: Any, **_kw: Any) -> tuple[None, Any, bool]:
+        head = {
+            "version": 12,
+            "record_id": "22222222-2222-2222-2222-222222222222",
+            "memory_id": None,
+            "record_json": json.dumps({"name": _COPIED, "email": "a"}),
+            "created_at": datetime(2030, 1, 1),
+            "source_class": "external",
+        }
+        written = build(pg_records.Prior(head, []), 13)
+        committed.append(written)
+        return None, written, False
+
+    async def sent_held(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def active_schema(*_a: Any) -> tuple[str, list[Any], dict[str, Any], str]:
+        fields = {
+            name: {"field_name": name, "field_type": "string", "enum_values": []}
+            for name in ("name", "email")
+        }
+        return "11111111-1111-1111-1111-111111111111", list(fields.values()), fields, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(records, "_active_schema", active_schema)
+    monkeypatch.setattr(records, "_check_record_fields", lambda *_a: None)
+    monkeypatch.setattr(pg_records, "write", write)
+    monkeypatch.setattr(record_publish, "send_held", sent_held)
+    out = await records.write_record(_input(fields={"name": {"value": "Grace"}}))
+    [written] = committed
+    assert out.fold["filled_from_prior"] == ["email"]
+    assert (written.record["source_class"], out.source_class) == ("external", "external")
+    assert [c["source_class"] for c in written.conflicts] == ["external"]
+
+
 async def test_a_record_stores_its_writer_s_class_and_text_it_folds_the_stricter(
     table: _Records,
 ) -> None:

@@ -19213,6 +19213,11 @@ in ClickHouse as before.
      reads a row written before the column: N fences such a record's `record`, both
      values of such a conflict, a write's `fold` over such a record and such a turn's
      `content`, and a write on N that keeps such a record's values stores it `imported`.
+     Under the Postgres authority, N's `record.publish` payload carries each record and
+     conflict row's class beside the rows (`record_classes`, `conflict_classes`), not in
+     them: N-1 reads the rows alone and publishes N's rows without the column, which N
+     reads as `imported`, N publishes N-1's rows with '', and a batch holding jobs of
+     both builds inserts rows of one set of columns on either build.
      N's answers of `memory.record.query`, `memory.record.history`,
      `memory.record.conflicts`, `memory.record.write` and `memory.recall` name a
      `source_class`; N-1's name none, which a client reads as `""`, and N-1 serves that
@@ -19222,7 +19227,7 @@ in ClickHouse as before.
      class, which N reads as `imported`, so a declared downgrade is never read as Loom's
      own text. A rollback leaves the columns for N to read again, and the rows N-1 wrote
      meanwhile read as copied. `tests/unit/test_untrusted_fence.py`,
-     `tests/unit/test_record_write_cas.py` and
+     `tests/unit/test_record_write_cas.py`, `tests/unit/test_pg_records.py` and
      `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
      gate does not check this rule.
 

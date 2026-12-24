@@ -756,7 +756,11 @@ namespace, its user and its record id, so the jobs' memory index reaches them by
 by user ([jobs](#jobs)). A conflict row holds both records' values of a field, so it is
 split by side: the prior record's value sits under the prior record's entry and the rest
 under the new one's, and the send carries the row only while the payload holds both halves.
-A scrub of either record or its user then leaves none of its text in the job.
+A scrub of either record or its user then leaves none of its text in the job. A record
+row's and a conflict row's `source_class` sit beside the entry's rows (`record_classes`,
+`conflict_classes`, one a row), not in them: the publisher sends many jobs' rows in one
+insert, which refuses rows of different columns, and a build that predates the column reads
+the rows alone and sends them without it, which reads as copied.
 
 A record write commits under the key's record lock: it draws its version under the lock,
 reads the head it replaces (its writer's, for a requirement, hypothesis or experiment) with
