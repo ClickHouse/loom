@@ -1483,6 +1483,9 @@ def booked(namespace: str, replies: list[dict[str, Any]]) -> Any:
     return ledger_reply(len(replies), replays, CAPTURE_USD * len(replies))
 
 
+LEDGER_READS_MAX = 20  # the lag test reads a namespace 10 times
+
+
 class StubServer:
     """Answers the ops the bench calls and records every POST in order."""
 
@@ -1516,6 +1519,7 @@ class StubServer:
         # cost.summary: what the ledger booked to a namespace, from its captures' replies.
         self.book: Callable[[str, list[dict[str, Any]]], Any] = booked
         self.replies: dict[str, list[dict[str, Any]]] = {}
+        self.reads: Counter[str] = Counter()
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/health":
@@ -1533,9 +1537,20 @@ class StubServer:
         if path == "/v1/cost.summary":
             namespace = body["namespace"]
             ledger = self.book(namespace, self.replies.get(namespace, []))
-            return (
-                ledger if isinstance(ledger, httpx.Response) else httpx.Response(200, json=ledger)
-            )
+            if isinstance(ledger, httpx.Response):
+                return ledger
+            # As on a server, each earlier read is an op of its own in the namespace it read.
+            earlier = self.reads[namespace]
+            # A run whose reads never agree would poll for LEDGER_WAIT_S: fail it at once.
+            assert earlier < LEDGER_READS_MAX, f"{namespace}: {earlier} ledger reads"
+            self.reads[namespace] += 1
+            read_row = {"operation": cp.READ_OP, "ops": earlier, "errors": 0}
+            ledger = {
+                **ledger,
+                "rows": [*ledger["rows"], read_row],
+                "total_ops": ledger["total_ops"] + earlier,
+            }
+            return httpx.Response(200, json=ledger)
         if path == "/v1/memory.list":
             return httpx.Response(200, json={"entries": self.entries(body)})
         if path == "/v1/memory.extraction_status_mine":
@@ -1855,6 +1870,19 @@ async def test_a_job_model_with_no_price_refuses_before_a_write(
     server = StubServer()
     code = await run_live(tmp_path, server, settings={**SETTINGS, **named})
     expected = cp.MSG_UNPRICED.format(model=shown)
+    assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
+
+
+async def test_a_job_model_named_local_on_a_metered_server_names_its_setting(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = StubServer()
+    settings = {**SETTINGS, "conflict_resolver_model": "local"}
+    code = await run_live(tmp_path, server, settings=settings)
+    expected = cp.MSG_UNPRICED_LOCAL_NAME.format(
+        model="local (LOOM_CONFLICT_RESOLVER_MODEL)",
+        billed=cp.billed_as("local", server.health, settings),
+    )
     assert (code, capsys.readouterr().out.strip(), server.calls) == (cp.EXIT_SETUP, expected, [])
 
 
@@ -2439,8 +2467,8 @@ async def test_a_refused_preflight_ledger_read_exits_2(
     "book",
     [
         _refused,
-        # A capture refused once (a 429 the client retried) books a failed row beside the
-        # rows of the captures that ran.
+        # A failed row in place of a capture's: the ledger holds one capture fewer than the
+        # case posted.
         lambda namespace, replies: ledger_reply(len(replies), usd=1.0, errors=1),
     ],
     ids=["refused", "failed-row"],
@@ -2452,9 +2480,9 @@ async def test_a_case_ledger_not_read_keeps_its_replies_price(
     capsys: pytest.CaptureFixture[str],
     book: Callable[[str, list[dict[str, Any]]], Any],
 ) -> None:
-    """A case whose ledger read is refused, or whose ledger counts a failed capture's row
-    among its captures, keeps its replies' price, and the run goes on. Fails when the
-    refusal withholds the run's paid work, or the failed row stands for a capture's."""
+    """A case whose ledger read is refused, or whose ledger holds a failed row in place of
+    a capture's, keeps its replies' price, and the run goes on. Fails when the refusal
+    withholds the run's paid work, or the failed row stands for a capture's."""
     monkeypatch.setattr(cp, "LEDGER_WAIT_S", 0.0)
     server = StubServer()
     server.book = lambda namespace, replies: (

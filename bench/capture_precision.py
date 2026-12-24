@@ -242,6 +242,7 @@ LEDGER_WAIT_S = 10.0
 LEDGER_POLL_S = 0.5
 CAPTURE_OP = "memory.set_from_messages"
 REPLAY_OP = "worker.extraction_queue"  # the worker's extraction of a deferred capture
+READ_OP = "cost.summary"  # each ledger read books a row of its own in the namespace it reads
 SHOWN_CHARS = 200
 # The hedge's own verb. "suggested by" and "proposed by" also occur in decided prose ("as
 # suggested by the user"), which a zero-tolerance line must not fail.
@@ -1507,7 +1508,8 @@ def _si(n: int) -> str:
 class Ledger:
     """What the server's cost ledger booked to one namespace: the cost of each model call
     under its own model, the ops that called a model with no price, counted at $0, and the
-    ops it holds, so two reads agree only when no row landed between them."""
+    ops it holds besides the ledger reads' own, so two reads agree only when no other row
+    landed between them."""
 
     usd: float
     unpriced_ops: int
@@ -1526,15 +1528,18 @@ def ledger_of(summary: Mapping[str, Any], captures: int, replays: int) -> Ledger
     each of the `captures` posted and a worker row for each of the `replays` deferred ones;
     None before. A capture the server refused, such as a 429 the client retried, books a
     failed row of its own."""
-    ops: Counter[str] = Counter()
+    done: Counter[str] = Counter()
+    held = 0
     for row in summary.get("rows") or ():
-        ops[str(row.get("operation"))] += int(row.get("ops") or 0) - int(row.get("errors") or 0)
-    if ops[CAPTURE_OP] < captures or ops[REPLAY_OP] < replays:
+        operation, ops = str(row.get("operation")), int(row.get("ops") or 0)
+        done[operation] += ops - int(row.get("errors") or 0)
+        held += ops if operation != READ_OP else 0
+    if done[CAPTURE_OP] < captures or done[REPLAY_OP] < replays:
         return None
     return Ledger(
         float(summary.get("total_cost_usd") or 0.0),
         int(summary.get("total_unpriced_ops") or 0),
-        int(summary.get("total_ops") or 0),
+        held,
     )
 
 
@@ -1594,7 +1599,6 @@ class CostMeter:
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
     in_flight: int = 0
-    estimated: int = 0  # deferred replies (no tokens) whose namespace the ledger has not settled
     tokens_in: int = 0
     cached_tokens_in: int = 0
     tokens_out: int = 0
@@ -1604,6 +1608,11 @@ class CostMeter:
     # ledger settles it: what is left is priced from the replies alone.
     pending: dict[str, float] = field(default_factory=dict)
     pending_estimated: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def estimated(self) -> int:
+        """Deferred replies (no tokens) whose namespace the ledger has not settled."""
+        return sum(self.pending_estimated.values())
 
     @staticmethod
     def price(model: str, tokens_in: int, cached: int, tokens_out: int) -> float:
@@ -1628,7 +1637,6 @@ class CostMeter:
         if reply.get("deferred"):
             # A deferred reply carries no tokens: price it at the mean so far, which the
             # preflight capture (always inline) sets.
-            self.estimated += 1
             self.pending_estimated[namespace] += 1
             usd = self.mean_usd()
         else:
@@ -1659,7 +1667,7 @@ class CostMeter:
         if scales and replied > 0:
             self.scale = ledger.usd / replied
         self.spent_usd += ledger.usd - replied
-        self.estimated -= self.pending_estimated.pop(namespace, 0)
+        self.pending_estimated.pop(namespace, None)
         self.unpriced_ops += ledger.unpriced_ops
 
     def cap_reason(self, total: int) -> str:
@@ -2009,11 +2017,10 @@ def require_priced(
     billed = billed_as(model, health, settings)
     if is_priced_for(billed, embedding=False):
         return
+    shown = f"{model} ({env_var(setting)})" if setting else model
     if model == LOCAL_MODEL_PRICE:
-        raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=model, billed=billed))
-    raise SetupError(
-        MSG_UNPRICED.format(model=f"{model} ({env_var(setting)})" if setting else model)
-    )
+        raise SetupError(MSG_UNPRICED_LOCAL_NAME.format(model=shown, billed=billed))
+    raise SetupError(MSG_UNPRICED.format(model=shown))
 
 
 def job_models(settings: Mapping[str, Any]) -> list[tuple[str, str]]:
