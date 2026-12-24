@@ -50,12 +50,15 @@ that entry past its move unless a run of it built the module from the entry's ba
 in full, and owes in full a module the two name from different commits; one the key
 owes in full where the pass's map did not, as another pass may have written its rows,
 has its files with rows marked stale (`_absorb`, `_still_owed`, `_keep_owed_whole`). A
-module still owed whose `go.mod` the target lacks leaves the key, and each module
+module still owed whose `go.mod` the target lacks leaves the key with the pass's move
+(`_owe_after_move`), and each module
 holding one of its files marked from the entry's base, or from any base where the entry
 owes it in full, is owed in its place from the entry's base, or in full where the pass's
 map owes the holder from another commit, whether the pass read the entry or another pass
 wrote it since (`_known_retry`, `_absorb`, `_of_checkout`), but for a file the window
 from the watermark hands on or deletes with it, which that window's runs answer for. A
+pass that stops before its move leaves that window to the next pass, whose target can
+put the `go.mod` back, so the key keeps the entry until then. A
 module whose delta applied is built, whatever line of the output names it failed. A
 module noted `unavailable` runs again when a window changes it, or with a module that
 failed or was held beside it. A module failure that no retry key names clears the
@@ -693,14 +696,15 @@ async def _known_retry(
     or retires it, which ends its mark (`apply_delta`), or leaves the module owed from
     the window's base, whose run answers for the file again, or the module's retry
     answers for it, run in full where its base's run does not (`_rebuilt_whole`). The
-    pass's writes of the key, each under its claim (`_put_retry`), leave the dropped
-    keys out; the log counts them and does not name them."""
+    pass's writes of the key, each under its claim (`_put_retry`), keep the dropped keys
+    as the key holds them until its move has landed (`_absorb`), and the one after the
+    move leaves them out (`_owe_after_move`); the log counts them and does not name them."""
     kept, dropped = await _of_checkout(repo, cfg, dirs, retry, vacated)
     if dropped:
         logger.warning(
             "code_scip_go_delta: %s: %d stored retry keys are not modules of the checkout; dropped",
             cfg.namespace,
-            dropped,
+            len(dropped),
         )
     return kept
 
@@ -711,9 +715,9 @@ async def _of_checkout(
     dirs: list[str],
     owed: dict[str, str],
     vacated: Collection[str],
-) -> tuple[dict[str, str], int]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """`owed`, a retry map, without its keys that are no `go.mod` dir of the checkout
-    (`dirs`), and the number of those. In their place each module of the checkout that
+    (`dirs`), and the entries of those. In their place each module of the checkout that
     holds a file under such a key's directory marked from that key's base, or from any
     base for a key owed in full (`_unbuilt_under`), is owed from that key's base, or in
     full where the map owes it from another, as no run from either base ends the other's
@@ -728,7 +732,7 @@ async def _of_checkout(
         left = await _unbuilt_under(repo, cfg, base, gone) - answered
         for module in filter(None, await asyncio.to_thread(_by_module, left, dirs)):
             kept[module] = base if kept.get(module, base) == base else ""
-    return kept, len(dropped)
+    return kept, dropped
 
 
 async def _unbuilt_under(repo: CodeRepo, cfg: RepoConfig, base: str, gone: list[str]) -> set[str]:
@@ -775,13 +779,19 @@ async def _absorb(
     as another pass's whose checkout held it, stands for each module of the checkout that
     holds a file it marked but for a file of `vacated`, which the window from the
     watermark hands on or deletes (`_of_checkout`, as `_known_retry` reads the key the
-    pass read)."""
+    pass read). The entry itself goes into `retry` as the key holds it, so the pass's
+    writes of the key keep it, and only the one after its move leaves it out
+    (`_owe_after_move`): a pass that stops before its move leaves the watermark where it
+    was, and the next pass's window from there, to a target that puts the module's
+    `go.mod` back, neither hands on nor deletes those files, which the module's run from
+    the entry's base then answers for."""
     await claim_tier_rows(repo, cfg.org, cfg.namespace)
     with own_write_reads():
         stored = await _retry(repo, cfg)
-    entries, _ = await _of_checkout(repo, cfg, dirs, stored, vacated)
+    entries, unplaced = await _of_checkout(repo, cfg, dirs, stored, vacated)
     found = {m: base for m, base in entries.items() if m not in retry or retry[m] not in ("", base)}
     retry.update((m, "" if m in retry else base) for m, base in found.items())
+    retry.update(unplaced)
     taken.update(found)
     return stored
 
@@ -865,7 +875,8 @@ async def _owe_after_move(
     """Leave the retry key, which holds `owed`, owing only the modules `owing`, those still
     failing and those another pass wrote to the key that no run of this one built from
     their base or in full (`_still_owed`), each as `owed` owes it, once the move landed and
-    the marks of the modules the runs built ended (`_end_unbuilt`)."""
+    the marks of the modules the runs built ended (`_end_unbuilt`). An entry of a module
+    the checkout lacks, which `owed` kept until then (`_absorb`), leaves with them."""
     if (left := {m: owed[m] for m in owing}) != owed:
         await _put_retry(repo, cfg, left)
 

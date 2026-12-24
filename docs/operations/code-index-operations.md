@@ -3619,7 +3619,8 @@ builds it whole and ends the marks. A module that another pass wrote to the key 
 this one read it stays there past this pass's move unless a run of the pass built it
 from that entry's base or in full, as a run from another base ends none of its marks
 from that one; one the two passes name from different commits is owed in full. A module
-the key names whose `go.mod` the branch no longer holds leaves the key, and each module
+the key names whose `go.mod` the branch no longer holds leaves the key once the pass's
+move lands, and each module
 that holds one of its files marked from its base runs from that base in its place, or in
 full where the key names it from another commit: where the module was added after the
 watermark's commit and taken out again, no window from there names those files. For such
@@ -3630,9 +3631,12 @@ hands each such file on to the module above or deletes it, and no module runs fr
 removed module's base for it: the run of the module that holds it applies or retires it,
 which ends its mark, or leaves that module owed from the window's base, and a module
 already owed from another base runs from there, or in full where that run misses the
-file. Such a module that another pass, whose checkout holds it, writes to the key while
-a pass builds leaves that pass's key the same way, the modules in its place owed past
-the move unless a run of the pass built them from its base or in full.
+file. Until that move the removed module stays in the key: a pass that stops before it
+leaves the watermark where it was, and the next pass's window from there, to a branch
+head that puts the `go.mod` back, names none of those files, so the module runs from its
+base again. Such a module that another pass, whose checkout holds it, writes to the key
+while a pass builds leaves that pass's key the same way, the modules in its place owed
+past the move unless a run of the pass built them from its base or in full.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
