@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from server.auth.fail_closed import note_answered_unverified
 from server.code.app.coding_session_reach import memories_served, session_reach
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.core.datetimes import utc_now
@@ -39,20 +40,28 @@ async def handle_session_list(input: SessionListInput) -> SessionListOutput:
         else await coding_sessions.own_run_namespaces(org, own.actors)
     )
     reach = await session_reach(org, names)
-    if not reach.readable:
-        return SessionListOutput(sessions=[])
-    found = await coding_sessions.recent_sessions(
-        org,
-        reach.readable,
-        # Without a namespace the list is the caller's own, an admin's too.
-        admin=reach.admin if input.namespace else (),
-        own_actors=own.actors,
-        since=until - _LISTED_FOR,
-        repo=input.repo,
-        branch=input.branch,
-        before=(after.at, after.sid) if after else None,
-        limit=input.limit + 1,
+    found = (
+        await coding_sessions.recent_sessions(
+            org,
+            reach.readable,
+            # Without a namespace the list is the caller's own, an admin's too.
+            admin=reach.admin if input.namespace else (),
+            own_actors=own.actors,
+            since=until - _LISTED_FOR,
+            repo=input.repo,
+            branch=input.branch,
+            before=(after.at, after.sid) if after else None,
+            limit=input.limit + 1,
+        )
+        if reach.readable
+        else []
     )
+    if not found:
+        # Without a namespace no admin check decides what is listed.
+        if reach.viewer_unverified or (input.namespace and reach.admin_unverified):
+            note_answered_unverified()  # an outage of the grants is no empty list
+        set_session_attributes(results=0)
+        return SessionListOutput(sessions=[])
     page = found[: input.limit]
     served = await memories_served(
         org,

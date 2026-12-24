@@ -18,7 +18,6 @@ itself stays out of it.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime
 from typing import Any
@@ -176,14 +175,14 @@ async def current_guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
 
 
 def guide_audit_subject(input: NamespaceGuideSetInput, response: dict[str, Any]) -> dict[str, Any]:
-    """What a save's audit row records, never the text, summary or note: what it
-    was made from, the text's length and hash, and whether it wrote a revision."""
+    """What a save's audit row records, never the text, summary or note, nor a hash of
+    the text, which would confirm a guess of a short one: what it was made from, the
+    text's length, and whether it wrote a revision."""
     return {
         "org": input.org,
         "namespace": input.namespace,
         "expected_revision": input.expected_revision,
         "chars": len(input.content),
-        "content_sha256": hashlib.sha256(input.content.encode()).hexdigest(),
         "written": bool(response["written"]),
         "conflict": bool(response["conflict"]),
         "revision": int(response["revision"]),

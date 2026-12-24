@@ -169,8 +169,9 @@ async def _kept_scope_holders(
 ) -> dict[tuple[str, str], PinnedHolder]:
     """The pinned rows that hold the batch's keys in the scopes its entries take from the
     rows they revise (`held`), which no entry's tags name: an entry over a private note keeps
-    the note's team (`bulk_rows._carried_tags`), and one that names no scope and repeats the
-    text of a scoped row lands in that row's (`bulk_rows._scoped_tags`)."""
+    the note's team (`bulk_rows._carried_tags`), and one that names no scope, or a branch
+    nobody named, and repeats the text of a scoped row lands in that row's
+    (`bulk_rows._scoped_tags`)."""
     judged = protection_gate.judges()  # an agent's pinning entry asks too
     rows = {r.memory_key: r for r in held}
     kept: set[tuple[str, str]] = set()
@@ -181,7 +182,8 @@ async def _kept_scope_holders(
         carried = fact_scope.scope_id(carry_state(e.tags, row.tags), input.session_id)
         if carried != fact_scope.scope_id(e.tags, input.session_id):
             kept.add((e.memory_key, carried))
-        states_scope = input._states_scope or fact_scope.is_scoped(e.tags)
+        said = fact_scope.without_fallback(e.tags, row.tags) if e._branch_unknown else e.tags
+        states_scope = input._states_scope or fact_scope.is_scoped(said)
         if fact_scope.is_scoped(row.tags) and not states_scope:
             kept.add((e.memory_key, fact_scope.scope_id(row.tags, row.session_id)))
     return await conflict_candidates.pinned_key_holders(

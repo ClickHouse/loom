@@ -73,7 +73,7 @@ FilterOp = Literal[
     "contains",
     "starts_with",
 ]
-AggregateFn = Literal["count", "count_distinct", "sum", "avg", "min", "max"]
+AggregateFn = Literal["count", "count_distinct", "sum", "avg", "min", "max", "p50", "p95"]
 
 
 class QueryDataset(BaseModel):
@@ -81,7 +81,7 @@ class QueryDataset(BaseModel):
     alias: str = Field(default="d", pattern=r"^[a-z][a-z0-9_]{0,31}$")
     # `dataset`: an ingested source's table, named by `source_uri` and `dataset_id`.
     # `facets`: the namespace's live readable items, one row per item and a column per
-    # named facet field, which this server refuses with `facets_not_served`.
+    # named facet field, read alone with group_by and aggregates.
     kind: Literal["dataset", "facets"] = "dataset"
     # The ingested source the dataset belongs to; a `dataset` names it.
     source_uri: str | None = Field(default=None, min_length=1)
@@ -166,7 +166,8 @@ class QueryGroup(BaseModel):
 
 
 class QueryAggregate(BaseModel):
-    # The calculation: count (rows, or a column's values), count_distinct, sum, avg, min or max.
+    # The calculation: count (rows, or a column's values), count_distinct, sum, avg, min or
+    # max; p50 and p95 (the median and 95th percentile) on a facets dataset alone.
     fn: AggregateFn
     # The column calculated over; omitted for count, which then counts rows.
     column: QueryColumn | None = None
@@ -186,7 +187,10 @@ class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     """Calculate over the live snapshots of ingested datasets with a typed
     plan: filters, inner joins, groups and aggregates, or the rows themselves.
     Every row of the datasets is read, never a sample, and the receipt names
-    the snapshots."""
+    the snapshots. A facets dataset ({kind: "facets", fields}) reads one row per
+    live readable item, with group_by over facet values, count and count_distinct
+    over any field, sum over number and duration, and avg, min, max, p50 or p95
+    over number, duration and datetime facets."""
 
     org: str
     namespace: str
@@ -245,7 +249,7 @@ class QuerySnapshot(BaseModel):
 
 
 class QueryReceipt(BaseModel):
-    # The snapshots read, one per dataset of the plan.
+    # The snapshots read, one per dataset of the plan; empty for a facets dataset.
     snapshots: list[QuerySnapshot]
     # The plan as validated, without org and namespace.
     plan: Annotated[dict[str, Any], CONTENT]
@@ -253,6 +257,10 @@ class QueryReceipt(BaseModel):
     sql: Annotated[str, CONTENT]
     # The statement's parameters, as text.
     params: Annotated[dict[str, str], CONTENT]
+    # A facets dataset: the share of the items read holding each named field, 0 to 1.
+    coverage: dict[str, float] | None = None
+    # A facets dataset: the live readable items read, the rows before any group.
+    items: int | None = None
 
 
 class KnowledgeQueryOutput(AudienceEcho):
@@ -264,7 +272,8 @@ class KnowledgeQueryOutput(AudienceEcho):
     row_ids: list[list[int]] = Field(default_factory=list)
     # True when more rows matched than `limit` returned.
     truncated: bool = False
-    # False when a dataset read is incomplete or rejected rows: the result may not cover the source.
+    # False when a dataset read is incomplete or rejected rows, or a facets dataset's count
+    # set left readable items out: the result may not cover the source.
     complete: bool
     # Why the result is not complete, one reason per dataset.
     incomplete: list[str] = Field(default_factory=list)

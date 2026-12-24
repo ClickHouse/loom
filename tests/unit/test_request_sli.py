@@ -1321,6 +1321,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
         ("server/memory/app/entity_read.py", "_readable", never),
+        # (the namespaces a coding session's rows lie in, or that a listing names or else
+        # the caller's runs': `identity: session_reach_unverified`; a receipt or listing an
+        # unverified check leaves empty is marked by its handler, which reads which check
+        # of `SessionReach` could not be verified)
+        ("server/code/app/coding_session_reach.py", "session_reach", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),

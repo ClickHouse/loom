@@ -1514,13 +1514,17 @@ type ChangeRequestDecideOutput struct {
 
 // ChangeRequestsInput is a model used by Loom operations.
 type ChangeRequestsInput struct {
-	Audience       Optional[string] `json:"audience,omitempty"`
-	Org            string           `json:"org"`
-	Namespace      string           `json:"namespace"`
-	Fresh          *bool            `json:"fresh,omitempty"`
-	Limit          *int64           `json:"limit,omitempty"`
-	Cursor         *string          `json:"cursor,omitempty"`
-	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+	Audience        Optional[string] `json:"audience,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Fresh           *bool            `json:"fresh,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          *string          `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // ChangeRequestsOutput is a model used by Loom operations.
@@ -16516,11 +16520,15 @@ type MemoryChangesOutput struct {
 
 // MemoryCleanUpInput is the request to memory.clean_up.
 type MemoryCleanUpInput struct {
-	Org       string           `json:"org"`
-	Namespace string           `json:"namespace"`
-	Group     Optional[string] `json:"group,omitempty"`
-	Limit     *int64           `json:"limit,omitempty"`
-	Cursor    Optional[string] `json:"cursor,omitempty"`
+	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string] `json:"reply_set,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Group           Optional[string] `json:"group,omitempty"`
+	Limit           *int64           `json:"limit,omitempty"`
+	Cursor          Optional[string] `json:"cursor,omitempty"`
 }
 
 // MemoryCleanUpOutput is the response from memory.clean_up.
@@ -23833,10 +23841,12 @@ type QueryOrder struct {
 
 // QueryReceipt is a model used by Loom operations.
 type QueryReceipt struct {
-	Snapshots []QuerySnapshot            `json:"snapshots"`
-	Plan      map[string]json.RawMessage `json:"plan"`
-	SQL       string                     `json:"sql"`
-	Params    map[string]string          `json:"params"`
+	Snapshots []QuerySnapshot              `json:"snapshots"`
+	Plan      map[string]json.RawMessage   `json:"plan"`
+	SQL       string                       `json:"sql"`
+	Params    map[string]string            `json:"params"`
+	Coverage  Optional[map[string]float64] `json:"coverage,omitempty"`
+	Items     Optional[int64]              `json:"items,omitempty"`
 }
 
 // QueryResultColumn is a model used by Loom operations.
@@ -30234,6 +30244,7 @@ type WorklistEntry struct {
 	DependentKind             Optional[string]         `json:"dependent_kind,omitempty"`
 	DependentState            Optional[string]         `json:"dependent_state,omitempty"`
 	Replaced                  Optional[NamesReplaced]  `json:"replaced,omitempty"`
+	SourceClass               Optional[string]         `json:"source_class,omitempty"`
 	OpenDrafts                Optional[[]OpenDraftOut] `json:"open_drafts,omitempty"`
 }
 

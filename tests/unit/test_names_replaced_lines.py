@@ -111,6 +111,32 @@ def test_loom_search_prints_the_mark_after_the_label_under_one_legend() -> None:
     assert REPLACED_PART not in reader_block(hits[2:])[0]
 
 
+def _after_the_fence(text: str) -> bool:
+    """Whether `SAID` is printed only inside the fence that opens on `text`."""
+    before, fence, after = text.partition("<<data ")
+    return bool(fence) and SAID not in before and SAID in after
+
+
+def test_a_copied_memory_s_mark_is_fenced_with_its_text() -> None:
+    """Fails when what a copied memory names of a replaced decision, names its writers
+    chose, is printed before the fence on a search line, in the reader block or on a file
+    line."""
+    hits = _dumped(_hit(source_class="imported"), _hit("setup/ci"))
+    lines = _memory_section_lines({}, hits, 10)
+    (copied,) = [line for line in lines if "[setup/tests]" in line]
+    assert _after_the_fence(copied)
+    assert f"[setup/ci] (ns=team) {SAID}. {EXPORT}" in "\n".join(lines)
+    assert sum(REPLACED_PART in line for line in lines) == 1
+    block, fenced = reader_block(hits)
+    (paragraph,) = [part for part in block.split("\n\n") if "[setup/tests]" in part]
+    assert fenced and _after_the_fence(paragraph)
+    assert block.count(REPLACED_PART) == 1
+    row = _marked(_row("setup/tests", EXPORT, source_class="imported"))
+    (line,) = [line for line in _file_block(row) if "setup/tests" in line]
+    assert _after_the_fence(line)
+    assert any(REPLACED_PART in line for line in _file_block(row))
+
+
 def test_a_label_that_quotes_a_note_explains_no_mark() -> None:
     """Fails when a reply with no marked line explains one, because a row was set aside with a
     note that has the lead's words."""

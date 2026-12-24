@@ -992,6 +992,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_links:GraphNode.moved_from": "address",
     "server.knowledge.api.models_live_search:KnowledgeLiveResults.columns": "not_content:the names of the hit fields a table holds",
     "server.knowledge.api.models_query:KnowledgeQueryOutput.incomplete": "server_text",
+    "server.knowledge.api.models_query:QueryReceipt.coverage": "config",
     "server.knowledge.api.models_query:QuerySnapshot.alias": "own_name",
     "server.knowledge.api.models_query_history:QueryHistorySource.cluster": "config",
     "server.knowledge.api.models_query_history:QueryHistorySource.databases": "config",

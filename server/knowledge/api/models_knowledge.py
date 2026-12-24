@@ -1754,8 +1754,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
     # contribute nothing.
     source_uris: list[str] = Field(default_factory=list, max_length=50)
-    # Datasets to calculate over (up to 4, as knowledge.query takes them); one plan is
-    # proposed for the task, checked against their schemas and run over every row.
+    # Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets
+    # dataset refused); one plan is proposed for the task, checked against their schemas
+    # and run over every row.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)

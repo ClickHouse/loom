@@ -729,7 +729,7 @@ async def test_search_op_reader_block_says_ended(
         found = MemorySearchOutput(results=hits, embedding_model="fake")
         found._reader_rows = tuple(hits)
         found._settled_input = settled
-        found.reader_block, _ = output._reader_block(hits, settled)
+        output._render_reader_block(found, settled)
         assert "(branch feat/x only)" in found.reader_block
         return found
 

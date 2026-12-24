@@ -2578,7 +2578,7 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about a quarter of an hour in each mode, before the setup.
+    # The two files take about 20 minutes in each mode, before the setup.
     timeout-minutes: 45
     strategy:
       fail-fast: false

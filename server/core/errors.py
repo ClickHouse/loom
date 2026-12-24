@@ -13,7 +13,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_names
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -196,9 +196,18 @@ class ValidationError(LoomServerError):
     version, `facet_type_conflict` for a range over a field the sources declare as two
     types, `facet_past_time` for `facets` or `facet_counts` beside a time field, and
     `limit_exceeded` with `setting` `knowledge_facet_count_max_fields`, `limit` and `count`
-    for more counted fields than that setting allows. `knowledge.query` and
-    `knowledge.synthesize` answer it with `reason` `facets_not_served` for a `facets`
-    dataset, which this server does not serve yet; nothing was read.
+    for more counted fields than that setting allows. `knowledge.query` answers it for a
+    `facets` dataset, before any statement over its items, with `reason`
+    `facet_dataset_alone` for a plan that reads it beside another dataset, a join or a
+    select, `unknown_source` with `field` `sources`, `index` and `nearest` for a name that
+    is no live source of the namespace, of one of `kinds` when it names any,
+    `unknown_facet` as a search does, `facet_type_conflict` with `field` and `types` for a
+    field the dataset's sources declare as two types, `facet_filter_op` with `field` for a
+    filter other than `eq`, `in`, `lt`, `le`, `gt`, `ge`, `is_null` and `not_null`,
+    `aggregate_type` with `field` and `fn` for an aggregate the field's type does not
+    take, and `facet_value_invalid` or `facet_range_type` for a filter value as a search
+    does. `knowledge.synthesize` answers it with `reason` `facets_not_served` for a
+    `facets` dataset, which `knowledge.query` reads; nothing was read.
     `live.source.add` and `live.source.rotate` answer it with `reason` `checklist` and
     `checks` (each check's number, verdict, sentence and the statement that fixes it) for
     a check the target failed, `check_timeout` for a checklist past its bound, and
@@ -455,7 +464,9 @@ class ScopeTooLargeError(ValidationError):
     more items than Loom reads to record which namespaces its run read (`reason`
     `answer_too_large`), which was not sent: ask for fewer items. A search's `facets` or
     `facet_counts` (`field` `facets`) over namespaces whose live sources are more than one
-    read takes: narrow the namespaces."""
+    read takes: narrow the namespaces. A `knowledge.query` facets dataset (`field`
+    `datasets`) over a namespace whose live sources are more than one read takes, which
+    its `sources` and `kinds` do not narrow."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422
@@ -579,7 +590,7 @@ class DocSetRefusedError(ValidationError):
 # The refusal of a source name a search cannot read. It never holds the name sent, so an
 # unknown name and one in a namespace the caller cannot read answer the same bytes.
 UNKNOWN_SOURCE: Final = (
-    "A source in `{field}` is not one this caller can read. {close} "
+    "A source in `{field}` is not one{of_kinds} this caller can read. {close} "
     "knowledge.catalog lists the sources you can read."
 )
 NEAREST_SOME: Final = (
@@ -590,24 +601,37 @@ NEAREST_NONE: Final = "No readable source name is close to it; leave `{field}` o
 NEAREST_SOURCES_MAX: Final = 5  # not a setting: a hint's length, read by a model
 
 
-def unknown_source(field: str, index: int, nearest: Sequence[str]) -> ValidationError:
+def unknown_source(
+    field: str, index: int, nearest: Sequence[str], *, kinds: Sequence[str] = ()
+) -> ValidationError:
     """The refusal of the source name at `index` of `field`, with `nearest`: readable names
     only, chosen by the caller from the readable set. The message lists them too, since a
     tool's text carries the message and never `detail`; the refusal is the same for a
     name that does not exist and one the caller cannot read, because `nearest` is ranked
-    over readable names alone."""
+    over readable names alone. A caller that reads the sources of `kinds` alone names
+    them too, listed together or not at all (`quoted_names`), else counted."""
     close = (
         NEAREST_SOME.format(names=", ".join(nearest), field=field)
         if nearest
         else NEAREST_NONE.format(field=field)
     )
     return ValidationError(
-        UNKNOWN_SOURCE.format(field=field, close=close),
+        UNKNOWN_SOURCE.format(field=field, of_kinds=_of_kinds(kinds), close=close),
         reason="unknown_source",
         field=field,
         index=index,
         nearest=list(nearest),
     )
+
+
+def _of_kinds(kinds: Sequence[str]) -> str:
+    """The kinds an `unknown_source` refusal names; '' for none."""
+    if not kinds:
+        return ""
+    listed = quoted_names(kinds)
+    if listed is None:
+        return f" of the {len(kinds)} kinds named"
+    return f" of kind {listed}" if len(kinds) == 1 else f" of kinds {listed}"
 
 
 class ReplyBudgetTooSmallError(ValidationError):

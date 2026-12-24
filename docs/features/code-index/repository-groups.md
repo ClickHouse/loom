@@ -32,7 +32,7 @@ A namespace can be a member of several groups. `code.repos` and `code.index_stat
 
 `if_version` makes an edit conditional: `0` creates the group only if no live group has the name, and a version replaces the group only while it is at that version. Otherwise the edit answers 409 `PRECONDITION_FAILED` with `current_version`, 0 when no live group has the name: list the group again and decide.
 
-Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as a digest. The row belongs to no single member, so `audit.list` over the org shows it to a platform admin or an org admin whose token claims `*`, and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
+Each edit is written to the audit log with the group, its members, the members added and removed, and, for a set, the version it wrote; the description is recorded as its length. The row belongs to no single member, so `audit.list` over the org shows it to a platform admin or an org admin whose token claims `*`, and not to a member's readers. It names to each reader only the members `code.repos` lists to that reader, and counts the others in `hidden_members`. MCP does not serve the edits; a session lists groups with `code.repo_group.list` through `loom_op`.
 
 `code.repo_group.list` shows an edit at once. The `groups` field of `code.repos` and `code.index_status`, and `code.callers` and `code.impact` given the group, show it within 30 seconds.
 
