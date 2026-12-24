@@ -199,6 +199,9 @@ export class PushSession {
   private readonly sleep: (ms: number) => Promise<void>;
   // The source the claim names: another one only from an older server.
   private turn: [string, string];
+  // Whether the claimed turn is full: one a waiting full request made full is, for an
+  // incremental session too.
+  private turnFull = false;
   private claim = "";
   private keyPrefix = "";
   private turnEndsInS = 0;
@@ -306,7 +309,7 @@ export class PushSession {
       }
       await this.sleep(wait * 1000);
     }
-    if (this.full && !(answer.source as Json | undefined)?.full) {
+    if (this.full && !this.turnFull) {
       await this.closeTurn("partial");
       throw new PushError(
         "the claimed turn is not full: an earlier request of the source was waiting; run the session again",
@@ -323,6 +326,7 @@ export class PushSession {
     this.endsAt = Date.now() + this.turnEndsInS * 1000;
     const turn = (answer.source ?? {}) as Json;
     this.turn = [String(turn.namespace ?? ""), String(turn.name ?? "")];
+    this.turnFull = Boolean(turn.full);
   }
 
   private async closeTurn(listing: Listing): Promise<void> {
@@ -372,8 +376,9 @@ export class PushSession {
   /**
    * Send what is buffered and end the turn. A full session finished complete retires each
    * copy it did not name, `OBSERVATIONS_PER_COMMIT` a commit, and stops once the share guard
-   * holds them; an incremental one retires nothing. With `complete: false` the turn ends
-   * partial and retires nothing.
+   * holds them; an incremental one retires nothing, and ends a turn that a waiting full
+   * request made full partial, since it named only what it sent. With `complete: false` the
+   * turn ends partial and retires nothing.
    */
   async finish(opts: { complete?: boolean } = {}): Promise<PushResult> {
     const complete = opts.complete ?? true;
@@ -390,7 +395,8 @@ export class PushSession {
       }
       checked = true;
     }
-    await this.commit({ done: true, listing: complete ? "complete" : "partial", absenceChecked: checked });
+    const whole = complete && (this.full || !this.turnFull);
+    await this.commit({ done: true, listing: whole ? "complete" : "partial", absenceChecked: checked });
     this.result = {
       status: complete ? (this.absentHeld ? "held" : "ok") : "partial",
       written: this.written,

@@ -50,6 +50,8 @@ import {
   normalisedName,
   NOTHING_SAVED,
   OWNER_READERS,
+  PUSH_ASSIGNMENT,
+  PUSH_READER,
   RATE_WORDS,
   rateLowForBurst,
   readerOptionLines,
@@ -1039,6 +1041,19 @@ export function AssignedSourceCreate({
         />
         {!subjectWrong && <Note id={`${id}-subject-note`}>{ASSIGN_WORDS.workerSubjectNote}</Note>}
       </div>
+      <ChoiceGroup
+        label={ASSIGN_WORDS.sender}
+        value={reader === PUSH_READER ? "push" : "worker"}
+        // Back to a worker, the reader is named again and the push values are let go.
+        onChange={(value) =>
+          change(value === "push" ? PUSH_ASSIGNMENT : { reader: "", profileDigest: "", container: "" })
+        }
+        disabled={busy}
+        options={[
+          { value: "worker", label: ASSIGN_WORDS.senderWorker },
+          { value: "push", label: ASSIGN_WORDS.senderPush, hint: ASSIGN_WORDS.senderPushHint },
+        ]}
+      />
       <div>
         <TextField
           label={ASSIGN_WORDS.reader}

@@ -583,12 +583,12 @@ def shown_card(row: Mapping[str, Any] | None) -> SourceCardSummary:
 def with_owner(
     summary: SourceCardSummary, row: Mapping[str, Any] | None, *, admin: bool
 ) -> SourceCardSummary:
-    """`summary` with the owner fields of the stored `row`: `derived` to anyone, the owner
-    webhook to an admin alone. A source with no card has neither."""
-    if row is not None:
-        summary.derived = bool(row.get("derived"))
-        if admin:
-            summary.owner_webhook = str(row.get("owner_webhook") or "")
+    """`summary` with the owner fields of the stored `row`, the blank card's for None:
+    `derived` to anyone, the owner webhook to an admin alone ('' for none)."""
+    held: Mapping[str, Any] = row or CARD_DEFAULTS
+    summary.derived = bool(held.get("derived"))
+    if admin:
+        summary.owner_webhook = str(held.get("owner_webhook") or "")
     return summary
 
 
@@ -693,6 +693,13 @@ async def _tags_pending(
     }
 
 
+def changes_card(stored: CardRow | None, changes: Mapping[str, Any]) -> bool:
+    """Whether `changes` sets a column of `stored`, or of the blank card for None, to
+    another value: what a card write writes a row for."""
+    base: Mapping[str, Any] = stored or CARD_DEFAULTS
+    return any(base[column] != value for column, value in changes.items())
+
+
 async def _write_card(
     org: str,
     namespace: str,
@@ -704,8 +711,7 @@ async def _write_card(
     """One row of `changes` over `stored`; nothing, and None, when no column changes. The
     caller holds the namespace's sources lease and read `stored` under it: the row
     written for `source_id`, or None."""
-    base: Mapping[str, Any] = stored or CARD_DEFAULTS
-    if all(base[column] == value for column, value in changes.items()):
+    if not changes_card(stored, changes):
         return None
     version = await catalog_store.card_next_version(org, namespace, key, source_id)
     row = catalog_store.card_row(

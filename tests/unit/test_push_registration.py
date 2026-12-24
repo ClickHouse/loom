@@ -6,6 +6,7 @@ an owner webhook taken only when it is the namespace's and takes the erasure not
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import pytest
@@ -15,7 +16,6 @@ from server.core.errors import LoomServerError
 from server.knowledge.api.models_catalog import SourceCardSummary
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignPreviewInput
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import source_push_turns
 from server.knowledge.app.catalog_admin import with_owner
 from server.knowledge.domain.assigned_source import OWNER_WEBHOOK_MIGRATION, PUSH_PROFILE_DIGEST
 from server.knowledge.store import catalog as catalog_store
@@ -157,7 +157,7 @@ def test_another_namespaces_webhook_is_not_taken(cards: _Cards) -> None:
 
 
 def test_the_owner_fields_go_to_the_card_and_keep_what_it_holds(
-    registry: _Registry, cards: _Cards
+    registry: _Registry, cards: _Cards, caplog: pytest.LogCaptureFixture
 ) -> None:
     out = _assign(**PUSH, owner_webhook=OWNER_HOOK, derived=True)
     assert out.created is True
@@ -168,8 +168,11 @@ def test_the_owner_fields_go_to_the_card_and_keep_what_it_holds(
     # `derived` keeps them, and the webhook.
     key = (HOME, "notes", out.source_id)
     cards.rows[key] = {**first, "description": "Pages of the handbook", "tags": ["handbook"]}
-    again = _assign(**PUSH, derived=False)
+    with caplog.at_level(logging.INFO, logger=assigned.__name__):
+        again = _assign(**PUSH, derived=False)
     assert (again.created, again.changed) == (False, True)
+    # The log names the fields the call sent, never the webhook's id.
+    assert "owner_webhook=- derived=False" in caplog.text and OWNER_HOOK not in caplog.text
     last = cards.written[-1]
     assert (last["description"], last["tags"]) == ("Pages of the handbook", ["handbook"])
     assert (last["owner_webhook"], last["derived"]) == (OWNER_HOOK, False)
@@ -195,17 +198,6 @@ def test_a_preview_answers_a_card_change_and_writes_nothing(
     assert cards.written == []
 
 
-def test_a_named_claim_weighs_only_its_source() -> None:
-    class _Offer:
-        def __init__(self, namespace: str, name: str) -> None:
-            self.namespace, self.name = namespace, name
-
-    offers = [_Offer("docs", "pages"), _Offer("docs", "other"), _Offer("team", "pages")]
-    assert source_push_turns.named_offer(offers, "docs", "pages") == [offers[0]]
-    assert source_push_turns.named_offer(offers, "", "") == offers
-    assert source_push_turns.named_offer(offers, "elsewhere", "pages") == []
-
-
 def test_the_audit_subject_says_whether_a_webhook_is_named_never_which(
     registry: _Registry,
 ) -> None:
@@ -222,3 +214,7 @@ def test_a_viewer_reads_no_owner_webhook() -> None:
     viewer = with_owner(SourceCardSummary(), row, admin=False)
     assert (viewer.owner_webhook, viewer.derived) == (None, True)
     assert with_owner(SourceCardSummary(), row, admin=True).owner_webhook == OWNER_HOOK
+    # A source with no card names none to an admin, as a card without a webhook does.
+    blank = with_owner(SourceCardSummary(), None, admin=True)
+    assert (blank.owner_webhook, blank.derived) == ("", False)
+    assert with_owner(SourceCardSummary(), None, admin=False).owner_webhook is None

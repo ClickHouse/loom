@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { post } from "../api";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { PUSH_PROFILE_DIGEST } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
@@ -284,6 +285,36 @@ describe("assigning a source to a worker subject from Add a source", () => {
     await userEvent.click(derived);
     await review();
     expect(sent(PREVIEW).at(-1)).toMatchObject({ reader: "table", owner_webhook: "wh-1", derived: true });
+  });
+
+  // Fails when the push choice does not fill the reader, the push profile digest, the
+  // listed selection and the one item *, does not offer the owner fields, or leaves its
+  // values behind when the source goes back to a worker.
+  it("the push choice fills in what every push source is assigned with", async () => {
+    serve({ preview: () => previewed(), hooks: () => ({ webhooks: [] }) });
+    open();
+    await choose();
+    type(nameField(), "notes");
+    type(text("Worker subject"), "sa:handbook-push");
+    type(text("Connection reference"), "push");
+    type(number("Generation"), "1");
+    expect(screen.getByRole("radio", { name: "A worker the host runs" })).toBeChecked();
+    await userEvent.click(screen.getByRole("radio", { name: "Push (owner's service)" }));
+    expect(text("Reader")).toHaveValue("push");
+    expect(text("Profile digest")).toHaveValue(PUSH_PROFILE_DIGEST);
+    expect(screen.getByRole("radio", { name: "One container, listed on every pass" })).toBeChecked();
+    expect(text("Items")).toHaveValue("*");
+    expect(screen.getByRole("checkbox", { name: "Rows are produced from Loom reads" })).toBeInTheDocument();
+    await review();
+    expect(sent(PREVIEW).at(-1)).toMatchObject({
+      reader: "push",
+      profile_digest: PUSH_PROFILE_DIGEST,
+      selection: "listed",
+      items: [{ id: "*" }],
+    });
+    await userEvent.click(screen.getByRole("radio", { name: "A worker the host runs" }));
+    expect([text("Reader").value, text("Profile digest").value, text("Items").value]).toEqual(["", "", ""]);
+    expect(screen.queryByRole("checkbox", { name: "Rows are produced from Loom reads" })).toBeNull();
   });
 
   // Fails when a probe or its "check again." line outlives the account it was made

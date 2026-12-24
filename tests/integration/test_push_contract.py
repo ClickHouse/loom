@@ -1,18 +1,40 @@
 """A push source on a running server: the owner's service holds the token of the subject
 the source is assigned to and runs `PushSession`s against it. A full session stores the
 documents it sends, and a later full session retires each copy it neither sends nor
-keeps; an incremental session adds documents and retires none. A claim that names a
-source the token cannot write answers `none`, as for a source that does not exist, and
-an owner webhook that names no webhook taking `source.erasure_notice` is refused."""
+keeps, unless the share guard holds the loss until the subject that assigned the source
+accepts it; an incremental session adds documents and retires none. What a session
+stores is searchable within the source's content lag bound, a mirrored source stores an
+entry only with its access list, and a derived source refuses an entry that declares
+neither `labels` nor `derived_from_run`. A claim that names a source the caller may not
+take answers `none`, as for a source that does not exist, and a commit of another
+caller's turn answers `CLAIM_LOST`. An owner webhook is stored only when it is a webhook
+of the source's namespace that takes `source.erasure_notice`, and is shown to the
+namespace's admins alone.
+
+Who reads a mirrored copy is checked where the server requires sign-in, so that half of
+its case runs in CI's auth-on step. A table source's load signalled with
+`knowledge.source.sync_now` is `test_table_contract.py`'s, which runs the table worker."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+import secrets
+import time
+from collections.abc import Callable
 from typing import Any
 
+import httpx
+import pytest
 from loom import Agent
 from loom.push_session import PUSH_PROFILE_DIGEST, PushDocument, PushSession
 
-from tests.integration._resources import unique_org
+from server.core.webhook_secrets import webhook_secret_org_prefix
+from server.knowledge.domain.source_contract import content_bound_s
+from server.memory.domain.webhook_events import ERASURE_NOTICE
+from server.settings import settings
+from tests.integration._resources import auth_on_sync, unique_org
+from tests.integration.fixtures.access import READER, Principal, access, session
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     HOST,
@@ -28,26 +50,67 @@ PUSH = {
     "selection": "listed",
     "items": [{"id": "*"}],
 }
+SOURCE = {"namespace": HOME, "name": "notes"}
 
 
 def _owner(
-    base: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any, label: str
+    base: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    label: str,
+    **assignment: Any,
 ) -> tuple[str, str]:
     """A fresh org whose home holds the push source `notes` assigned to the worker
-    subject: the org and the subject's token, a writer of the home alone."""
+    subject, with what `assignment` adds: the org and the subject's token, a writer of
+    the home alone."""
     org = worker_source_org(unique_org(label))
-    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME, **PUSH)
+    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME, **PUSH, **assignment)
     return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
 
 
-def _page(document_id: str, revision: str = "r1") -> PushDocument:
+def _agent(base: str, org: str, token: str) -> Agent:
+    return Agent(org=org, namespace=HOME, agent="scout", base_url=base, api_key=token)
+
+
+def _page(document_id: str, revision: str = "r1", *, word: str = "tide") -> PushDocument:
     return {
         "id": document_id,
-        "title": f"Rota {document_id}",
-        "text": f"# Rota {document_id}\n\nThe tide bell of {document_id} rings at noon.",
+        "title": f"{word.capitalize()} rota {document_id}",
+        "text": f"# Rota {document_id}\n\nThe {word} bell of {document_id} rings at noon.",
         "revision": revision,
         "mime_type": "text/markdown",
     }
+
+
+async def until_searchable(found: Callable[[], bool], since: float) -> None:
+    """Asks `found` once a second until it holds; fails once the content lag bound of a
+    source on this deployment (its sync interval times the age objective factor, as the
+    catalogue's content clock reads it) has passed since `since`."""
+    bound = content_bound_s(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_age_objective_factor,
+    )
+    while not found():
+        assert time.monotonic() - since <= bound, f"not searchable within {bound} s"
+        await asyncio.sleep(1)
+
+
+def _sync(base: str, token: str, org: str) -> dict[str, Any]:
+    """The source's entry of the home's list, as `token` is answered it."""
+    listed = _post(base, token, "knowledge.source.list", {"org": org, "namespace": HOME})
+    assert listed.status_code == 200, listed.text[:300]
+    (entry,) = listed.json()["sources"]
+    return dict(entry)
+
+
+def _copies(base: str, token: str, org: str) -> int:
+    """How many live copies the source holds, as a reader of the home lists them."""
+    prefix = _sync(base, token, org)["uri_prefix"]
+    scope = {"org": org, "namespace": HOME, "uri_prefix": [prefix], "limit": 500}
+    listed = _post(base, token, "knowledge.list", scope)
+    assert listed.status_code == 200, listed.text[:300]
+    return len(listed.json()["rows"])
 
 
 async def test_full_sessions_replace_the_set_and_an_incremental_one_retires_nothing(
@@ -57,9 +120,7 @@ async def test_full_sessions_replace_the_set_and_an_incremental_one_retires_noth
     does not retire the copy it left out or sends again a document stored at its
     revision, or when an incremental session retires a copy."""
     org, token = _owner(control_plane_url, mint_test_token, ch_client, worker_source_org, "push")
-    async with Agent(
-        org=org, namespace=HOME, agent="scout", base_url=control_plane_url, api_key=token
-    ) as agent:
+    async with _agent(control_plane_url, org, token) as agent:
         async with PushSession(agent, namespace=HOME, source="notes", full=True) as push:
             for document_id in ("page-a", "page-b", "page-c"):
                 await push.put(_page(document_id))
@@ -83,50 +144,224 @@ async def test_full_sessions_replace_the_set_and_an_incremental_one_retires_noth
         assert (third.status, third.written, third.retired) == ("ok", 1, 0)
 
 
-def test_a_claim_naming_a_source_the_token_cannot_write_answers_none(
+async def test_the_share_guard_holds_a_full_sessions_loss_until_it_is_accepted(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a claim that names a source assigned to the caller's subject in a
-    namespace its token does not reach takes the turn or is refused in a way that tells
-    the source exists, or when a claim naming the source of its home takes another."""
-    org, token = _owner(control_plane_url, mint_test_token, ch_client, worker_source_org, "push")
-    _assign_notes(control_plane_url, mint_test_token, ch_client, org, WORKER, OTHER, **PUSH)
+    """Fails when a full session that leaves out more than the share of a source's copies
+    one turn may retire retires any of them, or is not answered `held`; when the held
+    copies are not kept; or when the next full session after the registrant accepts the
+    loss does not retire exactly those copies."""
+    base = control_plane_url
+    org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-held")
+    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    pages = [f"page-{n:02d}" for n in range(30)]
+    kept = pages[:20]
+    async with _agent(base, org, token) as agent:
+        async with PushSession(agent, namespace=HOME, source="notes", full=True) as push:
+            for document_id in pages:
+                await push.put(_page(document_id))
+            first = await push.finish()
+        assert (first.status, first.written) == ("ok", 30)
+
+        # A third of the copies is left out, more than a tenth: none of them retires.
+        async with PushSession(agent, namespace=HOME, source="notes", full=True) as push:
+            await push.keep(kept)
+            held = await push.finish()
+        assert (held.status, held.absent_held, held.retired) == ("held", 10, 0)
+        assert _sync(base, viewer, org)["sync"]["absent_held"] == 10
+        assert _copies(base, viewer, org) == 30
+
+        accepted = _post(
+            base, host, "knowledge.source.sync_now", {"org": org, **SOURCE, "accept_absent": True}
+        )
+        assert accepted.status_code == 200, accepted.text[:300]
+        async with PushSession(agent, namespace=HOME, source="notes", full=True) as push:
+            await push.keep(kept)
+            retired = await push.finish()
+        assert (retired.status, retired.absent_held, retired.retired) == ("ok", 0, 10)
+    assert _copies(base, viewer, org) == 20
+
+
+async def test_a_pushed_document_is_searchable_within_the_content_bound(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a document a session stored is not found by a reader of the namespace
+    within the source's content lag bound of the session's end."""
+    base = control_plane_url
+    org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-found")
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    word = f"kelp{secrets.token_hex(5)}"
+    async with _agent(base, org, token) as agent:
+        async with PushSession(agent, namespace=HOME, source="notes") as push:
+            await push.put(_page("page-a", word=word))
+            result = await push.finish()
+    finished = time.monotonic()
+    assert (result.status, result.written) == ("ok", 1)
+    query = {"org": org, "namespace": HOME, "query": f"{word} bell noon", "top_k": 5}
+
+    def found() -> bool:
+        answer = _post(base, viewer, "knowledge.search", query)
+        assert answer.status_code == 200, answer.text[:300]
+        return word in json.dumps(answer.json()["results"])
+
+    await until_searchable(found, finished)
+
+
+async def test_a_mirrored_push_source_stores_an_entry_with_its_list_alone(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mirrored push source stores an entry that carries no access list or
+    refuses one that carries it; and, where sign-in is required, when anyone but the one
+    person the list names finds the stored entry, or that person does not."""
+    base = control_plane_url
+    org, token = _owner(
+        base, mint_test_token, ch_client, worker_source_org, "push-mirror", access="mirrored"
+    )
+    word = f"kelp{secrets.token_hex(5)}"
+    async with _agent(base, org, token) as agent:
+        async with PushSession(agent, namespace=HOME, source="notes") as push:
+            await push.put({**_page("listed", word=word), "access": access(READER.email)})
+            await push.put(_page("unlisted"))
+            result = await push.finish()
+    assert (result.status, result.written, result.refused) == ("ok", 1, {"access_missing": 1})
+    if not auth_on_sync(base):
+        return  # a namespace read never reads a mirror without sign-in
+
+    def finds(principal: Principal) -> bool:
+        bearer = session(mint_test_token, ch_client, principal, org=org, namespace=HOME)
+        answer = httpx.post(
+            f"{base}/v1/knowledge.search",
+            json={"org": org, "namespace": HOME, "query": f"{word} bell noon", "top_k": 5},
+            headers={"Authorization": f"Bearer {bearer}", "X-Loom-Session-Protection": "v1"},
+            timeout=60,
+        )
+        assert answer.status_code == 200, answer.text[:300]
+        return word in json.dumps(answer.json()["results"])
+
+    assert finds(READER)
+    assert not finds(Principal("ben", ("writer",)))
+
+
+async def test_a_derived_push_source_refuses_an_entry_that_declares_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a push source assigned as `derived` stores an entry that declares
+    neither `labels` nor `derived_from_run`, when that refusal stops the session, or when
+    an entry that declares `labels: []` is refused."""
+    base = control_plane_url
+    org, token = _owner(
+        base, mint_test_token, ch_client, worker_source_org, "push-derived", derived=True
+    )
+    async with _agent(base, org, token) as agent:
+        async with PushSession(agent, namespace=HOME, source="notes") as push:
+            await push.put(_page("page-a"))
+            await push.put({**_page("page-b"), "labels": []})
+            result = await push.finish()
+    assert (result.status, result.written, result.refused) == (
+        "ok",
+        1,
+        {"derivation_required": 1},
+    )
+
+
+def test_a_claim_naming_a_source_not_the_callers_answers_none(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a claim that names a source is answered with its turn, or refused in a
+    way that tells the source exists, for the agent of another namespace, which holds a
+    source of the same name, or for a writer of the namespace who is not the source's
+    worker subject; when a claim naming the source of its home, in another case, takes
+    another; or when such a writer's commit of the worker's turn lands."""
+    base = control_plane_url
+    org, token = _owner(base, mint_test_token, ch_client, worker_source_org, "push-claim")
+    _assign_notes(base, mint_test_token, ch_client, org, "sa:fleet:other", OTHER, **PUSH)
     poll = {"org": org, "readers": ["push"], "profile_digests": [PUSH_PROFILE_DIGEST]}
-    for named in ({"namespace": OTHER, "name": "notes"}, {"namespace": HOME, "name": "absent"}):
-        answer = _post(control_plane_url, token, "knowledge.source.worker.claim", poll | named)
+    claim = "knowledge.source.worker.claim"
+    agent = mint_test_token(org=org, namespaces=[OTHER], roles=["writer"], subject="sa:fleet:other")
+    writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
+    for caller, named in (
+        (agent, SOURCE),
+        (writer, SOURCE),
+        (token, {"namespace": HOME, "name": "absent"}),
+    ):
+        answer = _post(base, caller, claim, poll | named)
         assert answer.status_code == 200, answer.text[:300]
         assert answer.json()["status"] == "none", answer.text[:300]
-    named = {"namespace": HOME, "name": "notes"}
-    answer = _post(control_plane_url, token, "knowledge.source.worker.claim", poll | named)
+    answer = _post(base, token, claim, poll | {"namespace": HOME, "name": "Notes"})
     assert answer.status_code == 200, answer.text[:300]
     turn = answer.json()
     assert turn["status"] == "claimed", answer.text[:300]
     assert (turn["source"]["namespace"], turn["source"]["name"]) == (HOME, "notes")
     assert "push_contract" in turn["server_features"]
+    ended = {"org": org, **SOURCE, "claim": turn["claim"], "seq": 1, "done": True}
+    refused = _post(base, writer, "knowledge.source.worker.commit", ended)
+    assert refused.status_code == 409, refused.text[:300]
+    assert refused.json()["detail"]["code"] == "CLAIM_LOST"
 
 
-def test_an_owner_webhook_that_takes_no_erasure_notice_is_refused(
+def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
-    """Fails when a push assignment naming a webhook id the namespace does not hold is
-    stored, or when its refusal does not name the field."""
-    org, _ = _owner(control_plane_url, mint_test_token, ch_client, worker_source_org, "push")
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
-    body = {
+    """Fails when a push assignment naming a webhook of its namespace that takes
+    `source.erasure_notice` is not stored on the source's card, when an admin is not
+    shown it or a viewer is, or when a webhook of another namespace, or an id the
+    namespace does not hold, is stored, or refused without naming the field."""
+    base = control_plane_url
+    org, _ = _owner(base, mint_test_token, ch_client, worker_source_org, "push-hook")
+    _assign_notes(base, mint_test_token, ch_client, org, "sa:fleet:other", OTHER, **PUSH)
+    host = mint_test_token(org=org, namespaces=[HOME, OTHER], roles=["admin"], subject=HOST)
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+
+    def register(namespace: str) -> str:
+        made = _post(
+            base,
+            host,
+            "webhook.register",
+            {
+                "org": org,
+                "namespace": namespace,
+                "url": "http://127.0.0.1:9/hooks/loom",
+                "secret_ref": webhook_secret_org_prefix(org) + "OWNER",
+                "events": [ERASURE_NOTICE],
+            },
+        )
+        if made.status_code == 422 and "url refused" in made.text:
+            pytest.skip("the server refuses http to 127.0.0.1 (LOOM_MEMORY_WEBHOOK_ALLOW_HTTP)")
+        assert made.status_code == 200, made.text[:300]
+        return str(made.json()["webhook"]["webhook_id"])
+
+    mine, theirs = register(HOME), register(OTHER)
+    assignment = {
         "org": org,
-        "namespace": HOME,
-        "name": "notes",
+        **SOURCE,
         "worker_subject": WORKER,
         "ref": "notes-1",
-        "generation": 2,
-        "owner_webhook": "wh-0000",
+        "generation": 1,
         **PUSH,
     }
-    refused = _post(control_plane_url, host, "knowledge.source.worker_assign", body)
-    detail = refused.json()["detail"]
-    assert (refused.status_code, detail["code"], detail["reason"]) == (
-        422,
-        "VALIDATION_FAILED",
-        "owner_webhook_unknown",
-    ), refused.text[:300]
-    assert detail["field"] == "owner_webhook"
+    for refused_id in (theirs, "wh-0000"):
+        refused = _post(
+            base,
+            host,
+            "knowledge.source.worker_assign",
+            {**assignment, "owner_webhook": refused_id},
+        )
+        detail = refused.json()["detail"]
+        assert (refused.status_code, detail["code"], detail["reason"]) == (
+            422,
+            "VALIDATION_FAILED",
+            "owner_webhook_unknown",
+        ), refused.text[:300]
+        assert detail["field"] == "owner_webhook"
+    assert _sync(base, host, org)["card"]["owner_webhook"] == ""
+
+    named = _post(
+        base, host, "knowledge.source.worker_assign", {**assignment, "owner_webhook": mine}
+    )
+    assert named.status_code == 200, named.text[:300]
+    assert (named.json()["created"], named.json()["changed"]) == (False, True)
+    assert _sync(base, host, org)["card"]["owner_webhook"] == mine
+    shown = _sync(base, viewer, org)["card"]
+    assert (shown.get("owner_webhook"), shown["derived"]) == (None, False)
+    assert mine not in json.dumps(shown)
