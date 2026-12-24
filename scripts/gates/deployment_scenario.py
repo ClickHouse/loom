@@ -651,6 +651,8 @@ def main(argv: list[str] | None = None) -> int:
                 help="check what a merge carries alone (no history, runs, tasks or threads)",
             )
     args = p.parse_args(argv)
+    if args.cmd == "seed" and args.require_label and not args.label_from:
+        p.error("--require-label needs --label-from: without it no memory is derived")
     api = _api(args)
     _wait_ready(api)
     if args.cmd == "seed":

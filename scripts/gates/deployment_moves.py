@@ -443,16 +443,18 @@ def seed(
     *args: str,
     out: Path,
     label: bool = True,
-    this_build: bool = False,
+    require_label: bool = False,
 ) -> None:
     """`scenario seed`, one namespace at a time, each on a token `token` mints for it, and
     their expectations in `out` as one. A bot's write takes the label of what its token
     read, and a labelled write is stored in its target's derived shadow, which a reader of
     the target alone does not read: one token that seeded a namespace would label its
     writes in the next. With `label`, each namespace after the first takes a memory
-    derived from the first, which a build that labels writes stores in that shadow, and
-    with `this_build`, a deployment serving this checkout with sign-in on, must. A merge
-    reads an export, which leaves shadows out, so its source is seeded without one."""
+    derived from the first, which a build that labels writes stores in that shadow. With
+    `require_label` the seed fails unless it is stored there: set for a deployment that
+    serves this checkout with sign-in on, never for a release or Loom Lite, which store it
+    in the namespace itself. A merge reads an export, which leaves shadows out, so its
+    source is seeded without one."""
     from scripts.gates.deployment_scenario import DEFAULT_NAMESPACES
 
     first = DEFAULT_NAMESPACES[0]
@@ -461,7 +463,7 @@ def seed(
     for ns in DEFAULT_NAMESPACES:
         part = out.with_name(f"{out.stem}-{ns}{out.suffix}")
         derived = ["--label-from", first] if label and ns != first else []
-        derived += ["--require-label"] if derived and this_build else []
+        derived += ["--require-label"] if derived and require_label else []
         scenario(
             "seed",
             url,
@@ -950,7 +952,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         "--tag",
         "c",
         out=own,
-        this_build=True,
+        require_label=True,
     )
     tree = base_build(work, base)
     # Each team's originals: a bucket of its own, or a prefix of the central one's bucket
@@ -975,7 +977,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             "--tag",
             tag,
             out=exp,
-            this_build=not on_base,
+            require_label=not on_base,
         )
         codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
         teams[org] = (d, ch, exp, secret)
@@ -1012,7 +1014,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         "--tag",
         "h",
         out=hooli,
-        this_build=True,
+        require_label=True,
     )
     sli_history_seed(initech_ch, "hooli")
     later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
@@ -1114,7 +1116,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         "--tag",
         "c",
         out=own,
-        this_build=True,
+        require_label=True,
     )
     tree = base_build(work, base)
     ch = stores.clickhouse("umbrella", release_clickhouse(base))

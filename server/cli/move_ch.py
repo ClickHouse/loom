@@ -796,7 +796,7 @@ def tally(
                 settings=dict(READ_SETTINGS),
             ).result_rows[0]
             return Tally(int(n), int(h))
-        except Exception as e:
+        except Exception as e:  # a hash over a type it cannot read (43) counts alone
             if error_code(e) != ILLEGAL_TYPE_OF_ARGUMENT_CODE:
                 raise
     n = client.query(

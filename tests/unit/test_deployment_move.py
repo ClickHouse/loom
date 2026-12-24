@@ -2701,6 +2701,50 @@ def test_a_seed_by_this_build_requires_its_derived_memory_in_the_shadow() -> Non
         )
 
 
+_SEED_ARGS = ["seed", "--url", "http://a", "--org", "acme", "--tag", "a"]
+
+
+@pytest.mark.parametrize("labels", [True, False])
+def test_the_seed_command_with_require_label_fails_on_a_memory_stored_unlabelled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    labels: bool,
+) -> None:
+    """`--require-label` reaches the seed: what the gate passes for a deployment serving
+    this checkout with sign-in on. A failure writes no expectation file and says why on
+    stderr."""
+    deployment = _Deployment()
+    deployment.labels = labels
+    monkeypatch.setattr(deployment_scenario, "_api", lambda args: deployment)
+    monkeypatch.setattr(deployment_scenario, "_wait_ready", lambda api: None)
+    out = tmp_path / "exp-a.json"
+    args = [*_SEED_ARGS, "--namespace", "team", "--namespace", "notes", "--out", str(out)]
+    code = deployment_scenario.main([*args, "--label-from", "team", "--require-label"])
+    if labels:
+        assert code == 0
+        [[_, _, names]] = json.loads(out.read_text())["namespaces"]["notes"]["labelled"]
+        assert names == ["team"]
+    else:
+        assert code == 1
+        assert not out.exists()
+        assert capsys.readouterr().err.startswith("seed: ")
+
+
+def test_the_seed_command_refuses_require_label_without_label_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no `--label-from` no memory is derived, so `--require-label` would check
+    nothing: the command refuses before it reaches the server."""
+    monkeypatch.setattr(deployment_scenario, "_api", lambda args: pytest.fail("no server"))
+    out = tmp_path / "exp-a.json"
+    with pytest.raises(SystemExit) as exited:
+        deployment_scenario.main([*_SEED_ARGS, "--out", str(out), "--require-label"])
+    assert exited.value.code == 2
+    assert "--require-label needs --label-from" in capsys.readouterr().err
+    assert not out.exists()
+
+
 def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2716,7 +2760,7 @@ def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
 
 
 def test_the_label_command_refuses_a_memory_stored_unlabelled_and_keeps_the_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     deployment, expected = _seeded(("team", "notes"))
     deployment.labels = False
@@ -2727,6 +2771,7 @@ def test_the_label_command_refuses_a_memory_stored_unlabelled_and_keeps_the_file
     args = ["--url", "http://a", "--expect", str(path), "--namespace", "notes"]
     assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 1
     assert json.loads(path.read_text()) == expected
+    assert capsys.readouterr().err.startswith("label: ")
 
 
 def test_a_merged_source_holds_no_derived_memory() -> None:
@@ -2775,7 +2820,7 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     ran.clear()
     minted = iter(["fifth", "sixth"])
     deployment_moves.seed(
-        "http://a", lambda: next(minted), "--org", "acme", out=out, this_build=True
+        "http://a", lambda: next(minted), "--org", "acme", out=out, require_label=True
     )
     assert ran == [("fifth", "team", ""), ("sixth", "notes", "team!")]
 
