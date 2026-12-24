@@ -1120,7 +1120,7 @@ async def _record_rule_changes(
     restricted_by: str,
     rules_by: dict[str, tuple[str, str]],
     clean_up_was: str | None,
-    grouped: bool,
+    regrouped: bool,
     actor: str,
 ) -> None:
     """The audit rows of the rules a register stored: the restriction, which this process
@@ -1156,7 +1156,7 @@ async def _record_rule_changes(
             actor=actor,
             subject={"from": clean_up_was, "to": row["clean_up_auto"]},
         )
-    if grouped:
+    if regrouped:
         await facet_grouping.record_change(
             input.org,
             input.namespace,
@@ -1245,7 +1245,7 @@ async def handle_namespace_register(
             if row[rule.column] != (was := str((existing or {}).get(rule.column) or ""))
         }
         clean_up_was = await _clean_up_before(input.org, row, existing, ch)
-        grouping = await facet_grouping.admit(input.facet_person_grouping, existing, ch)
+        regrouped = await facet_grouping.admit(input.facet_person_grouping, existing, ch)
         # A row already restricted changes nothing and writes no audit row.
         restricted_by = (
             await admit_restrict(input, existing)
@@ -1281,7 +1281,7 @@ async def handle_namespace_register(
                 input.org,
                 row,
                 types,
-                rule_changed=bool(rules_by or restricted_by or grouping)
+                rule_changed=bool(rules_by or restricted_by or regrouped)
                 or clean_up_was is not None
                 or opt_out is not None,
             )
@@ -1292,7 +1292,7 @@ async def handle_namespace_register(
             restricted_by=restricted_by,
             rules_by=rules_by,
             clean_up_was=clean_up_was,
-            grouped=grouping,
+            regrouped=regrouped,
             actor=writer_actor(caller),
         )
     if opt_out is not None:

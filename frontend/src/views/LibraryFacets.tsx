@@ -138,9 +138,10 @@ export const uncountable = (facet: DeclaredFacet, off: PersonOff | null): boolea
  *  or off. Turning one on past the most a search counts turns off the one turned on first,
  *  and `note` says so. A place that denies person grouping itself (`read.personOff`) counts
  *  no person field. `personRefused` takes a refusal of person grouping: it turns person
- *  grouping off for the rest of the place's view, and answers whether that changed the
- *  fields counted; a second refusal changes nothing, so it is shown as the error it is. A
- *  new place starts from its defaults. */
+ *  grouping off for the rest of the place's view, `note` names the fields it stopped
+ *  counting, and it answers whether that changed the fields counted; a second refusal
+ *  changes nothing, so it is shown as the error it is. A new place starts from its
+ *  defaults, with no note. */
 export function useCountedFields(
   read: FacetFieldsRead,
   place: string,
@@ -152,11 +153,12 @@ export function useCountedFields(
   personRefused: (refusal: PersonOff) => boolean;
 } {
   const [chosen, setChosen] = useState<{ place: string; fields: string[] } | null>(null);
-  const [note, setNote] = useState("");
+  const [said, setSaid] = useState<{ place: string; text: string } | null>(null);
   const [off, setOff] = useState<{ place: string; refusal: PersonOff } | null>(null);
   const ready = read.status === "ready" ? read : null;
   const refused = off?.place === place ? off.refusal : null;
   const personOff = refused ?? ready?.personOff ?? null;
+  const note = said?.place === place ? said.text : "";
   const declared = (ready?.fields ?? []).filter((f) => !uncountable(f, personOff));
   const max = ready?.max ?? 0;
   const counted =
@@ -168,18 +170,25 @@ export function useCountedFields(
   const toggle = (field: string) => {
     if (counted.includes(field)) {
       setChosen({ place, fields: counted.filter((f) => f !== field) });
-      setNote("");
+      setSaid(null);
       return;
     }
     const next = [...counted, field];
     const dropped = next.length > max ? next.shift() : undefined;
     setChosen({ place, fields: next });
-    setNote(dropped ? `Counting ${field} instead of ${dropped}; ${max} fields are counted at once` : "");
+    setSaid(
+      dropped ? { place, text: `Counting ${field} instead of ${dropped}; ${max} fields are counted at once` } : null,
+    );
   };
   const personRefused = (refusal: PersonOff) => {
     const kept = declared.filter((f) => !uncountable(f, refusal)).map((f) => f.field);
-    if (refused || counted.every((f) => kept.includes(f))) return false;
+    const dropped = counted.filter((f) => !kept.includes(f));
+    if (refused || dropped.length === 0) return false;
     setOff({ place, refusal });
+    setSaid({
+      place,
+      text: `Person grouping is off in ${refusal.deniedIn.join(", ")}; stopped counting ${dropped.join(", ")}`,
+    });
     return true;
   };
   return { counted, toggle, note, personOff, personRefused };
@@ -459,7 +468,8 @@ export function LibraryFacets({
   onRetryRead: () => void;
   counted: string[];
   onToggleCount: (field: string) => void;
-  /** Said when turning a field on turned another off. */
+  /** Said when turning a field on turned another off, or a refusal of person grouping
+   *  stopped a count. */
   note: string;
   /** The facet picks as the address writes them. */
   picksText: string;

@@ -299,8 +299,9 @@ loom call collection.settings_set org=acme namespace=col-research facet_person_g
 **Person grouping** row of the settings' General tab. The **Find a passage** panel
 counts a person field only once the person turns its count on, and offers no person
 count in a place that denies grouping itself. When a search is refused because another
-namespace it reads denies it, the panel stops counting person fields. Either way it says
-which namespaces turned grouping off and keeps each such field as a filter.
+namespace it reads denies it, the panel stops counting person fields and says which
+ones it stopped counting. Either way it says which namespaces turned grouping off and
+keeps each such field as a filter.
 
 ### Settings of a namespace or a collection
 

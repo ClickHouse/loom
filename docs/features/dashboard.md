@@ -764,7 +764,7 @@ field the server does not return, as from a server a release behind, is read-onl
 "This server does not serve this setting yet." A shared collection's menu offers
 **Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
 it unavailable with the role it needs), on the same four tabs: General and Governance
-hold the same archive and opt-out fields as a namespace's, saved through
+hold the same archive, person grouping and opt-out fields as a namespace's, saved through
 `collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
 without `collection.settings_set` is said: "This server does not serve collection settings
 yet."
@@ -774,6 +774,11 @@ collection is [archived](knowledge.md#archived-sources) from and the namespaces 
 replace it, comma-separated; **Save changes** sends the fields changed. The search
 down-rank factor has no field: `loom call` sets it
 ([settings of a namespace](namespaces-and-sharing.md#settings-of-a-namespace-or-a-collection)).
+General's **Person grouping** is **Allow** or **Deny**, saved by **Save changes** too:
+Deny refuses facet counts and group-by over the
+[person fields](namespaces-and-sharing.md#person-grouping), while a filter by one person
+still works. Like any field the server does not return, it is read-only on a server that
+does not serve it.
 Governance's **Attribution opt-out** lists the people on the
 [list](namespaces-and-sharing.md#attribution-opt-out), masked, with when each was added.
 To the owner who completes a namespace's registration without administering it, the row
@@ -2151,7 +2156,13 @@ page, with its query string. There a person can:
   value its range control cannot hold. A pick of a field the place does not declare, such
   as one kept from another place, is listed as not applied and is not sent, since the
   search would be refused for it. `?passage_facets=` holds the picks. A later page of the
-  hits asks no counts and keeps those of the first.
+  hits asks no counts and keeps those of the first. A person field is counted only once
+  its count is turned on, and a place that denies
+  [person grouping](namespaces-and-sharing.md#person-grouping) offers no person count.
+  When a search is refused because another namespace it reads denies it, the panel stops
+  counting person fields, says which fields it stopped counting, and searches again.
+  Either way it names the namespaces where grouping is off and keeps each person field
+  as a filter.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can

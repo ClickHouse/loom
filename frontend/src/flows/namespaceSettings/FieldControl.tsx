@@ -41,7 +41,7 @@ export interface FieldControlProps {
   hold: Hold;
 }
 
-// Help under each text row.
+// Help under a row.
 const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   archived_on:
     "From this date on, searches label its hits archived and name what to use instead; its sync goes on. " +
