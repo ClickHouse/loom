@@ -4027,6 +4027,60 @@ def test_the_sync_write_runs_in_the_builds_tree_and_reads_its_last_line(
     compile(mixed_version.SYNC_WRITE, "sync_write", "exec")
 
 
+def test_the_sync_write_is_set_up_as_a_server_before_it_writes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A sync write stamps its rows through the seams `server.wiring.wire` fills, and lists
+    the repository registry (`catalog_tags.trunk_repo_tag`), which refuses until the
+    process has read it. A server does both before it serves, so the gate's process of
+    its own does both before the write."""
+    import sys
+    from contextlib import asynccontextmanager
+
+    from server import wiring
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.knowledge.app import item_links_write, source_sync
+    from server.knowledge.store import sources
+    from server.settings import settings
+    from tests.integration import _in_process
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    # The script sets this hook; the original comes back after the test.
+    monkeypatch.setattr(
+        item_links_write, "record_links_deferred", item_links_write.record_links_deferred
+    )
+
+    async def read_registry(*_args: object, **_kw: object) -> bool:
+        monkeypatch.setattr(repos, "_registry_loaded", True)
+        return True
+
+    @asynccontextmanager
+    async def stores() -> Any:
+        yield None
+
+    async def get_source(org: str, namespace: str, name: str) -> object:
+        return SimpleNamespace(org=org, namespace=namespace, name=name)
+
+    wired: list[bool] = []
+
+    async def write_document(*_args: object, **_kw: object) -> bool:
+        assert wired == [True], "the process is not wired"
+        repos.configured_repos()  # refuses while the registry is unread
+        return True
+
+    monkeypatch.setattr(wiring, "wire", lambda: wired.append(True))
+    monkeypatch.setattr(repo_registry, "read_registry", read_registry)
+    monkeypatch.setattr(_in_process, "stores", stores)
+    monkeypatch.setattr(sources, "get_source", get_source)
+    monkeypatch.setattr(source_sync, "write_document", write_document)
+    uri = "https://tracker.example.com/acme/62"
+    monkeypatch.setattr(sys, "argv", ["-c", "org", "ns", "gate-keys", uri, "error 62"])
+    exec(compile(mixed_version.SYNC_WRITE, "sync_write", "exec"), {"__name__": "__main__"})
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"wrote": True, "deferred": 0}
+
+
 @pytest.mark.parametrize(
     ("carried", "rows", "base_answer", "failures"),
     [

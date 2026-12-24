@@ -580,19 +580,23 @@ KEY_EXTRACTOR: dict[str, Any] = {
 SYNC_WRITE = """
 import asyncio, json, sys
 from datetime import UTC, datetime
+from server.code.app.index.repo_registry import read_registry_or_exit
 from server.knowledge.app import item_links_write, source_sync
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import sources
 from server.memory.domain.provenance import pipeline_actor
+from server.wiring import wire
 from tests.integration._in_process import stores
 
 org, namespace, name, uri, text = sys.argv[1:]
 deferred = []
 item_links_write.record_links_deferred = deferred.append
+wire()  # as a server does at import: the write's inserts stamp rows through its seams
 
 
 async def main():
     async with stores():
+        await read_registry_or_exit("sync_write")
         src = await sources.get_source(org, namespace, name)
         changed = datetime.now(UTC).replace(microsecond=0).isoformat()
         item = {"id": uri.rsplit("/", 1)[-1], "name": "Ticket", "modifiedTime": changed}
