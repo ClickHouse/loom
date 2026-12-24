@@ -22,6 +22,9 @@ from server.memory.domain import temporal_confidence as _temporal_confidence
 from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
 from server.memory.domain.search_text import canonicalize_verb
 
+# not a setting: the digits of a linked index sent as text: nine name any place in a reply
+_INDEX_DIGITS = 9
+
 
 def reply_payload(text: str) -> dict[str, Any]:
     """The JSON object of a model reply: the first `{` to the last `}`, the most
@@ -131,7 +134,7 @@ def _parse_fact_list(
                 digits = lk.strip() if isinstance(lk, str) else ""
                 if isinstance(lk, int):
                     linked_keys.append(f"__idx:{lk}")
-                elif digits.isascii() and digits.isdigit() and len(digits) <= 9:
+                elif digits.isascii() and digits.isdigit() and len(digits) <= _INDEX_DIGITS:
                     linked_keys.append(f"__idx:{int(digits)}")
         raw_sources = raw.get("source_message_indices", [])
         source_message_indices: list[int] = []

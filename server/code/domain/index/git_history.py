@@ -12,6 +12,9 @@ GitHub. The remote does not say which server it is, so an entry opts in (`forge:
 say its server's `#N` names a pull request; GitLab and Azure DevOps number theirs apart
 from the issues or work items `#N` names there.
 
+`git_lines` and `unix_time` are the readers every module shares for a line and a commit
+time of git's output.
+
 Pure: no I/O.
 """
 

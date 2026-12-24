@@ -114,8 +114,8 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
 async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     """The mirror's word on the sha: its full form, commit time and the
     branches containing it. A sha the mirror does not hold, or holds outside
-    `view`, leaves the subject to the ledger and the tracker record. A commit it
-    holds whose time is no Unix time has no commit time."""
+    `view`, leaves the subject to the ledger and the tracker record, and so does a
+    commit whose time is no Unix time: it dates no build."""
     if not sub.sha or not git_dir:
         return
     try:
@@ -123,17 +123,14 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
     except gitrepo.GitError:
         return
     parts = out.split()
-    if len(parts) < 2:
+    when = unix_time(parts[1]) if len(parts) >= 2 else None
+    if when is None:
         return
     if not await view.holds(parts[0]):
         sub.outside = True
         return
     sub.sha, sub.mirror_known = parts[0], True
-    # A commit whose time is no Unix time is held with no commit time: the builds are
-    # read after the ledger's merge time, when the ledger has one.
-    when = unix_time(parts[1])
-    if when is not None:
-        sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
+    sub.commit_time = datetime.fromtimestamp(when, tz=UTC).replace(tzinfo=None)
     try:
         sub.branches = await gitrepo.branches_containing(git_dir, sub.sha)
     except gitrepo.GitError as e:

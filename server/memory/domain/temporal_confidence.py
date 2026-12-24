@@ -39,7 +39,7 @@ def coerce(raw: Any, *, has_anchor: bool) -> float:
         return UNSCORED
     try:
         value = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # an integer past a float overflows
         return UNSCORED
     if value != value:  # NaN
         return UNSCORED

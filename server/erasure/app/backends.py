@@ -28,6 +28,8 @@ log = logging.getLogger(__name__)
 
 # Truncate upstream error bodies before logging.
 LOG_ERROR_TEXT_LIMIT = 200
+# not a setting: the digits of a backend's major version
+_MAJOR_DIGITS = 4
 
 
 def _describe(e: BaseException) -> str:
@@ -189,7 +191,7 @@ class LangfuseBackend:
                 version = str(body.get("version") or "")
         major = version.split(".", 1)[0]
         # `str.isdigit` passes digits `int` refuses and sets no length.
-        if not (major.isascii() and major.isdigit() and len(major) <= 4):
+        if not (major.isascii() and major.isdigit() and len(major) <= _MAJOR_DIGITS):
             raise ErasureBackendError(
                 f"langfuse health → HTTP {r.status_code} with no server version "
                 f"({version[:LOG_ERROR_TEXT_LIMIT]!r}); cannot tell which trace lookup to use"
@@ -291,7 +293,7 @@ class LangfuseBackend:
         `first` are found when it is set.
 
         A whole-set read (`first` 0, which erasure always asks for) fails closed
-        on both partial outcomes. Erasure must collect every row, and its
+        on each partial outcome. Erasure must collect every row, and its
         callers turn a returned count into a `completed` saga step that the
         recovery worker will never retry — so under-collecting here is silent,
         permanent non-erasure:
@@ -302,6 +304,8 @@ class LangfuseBackend:
         * **A missing `totalPages`.** `int(meta.get("totalPages", page))` defaults
           to the current page, so a response that omits the field ends pagination
           after page 1 — 100 traces deleted out of any number, reported as done.
+        * **A `totalPages` that is no whole number.** `int` reads `true` and `1.5`
+          as 1, which ends pagination after page 1 the same way.
         """
         # httpx encodes a list value as repeated params, which the trace list ANDs.
         params: dict[str, str | list[str]] = {"tags": tags}

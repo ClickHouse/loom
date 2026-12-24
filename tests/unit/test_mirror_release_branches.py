@@ -90,6 +90,38 @@ def test_a_branch_name_that_holds_a_line_separator_stays_one_name(monkeypatch) -
     assert gitrepo.branches_to_fetch(remote, local, ("*",)) == []
 
 
+def test_a_ref_reader_takes_a_line_and_a_ref_as_git_wrote_them(monkeypatch) -> None:
+    """Fails when a ref reader splits git's output on more than the newline that ends a
+    line, strips a ref before it matches it, or matches a pull request number with `\\d`:
+    a name that holds a separator would be read as two lines, one of them a ref or a
+    file git never listed, and a number in other digits as a pull request."""
+
+    def answering(text: str) -> None:
+        async def _git(_dir: str, *_args: str, **_kw: Any) -> str:
+            return text
+
+        monkeypatch.setattr(gitrepo, "_git", _git)
+
+    async def _no_file(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(gitrepo, "show_file", _no_file)
+    answering("a\u2028b\n")
+    assert asyncio.run(gitrepo.branches_containing("/g", SHA_A)) == ["a\u2028b"]
+    answering(f"refs/heads/a/b\u2028refs/heads/a {SHA_A}\n")
+    assert asyncio.run(gitrepo.ref_tips("/g", "refs/heads/a")) == {}
+    answering(f"{SHA_A} refs/pull/5/head\u2028x\n{SHA_B} refs/pull/6/head\n")
+    assert asyncio.run(gitrepo.local_pull_heads("/g")) == {6: SHA_B}
+    # A directory whose name holds a separator, then text that reads as a blob's line.
+    answering(f"040000 tree {SHA_A}\td\u2028100644 blob x\n")
+    assert asyncio.run(gitrepo.file_at("/g", SHA_A, "d")) is None
+    listed = "".join(
+        f"{SHA_A}\trefs/pull/{number}/head{end}\n"
+        for number, end in (("5", "\u00a0"), ("\uff13", ""), ("9" * 10, ""), ("9" * 5000, ""))
+    )
+    assert gitrepo.parse_ls_remote_pull_heads(listed + f"{SHA_B}\trefs/pull/7/head\n") == {7: SHA_B}
+
+
 def test_fetch_branches_sends_refspecs_on_stdin_without_prune(monkeypatch) -> None:
     seen: dict[str, Any] = {}
 

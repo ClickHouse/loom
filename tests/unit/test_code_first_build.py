@@ -442,19 +442,18 @@ async def test_every_missing_input_is_a_named_cause(wired) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("when", ["9" * 12, pytest.param("9" * 5000, id="5000 digits"), "\u00b2"])
-async def test_a_commit_whose_time_is_no_unix_time_is_held_with_no_commit_time(wired, when) -> None:
+async def test_a_commit_whose_time_is_no_unix_time_is_left_to_the_ledger(wired, when) -> None:
     """Fails when the mirror's commit time is converted unchecked: a time past any a
-    `datetime` holds, or digits `int` refuses, would raise out of the op, where the
-    mirror still holds the commit and the builds are read after the ledger's merge time."""
+    `datetime` holds, or digits `int` refuses, would raise out of the op, where a commit
+    the mirror cannot date is answered as one it does not hold: from the ledger's merge
+    time, with no branch read."""
     _, git, src, _ = wired
     git.commits[MERGE] = (when, ["master"])
     src.after = [_agg(STALE, 5, 11), _agg(NEXT, 30, 5)]
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
-    assert out.sha == MERGE and out.mirror_known and out.commit_time == ""
-    assert out.containing_branches == ["master"]
+    assert out.sha == MERGE and out.ledger_known and not out.mirror_known
+    assert out.commit_time == "" and out.containing_branches == []
     assert ("after", (T0, 72)) in src.calls
-    assert (out.verdict, out.epistemic) == ("built", "lower_bound")
-    assert out.first_build["base_sha"] == NEXT
 
 
 @pytest.mark.asyncio

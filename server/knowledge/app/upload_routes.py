@@ -43,8 +43,8 @@ from server.settings import settings
 
 upload_router = APIRouter()
 
-# not a setting: the digits of a declared size worth converting: a longer run is over
-# any upload limit
+# not a setting: the digits of a declared size that is read: a longer run declares none,
+# and the body is held to the limit as it streams
 _CONTENT_LENGTH_DIGITS = 19
 
 
@@ -57,9 +57,9 @@ async def _read_body(request: Request, limit: int) -> bytes:
     with 400 when it ends before the `Content-Length` it declared."""
     header = request.headers.get("content-length") or ""
     # `str.isdigit` passes digits `int` refuses and sets no length.
-    digits = header if header.isascii() and header.isdigit() else ""
-    declared = int(digits) if 0 < len(digits) <= _CONTENT_LENGTH_DIGITS else None
-    if len(digits) > _CONTENT_LENGTH_DIGITS or (declared is not None and declared > limit):
+    sized = header.isascii() and header.isdigit() and len(header) <= _CONTENT_LENGTH_DIGITS
+    declared = int(header) if sized else None
+    if declared is not None and declared > limit:
         raise _refuse(413, "PAYLOAD_TOO_LARGE", f"the file is over {limit} bytes")
     body = bytearray()
     async for chunk in request.stream():

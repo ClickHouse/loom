@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 _POOL = 60  # fused candidates kept for the answer's ranking (the caller's limit ≤ 25)
 _VECTOR_K = 200
+# not a setting: the digits of a ranking entry's place: nine name any place in the pool
+_PLACE_DIGITS = 9
 
 
 async def _embed(text: str) -> list[float]:
@@ -383,11 +385,10 @@ async def rerank_stage(
     picked = [
         (head[int(place) - 1].pr_number, _confidence(x.get("p")))
         for x in ranking
-        # `str.isdigit` passes digits `int` refuses and sets no length; nine digits name
-        # any place in `head`.
+        # `str.isdigit` passes digits `int` refuses and sets no length.
         if (place := str(x.get("i", ""))).isascii()
         and place.isdigit()
-        and len(place) <= 9
+        and len(place) <= _PLACE_DIGITS
         and 0 < int(place) <= len(head)
     ]
     evidence = {
