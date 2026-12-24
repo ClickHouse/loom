@@ -292,15 +292,27 @@ async def test_a_flat_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("creator_ranks", [{}, {"other": 2}, {"other": 3}], ids=str)
-async def test_a_delegated_flat_admin_is_shown_no_request_on_a_namespace_with_no_admin(
-    monkeypatch: pytest.MonkeyPatch, creator_ranks: dict[str, int]
+@pytest.mark.parametrize(
+    ("creator_ranks", "listed"),
+    [
+        ({}, []),
+        ({"other": 2}, []),
+        ({"other": 3}, []),
+        ({"orphan": 3}, [("orphan", False)]),
+    ],
+    ids=str,
+)
+async def test_a_delegated_flat_admin_is_shown_a_request_only_where_its_creator_is_admin(
+    monkeypatch: pytest.MonkeyPatch,
+    creator_ranks: dict[str, int],
+    listed: list[tuple[str, bool]],
 ) -> None:
     """A delegated `*` token keeps its flat `admin` claim whatever its creator holds now,
     and the real gate admits it at admin only where its creator holds admin on that
-    namespace (`authz._check_delegated`), which nobody holds on a namespace with no admin.
-    So the request there is not listed to it, whether its creator holds no grant, a
-    writer grant or an admin grant elsewhere in the org."""
+    namespace (`authz._check_delegated`). So the request is not listed to it when its
+    creator holds no grant, a writer grant or an admin grant elsewhere in the org, and is
+    listed when the creator holds admin on its namespace: the gate admits the token, so a
+    refusal for another reason cannot pass for the cap."""
     from unittest.mock import AsyncMock
 
     import server.identity.app.namespace_classification as nc
@@ -332,7 +344,7 @@ async def test_a_delegated_flat_admin_is_shown_no_request_on_a_namespace_with_no
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
         nc.reset()
-    assert out.rows == []
+    assert [(r.namespace, r.has_admin) for r in out.rows] == listed
 
 
 @pytest.mark.asyncio
