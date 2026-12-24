@@ -563,15 +563,16 @@ operation.
   for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
-  a namespace admin records a chat source's import of its workspace export as a dry run job,
-  confirms its preview by the source's name and the preview's hash, which starts the import,
-  or cancels one, with `loom call knowledge.source.import_archive`. An undo of a finished
-  import counts the documents it wrote that nothing has written since (`undo_job` with
-  `dry_run`), and its confirm by the source's name and the undo dry run's `preview_sha256`
-  retires them, restorably; `knowledge.source.inspect` shows the source's jobs to its
-  namespace's admins. In the dashboard a namespace admin follows, cancels or undoes a job:
-  Library → Sources, the source's Jobs section; the dashboard does not import or confirm one.
-  Not served over MCP: a person decides what history a source takes in.
+  a namespace admin imports a chat source's workspace export and confirms the import with
+  `loom knowledge source import-archive`, which uploads the export in parts, records the dry
+  run job, prints its preview and confirms it by the source's name; the same command picks up
+  a job started earlier (`--job`), cancels one (`--cancel`) or undoes one (`--undo`). An undo
+  of a finished import counts the documents it wrote that nothing has written since
+  (`undo_job` with `dry_run`), and its confirm by the source's name and the undo dry run's
+  `preview_sha256` retires them, restorably; `knowledge.source.inspect` shows the source's
+  jobs to its namespace's admins. In the dashboard a namespace admin follows, cancels or
+  undoes a job: Library → Sources, the source's Jobs section; the dashboard does not import
+  or confirm one. Not served over MCP: a person decides what history a source takes in.
 - `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry

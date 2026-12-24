@@ -53169,7 +53169,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -57042,6 +57042,332 @@
               }
              ]
             },
+            "import-archive": {
+             "prog": "loom knowledge source import-archive",
+             "usage": null,
+             "description": "Import a chat source's older history from a workspace export: split it into upload parts, upload them, preview the import and confirm it; --job picks up a job started earlier (waits for its preview, shows its counts, confirms it), --cancel stops a job, --undo removes the documents a job wrote (knowledge.upload, knowledge.source.import_archive, knowledge.source.inspect). --channel takes a channel id or its name in the export. Progress and prompts go to standard error; --json prints one JSON document on standard output, keyed by op name. Exit 0 done, 1 refused or not applied by this server, 2 bad flags, 130 interrupted (the job goes on in the server).",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source_archive:_cmd_import_archive"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "archive"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "name",
+                "channel",
+                "since",
+                "until",
+                "dry_run",
+                "confirm",
+                "job",
+                "cancel",
+                "undo",
+                "wait",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "job",
+                "cancel",
+                "undo"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The chat source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "archive",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "The workspace export: a ZIP file",
+               "metavar": "ARCHIVE"
+              },
+              {
+               "option_strings": [
+                "--channel"
+               ],
+               "dest": "channel",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A channel to import, by its id or its name in the export; repeatable. Default: every channel the source reads live",
+               "metavar": "ID_OR_NAME"
+              },
+              {
+               "option_strings": [
+                "--since"
+               ],
+               "dest": "since",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_archive:_instant",
+               "required": false,
+               "help": "Import messages (of a thread, its root) at or after this time, UTC when it names no offset; default the export's start",
+               "metavar": "ISO"
+              },
+              {
+               "option_strings": [
+                "--until"
+               ],
+               "dest": "until",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_archive:_instant",
+               "required": false,
+               "help": "Import messages (of a thread, its root) before this time; default the source's read floor",
+               "metavar": "ISO"
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Stop at the preview: print its counts and the command that confirms it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--confirm"
+               ],
+               "dest": "confirm",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's name, which confirms the import or the undo without a prompt",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--job"
+               ],
+               "dest": "job",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_archive:_job_id",
+               "required": false,
+               "help": "Pick up a job started earlier: wait for its preview, print its counts and confirm it",
+               "metavar": "JOB"
+              },
+              {
+               "option_strings": [
+                "--cancel"
+               ],
+               "dest": "cancel",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_archive:_job_id",
+               "required": false,
+               "help": "Stop a job; what it wrote stays",
+               "metavar": "JOB"
+              },
+              {
+               "option_strings": [
+                "--undo"
+               ],
+               "dest": "undo",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source_archive:_job_id",
+               "required": false,
+               "help": "Remove the documents a job wrote that nothing has rewritten since; importing the archive again brings them back",
+               "metavar": "JOB"
+              },
+              {
+               "option_strings": [
+                "--wait"
+               ],
+               "dest": "wait",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Follow the confirmed import or undo to its end",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answers as one JSON document",
+               "metavar": null
+              }
+             ]
+            },
             "worker-profiles": {
              "prog": "loom knowledge source worker-profiles",
              "usage": null,
@@ -59818,6 +60144,7 @@
             "remove": "loom knowledge source remove",
             "exclude": "loom knowledge source exclude",
             "push": "loom knowledge source push",
+            "import-archive": "loom knowledge source import-archive",
             "worker-profiles": "loom knowledge source worker-profiles",
             "worker-approve": "loom knowledge source worker-approve",
             "worker-accounts": "loom knowledge source worker-accounts",
@@ -59841,7 +60168,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {
@@ -59888,6 +60215,11 @@
              "dest": "push",
              "help": "Read, start, confirm and end the change notifications a source's provider sends; the source keeps polling beside them.",
              "metavar": "push"
+            },
+            {
+             "dest": "import-archive",
+             "help": "Import a chat source's older history from a workspace export: split it into upload parts, upload them, preview the import and confirm it; --job picks up a job started earlier (waits for its preview, shows its counts, confirms it), --cancel stops a job, --undo removes the documents a job wrote (knowledge.upload, knowledge.source.import_archive, knowledge.source.inspect). --channel takes a channel id or its name in the export. Progress and prompts go to standard error; --json prints one JSON document on standard output, keyed by op name. Exit 0 done, 1 refused or not applied by this server, 2 bad flags, 130 interrupted (the job goes on in the server).",
+             "metavar": "import-archive"
             },
             {
              "dest": "worker-profiles",

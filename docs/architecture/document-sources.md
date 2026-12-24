@@ -4202,7 +4202,13 @@ A previewed job writes nothing until a namespace admin confirms its preview; the
 turns then import it, writing each planned document at the address live sync writes. The
 op writes a job, and a turn reads one, only once every live process runs the migration
 that brings the job table, the rule that reads a job's state, the hold on a job's upload
-parts and the guard that keeps live sync off an imported copy.
+parts and the guard that keeps live sync off an imported copy. The server CLI's
+`loom knowledge source import-archive` runs the whole flow for a person
+([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
+and jobs from `knowledge.source.inspect`, and the limits and the org's job cap from the
+op's probe, before it uploads anything; it then uploads the export in 32 MiB parts, sends
+the dry run, follows the preview, and confirms it by the source's name with the job's own
+`preview_sha256`. Its `--job`, `--cancel` and `--undo` pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`
@@ -5759,9 +5765,10 @@ suppression first:
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
   `knowledge.source.import_archive` records a chat source's archive import as a dry run
-  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP or
-  an SDK, and `inspect` lists the source's jobs to its admins
-  ([archive import](#archive-import)).
+  job, confirms its preview, cancels one or undoes one, for a namespace admin over HTTP, an
+  SDK or the server CLI's `loom knowledge source import-archive`, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)), which
+  `loom knowledge source inspect` prints.
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`

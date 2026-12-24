@@ -1,9 +1,11 @@
-"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`
-and its `worker-*` commands: a namespace's document sources over a running server's
-`knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
-and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
-starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
+"""`loom knowledge source list|inspect|check|add|update|rotate|sync-now|assign|exclude|push|remove`,
+`import-archive` and its `worker-*` commands: a namespace's document sources over a running
+server's `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored
+source and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push`
+reads, starts, confirms and ends the change notifications a source's provider sends; its
+commands are in `server.cli.knowledge_source_push`. `import-archive` uploads a chat
+source's workspace export, previews its import and confirms it, and cancels or undoes an
+import; it is in `server.cli.knowledge_source_archive`. Items are given as pasted links
 (`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
 source's meetings as `--meeting-id` or its whole config as a JSON file (`--config`), and
 one that reads named people needs `--participants-notified`, worded as Slack's notice;
@@ -253,6 +255,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
     _register_push(ssub)
+    _register_archive(ssub)
     _register_worker_setup(ssub)
     _register_worker_resources(ssub)
     _register_worker_capabilities(ssub)
@@ -317,6 +320,13 @@ def _register_push(ssub: Any) -> None:
     from server.cli.knowledge_source_push import register_knowledge_source_push_cli
 
     register_knowledge_source_push_cli(ssub)
+
+
+def _register_archive(ssub: Any) -> None:
+    # Imported here: the module takes its helpers from this one.
+    from server.cli.knowledge_source_archive import register_knowledge_source_archive_cli
+
+    register_knowledge_source_archive_cli(ssub)
 
 
 def _register_add(ssub: Any) -> None:
