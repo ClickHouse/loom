@@ -21,7 +21,7 @@ from server.tracker.domain.scope import ReadScope
 from tests.unit import clickhouse_local, item_link_rows
 
 ITEMS = 1000
-MIGRATION = "398_tracker_loom_store.sql"
+MIGRATION = "400_tracker_loom_store.sql"
 
 
 class _Rows:

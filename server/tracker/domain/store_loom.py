@@ -51,7 +51,7 @@ from server.tracker.domain.scope import ITEM_TABLES, RESTRICTED_ONLY, ReadScope
 LOOM_STORE_DB: Final = "loom_store"
 # The schema version a replica reads such a binding from: `tracker.source.add` writes one
 # only once every live process runs it (`machines.fleet_at`).
-TRACKER_STORE_MIGRATION: Final = 398
+TRACKER_STORE_MIGRATION: Final = 400
 
 Family = item_ids.Family
 FIELD: Final = r"^[a-z][a-z0-9_.-]{0,63}$"  # a facet field or link relation name

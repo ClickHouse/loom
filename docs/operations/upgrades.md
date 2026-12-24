@@ -911,13 +911,13 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
 
 ## Tracker bindings on Loom's store
 
-Migration 398 adds `qa_sources.store` and `qa_sources.store_spec`, which a
+Migration 400 adds `qa_sources.store` and `qa_sources.store_spec`, which a
 [tracker binding on Loom's store](../features/tracker/loom-store.md) needs, and the
 materialized `documents.host_document_id` and `documents.host_created_at` columns, which
 fill on merge. An older replica reads every registry row as an external source and leaves a
 row with no host out of its snapshot. So `tracker.source.add` with `store: loom` answers
 503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, until every live replica
-runs migration 398 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 785).
+runs migration 400 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 788).
 
 Before a rollback below this release, remove each binding on Loom's store with
 `tracker.source.remove` while this release serves. An older build drops its row from the
