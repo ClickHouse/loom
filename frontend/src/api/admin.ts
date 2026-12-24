@@ -311,6 +311,9 @@ export interface NamespaceInfo {
   /** Whether every server keeps the rule, which a turn-on waits for. Absent from a server a
    *  release behind. */
   memory_protection_ready?: boolean;
+  /** What reads make of a memory whose linked code changed or is gone: `retire_removed`, which
+   *  a missing value means too, `flag` or `revise`. */
+  code_change_policy?: string | null;
   /** How many memories `memory_protection` covers; null when they were not counted. */
   protected_counts?: ProtectedCounts | null;
   daily_cost_cap_usd?: number;

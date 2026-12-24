@@ -2747,8 +2747,8 @@ def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the
     lookup, which notes them (`overlay_registrations_unread`): the index's registrations
     of such a file answer for a text the overlay replaced, and nothing in `degraded` says
     so."""
+    from server.code.app import registrations
     from server.code.app.registrations import SeedRegistrations
-    from server.code.app.symbol import graph
 
     def read(pf: Any, path: str) -> list[Any]:
         if path == APP:
@@ -2762,7 +2762,7 @@ def test_a_hop_hands_the_sent_files_whose_registrations_it_could_not_read_to_the
         return SeedRegistrations()
 
     monkeypatch.setattr(po, "registrations", read)
-    monkeypatch.setattr(graph, "seed_registrations", lookup)
+    monkeypatch.setattr(registrations, "seed_registrations", lookup)
     for direction in ("callers", "callees"):
         _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={OTHER: ""})
         _hop(monkeypatch, _index(), direction, "pkg.util::store", pr_number=7, pr_files={APP: ""})

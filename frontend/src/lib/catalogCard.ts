@@ -152,7 +152,7 @@ export const RESERVED_PREFIXES = [
 ];
 const RESERVED_PREFIX_START = "prop-";
 /** The item types whose copies carry their item's key, so an item's tags reach them. */
-export const TAGGABLE_ITEM_TYPES = ["channel"];
+export const TAGGABLE_ITEM_TYPES = ["channel", "team"];
 
 /** Why the server would refuse `tag`; "" for a tag it takes. */
 export function tagProblem(tag: string): string {

@@ -2785,6 +2785,7 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
+        replays=False,
     ),
     "curator.opinions_request": OpSpec(
         "curator.opinions_request",
@@ -2968,6 +2969,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "entity.decide": OpSpec(
         "entity.decide",
@@ -11400,6 +11402,7 @@ class CodeLesson(TypedDict, total=False):
     memory_key: NotRequired[str]
     namespace: NotRequired[str]
     excerpt: NotRequired[str]
+    source_class: NotRequired[str]
     code_state: NotRequired[str]
     path: NotRequired[str]
     changed_since: NotRequired[str]
@@ -12660,6 +12663,8 @@ class CodeEditContextTarget(TypedDict, total=False):
     documented_in: NotRequired[list[dict[str, Any]]]
     trace_run_id: NotRequired[str]
     picked_by: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
 
 
 class CodeEditReadSource(TypedDict, total=False):
@@ -13231,6 +13236,9 @@ class CodeImpactOutput(TypedDict, total=False):
     resolved_by: NotRequired[str]
     verdict: NotRequired[str]
     paths_seen: NotRequired[list[dict[str, str]]]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
+    note: NotRequired[str]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
     overlay_added: NotRequired[int]
@@ -15704,6 +15712,8 @@ class CodeVerifyOutput(TypedDict, total=False):
     evidence: NotRequired[list[dict[str, Any]]]
     floors: NotRequired[dict[str, Any]]
     index_verdict: NotRequired[str]
+    registrations: NotRequired[list["RegistrationWire"]]
+    registrations_more: NotRequired[int]
     trace_run_id: NotRequired[str]
 
 
@@ -24080,6 +24090,7 @@ class Graph(TypedDict, total=False):
     edges: Required[list["GraphEdge"]]
     truncated: NotRequired[bool]
     cut: NotRequired[Optional["GraphCut"]]
+    derived_warnings: NotRequired[Optional[list["DerivedWarning"]]]
 
 
 class GraphNode(TypedDict, total=False):
@@ -24122,6 +24133,9 @@ GraphEdge = TypedDict(
         "validity": NotRequired["Validity"],
         "hop": Required[int],
         "entity": NotRequired[Optional["EntityResolution"]],
+        "derived": NotRequired[Optional[bool]],
+        "via": NotRequired[Optional[list[str]]],
+        "projected": NotRequired[Optional[dict[str, list[str]]]],
     },
     total=False,
 )
@@ -24142,6 +24156,24 @@ class GraphCut(TypedDict, total=False):
 
     reason: Required[Literal["nodes", "reply_budget", "transport_ceiling"]]
     next: Required["NextCall"]
+
+
+class DerivedWarning(TypedDict, total=False):
+    "Why a derived rule answered fewer links than it could."
+
+    rule: Required[str]
+    reason: Required[
+        Literal[
+            "relation_retired",
+            "nodes",
+            "seeds",
+            "hub",
+            "rules_capped",
+            "rule_unreadable",
+            "rule_too_long",
+        ]
+    ]
+    relation: NotRequired[str]
 
 
 class KnowledgeGrepInput(TypedDict, total=False):
@@ -26917,6 +26949,9 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
     unshare_bound_s: NotRequired[Optional[int]]
+    archived: NotRequired[Optional[Literal["keep", "retire"]]]
+    private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
+    private_teams_attested: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -28018,6 +28053,8 @@ class KnowledgeSourceTeam(TypedDict, total=False):
     private: NotRequired[bool]
     withheld: NotRequired[Optional[int]]
     documents: NotRequired[Optional[int]]
+    listing_state: NotRequired[str]
+    acl_state: NotRequired[str]
 
 
 class KnowledgeSourceFollow(TypedDict, total=False):
@@ -39783,6 +39820,7 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     entries: Required[list["OntologyEntry"]]
     org: Required[str]
     namespace: Required[str]
+    derived_max_path: NotRequired[Optional[int]]
     delivery: NotRequired[Optional["VocabularyDelivery"]]
 
 
@@ -39813,6 +39851,7 @@ class OntologyEntry(TypedDict, total=False):
     rejected: NotRequired[bool]
     delivered: NotRequired[bool]
     entity: NotRequired[Optional["EntitySpec"]]
+    derived: NotRequired[Optional["OntologyDerivedRule"]]
     sha256: NotRequired[str]
 
 
@@ -39844,6 +39883,17 @@ class MatchKeySpec(TypedDict, total=False):
 class TieRule(TypedDict, total=False):
     context: NotRequired[Optional[str]]
     window_s: NotRequired[int]
+
+
+class OntologyDerivedRule(TypedDict, total=False):
+    path: Required[list["OntologyDerivedStep"]]
+    project: NotRequired[str]
+
+
+class OntologyDerivedStep(TypedDict, total=False):
+    relation: Required[str]
+    direction: Required[Literal["out", "in"]]
+    optional: NotRequired[bool]
 
 
 class VocabularyDelivery(TypedDict, total=False):
@@ -40085,6 +40135,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    derived: NotRequired[Optional["DerivedIn"]]
     if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -40094,6 +40145,21 @@ class RelationAttributeIn(TypedDict, total=False):
     type: Required[Literal["keyword", "enum", "number", "datetime", "boolean", "address"]]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class DerivedIn(TypedDict, total=False):
+    "A relation computed at read from a path of stored relations."
+
+    path: Required[list["DerivedStepIn"]]
+    project: NotRequired[str]
+
+
+class DerivedStepIn(TypedDict, total=False):
+    "One step of a derived rule's path: a stored relation followed one way."
+
+    relation: Required[str]
+    direction: NotRequired[Literal["out", "in"]]
+    optional: NotRequired[bool]
 
 
 class NamespaceRegisterOntologyBody(TypedDict, total=False):
@@ -40118,6 +40184,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    derived: NotRequired[Optional["DerivedIn"]]
     if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 

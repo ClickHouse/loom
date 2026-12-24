@@ -1,14 +1,14 @@
-"""A search's facet counts as statements (`document_facets.counts` and `presence`, a facets
-dataset's `facet_query.compile_facet_plan`, and `facet_reads.count_set` with the chunk terms
-it passes `document_facets.mirror_groups`) and as answers (`facet_counts.fold_counts`,
-`item_key_sql`). A defect these fail on: a count set that binds the query's vector or page
-size, so a ranking input could move a count; a count set without the copy-freshness term or
-the label condition, with or without an admitted mirror's term beside them; a counts,
-presence or facets dataset statement that reads the chunks outside them; mirror groups read
-outside the label condition; a facet arm and an item arm that read different count sets; a
-mirror copy counted apart from its home's item; `other_count` or `missing` derived from the
-listed values instead of the field's totals; and a counted field with no value dropped from
-the answer."""
+"""A search's facet counts as statements (`document_facets.counts`, a facets dataset's
+`document_facets.presence` and `facet_query_store.compile_facet_plan`, and
+`facet_reads.count_set` with the chunk terms it passes `document_facets.mirror_groups`) and
+as answers (`facet_counts.fold_counts`, `item_key_sql`). A defect these fail on: a count set
+that binds the query's vector or page size, so a ranking input could move a count; a count
+set without the copy-freshness term or the label condition, with or without an admitted
+mirror's term beside them; a counts, presence or facets dataset statement that reads the
+chunks outside them; mirror groups read outside the label condition; a facet arm and an item
+arm that read different count sets; a mirror copy counted apart from its home's item;
+`other_count` or `missing` derived from the listed values instead of the field's totals; and
+a counted field with no value dropped from the answer."""
 
 from __future__ import annotations
 

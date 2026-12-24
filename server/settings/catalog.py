@@ -3262,6 +3262,9 @@ UNRESOLVED_SAMPLES_CEILING: Final = 200
 # knowledge_composite_max_parts's ceiling, so N-1 and N accept the same declarations and a
 # lowered setting never hides a stored one.
 COMPOSITE_PARTS_CEILING: Final = 64
+# The most relation steps a derived rule's path may ever hold: the wire bound of
+# `derived.path` and knowledge_derived_rule_max_path's ceiling.
+DERIVED_PATH_CEILING: Final = 4
 
 
 class KnowledgeSettings(BaseModel):
@@ -3895,6 +3898,11 @@ class KnowledgeSettings(BaseModel):
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
+    # Days between whole comment listings of a tracker team: a comment deleted upstream with
+    # no other change to its issue leaves the issue's copy within this many days.
+    knowledge_source_linear_comment_reconcile_days: Annotated[int, LIVE] = Field(
+        default=7, ge=1, le=30
+    )
     # Enable optional source push setup, callbacks and Drive renewal; false keeps polling only.
     knowledge_source_push_enabled: bool = False
     # Seconds between bounded channel-renewal pages; channels renew a day before expiry.
@@ -4069,9 +4077,10 @@ class KnowledgeSettings(BaseModel):
     # write keeps its strong links first; the rest are counted in the source's
     # `links_capped`, not stored.
     knowledge_links_per_item_max: Annotated[int, LIVE] = Field(default=2_000, ge=100, le=20_000)
-    # The visible links past which a node a links read reaches is a hub, listed and not
-    # walked through (an item read is always walked), and the links one read page takes per
-    # address key past the links a read wants, 10 to 100,000.
+    # The visible links past which a node a links read reaches is a hub: listed, not
+    # walked through, and passed by no derived rule's path (an item read is always
+    # walked). Also the links one read page takes per address key past the links a read
+    # wants, 10 to 100,000.
     knowledge_links_hub_degree: Annotated[int, LIVE] = Field(default=200, ge=10, le=100_000)
     # The most nodes one links read answers, the items read included, 100 to 20,000; past
     # it the graph is cut with reason `nodes` and a `next` that reads on.
@@ -4104,9 +4113,16 @@ class KnowledgeSettings(BaseModel):
     knowledge_links_traverse_max_hops: Annotated[int, LIVE] = Field(default=3, ge=1, le=4)
     # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
     # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-    # naming this setting.
+    # naming this setting. A step of a derived rule from more items stops the rule's walk
+    # with warning `seeds`.
     knowledge_links_traverse_max_seeds: Annotated[int, LIVE] = Field(
         default=50, ge=1, le=FETCH_ITEMS_CEILING
+    )
+    # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+    # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+    # before the limit was lowered is skipped at read with warning `rule_too_long`.
+    knowledge_derived_rule_max_path: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=DERIVED_PATH_CEILING
     )
     # The reference extractors one source profile runs, Loom's defaults it names included,
     # 1 to 512; a profile past it is refused with 422 `extractors_max`.
@@ -10918,6 +10934,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # the item's, up to `knowledge_links_traverse_max_nodes` nodes. Priced at the bound
     # bench/link_reads.py holds a 3-hop walk to at p95; not measured at p99. A read of
     # several documents with `links` is priced as "items".
+    # "derived": a read of one document with `links.derived` that walks its rules: the
+    # links read, then each derived rule of the namespace walked step by step, up to 16
+    # rules in waves of 4, each step one alias read and one paged end read with its head
+    # and reach reads, each rule one source kind read of the items it serves, and a rule
+    # that projects a facet one keyed read of its ends' values. A later page of a
+    # paged read, and a read of an item no link can name, walk nothing and are priced as
+    # the links read they are. Not measured.
     "knowledge.get": {
         "discussion": 50,
         "turns": 60,
@@ -10925,6 +10948,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
         "fresh": 5100,
         "links": 300,
         "links_walk": 1000,
+        "derived": 1000,
     },
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.

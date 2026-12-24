@@ -261,6 +261,7 @@ from server.knowledge.domain.sources import (
     is_assigned,
     is_worker_source,
     json_object,
+    linear_mirrored,
     mines,
     mirror_synced,
     mirror_uri,
@@ -602,7 +603,7 @@ class TurnResult:
     # The links the turn's writes stored, tombstoned, refused and cut at the per-item cap.
     links: LinkTally = field(default_factory=LinkTally)
     # The unchanged copies whose links are behind their text: derived again from the
-    # stored text once the listing ends (`item_links_write.catch_up`), with no fetch.
+    # stored rows once the listing ends (`item_links_write.catch_up`), with no fetch.
     links_behind: list[str] = field(default_factory=list)
     # A rolling source's clock, once every replica keeps the window (`rolling_turn`);
     # None for any other source. The addresses the turn wrote, whose older versions
@@ -1594,7 +1595,7 @@ async def _kind_turn(
         ):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
             await revalidation.run_phase(src, state, run, turn)
-            # The unchanged copies whose links are behind, from their stored text, then
+            # The unchanged copies whose links are behind, from their stored rows, then
             # the source's items whose record reads pending, every turn: after the
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
@@ -1840,11 +1841,11 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_crawl
 
         return source_sync_crawl.turn
-    if (
-        src.credential_mode == "connected"
-        and src.kind in {"notion", "linear"}
-        and mirror_synced(src)
+    if mirror_synced(src) and (
+        src.kind == "linear" or (src.credential_mode == "connected" and src.kind == "notion")
     ):
+        # A person's page or project source, or a tracker source whose private teams are
+        # read for their members.
         from server.knowledge.app import source_sync_connected
 
         return source_sync_connected.turn
@@ -2869,9 +2870,9 @@ def source_uri_of(f: dict[str, Any]) -> str:
 
 
 def bound_source_uri(src: KnowledgeSource, uri: str) -> str:
-    """Personal copies, and a slack source's copies kept for its channels' members, keep
-    their source identity even when two sources list one URL."""
-    bound = src.credential_mode == "connected" or slack_mirrored(src)
+    """Personal copies, and a slack or tracker source's copies kept for its channels' or
+    teams' members, keep their source identity even when two sources list one URL."""
+    bound = src.credential_mode == "connected" or slack_mirrored(src) or linear_mirrored(src)
     return mirror_uri(uri, src.source_id) if bound and uri else uri
 
 
@@ -2969,7 +2970,7 @@ async def sync_item(
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         if prior and prior.get("links_behind"):
-            turn.links_behind.append(uri)  # derived from its stored text after the listing
+            turn.links_behind.append(uri)  # derived from its stored row after the listing
         return True  # unchanged: no fetch, no embedding
     if (record := turn.checks_held.get(file_id)) is not None:
         if record.get("revision") != revision:

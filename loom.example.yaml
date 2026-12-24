@@ -4461,6 +4461,11 @@ settings:
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
 
+  # Days between whole comment listings of a tracker team: a comment deleted upstream
+  # with no other change to its issue leaves the issue's copy within this many days.
+  # [live]
+  # knowledge_source_linear_comment_reconcile_days: 7
+
   # Enable optional source push setup, callbacks and Drive renewal; false keeps polling
   # only. [restart]
   # knowledge_source_push_enabled: false
@@ -4682,9 +4687,10 @@ settings:
   # `links_capped`, not stored. [live]
   # knowledge_links_per_item_max: 2000
 
-  # The visible links past which a node a links read reaches is a hub, listed and not
-  # walked through (an item read is always walked), and the links one read page takes
-  # per address key past the links a read wants, 10 to 100,000. [live]
+  # The visible links past which a node a links read reaches is a hub: listed, not
+  # walked through, and passed by no derived rule's path (an item read is always
+  # walked). Also the links one read page takes per address key past the links a read
+  # wants, 10 to 100,000. [live]
   # knowledge_links_hub_degree: 200
 
   # The most nodes one links read answers, the items read included, 100 to 20,000; past
@@ -4721,8 +4727,14 @@ settings:
 
   # The most items one links read starts from, 1 to 200 (the wire bound of `items`); a
   # `knowledge.get` with `links` and more `items` is refused with 422 `limit_exceeded`
-  # naming this setting. [live]
+  # naming this setting. A step of a derived rule from more items stops the rule's walk
+  # with warning `seeds`. [live]
   # knowledge_links_traverse_max_seeds: 50
+
+  # The most relation steps a derived rule's path holds, 1 to 4; a longer path is
+  # refused at register with 422 `derived_path_too_long`, and a rule stored longer
+  # before the limit was lowered is skipped at read with warning `rule_too_long`. [live]
+  # knowledge_derived_rule_max_path: 3
 
   # The reference extractors one source profile runs, Loom's defaults it names included,
   # 1 to 512; a profile past it is refused with 422 `extractors_max`. [live]

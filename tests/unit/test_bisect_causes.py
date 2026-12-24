@@ -8,8 +8,8 @@ request that is no stored document dropped, a ref the tracker does not answer us
 crowding out one it answers, another repository's row of the same number taken for a
 cause's or dropping it, leads at the issue cutting a strong link out, a second read when
 the first held every link, a busy link read past its pages or counted twice, a read
-started with too little of the deadline left, or a failed or slow read taking the
-tracker's edges with it."""
+started with too little of the deadline left, a failed or slow read taking the
+tracker's edges with it, or a row stored under a derived rule's name read as a cause."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ import pytest
 
 from server.code.app import bisect_causes
 from server.code.app.bisect_facts import _CUT, _DEADLINE
+from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.knowledge.app import item_links_read
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import RowPosition
@@ -86,6 +88,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     w = LinkWorld()
     w.doc(TICKET)
     w.install(monkeypatch)
+    monkeypatch.setattr(bisect_causes, "load_relations", w.load_relations)
 
     async def every_replica(_migration: int) -> bool:
         return True
@@ -143,6 +146,22 @@ async def test_links_name_strong_and_lead_causes_the_tracker_answers_as_pull_req
     assert TRACKER in read["scope"].namespaces
     strong = {link.other_address for link in read["links"] if link.authority == "strong"}
     assert strong == {pr(77), pr(79)}
+
+
+async def test_rows_under_a_derived_rules_name_name_no_cause(
+    world: LinkWorld, reads: list[dict[str, Any]]
+) -> None:
+    # `caused_by` retired in the tracker's namespace and registered again as a rule: the
+    # rows stored before are no links, so only the tracker's own edge leads.
+    world.link(TICKET, ISSUE, pr(77), relation="caused_by", asserter=BLOCK)
+    world.registries[TRACKER] = relations.index(
+        [RelationDef("caused_by", derived='{"path":[],"project":""}')]
+    )
+
+    got = await causes(Tracker(77, 81), 81)
+
+    assert (got.strong, got.leads) == ([], [81])
+    assert [r["skip"] for r in reads] == [("caused_by",)] and reads[0]["links"] == []
 
 
 async def test_each_cause_reads_the_row_of_its_own_repository(world: LinkWorld) -> None:

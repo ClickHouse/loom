@@ -49,7 +49,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.catalog_card import access_digest, parse_examples
+from server.knowledge.domain.catalog_card import CardType, access_digest, parse_examples
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
@@ -1001,6 +1001,34 @@ def test_the_full_card_of_a_type_is_never_a_card_of_another_type(world: _World) 
     assert live is not None and live.type == "registration" and live.mode is not None
     assert asyncio.run(catalog.full_card(ORG, NS, "events")) is None
     assert asyncio.run(catalog.full_card(ORG, NS, "events", "repository_set")) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "card_type", "shown"),
+    [
+        ("private", "source", True),
+        ("events", "registration", True),
+        ("events", "source", False),
+        ("events", "repository_set", False),
+    ],
+)
+def test_whether_a_card_is_shown_is_read_without_its_parts(
+    world: _World, name: str, card_type: CardType, shown: bool
+) -> None:
+    """Fails when the look-up a field a card refuses asks for (`card_shown`) answers
+    otherwise than the full card, or reads a stats, probe or cost row or a mirror's plan,
+    which marks the reader's request as one that read a mirror."""
+    catalog.register_provider(_Live())
+    world.admitted = frozenset({M_LIST})
+    assert (asyncio.run(catalog.full_card(ORG, NS, name, card_type)) is not None) is shown
+    assert bool(world.plans) is (name == "private")  # the full card reads the mirror's plan
+    world.plans.clear()
+    world.stats_reads.clear()
+    world.probe_reads.clear()
+    world.cost_reads.clear()
+    assert asyncio.run(catalog.card_shown(ORG, NS, name, card_type)) is shown
+    assert world.plans == [] and world.stats_reads == []
+    assert world.probe_reads == [] and world.cost_reads == []
 
 
 @pytest.mark.parametrize(

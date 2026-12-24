@@ -205,15 +205,18 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`KnowledgeFacetExplain.excerpt`, `.author`); and the names a mark of a replaced decision
 # quotes of a memory's text and of the decision's (`NamesReplaced.name`, `.about`), on a
 # search hit or a `names_replaced` worklist entry (`WorklistEntry.replaced`), which their
-# writers chose, kept to a name's characters but up to 60 of them. Not every `name`
-# or `revision`: a source's, a coverage note's or a code place's name is Loom's, and so is
-# a document's revision number.
+# writers chose, kept to a name's characters but up to 60 of them; and the memory's text
+# a lesson on a code answer quotes, and a model's correction of it for the code now
+# (`CodeLesson.excerpt`, `.suggestion`). Not every `name`, `revision` or `excerpt`: a
+# source's, a coverage note's or a code place's name is Loom's, and so is a document's
+# revision number and a code chunk's excerpt.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
     "fresh": frozenset({"revision", "permalink"}),
     "facet_explain": frozenset({"excerpt", "author"}),
     "names_replaced": frozenset({"name", "about"}),
     "replaced": frozenset({"name", "about"}),
+    "lessons": frozenset({"excerpt", "suggestion"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

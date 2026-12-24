@@ -21,7 +21,9 @@ import { errorLine, refusalLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import {
   DEFAULT_CONTROLS,
+  type DerivedState,
   depthClampLine,
+  derivedState,
   edgeWords,
   graphCutLine,
   hopGroups,
@@ -32,14 +34,17 @@ import {
   mergePage,
   nodeCutLine,
   nodeStateWord,
+  opensInLibrary,
   relationsSeen,
   rowKey,
+  storedLinks,
 } from "../../lib/itemLinks";
 import { notSupportedLine } from "../../lib/notApplied";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
-import { MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
+import { drawnRows, MORE_SHOWN, type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
 import { ChoiceGroup, Loading } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
+import { DerivedLinks } from "./DerivedLinks";
 import { FoldedPanel } from "./FoldedPanel";
 
 export interface LinksPanelProps {
@@ -50,9 +55,9 @@ export interface LinksPanelProps {
 }
 
 /** The document's links, read on first open: strong links one hop away until the reader
- *  asks for two hops, a direction, some relations or the leads too. Every role that
- *  reads the document reads its links; the server leaves out each link the reader cannot
- *  read, uncounted. */
+ *  asks for two hops, a direction, some relations, the leads too or the derived links,
+ *  which list apart. Every role that reads the document reads its links; the server leaves
+ *  out each link the reader cannot read, uncounted. */
 export function LinksPanel(props: LinksPanelProps) {
   return (
     <FoldedPanel name="item_links" label={docsText("ui.item_links.heading")}>
@@ -61,16 +66,21 @@ export function LinksPanel(props: LinksPanelProps) {
   );
 }
 
-/** A links answer as the section shows it: its graph and what the server applied otherwise
- *  than asked, a document missing or out of reach, or a server a release behind, which
- *  ignores `links`: a read it cannot serve, never an empty one. */
-type Served = { graph: LinkGraph; applied: AppliedOption[] };
+/** A links answer as the section shows it: its stored links, what the server applied
+ *  otherwise than asked and, for a read that asked for them, its derived links; a document
+ *  missing or out of reach; or a server a release behind, which ignores `links`: a read it
+ *  cannot serve, never an empty one. */
+type Served = { graph: LinkGraph; applied: AppliedOption[]; derived?: DerivedState };
 type Shown = Served | "missing" | "unsupported";
 type Read = Shown | { error: unknown } | undefined;
 
-function shown(a: DocumentLinks): Shown {
+/** `a` as shown to a read of `c`. A page a cut's `next` serves carries no derived link, so
+ *  the first read's stay. */
+function shown(a: DocumentLinks, c?: LinksControls): Shown {
   if (!a.found) return "missing";
-  return a.graph && !a.ignored.includes("links") ? { graph: a.graph, applied: a.applied } : "unsupported";
+  if (!a.graph || a.ignored.includes("links")) return "unsupported";
+  const derived = c?.derived ? derivedState(a.graph, a.ignored, c.relations.length > 0) : undefined;
+  return { graph: storedLinks(a.graph), applied: a.applied, derived };
 }
 
 const isServed = (r: Read): r is Served => typeof r === "object" && "graph" in r;
@@ -87,15 +97,11 @@ const relationRefused = (e: unknown) =>
 /** A node's cut, or the graph's, to read on from: the node's address, absent for the graph's. */
 type OnMore = (next: NextCall, at?: string) => void;
 
-/** The link rows drawn in `root`, each with the control that takes the focus: its first
- *  button, else the row. */
-const drawnRows = (root: HTMLElement | null): Array<[string, HTMLElement]> =>
-  [...(root?.querySelectorAll<HTMLElement>("li[data-link]") ?? [])].map((li) => [
-    li.dataset.link ?? "",
-    li.querySelector<HTMLElement>("button") ?? li,
-  ]);
+/** The stored link rows drawn in `root`. A derived row is marked apart, so a page of stored
+ *  links never gives it the focus. */
+const linkRows = (root: HTMLElement | null) => drawnRows(root, "data-link");
 
-const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: drawnRows };
+const HOP_ROWS: ShowMoreRows<LinkRow> = { key: rowKey, rows: linkRows };
 
 const DEPTHS = [
   { value: "1", label: docsText("ui.item_links.step_one") },
@@ -133,7 +139,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const markShown = useLastPageFocus({
     loading: paging.busy,
     more: false,
-    rows: () => drawnRows(listBox.current),
+    rows: () => linkRows(listBox.current),
     fallback: () => null,
   });
   useAbortableEffect(
@@ -142,7 +148,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
       setRead(undefined);
       setPaging(IDLE);
       try {
-        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal));
+        const answer = shown(await documentLinks(place, sourceUri, linksBody(controls), signal), controls);
         if (!live()) return;
         setRead(answer);
         served.current = controls.relations;
@@ -169,7 +175,7 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
   const showMore = useCallback(
     async (next: NextCall, at?: string) => {
       const signal = readSignal.current ?? undefined;
-      markShown(drawnRows(listBox.current).map(([key]) => key));
+      markShown(linkRows(listBox.current).map(([key]) => key));
       setPaging({ busy: true, line: "" });
       try {
         const page = shown(await moreLinks(org, next, signal));
@@ -202,15 +208,19 @@ function LinksBody({ place, sourceUri, onOpen }: LinksPanelProps) {
     );
   else
     body = (
-      <LinkList
-        graph={read.graph}
-        applied={read.applied}
-        leads={controls.leads}
-        pageNs={place.namespace}
-        onOpen={onOpen}
-        busy={paging.busy}
-        onMore={showMore}
-      />
+      <>
+        <LinkList
+          graph={read.graph}
+          applied={read.applied}
+          leads={controls.leads}
+          derived={read.derived !== undefined}
+          pageNs={place.namespace}
+          onOpen={onOpen}
+          busy={paging.busy}
+          onMore={showMore}
+        />
+        {read.derived && <DerivedLinks state={read.derived} pageNs={place.namespace} onOpen={onOpen} />}
+      </>
     );
   return (
     <div className="space-y-3 text-xs">
@@ -244,6 +254,7 @@ function Controls({
   onChange: (c: LinksControls) => void;
 }) {
   const relationsId = useId();
+  const derivedHintId = useId();
   const set = (patch: Partial<LinksControls>) => onChange({ ...controls, ...patch });
   const offered = [...new Set([...seen, ...controls.relations])].sort((a, b) => a.localeCompare(b));
   return (
@@ -268,6 +279,17 @@ function Controls({
         checked={controls.leads}
         onCheckedChange={(on) => set({ leads: on === true })}
       />
+      <div className="max-w-xs">
+        <Checkbox
+          label={docsText("ui.item_links.derived.label")}
+          checked={controls.derived}
+          onCheckedChange={(on) => set({ derived: on === true })}
+          aria-describedby={derivedHintId}
+        />
+        <p id={derivedHintId} className="m-0 mt-0.5 ml-6 text-xs text-text-muted">
+          {docsText("ui.item_links.derived.hint")}
+        </p>
+      </div>
       {offered.length > 0 && (
         <fieldset aria-labelledby={relationsId} className="m-0 min-w-0 border-0 p-0">
           <legend id={relationsId} className="mb-1 p-0 text-xs font-medium text-text">
@@ -336,17 +358,26 @@ function NodeCut({ node, of, busy, onMore }: { node: LinkNode; of?: string; busy
   );
 }
 
+/** The line of a read with no stored link to list. */
+function emptyLine(leads: boolean, derived: boolean): string {
+  if (derived) return docsText(leads ? "ui.item_links.empty_stored_all" : "ui.item_links.empty_stored_strong");
+  return docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong");
+}
+
 interface LinkListProps {
   graph: LinkGraph;
   applied: readonly AppliedOption[];
   leads: boolean;
+  /** The derived links list below: Depth and Direction narrow the stored links alone, so an
+   *  empty read says it is the stored links there are none of. */
+  derived: boolean;
   pageNs: string;
   onOpen?: OpenDocument;
   busy: boolean;
   onMore: OnMore;
 }
 
-function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkListProps) {
+function LinkList({ graph, applied, leads, derived, pageNs, onOpen, busy, onMore }: LinkListProps) {
   const cutId = useId();
   // With the graph, so a row keeps its props while a page is read.
   const groups = useMemo(() => hopGroups(graph, pageNs), [graph, pageNs]);
@@ -360,9 +391,7 @@ function LinkList({ graph, applied, leads, pageNs, onOpen, busy, onMore }: LinkL
         .map((n) => (
           <NodeCut key={n.address} node={n} busy={busy} onMore={onMore} />
         ))}
-      {groups.length === 0 && (
-        <p className={muted}>{docsText(leads ? "ui.item_links.empty_all" : "ui.item_links.empty_strong")}</p>
-      )}
+      {groups.length === 0 && <p className={muted}>{emptyLine(leads, derived)}</p>}
       {groups.map(({ hop, rows }) => (
         <HopList key={hop} hop={hop} rows={rows} onOpen={onOpen} busy={busy} onMore={onMore} />
       ))}
@@ -435,13 +464,11 @@ const LinkItem = memo(function LinkItem({
 }) {
   const { edge, node, name, first } = row;
   const nameId = useId();
-  // An entity has no namespace to open it in, and a deleted item is not in the Library.
-  const openable = !!node.namespace && (node.state === "live" || node.state === "revised");
   const state = nodeStateWord(node);
   return (
     <li data-link={rowKey(row)} tabIndex={-1} className="space-y-1 py-1">
       <div className="flex flex-wrap items-center gap-2">
-        {onOpen && openable ? (
+        {onOpen && opensInLibrary(node) ? (
           <Link
             id={nameId}
             component="button"

@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
+from server.code.domain.lesson import copied_class
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
 from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
@@ -84,6 +85,7 @@ def _lesson(hit: dict[str, Any], path: str, *, unchecked: bool = False) -> dict[
         "memory_key": str(hit["memory_key"]),
         "namespace": str(hit["namespace"]),
         "excerpt": excerpt,
+        **copied_class(hit),
         "code_state": state,
     }
     if hit.get("code_rev"):
