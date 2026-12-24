@@ -162,9 +162,12 @@ class Dependents:
     def statements(self, *, exclusive: bool) -> Iterator[tuple[str, str, dict[str, Any]]]:
         """`(table, where, params)` of every statement over the rows, in delete order:
         mention links, end rows first and each batch's target checks after its links, which
-        the check pass's erasure fence reads gone first; alias rows, each predicate on the
-        alias table whose sort key serves it; pair rows. `exclusive`: each leaves out the
-        rows an earlier statement of its round on its table matched, as a count must."""
+        the check pass's erasure fence reads gone first: it counts a user erasure, and a
+        speaker erasure in the namespaces its entity step reaches
+        (`scopes.may_cover_links`), so the check row of a page that read before the delete
+        and inserts after it is withdrawn; alias rows, each predicate on the alias table
+        whose sort key serves it; pair rows. `exclusive`: each leaves out the rows an
+        earlier statement of its round on its table matched, as a count must."""
         keys = _batches("address_keys", self.address_keys)
         kept = {"kept_rows": sorted(self.kept_rows)} if self.kept_rows else {}
         ends = [batch | kept for batch in _batches("ends", self.ends)]

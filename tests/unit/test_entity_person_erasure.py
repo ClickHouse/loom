@@ -7,7 +7,7 @@ aliases, every alias their records and decisions own, retracted ones too, and ea
 mention a `same` tied to a record, never one only suggested, each in the namespace where
 it is theirs and none a record outside the plan also holds there, however many
 namespaces hold it, and the mention links only of those no one else holds in any
-namespace of the reach; a record's own address naming the pair rows of the record even
+namespace of the reach that holds their kind; a record's own address naming the pair rows of the record even
 where someone else's alias holds it, and keeping a stranger's `same` that ties the
 address, once a mention, to the stranger; and the owners of their alias rows. Under a
 reach every read binds it and nothing outside is planned; past a bound, the pair bound
@@ -33,6 +33,7 @@ import pytest
 from server.core import keyed_hash
 from server.core.errors import LoomServerError
 from server.erasure.domain.person_hash import person_hash
+from server.identity.app import namespace_ontology
 from server.knowledge.app import entity_link_reads
 from server.memory.app import entity_person_erasure as plans
 from server.memory.domain import entity_kinds as ek
@@ -84,6 +85,8 @@ class Plane:
     history_days: list[int] = field(default_factory=list)
     per_key: list[int] = field(default_factory=list)
     holding_per_key: list[int] = field(default_factory=list)
+    # namespaces holding records of the kind whose ontology no longer holds it
+    kindless: set[str] = field(default_factory=set)
 
     def record(
         self,
@@ -265,24 +268,24 @@ class Plane:
                     out[(ns, k)] = sorted(canon)[:per_key]
             return out
 
+        async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
+            held = {r["namespace"] for r in p.records if r["kind"] == kind}
+            return tuple(sorted(held - p.kindless))
+
         async def refs_holding(
-            org: str,
-            keys: Sequence[tuple[str, str]],
-            namespaces: Sequence[str] | None,
-            *,
-            per_key: int,
+            org: str, namespaces: Sequence[str], kind: str, keys: Sequence[str], *, per_key: int
         ) -> set[tuple[str, str, str]]:
-            p.bound.append(("refs_holding", None if namespaces is None else list(namespaces)))
+            p.bound.append(("refs_holding", list(namespaces)))
             p.holding_per_key.append(per_key)
             held = (
                 ref
                 for ref in p._newest()
-                if ref[1:] in set(keys) and (namespaces is None or ref[0] in namespaces)
+                if ref[0] in namespaces and ref[1:] in {(kind, k) for k in keys}
             )
-            # ORDER BY kind, key, namespace LIMIT per_key BY kind, key
+            # ORDER BY key, namespace LIMIT per_key BY key
             out: set[tuple[str, str, str]] = set()
-            for ref in sorted(held, key=lambda ref: (ref[1], ref[2], ref[0])):
-                if sum(r[1:] == ref[1:] for r in out) < per_key:
+            for ref in sorted(held, key=lambda ref: (ref[2], ref[0])):
+                if sum(r[2] == ref[2] for r in out) < per_key:
                     out.add(ref)
             return out
 
@@ -328,6 +331,7 @@ class Plane:
         monkeypatch.setattr(records_store, "rows_of_refs", rows_of_refs)
         monkeypatch.setattr(records_store, "by_match_keys", by_match_keys)
         monkeypatch.setattr(records_store, "refs_holding", refs_holding)
+        monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
         monkeypatch.setattr(pairs_store, "pairs_naming", pairs_naming)
         monkeypatch.setattr(entity_link_reads, "aliases_owned_by", aliases_owned_by)
@@ -528,9 +532,25 @@ async def test_a_mention_link_goes_by_an_address_no_one_else_holds_in_the_reach(
     p = await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
     assert {("eng", _addr("ada")), ("eng", _addr("ada-2"))} <= p.ends
     assert p.address_keys == (plans.address_key(ORG, _addr("ada")),)
-    assert ("refs_holding", None) in plane.bound
+    assert ("refs_holding", ["eng", "ops"]) in plane.bound
     scoped = await plans.plan(ORG, _keys("ada@example.com"), user_id=None, namespaces=["eng"])
     assert set(scoped.address_keys) == {plans.address_key(ORG, _addr(k)) for k in ("ada", "ada-2")}
+
+
+async def test_a_record_in_a_namespace_that_no_longer_holds_its_kind_keeps_no_link(
+    plane: Plane,
+) -> None:
+    """`ops` holds a record keyed `ada-2` from before its ontology dropped the kind. A
+    mention resolves only through the namespaces that hold its kind, so no mention of
+    `ada-2` can name that record: the other holders are read in `eng` alone, on the sort
+    key, and the mention links of `ada-2` go with Ada's."""
+    plane.record("ada", email="ada@example.com")
+    plane.record("ada-2", email="ada@example.com")
+    plane.record("ada-2", ns="ops")
+    plane.kindless = {"ops"}
+    p = await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+    assert set(p.address_keys) == {plans.address_key(ORG, _addr(k)) for k in ("ada", "ada-2")}
+    assert [b for b in plane.bound if b[0] == "refs_holding"] == [("refs_holding", ["eng"])]
 
 
 async def test_an_address_a_record_outside_the_plan_holds_too_is_not_the_persons(
@@ -731,28 +751,28 @@ async def test_the_person_read_takes_every_version_and_binds_the_reach() -> None
     }
 
 
-async def test_the_key_holders_read_binds_kind_and_key_and_bounds_each_pair() -> None:
-    ch = RecordingCH().on(
-        "FROM loom.entity_records", [{"namespace": "ops", "kind": KIND, "key": "ada"}]
-    )
-    keys = [(KIND, "ada"), (KIND, "a-l")]
-    got = await records_store.refs_holding(ORG, keys, ["ops", "eng"], per_key=3, ch=ch)  # type: ignore[arg-type]
+async def test_the_key_holders_read_takes_the_sort_key_prefix_and_bounds_each_key() -> None:
+    ch = RecordingCH().on("FROM loom.entity_records", [{"namespace": "ops", "key": "ada"}])
+    keys = ["ada", "a-l"]
+    got = await records_store.refs_holding(ORG, ["ops", "eng"], KIND, keys, per_key=3, ch=ch)  # type: ignore[arg-type]
     assert got == {("ops", KIND, "ada")}
-    await records_store.refs_holding(ORG, keys, None, per_key=3, ch=ch)  # type: ignore[arg-type]
-    scoped, org_wide = ch.calls
-    for stmt in (scoped, org_wide):
-        assert "FINAL" not in stmt.sql
-        assert "(kind, key) IN {keys:Array(Tuple(String, String))}" in stmt.sql
-        assert stmt.sql.endswith(" LIMIT {per_key:UInt32} BY kind, key")
-    assert scoped.params == {
+    (stmt,) = ch.calls
+    assert "FINAL" not in stmt.sql
+    assert (
+        "WHERE org = {org:String} AND namespace IN {reach:Array(String)} "
+        "AND kind = {kind:String} AND key IN {keys:Array(String)} "
+    ) in stmt.sql
+    assert stmt.sql.endswith(" LIMIT {per_key:UInt32} BY key")
+    assert stmt.params == {
         "org": ORG,
-        "per_key": 3,
         "reach": ["eng", "ops"],
+        "kind": KIND,
+        "per_key": 3,
         "keys": sorted(keys),
     }
-    assert "reach" not in org_wide.sql and "reach" not in org_wide.params
-    assert await records_store.refs_holding(ORG, keys, [], per_key=3, ch=ch) == set()  # type: ignore[arg-type]
-    assert len(ch.calls) == 2
+    assert await records_store.refs_holding(ORG, [], KIND, keys, per_key=3, ch=ch) == set()  # type: ignore[arg-type]
+    assert await records_store.refs_holding(ORG, ["eng"], KIND, [], per_key=3, ch=ch) == set()  # type: ignore[arg-type]
+    assert len(ch.calls) == 1
 
 
 async def test_the_alias_targets_read_keys_each_address_in_every_namespace_of_the_reach() -> None:
@@ -812,6 +832,11 @@ def _local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     assert rows.ORG == ORG
     ch = rows.kept(tmp_path, ddl("entity_records"), ddl("entity_pairs"))
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+    async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
+        return ("eng", "hr", "ops", "sales")  # every namespace a case writes holds the kind
+
+    monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
     return ch
 
 

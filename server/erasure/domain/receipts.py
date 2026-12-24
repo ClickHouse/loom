@@ -174,11 +174,8 @@ def with_reach(detail: str, reach: Sequence[CopyReached] | None, ended_at: datet
     run's terminal time `ended_at`, or with none when `reach` is None (no complete
     census). Every other key is kept: a speaker saga's counts and times are read from it.
     A `detail` that is no JSON object is returned as it is."""
-    try:
-        parsed = json.loads(detail) if detail else {}
-    except ValueError:
-        return detail
-    if not isinstance(parsed, dict):
+    parsed = _object(detail)
+    if parsed is None:
         return detail
     if reach is None:
         parsed.pop(COPIES_REACHED, None)
@@ -194,11 +191,8 @@ def restamped(detail: str, last_ended_at: datetime | None, ended_at: datetime) -
     saga keeps its last run's record under the time it was abandoned, when the record is
     stamped with that run's end, `last_ended_at`. A record of an earlier run (one a build
     N-1 run kept as it read it) is dropped. A `detail` with no record is returned as it is."""
-    try:
-        parsed = json.loads(detail) if detail else None
-    except ValueError:
-        return detail
-    if not isinstance(parsed, dict) or COPIES_REACHED not in parsed:
+    parsed = _object(detail)
+    if parsed is None or COPIES_REACHED not in parsed:
         return detail
     if last_ended_at is not None and parsed.get(REACHED_AT) == reached_stamp(last_ended_at):
         parsed[REACHED_AT] = reached_stamp(ended_at)
@@ -206,6 +200,23 @@ def restamped(detail: str, last_ended_at: datetime | None, ended_at: datetime) -
         del parsed[COPIES_REACHED]
         parsed.pop(REACHED_AT, None)
     return _dumped(parsed)
+
+
+def with_key(detail: str, key: str, value: object) -> str:
+    """The ledger row's `detail` with `key` set to `value` and every other key kept. A
+    `detail` that is no JSON object is returned as it is."""
+    parsed = _object(detail)
+    return detail if parsed is None else _dumped({**parsed, key: value})
+
+
+def _object(detail: str) -> dict[str, Any] | None:
+    """The ledger row's `detail` decoded, {} for none; None for one that is no JSON object,
+    which a writer keeps as it is."""
+    try:
+        parsed = json.loads(detail) if detail else {}
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _dumped(parsed: Mapping[str, Any]) -> str:

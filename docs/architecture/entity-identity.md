@@ -520,10 +520,14 @@ again on every run:
   go. A planned record's own address still names the pair rows of the record where someone else's
   alias holds it. The plan reads the live aliases of each address in every namespace the erasure
   reaches, by `alias_key`, the record under its kind and key in its own namespace, by the sort key,
-  and the records under that kind and key in the other namespaces, up to one more namespace than the
-  plan holds a key in. A mention link names no namespace and resolves through every namespace its
-  reader can read, so the mention links of an address that is someone else's in any namespace the
-  erasure reaches stay, wherever they are.
+  and the records under that kind and key in the other namespaces that hold the kind, the only ones
+  a mention resolves through, on the sort key's prefix, up to one more namespace than the plan holds
+  a key in. A mention link names no namespace and resolves through every namespace its reader can
+  read that holds its kind, so the mention links of an address that is someone else's in any such
+  namespace the erasure reaches stay, wherever they are. Under a namespace admin's confirmation
+  these reads stay in its reach too: an address that only a record outside the scope also holds
+  counts as the person's, so its mention links in the scope go, though a reader of both namespaces
+  would resolve them to that record.
 
 The step (`entity.erase_person` in a user saga, `speaker.entities` in a speaker saga, right after
 `speaker.decisions`) then deletes, in order: the mention links naming one of the addresses, both end
@@ -539,21 +543,24 @@ naming one of the addresses in the namespace where it is the person's, except th
 else's decision the plan keeps and its pair's suggestion row, so a revoke of that decision still
 reopens the suggestion, and every one holding one of the person keys; in a user saga, the user as
 the principal of the pair rows left; and the records last, the joined ones by key, then the person's
-by key, every version, then any record still holding a person key or written under the user id. A
-mention link goes by its address alone, in any namespace the erasure reaches, when no one else holds
-the address there. Before the records go, it counts what the earlier deletes left, each row once in
-each table, an alias row in the table its statement reads; a row left fails the step with the
-records in place, and the saga runs it again. No statement ORs two columns, which neither the sort
-key nor a skip index serves: each predicate is a statement of its own. A count leaves out the rows
-an earlier count of its table matched. A delete leaves out none, since what an earlier delete
-reached is gone, so the alias-key delete also takes an alias row of the person's whose owner-keyed
-copy is missing, which the delete by owner cannot read. Each delete binds at most 1,000 values per
-list, and every read and delete fits each list in one form field. A plan past 10,000 records, 10,000
-joined records, 100,000 pair rows or 200,000 addresses, or whose rows of decisions of others it
-keeps pass 1,000 or one form field, fails the step and deletes nothing. The step binds no legal
-hold: a held document's mention links of the person go with the rest. The plan is read from the
-records the step deletes last, so a release leg would have nothing left to find the held links by;
-the held document itself, and its text, stay.
+by key, every version, then any record still holding a person key or written under the user id. The
+check pass's erasure fence counts a user erasure in every namespace and a speaker erasure in every
+namespace its entity step reaches (`scopes.may_cover_links`), so the check row of a page that read
+before the delete and inserted after it is withdrawn. A mention link goes by its address alone, in any
+namespace the erasure reaches, when no one else holds the address there. Before the records go, the
+step counts what the earlier deletes left, each row once in each table, an alias row in the table
+its statement reads; a row left fails the step with the records in place, and the saga runs it
+again. No statement ORs two columns, which neither the sort key nor a skip index serves: each
+predicate is a statement of its own. A count leaves out the rows an earlier count of its table
+matched. A delete leaves out none, since what an earlier delete reached is gone, so the alias-key
+delete also takes an alias row of the person's whose owner-keyed copy is missing, which the delete
+by owner cannot read. Each delete binds at most 1,000 values per list, and every read and delete
+fits each list in one form field. A plan past 10,000 records, 10,000 joined records, 100,000 pair
+rows or 200,000 addresses, or whose rows of decisions of others it keeps pass 1,000 or one form
+field, fails the step and deletes nothing. The step binds no legal hold: a held document's mention
+links of the person go with the rest. The plan is read from the records the step deletes last, so a
+release leg would have nothing left to find the held links by; the held document itself, and its
+text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
@@ -564,8 +571,8 @@ counts the records (`user_id` or a person key) and the pair rows (a person key, 
 principal); the step reads the two record columns apart, through `idx_user` and
 `idx_person_keys`, the plan's first read in two branches of one statement. The step's own count
 is the residue check of the links and alias rows, which carry `user_id` `-` and so match no user
-predicate. A speaker erasure's census plans again in the same reach and counts the same six
-tables.
+predicate. A speaker erasure's census plans again in the same reach and counts the seven tables
+the step deletes from: records, pairs, links, end rows, target checks and both alias tables.
 
 The keep-out entries a speaker erasure writes refuse a later record of the person in its stored
 scope's namespaces (`person_excluded`). A user erasure writes no keep-out entry, and an org-wide

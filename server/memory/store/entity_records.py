@@ -149,17 +149,14 @@ def person_refs_sql(*, user: bool, reach: bool) -> str:
     )
 
 
-def _refs_holding_sql(*, reach: bool) -> str:
-    """The records of some `(kind, key)` pairs of `{keys}`, in any version, in every
-    namespace of the org or, with `reach`, of `{reach}`: whom a person erasure's address
-    may name by its key besides the person. At most `{per_key}` of each pair."""
-    scope = f" AND {REACH_SQL}" if reach else ""
-    return (
-        f"SELECT namespace, kind, key FROM {TABLE} WHERE org = {{org:String}} "
-        f"AND (kind, key) IN {{keys:Array(Tuple(String, String))}}{scope} "
-        "GROUP BY namespace, kind, key ORDER BY kind, key, namespace "
-        "LIMIT {per_key:UInt32} BY kind, key"
-    )
+# The records under some keys of one kind in some namespaces, in any version, on the sort
+# key's `(org, namespace, kind, key)` prefix: whom a person erasure's address may name by
+# its key besides the person. At most `{per_key}` of each key.
+_HOLDING: Final = (
+    f"SELECT namespace, key FROM {TABLE} WHERE org = {{org:String}} AND {REACH_SQL} "
+    "AND kind = {kind:String} AND key IN {keys:Array(String)} "
+    "GROUP BY namespace, key ORDER BY key, namespace LIMIT {per_key:UInt32} BY key"
+)
 
 
 class PersonRow(NamedTuple):
@@ -494,24 +491,22 @@ async def rows_of_refs(
 
 async def refs_holding(
     org: str,
-    keys: Sequence[tuple[str, str]],
-    namespaces: Sequence[str] | None,
+    namespaces: Sequence[str],
+    kind: str,
+    keys: Sequence[str],
     *,
     per_key: int,
     ch: _CHClient | None = None,
 ) -> set[RecordRef]:
-    """The records `(namespace, kind, key)` of each `(kind, key)` of `keys`, in any
-    version, in `namespaces` (None: every namespace of the org), at most `per_key` of
-    each. One read per chunk of keys; none when there is no key or namespace."""
-    if not keys or (namespaces is not None and not namespaces):
+    """The records `(namespace, kind, key)` under each of `keys` of `kind` in
+    `namespaces`, in any version, at most `per_key` of each key. One read per chunk of
+    keys; none when there is no key or namespace."""
+    if not keys or not namespaces:
         return set()
     client = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "per_key": per_key}
-    if namespaces is not None:
-        params["reach"] = sorted(set(namespaces))
-    sql = _refs_holding_sql(reach=namespaces is not None)
+    params = {"org": org, "reach": sorted(set(namespaces)), "kind": kind, "per_key": per_key}
     out: set[RecordRef] = set()
     for part in ch_params.chunks(sorted(set(keys))):
-        rows = await client.query_all(sql, params={**params, "keys": part})
-        out.update((str(r["namespace"]), str(r["kind"]), str(r["key"])) for r in rows)
+        rows = await client.query_all(_HOLDING, params={**params, "keys": part})
+        out.update((str(r["namespace"]), kind, str(r["key"])) for r in rows)
     return out

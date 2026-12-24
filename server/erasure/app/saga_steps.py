@@ -50,6 +50,7 @@ from server.core.vectors.index.domain import (
     VERIFYING,
     IndexSpec,
 )
+from server.erasure.domain import receipts
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
 from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.person_hash import person_hash
@@ -730,17 +731,11 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
 
 def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
     """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
-    `detail` kept, such as a run's record of the copies it reached (`receipts.with_reach`);
-    `detail` as it is for None, no pin."""
+    `detail` kept (`receipts.with_key`), such as a run's record of the copies it reached;
+    `detail` as it is for None, no pin, and for one that is no JSON object."""
     if hashes is None:
         return detail
-    try:
-        kept = json.loads(detail) if detail else {}
-    except ValueError:
-        kept = {}
-    if not isinstance(kept, dict):
-        kept = {}
-    return json.dumps({**kept, PINNED_PERSON_HASHES: list(hashes)}, separators=(",", ":"))
+    return receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
 
 
 @contextmanager

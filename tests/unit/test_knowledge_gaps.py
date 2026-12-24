@@ -1629,6 +1629,21 @@ async def test_the_fence_reads_the_askers_spellings_once_however_many_erasures_a
     assert looked_up == ["bob"]
 
 
+async def test_a_speaker_erasure_counts_only_for_a_reader_of_mention_links_it_reaches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Its entity step deletes mention links and their checks in its reach; every other
+    # reader of the namespace goes on while it runs.
+    async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        value = '{"v":"speaker:fence","namespaces":["eng"],"decisions_reach":"scope","mirrors":{}}'
+        return [{"scope_type": "speaker", "scope_value": value}]
+
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
+    assert await gaps_app.erasure_since("o", "eng", 0, None, links=True) is True
+    assert await gaps_app.erasure_since("o", "eng", 0, None) is False
+    assert await gaps_app.erasure_since("o", "ops", 0, None, links=True) is False
+
+
 async def test_an_unreadable_directory_during_the_fence_keeps_no_miss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

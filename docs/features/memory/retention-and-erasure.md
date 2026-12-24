@@ -994,8 +994,8 @@ flowchart TD
   ([entity identity](../../architecture/entity-identity.md#erasure)). An address another
   record also holds, such as a handle two people share, is not the person's alone: the
   other record's rows stay, and so do the mention links naming the address when another
-  record holds it in any namespace the erasure reaches, since a mention resolves through
-  every namespace its reader can read. An admin's decision that tied a mention to
+  record holds it in any namespace the erasure reaches that holds its kind, since a
+  mention resolves through every such namespace its reader can read. An admin's decision that tied a mention to
   another record stays, with its alias, where the person's record has since taken that
   mention's address. A user saga keeps the hashes of the user's
   verified emails in its ledger rows from its start, so its census, and its replay after
@@ -1005,7 +1005,10 @@ flowchart TD
   A user erasure reaches every namespace of the org. A speaker erasure reaches every
   namespace under an org admin's confirmation, and only its scope's namespaces under a
   namespace admin's: there, a mention link in the scope whose record lies outside it
-  stays, with that record, until an org admin confirms the erasure. The census counts
+  stays, with that record, until an org admin confirms the erasure. Nor is a record
+  outside the scope read to tell whether an address is someone else's, so a mention link
+  in the scope of one of the person's addresses goes though another record outside the
+  scope holds that address too. The census counts
   the records and pairs left, and the step counts the links and aliases. A legal hold
   does not keep these rows: the mention links a held document asserts go too, while the
   document stays. After a speaker erasure, a record holding one of the person's emails

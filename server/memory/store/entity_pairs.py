@@ -99,19 +99,25 @@ PAIR_ROWS: Final = (
 _PAST: Final = "(left_address, right_address) > ({al:String}, {ar:String})"
 
 
+def _by_either_end(source: str, columns: str, where: str) -> str:
+    """The rows of `source` matching `where` that name one of `{ends}`, in two branches of
+    one `UNION ALL`: the left on the sort key, the right on `idx_right` leaving out what
+    the left one served. Its caller's outer `SELECT` carries any `LIMIT`, since one
+    written after `UNION ALL` binds its last branch alone."""
+    return (
+        f"SELECT {columns} FROM {source} WHERE {where} "
+        "AND left_address IN {ends:Array(String)} "
+        "UNION ALL "
+        f"SELECT {columns} FROM {source} WHERE {where} "
+        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}"
+    )
+
+
 def _naming(columns: str, where: str) -> str:
     """A page of the rows matching `where` naming one of `{ends}`, by ends, past the pair
-    `({al}, {ar})`: the left branch on the sort key, the right on `idx_right` leaving out
-    what the left one served."""
-    return (
-        f"SELECT * FROM (SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
-        f"AND left_address IN {{ends:Array(String)}} AND {_PAST} "
-        "UNION ALL "
-        f"SELECT {columns} FROM {TABLE} FINAL WHERE {_SCOPE} AND {where} "
-        "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)} "
-        f"AND {_PAST}) "
-        "ORDER BY left_address, right_address LIMIT {n:UInt32}"
-    )
+    `({al}, {ar})` (`_by_either_end`)."""
+    branches = _by_either_end(f"{TABLE} FINAL", columns, f"{_SCOPE} AND {where} AND {_PAST}")
+    return f"SELECT * FROM ({branches}) ORDER BY left_address, right_address LIMIT {{n:UInt32}}"
 
 
 OPEN_NAMING: Final = _naming(_PAIR, _OPEN)
@@ -135,20 +141,13 @@ IN_FORCE_ON: Final = (
 # The decisions in force on two records of the kind that name one of the ends.
 RECORD_DECISIONS_NAMING: Final = _naming(_PAIR, f"{_IN_FORCE} AND pair_kind = 'record_record'")
 # Every version of every row of the kinds in several namespaces that names one of the
-# ends: what a person erasure plans from, since a version a merge has not replaced yet
-# names the person too. The left branch on the sort key, the right on `idx_right` leaving
-# out what the left one served; the outer `SELECT` carries the `LIMIT`, since one written
-# after `UNION ALL` binds its last branch alone.
+# ends (`_by_either_end`, with no FINAL): what a person erasure plans from, since a
+# version a merge has not replaced yet names the person too.
 _KINDS_IN: Final = (
     "org = {org:String} AND namespace IN {nss:Array(String)} AND kind IN {kinds:Array(String)}"
 )
 PAIRS_NAMING: Final = (
-    f"SELECT * FROM (SELECT {_PAIR} FROM {TABLE} WHERE {_KINDS_IN} "
-    "AND left_address IN {ends:Array(String)} "
-    "UNION ALL "
-    f"SELECT {_PAIR} FROM {TABLE} WHERE {_KINDS_IN} "
-    "AND right_address IN {ends:Array(String)} AND left_address NOT IN {ends:Array(String)}) "
-    "LIMIT {limit:UInt32}"
+    f"SELECT * FROM ({_by_either_end(TABLE, _PAIR, _KINDS_IN)}) LIMIT {{limit:UInt32}}"
 )
 BY_DECISION_ID: Final = (
     f"SELECT {_DECISION} FROM {TABLE} FINAL "

@@ -715,10 +715,16 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     from server.erasure.domain import receipts
 
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
-    pinned = json.loads(saga_steps.pin_detail(["h1"], detail))
-    assert pinned == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
+    pinned = saga_steps.pin_detail(["h1"], detail)
+    assert json.loads(pinned) == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
+    # written as every other writer of the row's `detail` writes it, which reads it back
+    assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
     assert saga_steps.pin_detail(None, detail) == detail
     assert saga_steps.pin_detail(None) == ""
+    # a `detail` that is no JSON object is kept as it is, by the pin as by the record
+    for kept in ("[1]", "not json"):
+        assert saga_steps.pin_detail(["h1"], kept) == kept
+        assert receipts.with_reach(kept, [], datetime(2026, 1, 2)) == kept
 
 
 async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinned(

@@ -20,8 +20,11 @@ address names no namespace, and the same value in another namespace may be someo
 An address that a record outside the plan also holds there is not the person's either: a
 mention of it may name that record, so only the rows tying it to the person go, the pair
 rows naming a planned record's own address among them. A mention link names no namespace
-and resolves through every namespace its reader can read, so it goes by an address only
-when no record outside the plan holds that address in any namespace the erasure reaches.
+and resolves through every namespace its reader can read that holds its kind, so it goes
+by an address only when no record outside the plan holds that address in any such
+namespace the erasure reaches. Under a namespace admin's confirmation the reads stay in
+its reach, so an address that only a record outside the reach also holds counts as the
+person's, and its mention links in the reach go.
 The plan is read again on every run, from the records the step deletes last, so nothing
 carries between runs.
 """
@@ -36,6 +39,7 @@ from typing import Final
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import fits
 from server.core.errors import LoomServerError
+from server.identity.app import namespace_ontology
 from server.knowledge.app import entity_link_reads
 from server.knowledge.domain.addresses import key as address_key
 from server.memory.domain.entity_kinds import (
@@ -74,8 +78,9 @@ class PersonPlan:
     # alias rows keyed by it there are the person's.
     end_keys: tuple[tuple[str, int], ...] = ()
     # The key of each address of `ends` that no record outside the plan holds in any
-    # namespace of the reach, sorted: what a mention link of the person names in any
-    # namespace, since a mention resolves through every namespace its reader can read.
+    # namespace of the reach that holds its kind, sorted: what a mention link of the person
+    # names in any namespace, since a mention resolves through every such namespace its
+    # reader can read.
     address_keys: tuple[int, ...] = ()
     # The owners of the person's alias rows: each planned record's address and each
     # decision on one, `decision:<id>`, in its namespace.
@@ -288,8 +293,9 @@ async def _held_elsewhere(
     key)` where a record outside the plan `refs` holds it in that namespace, by its key or
     by a live alias resolving the address to that record, or more records hold it than one
     identity has (VERIFIED_HOLDERS_MAX, a shared address to the reads); and the key of
-    each address held so in any namespace of the reach. A mention of it may name that
-    record."""
+    each address held so in any namespace of the reach, a record by its key only in a
+    namespace that holds its kind, the only ones a mention resolves through
+    (`kind_namespaces`). A mention of it may name that record."""
     planned = {(ns, address_key(org, address_of(kind, key))) for ns, kind, key in refs}
     targets = await entity_link_reads.alias_targets(
         org, sorted({k for _, k in keyed.values()}), reach, per_key=VERIFIED_HOLDERS_MAX + 1
@@ -305,11 +311,19 @@ async def _held_elsewhere(
     for r in await records_store.rows_of_refs(org, sorted(named - refs)):
         held.add((r.namespace, address_key(org, r.address)))
     anywhere = {k for _, k in held}
-    # And in any namespace of the reach: one past the most namespaces the plan holds a key
-    # in is enough to read an outside one, though not every namespace that holds the key.
+    # And in any namespace of the reach that holds the kind, on the sort key's prefix: one
+    # past the most namespaces the plan holds a key in is enough to read an outside one,
+    # though not every namespace that holds the key.
     per_key = 1 + max(Counter((kind, key) for _, kind, key in refs).values(), default=0)
-    pairs = sorted({(kind, key) for _, kind, key in named})
-    for ns, kind, key in await records_store.refs_holding(org, pairs, reach, per_key=per_key):
-        if (ns, kind, key) not in refs:
-            anywhere.add(address_key(org, address_of(kind, key)))
+    by_kind: dict[str, set[str]] = defaultdict(set)
+    for _, kind, key in named:
+        by_kind[kind].add(key)
+    for kind, keys in sorted(by_kind.items()):
+        held_in = await namespace_ontology.kind_namespaces(org, kind)
+        nss = held_in if reach is None else sorted(set(held_in) & set(reach))
+        for ns, _, key in await records_store.refs_holding(
+            org, nss, kind, sorted(keys), per_key=per_key
+        ):
+            if (ns, kind, key) not in refs:
+                anywhere.add(address_key(org, address_of(kind, key)))
     return held, anywhere
