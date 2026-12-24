@@ -4205,10 +4205,11 @@ that brings the job table, the rule that reads a job's state, the hold on a job'
 parts and the guard that keeps live sync off an imported copy. The server CLI's
 `loom knowledge source import-archive` runs the whole flow for a person
 ([guide](../guides/slack-channels.md#import-older-history)): it reads the source's kind
-and jobs from `knowledge.source.inspect`, and the limits and the org's job cap from the
-op's probe, before it uploads anything; it then uploads the export in 32 MiB parts, sends
-the dry run, follows the preview, and confirms it by the source's name with the job's own
-`preview_sha256`. Its `--job`, `--cancel` and `--undo` pick up, stop and undo a job.
+and jobs from `knowledge.source.inspect` and stops on the source's open job, as the dry
+run checks it before the org's job cap that the job counts toward, then reads the limits
+and that cap from the op's probe, all before it uploads anything; it then uploads the
+export in 32 MiB parts, sends the dry run, follows the preview, and confirms it by the
+source's name with the job's own `preview_sha256`. Its `--job`, `--cancel` and `--undo` pick up, stop and undo a job.
 
 **The op.** `server/knowledge/app/archive_import.py` serves four modes, `dry_run` with
 `upload_ids`, `confirm` with `preview_sha256`, `cancel_job`, and `undo_job` with `dry_run`

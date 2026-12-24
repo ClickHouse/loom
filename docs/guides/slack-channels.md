@@ -825,13 +825,15 @@ Data → Export**) and downloads the ZIP file. Then preview the import:
 loom knowledge source import-archive --namespace eng --name eng-slack slack-export.zip --dry-run
 ```
 
-Before it uploads anything, the command checks that the source is a Slack source, that
+Before it uploads anything, the command checks that the source is a Slack source with no
+import job under way (it names that job and the commands that follow and stop it), that
 you are a namespace admin, that every Loom server runs a version that imports archives,
 that the org does not already run its limit of import jobs
 (`knowledge_source_archive_jobs_max_per_org`, 2 by default: run the command again once one
 ends), and that the file is within the server's limits: `knowledge_source_archive_max_bytes`
-(20 GiB by default) and 1,024 parts of 32 MiB. Over either, export a shorter date range, or
-ask an operator to raise `knowledge_source_archive_max_bytes`. It then uploads the file in
+(20 GiB by default) and 1,024 parts of 32 MiB. Over the size limit, export a shorter date
+range, or ask an operator to raise `knowledge_source_archive_max_bytes`; over 1,024 parts,
+which no setting raises, export a shorter date range. It then uploads the file in
 32 MiB parts, one at a time, sending a part again when the server gives no answer or is
 busy. `--channel` (a channel's ID or its name in the export, repeatable), `--since` and
 `--until` narrow the import.

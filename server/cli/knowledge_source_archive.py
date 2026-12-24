@@ -2,14 +2,15 @@
 as the token's principal, over `POST /v1/knowledge.upload`,
 `knowledge.source.import_archive` and `knowledge.source.inspect`.
 
-An import reads the source's kind and jobs from inspect, then the server's limits and the
-org's job cap from a dry run that names no part and writes nothing, so a file the server
-would refuse is never uploaded. It then splits the export into parts of
-`ARCHIVE_PART_BYTES`, each read, hashed and sent on its own, sends the dry run, follows the
-job's preview and confirms it by the source's name, given with `--confirm` or typed at the
-prompt. `--job` picks up a job started earlier, `--cancel` stops one and `--undo` removes
-what one wrote; neither of the last two reads anything first. States, skip reasons and
-errors are worded as the dashboard words them (`archive_jobs.ARCHIVE_WORDS`).
+An import reads the source's kind and jobs from inspect and stops on its open job, then
+reads the server's limits and the org's job cap from a dry run that names no part and
+writes nothing, so a file the server would refuse is never uploaded. It then splits the
+export into parts of `ARCHIVE_PART_BYTES`, each read, hashed and sent on its own, sends the
+dry run, follows the job's preview and confirms it by the source's name, given with
+`--confirm` or typed at the prompt. `--job` picks up a job started earlier, `--cancel`
+stops one and `--undo` removes what one wrote; neither of the last two reads anything
+first. States, skip reasons and errors are worded as the dashboard words them
+(`archive_jobs.ARCHIVE_WORDS`).
 
 Progress, prompts and refusals go to standard error. The result goes to standard output,
 or to standard error beside `--json`, which prints one JSON document when the command ends:
@@ -39,6 +40,7 @@ from typing import IO, Any, Final
 from urllib.parse import urlencode
 
 from server.cli._client import (
+    THEN_RETRY,
     answered_detail,
     detail_line,
     not_signed_in,
@@ -49,6 +51,8 @@ from server.cli._client import (
     printed_command,
     refuse_unapplied,
     session_words,
+    stored_without,
+    unapplied,
 )
 from server.cli.knowledge_source import _common, _one_line, _phrase, _principal
 
@@ -259,7 +263,7 @@ def _channel_ids(f: IO[bytes], path: Path, values: Sequence[str]) -> tuple[str, 
     if held is None:
         return None
     if missing := [n for n in names if n not in held]:
-        shown = ", ".join(list(held)[:NAMES_SHOWN]) or "no channel"
+        shown = ", ".join(_one_line(n) for n in list(held)[:NAMES_SHOWN]) or "no channel"
         print(
             f"No channel named {_one_line(missing[0])} in {path.name}; the export holds: {shown}",
             file=sys.stderr,
@@ -357,9 +361,15 @@ class _Run:
             print(not_signed_in(self.args), file=sys.stderr)
         return 1
 
-    def applied(self, out: dict[str, Any], body: Mapping[str, Any]) -> bool:
-        """Whether the server applied each field of `body`; the not-applied line when not."""
-        if refuse_unapplied(out, body) is not None:
+    def applied(self, out: dict[str, Any], body: Mapping[str, Any], *, recorded: str = "") -> bool:
+        """Whether the server applied each field of `body`; the not-applied line when not.
+        For a request that recorded the job `recorded`, which stands without those fields,
+        the line names that job and the command that stops it, never the request again."""
+        then = THEN_RETRY
+        if recorded and (missed := unapplied(out, body)):
+            cancel = self.command("--cancel", recorded)
+            then = f"{stored_without(missed, f'job {recorded}')}; stop it with: {cancel}"
+        if refuse_unapplied(out, body, then=then) is not None:
             return False
         self.noted.append(out)
         return True
@@ -434,11 +444,12 @@ class _Run:
 
     def import_archive(self, export: _Export) -> int:
         jobs = self.source()
-        if jobs is None:
+        if jobs is None or self.open_job(jobs):
             return 1
         limits = self.limits()
-        if limits is None or self.open_job(jobs, export):
+        if limits is None:
             return 1
+        self.name_preview(jobs, export)
         parts = self.parts(export, *limits)
         if parts is None:
             return 1
@@ -488,11 +499,11 @@ class _Run:
         self.refused(OP, status, out)
         return None
 
-    def open_job(self, jobs: Sequence[Mapping[str, Any]], export: _Export) -> bool:
+    def open_job(self, jobs: Sequence[Mapping[str, Any]]) -> bool:
         """Whether the source holds an open job, for which the dry run would be refused: its
-        line, with the commands that follow it and stop it, is printed. A preview waiting
-        for its confirm is named with the command that confirms it before the upload
-        replaces it."""
+        line, with the commands that follow it and stop it, is printed. Checked before the
+        limits' probe, as the dry run checks it before the org's job cap: that job counts
+        toward the cap, so the probe's `busy` would hide it."""
         from server.knowledge.domain.archive_jobs import STOPPABLE, is_open
 
         for job in jobs:
@@ -507,6 +518,11 @@ class _Run:
                 line += f", or stop it with: {self.command('--cancel', job_id)}"
             print(line, file=sys.stderr)
             return True
+        return False
+
+    def name_preview(self, jobs: Sequence[Mapping[str, Any]], export: _Export) -> None:
+        """A preview waiting for its confirm, named with the command that confirms it before
+        the upload replaces it."""
         for job in jobs:
             if _text(job, "state") == "previewed":
                 job_id, documents = _text(job, "job_id"), _planned(job)
@@ -517,23 +533,23 @@ class _Run:
                     "that preview.",
                     file=sys.stderr,
                 )
-        return False
 
     def parts(self, export: _Export, max_bytes: int, max_parts: int) -> int | None:
         """The parts the export is sent in, or None once the limit it is over is printed."""
         from server.knowledge.domain.slack_archive import TOO_LARGE_REMEDY, gib
 
         parts = math.ceil(export.size / ARCHIVE_PART_BYTES)
-        name, remedy = export.path.name, _sentence(TOO_LARGE_REMEDY)
+        name = export.path.name
         if export.size > max_bytes:
             line = (
                 f"{name} is {gib(export.size)} GiB; this server imports exports up to "
-                f"{gib(max_bytes)} GiB. {remedy}"
+                f"{gib(max_bytes)} GiB. {_sentence(TOO_LARGE_REMEDY)}"
             )
         elif parts > max_parts:
+            # The part bound is the wire's, which no setting raises.
             line = (
                 f"{name} needs {parts:,} parts; this server takes at most {max_parts:,} parts "
-                f"of {_mib(ARCHIVE_PART_BYTES)}. {remedy}"
+                f"of {_mib(ARCHIVE_PART_BYTES)}. Export a shorter date range."
             )
         else:
             return parts
@@ -587,6 +603,9 @@ class _Run:
                 {"part": i, "upload_id": upload_id, "sha256": sha}
             )
             return upload_id
+        # A part not stored is kept too, so a script that reads the document after exit 1
+        # sees which part failed and why.
+        self.doc.setdefault(UPLOAD, []).append({"part": i, "sha256": sha, **_kept(status, out)})
         if status == 201:
             line = f"Part {i} of {parts} was stored under another hash. {_EXPIRE}"
         elif status == 413:
@@ -618,14 +637,14 @@ class _Run:
         if status != 200:
             self.refused(OP, status, out)
             return None
-        if not self.applied(out, body):
-            return None
         job = _job_of(out)
         self.job_id = _text(job, "job_id")
+        if not self.applied(out, body, recorded=self.job_id):
+            return None
         # A preview with zero counts for a while is the turn not started yet, not a hang.
         self.say(
-            f"Preview job {_text(job, 'job_id')} recorded; it runs in the source's sync "
-            f"turns, {_starting(out)}."
+            f"Preview job {self.job_id} recorded; it runs in the source's sync turns, "
+            f"{_starting(out)}."
         )
         return job
 
@@ -758,8 +777,9 @@ class _Run:
     def pick_up(self) -> int:
         """`--job`: a job started earlier. A preview is waited for and then confirmed with
         the job's own hash; any other job is printed with its counts, and with `--wait` an
-        open one is followed to its end. 0 for a job open, done or undone."""
-        from server.knowledge.domain.archive_jobs import OPEN, UNDOING
+        open one (`archive_jobs.is_open`, which counts a state this build does not know) is
+        followed to its end. 0 for a job open, done or undone."""
+        from server.knowledge.domain.archive_jobs import UNDOING, is_open
 
         jobs = self.source()
         if jobs is None:
@@ -772,14 +792,14 @@ class _Run:
         if state == "previewing":
             waited = self.wait_for(job_id, first=job)
             return waited if isinstance(waited, int) else self.after_preview(waited)
-        if self.args.wait and state in OPEN:
+        if self.args.wait and is_open(state):
             # The wait prints the state it starts from, and the figures once the job ends.
             return self.follow(job_id, undo=state in UNDOING, first=job)
         self.say(_state_line(job))
         if state == "previewed":
             return self.after_preview(job)
         self.show_counts(job)
-        return 0 if state in OPEN or state in ("done", "undone") else 1
+        return 0 if is_open(state) or state in ("done", "undone") else 1
 
     def cancel(self) -> int:
         body = {"cancel_job": str(self.args.cancel)}
@@ -830,8 +850,12 @@ class _Run:
         }
         status, out = self.call(body)
         if status != 200:
-            self.refused(OP, status, out)
-            return _stale_undo(out) if status == 409 else 1
+            # The server's words for a stale count ask for a hash this command never shows:
+            # the way back is the new count, or the undo again.
+            if (stale := _stale_undo(status, out)) is None:
+                return self.refused(OP, status, out)
+            print(stale, file=sys.stderr)
+            return 1
         if not self.applied(out, body):
             return 1
         self.say(
@@ -840,20 +864,16 @@ class _Run:
         return self.follow(job_id, undo=True) if self.args.wait else 0
 
 
-def _stale_undo(out: Mapping[str, Any]) -> int:
-    """After an undo confirm refused as stale, its new count when the server counted, else
-    that the count is gone; 1."""
-    detail = answered_detail(out)
-    if isinstance(detail, dict) and detail.get("reason") == "preview_stale":
-        counted = detail.get("undo")
-        if isinstance(counted, dict):
-            line = (
-                f"The documents changed since this count: {_whole(counted.get('documents')):,} now."
-            )
-        else:
-            line = "This count expired or was replaced; run the undo again."
-        print(line, file=sys.stderr)
-    return 1
+def _stale_undo(status: int, out: Mapping[str, Any]) -> str | None:
+    """For an undo confirm refused as stale, its new count when the server counted, else
+    that the count is gone; None for any other refusal."""
+    detail = _object(answered_detail(out))
+    if status != 409 or detail.get("reason") != "preview_stale":
+        return None
+    counted = detail.get("undo")
+    if isinstance(counted, dict):
+        return f"The documents changed since this count: {_whole(counted.get('documents')):,} now."
+    return "This count expired or was replaced; run the undo again."
 
 
 # ---- an answer in words ---------------------------------------------------------------

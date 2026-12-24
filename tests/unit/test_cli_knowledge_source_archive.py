@@ -273,8 +273,7 @@ def test_the_archive_is_split_and_each_part_uploaded_with_its_hash(
         (
             {"max_bytes": 20 * 2**30, "max_parts": 2},
             "acme-export.zip needs 3 parts; this server takes at most 2 parts of 0.0 MiB. "
-            "Export a shorter date range, or ask an operator to raise "
-            "knowledge_source_archive_max_bytes.",
+            "Export a shorter date range.",
         ),
     ],
     ids=["a_file_over_max_bytes", "too_many_parts"],
@@ -366,7 +365,12 @@ def test_a_refused_probe_uploads_nothing(
 
 @pytest.mark.parametrize(
     ("state", "follow", "stops"),
-    [("running", True, True), ("previewing", False, True), ("cancelling", True, False)],
+    [
+        ("running", True, True),
+        ("previewing", False, True),
+        ("cancelling", True, False),
+        ("reindexing", True, False),  # a state a later build adds reads open
+    ],
 )
 def test_an_open_job_stops_the_command(
     server: Server,
@@ -376,11 +380,15 @@ def test_an_open_job_stops_the_command(
     follow: bool,
     stops: bool,
 ) -> None:
+    """Fails when the probe is sent before the source's open job is named: that job counts
+    toward the org's cap, so the probe's `busy` would hide it and the commands that follow
+    and stop it."""
     importing(server)
     server.inspects = [listing(job(state))]
+    server.replies["probe"] = [BUSY]
     assert run(str(export)) == 1
-    assert server.parts == [] and server.ops() == ["inspect", "probe"]
-    words = ARCHIVE_WORDS["states"][state]
+    assert server.parts == [] and server.ops() == ["inspect"]
+    words = ARCHIVE_WORDS["states"].get(state, state)
     line = (
         f"Job {JOB} is {words[0].lower()}{words[1:]} ({state}) on chat; follow it with: "
         + command("--job", JOB, *(["--wait"] if follow else []))
@@ -413,7 +421,11 @@ def test_channel_names_resolve_from_the_export(
     or an id is looked up, or when an unknown name is refused after a request."""
     path = tmp_path / "acme-export.zip"
     with zipfile.ZipFile(path, "w") as archive:
-        channels = [{"id": "C0GENERAL1", "name": "general"}, {"id": "C0OPS00001", "name": "ops"}]
+        channels = [
+            {"id": "C0GENERAL1", "name": "general"},
+            {"id": "C0OPS00001", "name": "ops"},
+            {"id": "C0NEWS0001", "name": "news\x1b[2J"},  # printed on its line
+        ]
         archive.writestr("channels.json", json.dumps(channels))
         archive.writestr("groups.json", json.dumps([{"id": "G0LEADS001", "name": "leads"}]))
         archive.writestr("general/2026-01-02.json", "[]")
@@ -427,7 +439,8 @@ def test_channel_names_resolve_from_the_export(
     assert run(str(path), "--channel", "random") == 2
     assert server.calls == []
     assert capsys.readouterr().err.strip() == (
-        "No channel named random in acme-export.zip; the export holds: general, ops, leads"
+        "No channel named random in acme-export.zip; the export holds: general, ops, "
+        "news [2J, leads"
     )
 
 
@@ -953,6 +966,31 @@ def test_job_picks_up_a_preview(server: Server, capsys: pytest.CaptureFixture[st
     )
 
 
+def test_job_follows_a_state_this_build_does_not_know(
+    server: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--job --wait`, the command an import prints for a job in a later build's
+    state, prints that state and exits instead of following the job to its end, or when
+    `--job` alone reads such a job as ended."""
+    server.inspects = [listing(job("reindexing"))]
+    assert run("--job", JOB) == 0
+    capsys.readouterr()
+    server.calls.clear()
+    server.inspects = [
+        listing(job("reindexing")),
+        listing(job("reindexing")),
+        listing(job("done", counts=COUNTS)),
+    ]
+    assert run("--job", JOB, "--wait") == 0
+    assert server.ops() == ["inspect"] * 3 and len(server.waits) == 2
+    printed = capsys.readouterr()
+    assert printed.err.splitlines() == [
+        "reindexing (reindexing).",
+        f"{ARCHIVE_WORDS['states']['done']} (done).",
+    ]
+    assert "documents: 60 written" in printed.out
+
+
 def test_a_followed_job_inspect_stops_listing_is_not_called_gone(
     server: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1057,23 +1095,22 @@ def test_an_undo_is_followed_to_its_end(server: Server, capsys: pytest.CaptureFi
 def test_a_stale_undo_confirm_with_and_without_a_count(
     server: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when the server's words, which ask for a hash the command never shows, are
+    printed beside the command's own way back."""
+    from server.knowledge.app.archive_import import _UNDO_STALE
+
     counted = {"documents": 4, "preview_sha256": SHA, "expires_at": EXPIRES}
     server.replies["undo_dry_run"] = [answered(job("done", undo=counted))]
-    stale = {
-        "code": "PRECONDITION_FAILED",
-        "message": "the undo preview expired",
-        "reason": "preview_stale",
-    }
+    stale = {"code": "PRECONDITION_FAILED", "message": _UNDO_STALE, "reason": "preview_stale"}
     server.replies["undo"] = [(409, {"detail": stale | {"undo": {"documents": 3}}})]
     assert run("--undo", JOB, "--confirm", "chat") == 1
-    assert (
-        capsys.readouterr().err.splitlines()[-1] == "The documents changed since this count: 3 now."
-    )
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == "The documents changed since this count: 3 now."
     server.replies["undo"] = [(409, {"detail": stale})]
     assert run("--undo", JOB, "--confirm", "chat") == 1
-    assert capsys.readouterr().err.splitlines()[-1] == (
-        "This count expired or was replaced; run the undo again."
-    )
+    err += capsys.readouterr().err.splitlines()
+    assert err[-1] == "This count expired or was replaced; run the undo again."
+    assert not [line for line in err if "preview_sha256" in line]
 
 
 # ---- what a server applies, the flags and the document --------------------------------
@@ -1096,8 +1133,9 @@ def test_ignored_args_stop_the_command(
     mode: str,
     field_name: str,
 ) -> None:
-    """Fails when an answer that names a sent field in `ignored_args` reads as applied, or
-    when the command sends another request after it."""
+    """Fails when an answer that names a sent field in `ignored_args` reads as applied,
+    when the command sends another request after it, or when the dry run's line asks for a
+    resend instead of naming the preview job it recorded and the command that stops it."""
     importing(server, listing(previewed()))
     ignored = {"ignored_args": [field_name]}
     if mode == "dry_run":
@@ -1109,7 +1147,13 @@ def test_ignored_args_stop_the_command(
     archive = [] if mode == "undo_dry_run" else [str(export)]
     assert run(*archive, *argv) == 1
     assert server.ops()[-1] == mode
-    assert capsys.readouterr().err.splitlines()[-1] == not_applied_line([field_name])
+    said = not_applied_line([field_name])
+    if mode == "dry_run":
+        stop = command("--cancel", JOB)
+        said = not_applied_line(
+            [field_name], f"the server stored job {JOB} without it; stop it with: {stop}"
+        )
+    assert capsys.readouterr().err.splitlines()[-1] == said
 
 
 @pytest.mark.parametrize(
@@ -1174,6 +1218,16 @@ def test_json_is_one_document_keyed_by_op(
         {"status": 503, "detail": BUSY[1]["detail"]}
     ]
     assert "knowledge.upload" not in refused
+
+    importing(server)
+    server.replies["probe"] = [LIMITS]
+    too_big = {"code": "PAYLOAD_TOO_LARGE", "message": "too big"}
+    server.uploads = [(413, {"detail": too_big})]
+    assert run(str(export), "--json") == 1
+    failed = json.loads(capsys.readouterr().out)["knowledge.upload"]
+    assert failed == [
+        {"part": 1, "sha256": server.parts[-1]["sha"], "status": 413, "detail": too_big}
+    ]
 
 
 def test_a_cli_import_is_the_job_the_library_row_shows(
