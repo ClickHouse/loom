@@ -25,9 +25,10 @@ holds more than `label_removals_max` entries, hides every row that carries a rem
 failed read is tried again a watermark poll interval later, not on every request. A read of
 the label sets that fails serves no shadow row.
 
-A labelled write waits for every live build to run the label-write migration
-(`label_writes_ready`), and a write whose label drops a namespace for every reader of its
-target waits for every build to apply removals (`removals_ready`).
+A labelled write waits for every live build to serve a labelled row only through the label
+predicate (`label_writes_ready`), and a write whose label drops a namespace for every reader
+of its target waits for every build to apply removals (`removals_ready`). The write-labels
+capability waits for every live build to store labelled writes (`capability`).
 """
 
 from __future__ import annotations
@@ -164,8 +165,10 @@ async def filter_reach(
 
 
 async def label_writes_ready() -> bool:
-    """Whether every live build stores a labelled write and serves it only through the
-    label predicate: each runs the label-write migration (`label_scope.LABEL_MIGRATION`)."""
+    """Whether this build may store a labelled write: every live build serves a labelled
+    row only through the label predicate, since each runs the label-write migration
+    (`label_scope.LABEL_MIGRATION`). The build before this one runs it too, and stores
+    such a write unlabelled in its target while it serves."""
     from server.auth import machines
 
     return await machines.fleet_at_cached(label_scope.LABEL_MIGRATION)
@@ -181,8 +184,13 @@ async def removals_ready() -> bool:
 
 async def capability() -> Literal["pending", "enforced"]:
     """Whether this deployment labels a write from what its caller read: `enforced` once
-    every live build stores labelled writes (`label_writes_ready`)."""
-    return "enforced" if await label_writes_ready() else "pending"
+    every live build stores labelled writes, since each runs
+    `label_scope.WRITE_LABELS_MIGRATION`, and `pending` before. The build before this one
+    stores them unlabelled, though this one stores them labelled while it serves."""
+    from server.auth import machines
+
+    ready = await machines.fleet_at_cached(label_scope.WRITE_LABELS_MIGRATION)
+    return "enforced" if ready else "pending"
 
 
 async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation: int) -> None:

@@ -18335,6 +18335,18 @@ in ClickHouse as before.
      `tests/unit/test_native_speaker_keys.py` and `tests/unit/test_speaker_saga_steps.py`
      the unnamed label, and `tests/unit/test_speaker_prepare_refusals.py` the gate; the
      mixed-version gate does not check this rule.
+774. **Writes are labelled once every replica stores labelled rows**
+     (`393_write_labels_gate.sql`, no statement; `label_scope.WRITE_LABELS_MIGRATION`): N
+     stores a `memory.set`, `memory.pin` or `knowledge.upsert` whose label names a
+     namespace in the target's derived shadow once every live process runs
+     `373_run_reads.sql` (`label_scope.LABEL_MIGRATION`), which N-1 runs too. N-1 serves no
+     shadow row, so a row N stored labelled stays hidden from it, but it computes no label:
+     it stores the same write unlabelled in the target and names the label fields in
+     `ignored_args`. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
+     until `machines.fleet_at` says every live process runs the gate migration, and a
+     client built with `require_write_labels` holds those writes until then
+     ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports
+     `pending` beside an N-1 without the gate migration (`labelled_rows_across`).
 
 774. **A top-level Go package is named after the top level `/`** (no migration; the Go lane
      is outside the extractor stamp). N names the definitions of a Go package at the top of

@@ -406,12 +406,10 @@ async def _clear_shadows(p: _Pass, refused: Collection[str]) -> None:
     walk under way that no pass can go on with. A failure is noted, and the row is
     emptied on a later pass."""
     for org, ns, slot in p.env.slots:
-        if (
-            slot != COPY_SLOT
-            or vector_copy.holds(ns)
-            or not any(p.slot(org, ns))
-            or not org_registry.takes_work(org, refused)
-        ):
+        if slot != COPY_SLOT or vector_copy.holds(ns) or not org_registry.takes_work(org, refused):
+            continue
+        value, detail = p.slot(org, ns)
+        if not value and not detail:
             continue
         try:
             await index_state.write_slot(

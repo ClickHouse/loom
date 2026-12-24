@@ -63,10 +63,13 @@ async def insert_removals(org: str, target: str, keys: Sequence[RemovalKey], *, 
     return bool(stored)
 
 
-# The columns the one-time copy reads from ClickHouse and inserts, each table's key first.
+# The columns the one-time copy reads from ClickHouse and inserts, each table's key first,
+# and the text columns of each key, which Postgres may not store.
 SET_KEY: Final = ("org", "namespace", "label_set_id")
+SET_TEXT_KEY: Final = ("org", "namespace")
 SET_COLUMNS: Final = (*SET_KEY, "input_namespaces", "first_at", "actor", "removed")
 REMOVAL_KEY: Final = ("org", "namespace", "removed_namespace", "incarnation", "rule")
+REMOVAL_TEXT_KEY: Final = ("org", "namespace", "removed_namespace", "rule")
 REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "actor")
 # A set's entries travel as a jsonb array each: `unnest` flattens an array of arrays.
 _COPY_SETS: Final = (

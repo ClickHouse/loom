@@ -604,11 +604,15 @@ the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
 `memory.bulk_get` pick the same row, under either authority.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
-applied by the transport once the read is recorded): a `namespace`, a reference such as
-`memory:<target>/<key>`, a name in text the server composed, a key of a count by namespace.
-A row's stored text (`value`, `content`, `title`, `description`) is sent as its writer
-wrote it. Two values a target and its shadow both hold under one key merge: counts add,
-flags join, lists join and mappings merge; for any other pair the target's value is kept.
+applied by the transport once the read is recorded): a `namespace`, the namespace of a
+reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a
+count by namespace. What a row's writer wrote is sent as written: its stored text
+(`value`, `content`, `title`, `description`), the identifiers it chose (a field whose name
+ends in `key`, `uri` or `path`, their plurals, or `tags`), and a name after a `/`, which
+is a segment of a key, a URI or a path. So a follow-up call with a key or a URI that
+spells the shadow finds the row. Two values a target and its shadow both hold under one
+key merge: counts add, flags join, lists join and mappings merge; for any other pair the
+target's value is kept.
 The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
 target row, and a follow-up call that names the target reads the same row.
 
@@ -666,19 +670,19 @@ names a namespace waits until every live build runs the run-reads migration
 `rollout_incomplete` and `retry_after_s` 30, and nothing is stored. A write whose label
 only removes namespaces waits for the reader migration the same way. The build before this
 one runs the run-reads migration too, so this build stores labelled rows while that build
-still serves. That build stores none itself, since it refuses a labelled write, and serves
-none, since it leaves every shadow out of each read. Its copy back-fill, which does not
-know shadows, may begin a walk on one; this build walks no shadow, counts none as a build
-in flight, and empties the copy row of a shadow it meets
+still serves. That build computes no label: it names the label fields in `ignored_args`
+(`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
+writes) and stores the write unlabelled in its target, where every reader of the target
+reads it. Its answer has no `label_checked`, so the SDKs report the fields as not applied
+(`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
+shadow out of each read, so a row this build stored labelled stays hidden from it. Its
+copy back-fill, which does not know shadows, may begin a walk on one; this build walks no
+shadow, counts none as a build in flight, and empties the copy row of a shadow it meets
 (`vector_copy_backfill._clear_shadows`).
 
-A build that does not compute write labels names the label fields in `ignored_args`
-(`labels`, `derived_from_run`, `derived_from_complete`, and `derived_from` on the memory
-writes) and stores the write unlabelled. Its answer has no `label_checked`, so the SDKs
-report the fields as not applied (`server/operations/applied_fields.py`).
-
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
-live build stores labelled writes, and `"pending"` before. A client built with
+live build stores labelled writes, that is once each runs this build's migration
+(`label_scope.WRITE_LABELS_MIGRATION`), and `"pending"` before. A client built with
 `require_write_labels` sends an op the registry marks `stores_content` only once it reads
 `enforced`, from the `STORES_CONTENT` table each SDK generates; before, the call fails with
 the SDK's not-applied error, naming `write_labels` with nothing stored

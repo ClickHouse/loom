@@ -235,7 +235,8 @@ Then it writes from each build and reads from the other, and checks:
   names it in `ignored_args`); while a base build without the label-write migration
   serves, N answers a write whose label names a namespace with a 503
   `rollout_incomplete` and stores nothing (the reads skipped where N-1 admits shadow
-  rows, the refusal where N-1 carries the migration);
+  rows, the refusal where N-1 carries the migration); and while a base build that does
+  not store labelled writes serves, N's `ops.capabilities` reads `write_labels: pending`;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -3417,8 +3418,13 @@ class Scenario:
         `labels` stores no row in the shadow (a base that does not know the field names it
         in `ignored_args`). While a base build without the label-write migration serves, N
         refuses the same write with a 503 `rollout_incomplete` and stores nothing. A base
-        build that admits shadow rows is no such replica."""
+        build that admits shadow rows is no such replica. While a base build without the
+        write-labels gate serves, N reports `write_labels` pending: such a build stores no
+        labelled write."""
         tree = self.builds["N-1"].tree
+        if not any((tree / "schemas" / "migrations").glob("*_write_labels_gate.sql")):
+            caps = self.call("N", "ops.capabilities", {})
+            self.check(caps.get("write_labels") == "pending", "N reports write labels pending")
         admission = tree / "server" / "auth" / "namespace_labels.py"
         if admission.exists() and "def shadow_sets" in admission.read_text():
             print("  skip  labelled rows: N-1 admits shadow rows")

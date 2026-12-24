@@ -151,11 +151,12 @@ def test_the_rows_an_unfinished_erasure_reaches_are_left_out(
 
 
 def test_a_key_postgres_cannot_store_is_left_out_and_an_actor_mended(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     sets = [_set("c\x00~derived"), _set(actor="bot\x00"), _set("d~derived", "r\x001#0")]
     args, _ = _page(monkeypatch, label_state_boot.SETS, sets, [])
     assert args is not None and args[1] == ["c~derived"] and args[5] == ["bot\ufffd"]
+    assert "2 row(s) whose key or entries Postgres cannot store left out" in caplog.text
     args, _ = _page(monkeypatch, label_state_boot.REMOVALS, [_removal(rule="r\x00")], [])
     assert args is None
 

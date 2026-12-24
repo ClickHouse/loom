@@ -55,16 +55,17 @@ def _step(
     unfinished: Unfinished,
     table: str,
     key: Sequence[str],
+    texts: Sequence[str],
     columns: Sequence[str],
     erased: Callable[[Mapping[str, Any]], bool],
     copy: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
 ) -> mode_steps.Step:
     """The step that copies `table`'s rows that no unfinished erasure reaches (`erased`)
-    and whose key Postgres can store, by `copy`. Refused by `Unfinished.refuse_unread`
-    while the ledger holds a scope it cannot read: left out, that org's rows would be lost
-    for good. A session scope reaches no row, nor does a speaker scope (`Unfinished`)."""
+    and whose key's text columns (`texts`) and entries Postgres can store, by `copy`.
+    Refused by `Unfinished.refuse_unread` while the ledger holds a scope it cannot read:
+    left out, that org's rows would be lost for good. A session scope reaches no row, nor
+    does a speaker scope (`Unfinished`)."""
     unfinished.refuse_unread()
-    texts = [c for c in key if c not in ("label_set_id", "incarnation")]
 
     async def page(after: Any) -> mode_steps.Page:
         rows, last = await boot_copies.walk(ch, table, key, columns, after)
@@ -77,7 +78,7 @@ def _step(
         ]
         if len(storable) < len(kept):
             log.warning(
-                "%s copy: %d row(s) whose key Postgres cannot store left out",
+                "%s copy: %d row(s) whose key or entries Postgres cannot store left out",
                 table,
                 len(kept) - len(storable),
             )
@@ -104,6 +105,7 @@ def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         unfinished,
         "loom.label_sets",
         label_sets_pg.SET_KEY,
+        label_sets_pg.SET_TEXT_KEY,
         label_sets_pg.SET_COLUMNS,
         lambda row: _erased_set(unfinished, row),
         label_sets_pg.copy_sets,
@@ -118,6 +120,7 @@ def removals_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         unfinished,
         "loom.label_removals",
         label_sets_pg.REMOVAL_KEY,
+        label_sets_pg.REMOVAL_TEXT_KEY,
         label_sets_pg.REMOVAL_COLUMNS,
         lambda row: unfinished.covers(row["org"], row["namespace"], "-"),
         label_sets_pg.copy_removals,

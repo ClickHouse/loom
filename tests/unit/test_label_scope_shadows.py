@@ -200,6 +200,34 @@ def test_a_rows_stored_text_is_sent_as_its_writer_wrote_it() -> None:
     assert (shown_hit.namespace, shown_hit.value) == ("c", "c~derived")
 
 
+def test_a_key_or_uri_that_spells_the_shadow_is_sent_as_its_writer_chose_it() -> None:
+    """Only a namespace is presented: a key, URI, path or tag its writer chose, in its own
+    field or inside a reference, reads as stored, so a follow-up call with it finds the
+    row."""
+    hit = {
+        "namespace": "c~derived",
+        "memory_key": "notes/c~derived",
+        "source_uri": "s3://b/c~derived/a.md",
+        "section_path": ["c~derived"],
+        "tags": ["c~derived", "team"],
+        "ref": "memory:c~derived/notes/c~derived",
+        "citation": "knowledge:c~derived/s3://b/c~derived/a.md",
+        "hint": "the key notes/c~derived holds a newer version in c~derived",
+    }
+    shown = label_scope.present_answer({"hits": [hit]}, ["c~derived"])
+    assert shown == {
+        "hits": [
+            {
+                **hit,
+                "namespace": "c",
+                "ref": "memory:c/notes/c~derived",
+                "citation": "knowledge:c/s3://b/c~derived/a.md",
+                "hint": "the key notes/c~derived holds a newer version in c",
+            }
+        ]
+    }
+
+
 def test_values_a_target_and_its_shadow_both_hold_are_merged() -> None:
     answer = {
         "counts": {"c": 2, "c~derived": 3},

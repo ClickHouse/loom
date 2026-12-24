@@ -802,8 +802,8 @@ async def test_a_name_postgres_cannot_store_has_no_state_and_sends_nothing(
 async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """A derived shadow is scanned beside its target, never indexed, clustered or copied:
     each state writer refuses one before any statement, on either authority. A write that
-    empties a shadow's slot row passes, so a row a build that does not know shadows wrote
-    can be cleared."""
+    empties a shadow's slot row, keeping and stamping nothing, passes, so a row a build
+    that does not know shadows wrote can be cleared."""
     sent: list[str] = []
 
     class _Client:
@@ -833,6 +833,18 @@ async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.Mo
             await index_state.write_slot(
                 DOCUMENT_INDEX, "o", shadow, "copy/documents", "", detail='{"a": 1}', actor="a"
             )
+        for kept in ({"keep": ["generation"]}, {"stamp": ["checked_at"]}):
+            with pytest.raises(ValueError, match="derived shadow"):
+                await index_state.write_slot(
+                    DOCUMENT_INDEX,
+                    "o",
+                    shadow,
+                    "copy/documents",
+                    "",
+                    detail="{}",
+                    actor="a",
+                    **kept,
+                )
     assert sent == []
     for authority in (False, True):
         monkeypatch.setattr(index_state, "in_postgres", lambda spec, on=authority: on)

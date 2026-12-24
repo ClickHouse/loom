@@ -41,6 +41,10 @@ LABEL_READER_MIGRATION: Final = 350
 # every live build runs it. Every build at or above it reads every labelled table through
 # this module.
 LABEL_MIGRATION: Final = 373
+# The first build that stores a labelled write (schemas/migrations/393_write_labels_gate.sql,
+# no statement). The build before it runs `LABEL_MIGRATION` too, but stores such a write
+# unlabelled in its target, so the write-labels capability is enforced only from here.
+WRITE_LABELS_MIGRATION: Final = 393
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -699,23 +703,27 @@ def present(namespace: str) -> str:
     return naming.target_of(namespace)
 
 
-# A character a namespace name may hold, which a shadow named inside text does not follow;
-# and one that would carry a name on past the shadow's suffix.
-_NAME_CHAR: Final = r"[A-Za-z0-9_.~-]"
+# What a shadow named as a namespace inside text does not follow: a character a namespace
+# name may hold, which makes it part of a longer name, or a `/`, which makes it a segment
+# of a key, a URI or a path. And a character that would carry a name on past its suffix.
+_NAME_CHAR: Final = r"[A-Za-z0-9_.~/-]"
 _NAME_GOES_ON: Final = r"[A-Za-z0-9_-]"
-# The fields that hold a row's stored text (a memory value, a document's text, title and
-# description): what its writer wrote, sent as stored.
+# The fields that hold what a row's writer wrote, sent as stored: its text (a memory value,
+# a document's text, title and description), and the identifiers it chose, by the end of
+# their names (a memory key, a source URI, a path, a tag).
 STORED_TEXT_FIELDS: Final = frozenset({"value", "content", "title", "description"})
+STORED_ID_SUFFIXES: Final = ("key", "keys", "uri", "uris", "path", "paths", "tags")
 
 
 def present_answer(answer: Any, shadows: Collection[str]) -> Any:
     """`answer` (a model, mapping, list or value) as a reply sends it once the request served
     rows of `shadows`: every value or mapping key that names one of them names its target
-    instead, and so does every mention inside a text the server composed (a `memory:` or
-    `knowledge:` reference, a rendered line); a field of `STORED_TEXT_FIELDS` is sent as
-    stored. The values a mapping keyed by namespace held under a target and its shadow are
-    merged (`_merged`). Only the containers that change are copied; the stored rows the
-    server keeps are not touched, so the read's record and its receipts keep the shadow."""
+    instead, and so does every mention inside a text the server composed (the namespace of
+    a `memory:` or `knowledge:` reference, a rendered line), but not one inside a key or a
+    URI (`_NAME_CHAR`). What a writer wrote is sent as stored (`_as_stored`). The values a
+    mapping keyed by namespace held under a target and its shadow are merged (`_merged`).
+    Only the containers that change are copied; the stored rows the server keeps are not
+    touched, so the read's record and its receipts keep the shadow."""
     named = sorted(s for s in shadows if naming.is_shadow(s))
     if not named:
         return answer
@@ -728,7 +736,7 @@ def present_answer(answer: Any, shadows: Collection[str]) -> Any:
         return mention.sub(r"\1", value) if naming.SHADOW_SUFFIX in value else value
 
     def field_value(name: Any, value: Any) -> Any:
-        return value if name in STORED_TEXT_FIELDS and isinstance(value, str) else walk(value)
+        return value if _as_stored(name, value) else walk(value)
 
     def keyed(value: Mapping[Any, Any]) -> Any:
         out: dict[Any, Any] = {}
@@ -768,6 +776,18 @@ def present_answer(answer: Any, shadows: Collection[str]) -> Any:
         return value
 
     return walk(answer)
+
+
+def _as_stored(name: Any, value: Any) -> bool:
+    """Whether `value`, under the field `name`, is what a row's writer wrote: a text, or a
+    list of texts, of a field of `STORED_TEXT_FIELDS` or whose name ends in one of
+    `STORED_ID_SUFFIXES`."""
+    if not isinstance(name, str) or not (
+        name in STORED_TEXT_FIELDS or name.endswith(STORED_ID_SUFFIXES)
+    ):
+        return False
+    texts = value if isinstance(value, (list, tuple)) else (value,)
+    return all(isinstance(v, str) for v in texts)
 
 
 def _merged(target: Any, shadow: Any) -> Any:

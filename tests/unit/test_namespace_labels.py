@@ -285,21 +285,29 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     assert quorum == [True]
 
 
-@pytest.mark.parametrize(("fleet", "said"), [(False, "pending"), (True, "enforced")])
+@pytest.mark.parametrize(
+    ("fleet", "stores", "said"),
+    [
+        (label_scope.LABEL_MIGRATION - 1, False, "pending"),
+        (label_scope.LABEL_MIGRATION, True, "pending"),
+        (label_scope.WRITE_LABELS_MIGRATION, True, "enforced"),
+    ],
+    ids=["before the run reads", "beside the build before", "every build stores labels"],
+)
 async def test_writes_are_labelled_once_every_build_stores_labels(
-    monkeypatch: pytest.MonkeyPatch, fleet: bool, said: str
+    monkeypatch: pytest.MonkeyPatch, fleet: int, stores: bool, said: str
 ) -> None:
+    """This build stores a labelled write once every live build runs the run-reads
+    migration. The build before this one runs it too, yet stores such a write unlabelled,
+    so the capability reads `enforced` only once every live build runs this one's."""
     from server.auth import machines
 
-    asked: list[int] = []
-
     async def fleet_at(migration: int) -> bool:
-        asked.append(migration)
-        return fleet
+        return migration <= fleet
 
     monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
+    assert await namespace_labels.label_writes_ready() is stores
     assert await namespace_labels.capability() == said
-    assert asked == [label_scope.LABEL_MIGRATION]
 
 
 @pytest.mark.parametrize(

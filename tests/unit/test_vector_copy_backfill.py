@@ -561,6 +561,30 @@ async def test_a_shadows_walk_another_build_began_holds_no_slot_and_is_emptied(
     assert world.cleared == [("a", shadow, {})]
 
 
+async def test_a_shadows_copy_row_that_failed_to_empty_is_emptied_on_the_next_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed empty of a shadow's copy row costs no other namespace its walk, and the
+    next pass empties the row."""
+    shadow = "docs~derived"
+    world.rows = {("a", "docs"): 10}
+    world.slots[("a", shadow, COPY)] = {"value": vi.BACKFILLING, "detail": {"model": MODEL}}
+    failures = [OSError("state table unavailable")]
+
+    async def write_slot(*args: Any, **kwargs: Any) -> None:
+        if failures:
+            raise failures.pop()
+        await _World.write_slot(world, *args, **kwargs)
+
+    monkeypatch.setattr(index_state, "write_slot", write_slot)
+    assert await _pass() == {"copy.backfilling": 1}
+    assert world.cleared == [] and world.slot("a", shadow)[0] == vi.BACKFILLING
+    assert [ns for _org, ns, _g in world.walked] == ["docs"]
+
+    await _pass()
+    assert world.slot("a", shadow) == ("", {}) and world.cleared == [("a", shadow, {})]
+
+
 async def test_walks_under_way_past_the_builds_in_flight_wait_their_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
