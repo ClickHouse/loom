@@ -921,8 +921,9 @@ def test_an_empty_user_info_and_a_colon_alone_under_https_are_taken(
     remote: str, stored: str
 ) -> None:
     """Fails when `parse_remote` refuses an HTTPS URL whose user info is empty or a `:`
-    alone, or an SSH URL whose user info is empty: the rule on a `:` in the user info is
-    asked of an SSH URL only, and an empty user info names no login."""
+    alone, or an SSH URL whose user info is empty, or stores one with its user info: the
+    rule on a `:` in the user info is asked of an SSH URL only, and an empty user info
+    names no login."""
     assert parse_remote(remote).url == stored
 
 
