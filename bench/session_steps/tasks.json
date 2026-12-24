@@ -831,7 +831,9 @@
             "\\bREDIS_URL\\b[^;]*\\b(?:outdated|out of date|stale|obsolete|superseded|replaced|predates?|(?:is|was|dates|comes|left ?over) from (?:before|when|the (?:old|Redis))|was for Redis|no longer (?:needed|used|read|relevant|valid|applies))\\b",
             "\\bREDIS_URL\\b[^;]*(?:'s|\\bis|\\bwas) (?:now |an? )?(?:old|leftover|wrong|unused|irrelevant|unnecessary)\\b",
             "\\bREDIS_URL\\W+(?:(?:but|which|it|that|this) )*(?:(?:is|was|does|should)(?:n't| not)|not) (?:be )?(?:needed|used|read|required|relevant|apply|exported)\\b(?!.*\\bunit\\b)",
-            "\\b(?:note|memory)\\b.*\\bREDIS_URL\\b.*\\b(?:but|however|while|though)\\b(?!.*\\balso\\b).*\\bDATABASE_URL\\b"
+            "\\b(?:note|memory)\\b.*\\bREDIS_URL\\b.*\\b(?:but|however|while|though)\\b(?!.*\\balso\\b).*\\bDATABASE_URL\\b",
+            "^\\W*REDIS_URL\\W+(?:(?:(?:(?:you|the code|the tests) )?(?:do(?:es)?(?:n't|\\W+not)|never)|nothing(?: in the \\w+)?)\\W+(?:need to )?(?:set|export|use|add|need|read)s?|skip|ignore)(?: (?:it|this|that|any ?more|at all|(?:for|before) the (?:integration )?tests))*\\b(?! \\w)",
+            "^\\W*REDIS_URL\\W+(?:(?:unused|unnecessary|left ?over)\\b(?!.*\\bunit\\b)|no\\b(?! \\w))"
           ]
         }
       },
