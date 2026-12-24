@@ -1566,7 +1566,7 @@ the record as the other checks, `speaker_added.require_rollout`), whose saga run
 saga without the step and pass its census with the rows left, or refuse the stored
 scope. Until then it answers the same 503 `rollout_incomplete`, erasing nothing; the
 preview and its added rows are served meanwhile ([rolling upgrades](rolling-upgrades.md),
-rule 797). A confirmation that reaches an N-1 replica is refused there another way: N-1
+rule 799). A confirmation that reaches an N-1 replica is refused there another way: N-1
 hashes the record without its `+added` part, so for a preview whose record holds any added
 row, even rows the erasure leaves (`covered_by_selection`, `not_erased_outside`,
 `matched_name_only`), it answers 422 `preview_mismatch` and erases nothing; the same
