@@ -1454,6 +1454,31 @@ def fake_bodies(inputs: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
     ]
 
 
+# What the default reply (1000 tokens in, 100 out on EXTRACTOR) costs, and the stub's ledger
+# books for each capture: $3 and $15 per million tokens.
+CAPTURE_USD = turn_cost_usd(EXTRACTOR, input_tokens=1000, output_tokens=100)
+
+
+def ledger_reply(captures: int, replays: int = 0, usd: float = 0.0, unpriced: int = 0) -> Any:
+    """A cost.summary reply by operation: `captures` capture rows, `replays` worker
+    replays."""
+    return {
+        "rows": [
+            {"operation": cp.CAPTURE_OP, "ops": captures},
+            {"operation": cp.REPLAY_OP, "ops": replays},
+        ],
+        "total_cost_usd": usd,
+        "total_unpriced_ops": unpriced,
+    }
+
+
+def booked(namespace: str, replies: list[dict[str, Any]]) -> Any:
+    """The ledger of a server that books every capture's row at CAPTURE_USD, and a
+    deferred one's replay too."""
+    replays = sum(bool(r.get("deferred")) for r in replies)
+    return ledger_reply(len(replies), replays, CAPTURE_USD * len(replies))
+
+
 class StubServer:
     """Answers the ops the bench calls and records every POST in order."""
 
@@ -1484,6 +1509,9 @@ class StubServer:
         self.corrections: Callable[[dict[str, Any]], httpx.Response] = lambda body: httpx.Response(
             404, json={"detail": "unknown operation"}
         )
+        # cost.summary: what the ledger booked to a namespace, from its captures' replies.
+        self.book: Callable[[str, list[dict[str, Any]]], Any] = booked
+        self.replies: dict[str, list[dict[str, Any]]] = {}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == "/v1/health":
@@ -1494,7 +1522,13 @@ class StubServer:
         path = request.url.path
         self.calls.append((path, body))
         if path == "/v1/memory.set_from_messages":
-            return self.capture(body)
+            reply = self.capture(body)
+            if reply.status_code == 200:
+                self.replies.setdefault(body["namespace"], []).append(reply.json())
+            return reply
+        if path == "/v1/cost.summary":
+            namespace = body["namespace"]
+            return httpx.Response(200, json=self.book(namespace, self.replies.get(namespace, [])))
         if path == "/v1/memory.list":
             return httpx.Response(200, json={"entries": self.entries(body)})
         if path == "/v1/memory.extraction_status_mine":
@@ -1624,6 +1658,7 @@ def _local_run(model: str, *, free: bool, **named: Any) -> tuple[StubServer, dic
     server.capture = lambda body: httpx.Response(
         200, json={"tokens_in": 1000, "tokens_out": 100, "llm_model": model}
     )
+    server.book = lambda namespace, replies: ledger_reply(len(replies))  # $0
     settings = {
         **SETTINGS,
         "llm_provider": "local",
@@ -1679,13 +1714,17 @@ async def test_a_local_model_is_priced_as_the_server_bills_it(
     meter prices a reply under another name than the check."""
     # The table warns once per process for each unpriced name; this run must see its own.
     monkeypatch.setattr(cost_accumulator, "_UNPRICED_SEEN", set())
+    monkeypatch.setattr(cp, "LEDGER_WAIT_S", 0.0)
     server, settings = _local_run(model, free=True, **named)
+    # The cases' ledgers book nothing, so the line shows each case reply's own price.
+    server.book = lambda namespace, replies: ledger_reply(len(replies) * ("preflight" in namespace))
     flags = ("--repeats", "1", "--concurrency", "1")
     code = await run_live(tmp_path, server, *flags, settings=settings)
     out = capsys.readouterr().out
     assert code == cp.EXIT_MISS  # nothing stored
     cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
     assert "~$0.00 of $6.00" in cost
+    assert cost.endswith("(5 namespaces priced from their replies, not the ledger)")
     assert not [r for r in caplog.records if "no price for model" in r.getMessage()]
 
 
@@ -2000,6 +2039,7 @@ async def test_seed_planted_before_first_capture(tmp_path: Path, env_file: None)
         "/v1/memory.bulk_set",
         "/v1/memory.set_from_messages",
         "/v1/memory.list",
+        "/v1/cost.summary",
     ]
     seed = task_calls[1][1]
     capture = task_calls[2][1]
@@ -2091,7 +2131,8 @@ async def test_deferred_captures_poll_their_batch(
     assert polls[0]["namespace"] == captures[0]["namespace"]
     out = capsys.readouterr().out
     cost = next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
-    assert cost.endswith("(7 deferred captures priced at the mean)")
+    # The ledger booked each batch's replay: the preflight and the 7 captures at its figure.
+    assert f"~${8 * CAPTURE_USD:.2f} of $6.00" in cost and "priced" not in cost
 
 
 @pytest.mark.parametrize(
@@ -2152,18 +2193,20 @@ def test_max_usd_counts_in_flight() -> None:
 
 def test_cost_meter_prices_cached_tokens_apart_through_the_price_table() -> None:
     meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
-    meter.record({"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000})
+    meter.record(
+        {"tokens_in": 1_000_000, "cached_tokens_in": 600_000, "tokens_out": 100_000}, "ns-a"
+    )
     first = turn_cost_usd(
         EXTRACTOR, input_tokens=400_000, output_tokens=100_000, cache_read_tokens=600_000
     )
     assert first > 0 and meter.spent_usd == pytest.approx(first)
-    meter.record({"deferred": True})  # no tokens: priced at the mean
+    meter.record({"deferred": True}, "ns-a")  # no tokens: priced at the mean
     assert meter.spent_usd == pytest.approx(2 * first) and meter.estimated == 1
 
 
 def test_cost_meter_prices_a_reply_under_the_model_it_names() -> None:
     meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
-    meter.record({"tokens_in": 1000, "tokens_out": 100, "llm_model": LLM})
+    meter.record({"tokens_in": 1000, "tokens_out": 100, "llm_model": LLM}, "ns-a")
     assert meter.spent_usd == pytest.approx(
         turn_cost_usd(LLM, input_tokens=1000, output_tokens=100)
     )
@@ -2188,6 +2231,126 @@ async def test_cost_cap_withheld_line(
     )
     assert "repeat" not in withheld  # a failed capture's line names its case and repeat
     assert [p for p, _ in server.calls].count("/v1/memory.set_from_messages") == 1
+
+
+def _cost_line(out: str) -> str:
+    return next(t for t in out.splitlines() if t.lstrip().startswith("cost"))
+
+
+def _dear_verifier(namespace: str, replies: list[dict[str, Any]]) -> Any:
+    """A case's ledger under a verifier dearer than the extraction model: ten times its
+    replies' price. Each namespace's ledger, the preflight's included, books one op that
+    called a model with no price, such as an OpenAI-compatible embedder's; the preflight's
+    books its replies' price."""
+    if "preflight" in namespace:
+        return ledger_reply(len(replies), usd=CAPTURE_USD * len(replies), unpriced=1)
+    return ledger_reply(len(replies), usd=10 * CAPTURE_USD * len(replies), unpriced=1)
+
+
+async def test_each_case_counts_at_the_ledgers_figure(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each case's namespace counts at what the server's ledger booked to it, which prices
+    each call under its own model, in place of its replies' price, which adds a verifier's
+    tokens to the extraction model's; the cost line counts the ops the ledger booked at $0,
+    which do not stop the run. Fails when a case keeps its replies' price or the run reads
+    another namespace's ledger."""
+    server = StubServer()
+    server.book = _dear_verifier
+    assert await run_live(tmp_path, server, "--repeats", "1") == cp.EXIT_MISS  # nothing stored
+    cost = _cost_line(capsys.readouterr().out)
+    assert f"~${(1 + 7 * 10) * CAPTURE_USD:.2f} of $6.00" in cost
+    assert cost.endswith("(6 ops called a model with no price, at $0)")
+    assert "replies" not in cost
+    captures = [b for p, b in server.calls if p == "/v1/memory.set_from_messages"]
+    reads = [b for p, b in server.calls if p == "/v1/cost.summary"]
+    assert sorted(b["namespace"] for b in reads) == sorted({b["namespace"] for b in captures})
+    assert all(
+        (b["org"], b["group_by"], b["include_cache"]) == ("dev", ["operation"], False)
+        and b["from_date"] <= b["to_date"]
+        for b in reads
+    )
+
+
+async def test_the_cost_cap_counts_the_ledgers_figure(
+    tmp_path: Path, env_file: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--max-usd stops at the ledger's figure: the replies' price, 8 x CAPTURE_USD = $0.036,
+    would let every capture run under $0.10. Fails when the cap reads the replies' price."""
+    server = StubServer()
+    server.book = _dear_verifier
+    flags = ("--repeats", "1", "--concurrency", "1", "--max-usd", "0.10")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_WITHHELD
+    assert _withheld_line(capsys.readouterr().out) == (
+        "  withheld          cost cap $0.10 reached after 2/7 captures (spent $0.09, 0 in flight); "
+        "raise --max-usd to finish"
+    )
+
+
+async def test_a_ledger_that_lags_leaves_a_case_at_its_replies_price(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A case whose ledger has not booked a deferred batch's replay within LEDGER_WAIT_S
+    keeps its replies' price, its deferred captures at the mean, and the cost line counts
+    them. Fails when the run counts a ledger that misses the worker's replay, or stops
+    reading it before LEDGER_WAIT_S or after."""
+    clock = ManualClock()
+    monkeypatch.setattr(cp, "time", clock)
+    monkeypatch.setattr(cp, "DEFERRED_POLL_S", 0)
+    monkeypatch.setattr(cp, "LEDGER_POLL_S", 0)
+    server = StubServer()
+    _defer_cases(server)
+
+    def book(namespace: str, replies: list[dict[str, Any]]) -> Any:
+        clock.advance(1.0)  # on every read, so no ledger is read forever
+        return ledger_reply(len(replies), usd=CAPTURE_USD * len(replies))  # no replay booked
+
+    server.book = book
+    flags = ("--repeats", "1", "--concurrency", "1", "--deferred")
+    assert await run_live(tmp_path, server, *flags) == cp.EXIT_MISS  # nothing stored
+    assert _cost_line(capsys.readouterr().out).endswith(
+        "(5 namespaces priced from their replies, not the ledger)  "
+        "(7 deferred captures priced at the mean)"
+    )
+    reads = Counter(b["namespace"] for p, b in server.calls if p == "/v1/cost.summary")
+    # The preflight's ledger books at once; each case's is read every second for 10 s.
+    assert sorted(reads.values()) == [1, 10, 10, 10, 10, 10]
+
+
+async def test_a_preflight_the_ledger_does_not_book_exits_2(
+    tmp_path: Path,
+    env_file: None,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A ledger that does not book the preflight capture would leave the cap the replies'
+    price: the run refuses before a case writes, naming the fix."""
+    monkeypatch.setattr(cp, "LEDGER_WAIT_S", 0.0)
+    server = StubServer()
+    server.book = lambda namespace, replies: ledger_reply(0)
+    assert await run_live(tmp_path, server) == cp.EXIT_SETUP
+    assert capsys.readouterr().out.strip() == cp.MSG_NO_LEDGER.format(wait_s=0.0)
+    _only_preflight_wrote(server)
+    assert "/v1/erasure.request" in server.paths()
+
+
+def test_cost_meter_settles_a_namespace_at_the_ledgers_figure() -> None:
+    meter = cp.CostMeter(6.0, EXTRACTOR, lambda name: name)
+    meter.record({"tokens_in": 1000, "tokens_out": 100}, "ns-a")
+    meter.record({"deferred": True}, "ns-a")  # at the mean
+    meter.record({"tokens_in": 1000, "tokens_out": 100}, "ns-b")
+    meter.settle("ns-b", None)  # the ledger did not catch up: the replies' price stays
+    assert (meter.spent_usd, meter.estimated) == (pytest.approx(3 * CAPTURE_USD), 1)
+    meter.settle("ns-a", cp.Ledger(usd=0.5, unpriced_ops=1))
+    assert (meter.spent_usd, meter.estimated, meter.unpriced_ops, list(meter.pending)) == (
+        pytest.approx(0.5 + CAPTURE_USD),
+        0,
+        1,
+        ["ns-b"],
+    )
 
 
 async def test_capture_request_sends_seed_keys(tmp_path: Path, env_file: None) -> None:
@@ -2243,6 +2406,7 @@ async def test_served_written_sends_earlier_keys(
         "/v1/memory.list",
         "/v1/memory.set_from_messages",
         "/v1/memory.list",
+        "/v1/cost.summary",
     ]
     first_body, second_body = (b for p, b in task_calls if p == "/v1/memory.set_from_messages")
     assert first_body["served_keys"] == ["idea"]

@@ -128,6 +128,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -234,6 +235,12 @@ CAPTURE_TIMEOUT_S = 300.0
 HEALTH_TIMEOUT_S = 10.0
 DEFERRED_POLL_S = 2.0
 DEFERRED_WAIT_S = 900.0
+# How long a read of a namespace's ledger waits for every capture's row, and between tries:
+# the server books a request's row within a fraction of a second, a worker's when it ends.
+LEDGER_WAIT_S = 10.0
+LEDGER_POLL_S = 0.5
+CAPTURE_OP = "memory.set_from_messages"
+REPLAY_OP = "worker.extraction_queue"  # the worker's extraction of a deferred capture
 SHOWN_CHARS = 200
 # The hedge's own verb. "suggested by" and "proposed by" also occur in decided prose ("as
 # suggested by the user"), which a zero-tolerance line must not fail.
@@ -287,6 +294,11 @@ MSG_PREFLIGHT_FAILED = (
 MSG_NO_TOKENS = (
     "capture-precision: the preflight capture used no LLM tokens, so the extractor did not "
     "run. Check the server's LLM key and extraction settings."
+)
+MSG_NO_LEDGER = (
+    "capture-precision: the server's cost ledger (cost.summary) did not book the preflight "
+    "capture within {wait_s:g}s, so --max-usd would count each reply's tokens at the "
+    "extraction model's price. Check the server log for failed agent_events writes."
 )
 MSG_UNPRICED = (
     "capture-precision: {model} has no price in server/observability/cost_accumulator.py, so "
@@ -1488,11 +1500,58 @@ def _si(n: int) -> str:
     return f"{n / 1000:.0f}k" if n >= 1000 else str(n)
 
 
+@dataclass(frozen=True)
+class Ledger:
+    """What the server's cost ledger booked to one namespace: the cost of each model call
+    under its own model, and the ops that called a model with no price, counted at $0."""
+
+    usd: float
+    unpriced_ops: int
+
+
+def utc_today() -> date:
+    return datetime.now(UTC).date()
+
+
+async def read_ledger(
+    post: Post, scope: Mapping[str, str], since: date, captures: int, replays: int
+) -> Ledger | None:
+    """What the ledger booked to the namespace of `scope` from the UTC day `since` on, once it
+    holds a row for each of the `captures` posted there and a replay for each of the
+    `replays` deferred ones; None when it does not within LEDGER_WAIT_S."""
+    deadline = time.monotonic() + LEDGER_WAIT_S
+    while True:
+        summary = await post(
+            "/v1/cost.summary",
+            {
+                "org": scope["org"],
+                "namespace": scope["namespace"],
+                "from_date": since.isoformat(),
+                "to_date": utc_today().isoformat(),
+                "group_by": ["operation"],
+                "include_cache": False,
+            },
+        )
+        ops: Counter[str] = Counter()
+        for row in summary.get("rows") or ():
+            ops[str(row.get("operation"))] += int(row.get("ops") or 0)
+        if ops[CAPTURE_OP] >= captures and ops[REPLAY_OP] >= replays:
+            return Ledger(
+                float(summary.get("total_cost_usd") or 0.0),
+                int(summary.get("total_unpriced_ops") or 0),
+            )
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(LEDGER_POLL_S)
+
+
 @dataclass
 class CostMeter:
     """What the run has spent, and whether one more capture fits under --max-usd. A reply is
     priced from the server's price table under `billed` of the model it names, or of `model`
-    when it names none."""
+    when it names none, until `settle` counts its namespace at the server ledger's figure:
+    a reply adds the extraction verifiers' tokens to the extraction model's, where the
+    ledger prices each call under its own model."""
 
     max_usd: float
     model: str
@@ -1501,10 +1560,15 @@ class CostMeter:
     answered: int = 0  # replies priced, the preflight's included
     done: int = 0  # case captures answered
     in_flight: int = 0
-    estimated: int = 0  # deferred replies, which carry no tokens
+    estimated: int = 0  # deferred replies, which carry no tokens, the ledger has not settled
     tokens_in: int = 0
     cached_tokens_in: int = 0
     tokens_out: int = 0
+    unpriced_ops: int = 0  # ops the ledger booked that called a model with no price
+    # Each namespace's spend as its replies price it, and its deferred replies, until the
+    # ledger settles it: what is left is priced from the replies alone.
+    pending: dict[str, float] = field(default_factory=dict)
+    pending_estimated: Counter[str] = field(default_factory=Counter)
 
     @staticmethod
     def price(model: str, tokens_in: int, cached: int, tokens_out: int) -> float:
@@ -1523,11 +1587,14 @@ class CostMeter:
         --concurrency captures running cannot carry the spend past the cap."""
         return self.spent_usd + (self.in_flight + 1) * self.mean_usd() <= self.max_usd
 
-    def record(self, reply: Mapping[str, Any], *, case_capture: bool = True) -> None:
+    def record(
+        self, reply: Mapping[str, Any], namespace: str, *, case_capture: bool = True
+    ) -> None:
         if reply.get("deferred"):
             # A deferred reply carries no tokens: price it at the mean so far, which the
             # preflight capture (always inline) sets.
             self.estimated += 1
+            self.pending_estimated[namespace] += 1
             usd = self.mean_usd()
         else:
             tokens_in = int(reply.get("tokens_in") or 0)
@@ -1543,8 +1610,18 @@ class CostMeter:
                 tokens_out,
             )
         self.spent_usd += usd
+        self.pending[namespace] = self.pending.get(namespace, 0.0) + usd
         self.answered += 1
         self.done += case_capture
+
+    def settle(self, namespace: str, ledger: Ledger | None) -> None:
+        """Count `namespace` at the ledger's figure in place of its replies' price; a ledger
+        that did not catch up (None) leaves it priced from its replies."""
+        if ledger is None:
+            return
+        self.spent_usd += ledger.usd - self.pending.pop(namespace, 0.0)
+        self.estimated -= self.pending_estimated.pop(namespace, 0)
+        self.unpriced_ops += ledger.unpriced_ops
 
     def cap_reason(self, total: int) -> str:
         return (
@@ -1559,8 +1636,12 @@ class CostMeter:
             f"tokens_out {_si(self.tokens_out)}  ~${self.spent_usd:.2f} of ${self.max_usd:.2f}  "
             f"wall {minutes}m{seconds:02d}s"
         )
+        if self.pending:
+            text += f"  ({len(self.pending)} namespaces priced from their replies, not the ledger)"
         if self.estimated:
             text += f"  ({self.estimated} deferred captures priced at the mean)"
+        if self.unpriced_ops:
+            text += f"  ({self.unpriced_ops} ops called a model with no price, at $0)"
         return text
 
 
@@ -1720,6 +1801,7 @@ class LiveRun:
     async def _run_case(
         self, case: Case, repeat: int, scope: dict[str, str], bodies: list[dict[str, Any]]
     ) -> Trial | None:
+        since = utc_today()
         remember_bench_namespace(scope["org"], scope["namespace"])
         await register_bench_namespace(
             self.post,
@@ -1732,6 +1814,7 @@ class LiveRun:
             await self.post("/v1/memory.bulk_set", seed_body(case, scope, bodies[0]))
         # Every session is served the seeds as a plugin that had served them sends them.
         seeds = [str(seed["key"]) for seed in case.seeds]
+        captures = replays = 0
         for session, body in zip(case.sessions, bodies, strict=True):
             served = seeds
             if session.get("served") == "written":
@@ -1743,13 +1826,15 @@ class LiveRun:
             reply = await self._capture(body, served)
             if reply is None:
                 return None
+            captures += 1
+            replays += bool(reply.get("deferred"))
             self.adopted += int(reply.get("adopted") or 0)
         memories = await self._list(scope)
         self.stored += max(len(memories) - len(case.seeds), 0)
         prefixes = window_prefixes([str(b.get("session_id", "")) for b in bodies])
-        if not self.read_events:
-            return Trial(case, repeat, memories, prefixes=prefixes)
-        events, turns = await self._events(scope)
+        events, turns = await self._events(scope) if self.read_events else (None, None)
+        ledger = await read_ledger(self.post, scope, since, captures, replays)
+        self.meter.settle(scope["namespace"], ledger)
         return Trial(case, repeat, memories, events, turns, prefixes)
 
     async def _list(self, scope: Mapping[str, str]) -> tuple[Memory, ...]:
@@ -1811,7 +1896,7 @@ class LiveRun:
         errors = reply.get("pipeline_errors") or []
         if errors:
             raise CaptureError(f"pipeline error: {errors[0]}")
-        self.meter.record(reply)
+        self.meter.record(reply, body["namespace"])
         return reply
 
     async def _wait_for_batch(self, body: Mapping[str, Any], queue_id: str) -> None:
@@ -1959,6 +2044,17 @@ async def preflight_capture(
     return reply
 
 
+async def preflight_ledger(post: Post, scope: Mapping[str, str], since: date) -> Ledger:
+    """What the ledger booked to the preflight capture; SetupError when it did not book it,
+    since the cap would then count every reply's tokens at the extraction model's price. A
+    call to a model with no price, such as an OpenAI-compatible embedder's, which the ledger
+    books at $0, is counted on the cost line, not refused."""
+    ledger = await read_ledger(post, scope, since, 1, 0)
+    if ledger is None:
+        raise SetupError(MSG_NO_LEDGER.format(wait_s=LEDGER_WAIT_S))
+    return ledger
+
+
 def server_line(
     url: str, health: Mapping[str, Any], extraction_model: str, settings: Mapping[str, Any]
 ) -> str:
@@ -2021,6 +2117,7 @@ async def run_live(
             read_events=fixture.counts_corrections,
         )
         async with erase_on_exit(post, org=args.org, keep=args.keep_namespaces):
+            since = utc_today()
             preflight = await preflight_capture(
                 post, url, args.org, preflight_scope, preflight_body
             )
@@ -2029,7 +2126,9 @@ async def run_live(
             extraction = str(preflight.get("llm_model") or "")
             if extraction:
                 require_priced(extraction, health, settings)
-            meter.record(preflight, case_capture=False)
+            meter.record(preflight, preflight_scope["namespace"], case_capture=False)
+            ledger = await preflight_ledger(post, preflight_scope, since)
+            meter.settle(preflight_scope["namespace"], ledger)
             runs = [
                 run.run_case(case, r, plan.scopes[(case.id, r)], plan.bodies[(case.id, r)])
                 for r in range(args.repeats)
