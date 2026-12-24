@@ -275,12 +275,14 @@ def test_lesson_rows_carry_the_import_provenance(monkeypatch: pytest.MonkeyPatch
 
 def test_lesson_hash_is_the_one_memory_set_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     """content_sha256 is sha256_value of the value, the hash list/search hand
-    out as if_match_sha256 — not a hash of the raw text."""
+    out as if_match_sha256 — not a hash of the raw text. The embedding row carries it too:
+    without it the publication drops the vector (`refusals._embedding_sources`)."""
     from server.core.hashing import sha256_value, sha256_value_json
 
-    (row,), _ = _map_lesson(monkeypatch, {})
+    (row,), (vector,) = _map_lesson(monkeypatch, {})
     assert row["content_sha256"] == sha256_value(_LESSON["text"])
     assert row["content_sha256"] == sha256_value_json(row["value"])
+    assert vector["content_sha256"] == row["content_sha256"]
 
 
 def test_rerun_keeps_loom_side_columns_of_an_imported_lesson(
@@ -680,3 +682,68 @@ def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
             cli._cmd_import_clickgap(args)
     finally:
         suite_gate.use_reader(before)
+
+
+@pytest.mark.deleted_value_check
+def test_a_rerun_leaves_out_a_lesson_deleted_in_loom_and_writes_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a second import stops at the write fence, which refuses a whole batch for
+    one lesson deleted since the first, or when it embeds the deleted text again."""
+    import server.core.ch as ch_mod
+    from server.cli import import_clickgap as cli
+    from server.core.hashing import served_row_value
+    from server.memory.store import refusals
+
+    deleted: list[Any] = []
+    embedded: list[str] = []
+    written: list[dict[str, Any]] = []
+    verified: list[int] = []
+
+    async def _refused_rows(_ch: Any, rows: Any) -> list[int]:
+        return [at for at, r in enumerate(rows) if served_row_value(r) in deleted]
+
+    async def _insert(rows: list[dict[str, Any]], **_k: Any) -> None:
+        if await _refused_rows(None, rows):
+            raise refusals._refused()
+        written.extend(rows)
+
+    async def _embed_many(texts: list[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return [[0.1, 0.2] for _ in texts]
+
+    async def _enroll(*_a: Any) -> Any:
+        return SimpleNamespace(model_name="m", embed_many=_embed_many)
+
+    async def _no_heads(_keys: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    async def _admitted(rows: list[Any], **_k: Any) -> list[Any]:
+        return rows
+
+    async def _verify(_w: Any, lessons: int) -> bool:
+        verified.append(lessons)
+        return True
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: SimpleNamespace())
+    monkeypatch.setattr("server.cli._ch.disconnect", _nothing)
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _no_heads)
+    monkeypatch.setattr("server.memory.store.insert_memory_versions", _insert)
+    monkeypatch.setattr("server.memory.store.insert_embedding_rows", _admitted)
+    monkeypatch.setattr(refusals, "refused_rows", _refused_rows)
+    monkeypatch.setattr(cli, "_clickgap_enroll", _enroll)
+    monkeypatch.setattr(cli, "_clickgap_verify", _verify)
+    args = _args(_export(tmp_path, ((7, "a"), (8, "b"), (9, "c"))), dry_run=False)
+    args.batch_size = 2
+    assert cli._cmd_import_clickgap(args) == 0
+    assert [r["memory_key"] for r in written] == ["lesson_7", "lesson_8", "lesson_9"]
+    assert "left out" not in capsys.readouterr().out
+
+    deleted.append(served_row_value(written[0]))
+    embedded.clear()
+    written.clear()
+    assert cli._cmd_import_clickgap(args) == 0
+    assert [r["memory_key"] for r in written] == ["lesson_8", "lesson_9"]
+    assert embedded == ["b", "c"]
+    assert verified == [3, 2]
+    assert "1 of 3 lessons left out: a deletion refuses their text" in capsys.readouterr().out

@@ -37,8 +37,14 @@ the same.
 A run over a lesson already imported keeps its pin, its review status and its character
 limit, so a rejected lesson stays rejected. The stored rejection reason is kept while the
 export holds the text that was rejected; a lesson imported with other text stores none.
-The run replaces the lesson's text, tags, entities, expiry and confidence with the export's,
-and a lesson deleted in Loom is imported again.
+The run replaces the lesson's text, tags, entities and expiry with the export's and sets its
+confidence to 1.0. A lesson that expired in Loom, as `loom memory prune --apply` expires one,
+is imported again.
+
+A lesson deleted in Loom is left out, and the run prints how many were: a deletion refuses
+the text it removed for good ([memory consent](../architecture/memory-consent.md)). One whose
+text was changed in Loom before the deletion is imported again with the export's text, unless
+that holds the deleted one.
 
 ## 1. Dry-run
 
@@ -77,7 +83,7 @@ committed is published once a server starts, and a second run writes the rest.
 `--agent` defaults to `clickgap`; `--batch-size` sets rows per ClickHouse insert (default
 1000). The verification block at the end prints, and fails the run (exit 1) on:
 
-- live memory rows against the source's lesson count;
+- live memory rows against the number of lessons imported;
 - wrong-model embedding rows (must be 0);
 - the permanent (no-TTL) row count;
 - the highest `recall_count`, read back.

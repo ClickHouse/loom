@@ -7,8 +7,10 @@ import hashlib
 import json
 import sqlite3
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 from typing import Any, cast
 
 # --- ClickGap import helpers (pure; unit-tested) ----------------------
@@ -322,18 +324,12 @@ async def _clickgap_dry_run_report(
     print("(dry-run; no writes)")
 
 
-async def _clickgap_held(
-    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
-) -> bool:
-    """Whether a required regression suite of the destination holds a lesson of the run,
-    each judged as the row its window would write (`_clickgap_map_lesson_window`): asked
-    once, before the first write, so a run with a held lesson writes nothing.
-
-    True means the source is closed, the count is on stderr, and the command exits 1.
-    """
-    from server.memory.app import suite_holds
-
-    rows = [
+def _clickgap_checked_rows(
+    org: str, ns: str, agent: str, lesson_rows: Sequence[Any]
+) -> list[dict[str, Any]]:
+    """The columns of each lesson's memory row that a deletion's refusal and a required
+    regression suite judge, as its window writes them (`_clickgap_map_lesson_window`)."""
+    return [
         {
             "org": org,
             "namespace": ns,
@@ -347,6 +343,39 @@ async def _clickgap_held(
         }
         for r in lesson_rows
     ]
+
+
+async def _clickgap_not_deleted(
+    ch: Any, org: str, ns: str, agent: str, batch_size: int, lesson_rows: list[Any]
+) -> list[Any]:
+    """The lessons less those whose text a deletion in Loom refuses, counted on stdout:
+    the write fence refuses a whole batch for one of them (`refusals.without_forgotten`).
+    A deletion after this read stops the run at the fence, and the next run leaves the
+    lesson out."""
+    from server.memory.store import refusals
+
+    kept: list[Any] = []
+    for window in batched(lesson_rows, batch_size):
+        admitted, _ = await refusals.without_forgotten(
+            ch, window, _clickgap_checked_rows(org, ns, agent, window)
+        )
+        kept += admitted
+    if gone := len(lesson_rows) - len(kept):
+        print(f"  {gone} of {len(lesson_rows)} lessons left out: a deletion refuses their text")
+    return kept
+
+
+async def _clickgap_held(
+    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
+) -> bool:
+    """Whether a required regression suite of the destination holds a lesson of the run:
+    asked once, before the first write, so a run with a held lesson writes nothing.
+
+    True means the source is closed, the count is on stderr, and the command exits 1.
+    """
+    from server.memory.app import suite_holds
+
+    rows = _clickgap_checked_rows(org, ns, agent, lesson_rows)
     held = len(await suite_holds.held_now(rows, ch=ch))
     if held:
         print(
@@ -578,6 +607,8 @@ async def _clickgap_map_lesson_window(
                     last_reinforced_at=created,
                     source_resource_id=src_res,
                     source_class=w.source_class,
+                    # A row without its memory's hash is dropped (`refusals.publication`).
+                    content_sha256=sha,
                     version=run_version,
                 )
             )
@@ -735,8 +766,8 @@ async def _clickgap_seed_recall_events(
     )
 
 
-async def _clickgap_verify(w: _ClickgapWrite, counts: dict[str, int]) -> bool:
-    """Read the import back and print the verification block.
+async def _clickgap_verify(w: _ClickgapWrite, lessons: int) -> bool:
+    """Read the import of `lessons` lessons back and print the verification block.
 
     False when any embedding row carries a model other than the live one.
     """
@@ -772,15 +803,16 @@ async def _clickgap_verify(w: _ClickgapWrite, counts: dict[str, int]) -> bool:
     )
     max_recall = int(hottest[0]["c"]) if hottest else 0
     print("  verification:")
-    print(f"    live memory rows: {live_count} (source: {counts['lessons']})")
+    print(f"    live memory rows: {live_count} (imported: {lessons})")
     print(f"    wrong-model embedding rows (must be 0): {bad_model}")
     print(f"    permanent (no-TTL) rows: {permanent}")
     print(f"    max recall_count preserved: {max_recall}")
     if bad_model:
         ok = False
-    if live_count < counts["lessons"]:
+    if live_count < lessons:
         print(
-            "    ! live count below source — async inserts may still be flushing; re-check shortly"
+            "    ! live count below the imported — async inserts may still be flushing; "
+            "re-check shortly"
         )
     return ok
 
@@ -907,6 +939,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
         # Enroll first: it is the one place the command connects and verifies its stores,
         # and the embedder is built there once the saved configuration's keys are loaded.
         embedder = await _clickgap_enroll(command_stack, args.org)
+        lesson_rows = await _clickgap_not_deleted(ch, org, ns, agent, batch_size, lesson_rows)
         if await _clickgap_held(ch, sdb, org, ns, agent, lesson_rows):
             return 1
         live_model = embedder.model_name
@@ -955,7 +988,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             await _clickgap_seed_recall_events(w, sdb, lesson_rows)
 
         # 6. Verification gate — prove the import is searchable.
-        ok = await _clickgap_verify(w, counts)
+        ok = await _clickgap_verify(w, len(lesson_rows))
 
         sdb.close()
         print("✓ import complete" if ok else "✗ import completed WITH verification failures")
