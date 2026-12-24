@@ -914,7 +914,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_COMPACTION_TIMEOUT_S` | `float` | `900.0` | live | Seconds a code-table compaction waits for its OPTIMIZE to finish. |
-| `LOOM_CODE_STATUS_TTL_S` | `float` | `30.0` | live | Seconds one (org, namespace)'s index status serves every caller before it is computed again, and the longest a computation waits for one of the process's status slots before its callers get 503 BACKEND_UNAVAILABLE. |
+| `LOOM_CODE_STATUS_TTL_S` | `float` | `30.0` | live | Seconds one (org, namespace)'s index status serves every caller before it is computed again, and the longest a computation waits for one of the process's status slots before its callers get 503 OVERLOADED. A `code.repos` listing whose statuses eight computations at a time cannot finish within one TTL is refused that way: raise the TTL for it. |
 | `LOOM_CODE_STATUS_SYMBOL_STATS_TTL_S` | `float` | `600.0` | live | Seconds an entry's symbol statistics are cached for its status. |
 | `LOOM_CODE_BLAME_CACHE_TTL_S` | `float` | `600.0` | live | Seconds code.blame_range keeps a blame text, a window graph or a branch point per key. |
 | `LOOM_CODE_FORK_UPSTREAM_CACHE_TTL_S` | `float` | `86400.0` | live | Seconds a repository's known fork upstreams are cached. |

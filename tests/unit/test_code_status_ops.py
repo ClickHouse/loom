@@ -228,6 +228,52 @@ async def test_index_status_reads_the_namespace_state_once_a_call(
 
 
 @pytest.mark.asyncio
+async def test_index_status_dates_its_status_before_its_state_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The call takes its status's date before it reads the state the status is built on.
+    After a state read that took 10 s of a 30 s TTL the status answers for the 20 s left,
+    and the call after that computes: a date taken after the read would serve that head
+    at 40 s of age."""
+    from types import SimpleNamespace
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    latency = [10.0]  # of the first state read
+    computed: list[str] = []
+
+    class Slow(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            if latency:
+                clock.advance(latency.pop())
+            return await super().all_state(org, ns)
+
+    compute = index_status._repo_status
+
+    async def counted(cfg: Any, **read: Any) -> Any:
+        computed.append(cfg.namespace)
+        return await compute(cfg, **read)
+
+    monkeypatch.setattr(index_status, "CodeRepo", Slow)
+    monkeypatch.setattr(index_status, "_repo_status", counted)
+    ask = CodeIndexStatusInput()
+    await index_status.handle_code_index_status(ask)
+    clock.advance(19)
+    await index_status.handle_code_index_status(ask)
+    assert len(computed) == 1
+    clock.advance(1)
+    await index_status.handle_code_index_status(ask)
+    assert len(computed) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("primary", "extra", "go_warning"),
     [

@@ -404,13 +404,13 @@ async def test_a_status_computed_for_longer_than_the_ttl_is_not_published(
 async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_sends_no_read(
     monkeypatch, clock: ManualClock
 ) -> None:
-    """A computation waits for one of the status slots for `code_status_ttl_s` at most,
-    counted from its start: a status that waited that long could be neither kept nor
-    published, so it fails its callers (503) before any read, in words that name no
-    repository. The slot serves the next computation once it is free."""
+    """A computation waits for one of the status slots until its status would be
+    `code_status_ttl_s` old: a status that waited that long could be neither kept nor
+    published, so it fails its callers (503 OVERLOADED) before any read, in words that
+    name no repository. The slot serves the next computation once it is free."""
     import asyncio
 
-    from server.core.errors import BackendUnavailableError
+    from server.core.errors import OverloadedError
 
     index_status.reset_repo_status_cache()
     n = _counted_statuses(monkeypatch)
@@ -426,7 +426,7 @@ async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_s
         assert not call.done()
         clock.advance(1)
         await _settled()
-        assert call.done() and isinstance(call.exception(), BackendUnavailableError)
+        assert call.done() and isinstance(call.exception(), OverloadedError)
         refusal = str(call.exception())
         assert "acme" not in refusal and "code-x" not in refusal and n["calls"] == 0
         slots.release()
@@ -435,15 +435,15 @@ async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_s
 
 
 @pytest.mark.asyncio
-async def test_one_computation_of_a_key_waits_for_a_slot_however_many_ttls_pass(
+async def test_a_key_has_one_computation_waiting_for_a_slot_per_ttl(
     monkeypatch, clock: ManualClock
 ) -> None:
-    """A caller that arrives a TTL after a computation began starts another, and at that
+    """A caller that arrives a TTL after a computation's date starts another, and at that
     age the older one stops waiting for its slot: with every slot held and a call per
-    TTL, one computation of the key waits, not one more per TTL."""
+    TTL, the key has one computation waiting per TTL, not one more for each call."""
     import asyncio
 
-    from server.core.errors import BackendUnavailableError
+    from server.core.errors import OverloadedError
 
     class _Held(asyncio.Semaphore):
         """No free slot, and the count of the computations that wait for one."""
@@ -471,7 +471,233 @@ async def test_one_computation_of_a_key_waits_for_a_slot_however_many_ttls_pass(
             clock.advance(settings.code_status_ttl_s)
         await _settled()
     assert slots.waiting == 0 and n["calls"] == 0
-    assert all(isinstance(call.exception(), BackendUnavailableError) for call in calls)
+    assert all(isinstance(call.exception(), OverloadedError) for call in calls)
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_slot_freed_as_a_wait_for_it_runs_out_goes_back_whole(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A slot can be handed to a waiting computation in the loop turn its wait runs out.
+    The computation is refused and gives the slot back: afterwards the semaphore holds
+    exactly its one slot, none lost and none released twice, and the next call takes it."""
+    import asyncio
+
+    from server.core.errors import OverloadedError
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    slots = asyncio.Semaphore(1)
+    await slots.acquire()  # the one slot is held
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, clock):
+        call = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        clock.advance(settings.code_status_ttl_s)  # the wait's timer is due
+        loop.call_soon(slots.release)  # runs first in the next turn, the timer after it
+        await _settled()
+        assert isinstance(call.exception(), OverloadedError) and n["calls"] == 0
+        assert not slots.locked()
+        await slots.acquire()
+        assert slots.locked()  # one slot, not two
+        slots.release()
+        assert (await index_status._repo_status_cached(cfg)).v == 1
+    assert not slots.locked()
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slot", ["freed", "held"])
+async def test_a_first_caller_cancelled_during_the_slot_wait_leaves_it_to_the_callers_that_joined(
+    monkeypatch, clock: ManualClock, slot: str
+) -> None:
+    """The wait for a slot is the shared computation's, not the first caller's: cancelled
+    during it (a request whose deadline passed), that call ends alone. The callers that
+    joined get the status once a slot is free, or the refusal when none is within the
+    TTL."""
+    import asyncio
+
+    from server.core.errors import OverloadedError
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    slots = asyncio.Semaphore(1)
+    await slots.acquire()  # the one slot is held
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    with idle_time(asyncio.get_running_loop(), clock):
+        first = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        joined = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        if slot == "freed":
+            slots.release()
+            assert (await joined).v == 1 and n["calls"] == 1
+        else:
+            with pytest.raises(OverloadedError):
+                await joined
+            assert n["calls"] == 0
+    index_status.reset_repo_status_cache()
+
+
+def test_the_slot_refusal_reaches_the_caller_as_a_capacity_refusal_to_retry(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A caller refused for a status slot is told the server is busy, not that a store
+    failed: over HTTP a 503 `OVERLOADED` of category `capacity`, retryable, with `reason`
+    `status_busy` and `retry_after_s` 1 in the body and in `Retry-After`, in words that
+    name no org, namespace or repository."""
+    import asyncio
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.core.errors import OverloadedError, register_exception_handler
+
+    async def _refused() -> OverloadedError:
+        index_status.reset_repo_status_cache()
+        monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))
+        cfg = SimpleNamespace(org="acme", namespace="code-x")
+        with idle_time(asyncio.get_running_loop(), clock):
+            with pytest.raises(OverloadedError) as refused:
+                await index_status._repo_status_cached(cfg)
+        return refused.value
+
+    refusal = asyncio.run(_refused())
+    app = FastAPI()
+    register_exception_handler(app)
+
+    @app.get("/status")
+    def status() -> None:
+        raise refusal
+
+    answer = TestClient(app).get("/status")
+    detail = answer.json()["detail"]
+    assert (answer.status_code, answer.headers["Retry-After"]) == (503, "1")
+    assert {k: v for k, v in detail.items() if k != "message"} == {
+        "code": "OVERLOADED",
+        "category": "capacity",
+        "retryable": True,
+        "retry_after_s": 1,
+        "reason": "status_busy",
+    }
+    assert "acme" not in detail["message"] and "code-x" not in detail["message"]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or_is_refused(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """An entry another Loom instance indexes is never kept, so it is in the listing's one
+    state read on every call, and that read is sequentially consistent. Its status is
+    built on the state the listing read, once it holds a status slot, with no read of its
+    own. With no slot within a TTL of the listing's date its row refuses the listing (503
+    OVERLOADED)."""
+    import asyncio
+
+    from server.code.app import repos as listing
+    from server.core.ch import sequential_reads_var
+    from server.core.errors import OverloadedError
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    local = repo_config(org="acme", namespace="local", repo="acme/local")
+    shipped = repo_config(org="acme", namespace="shipped", repo="acme/shipped", indexer="external")
+    reads: list[tuple[list[str], bool]] = []  # (the namespaces asked, sequentially consistent)
+    built: list[tuple[str, str, bool]] = []  # (namespace, the head handed, in a slot)
+    slots = asyncio.Semaphore(1)
+
+    class _Repo:
+        async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
+            reads.append(([ns for _, ns in asked], sequential_reads_var.get()))
+            return {pair: {"git_head": {"value": f"head-{len(reads)}"}} for pair in asked}
+
+    async def _status(cfg: Any, *, state: Any = None):
+        head = state["git_head"]["value"] if state is not None else "its own state read"
+        built.append((cfg.namespace, head, slots.locked()))
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
+    monkeypatch.setattr(listing, "_default_branches", _no_branches)
+    with idle_time(asyncio.get_running_loop(), clock):
+        await listing._warm_statuses([local, shipped])
+        await listing._warm_statuses([local, shipped])  # inside the TTL: `local` is kept
+        assert reads == [(["local", "shipped"], True), (["shipped"], True)]
+        assert sorted(built) == [
+            ("local", "head-1", True),
+            ("shipped", "head-1", True),
+            ("shipped", "head-2", True),
+        ]
+        await slots.acquire()  # the one slot is held
+        refused = asyncio.create_task(listing._warm_statuses([local, shipped]))
+        await _settled()
+        clock.advance(settings.code_status_ttl_s - 1)
+        await _settled()
+        assert not refused.done()
+        clock.advance(1)
+        await _settled()
+        assert refused.done()
+        status_of, _ = refused.result()
+        with pytest.raises(OverloadedError):
+            await status_of(shipped)
+        assert len(reads) == 3 and len(built) == 3  # the listing's read, none of its own
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_an_externally_indexed_entry_asked_without_a_state_reads_its_own_in_its_slot(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """Asked with no state (a listing row whose warm-up failed, a caller outside the
+    listing), an entry another Loom instance indexes reads its state once it holds a
+    status slot, not before the wait: another process's apply moves that state. With no
+    slot within the TTL it is refused as a computation is (503 OVERLOADED), and no read is
+    sent."""
+    import asyncio
+
+    from server.core.errors import OverloadedError
+
+    index_status.reset_repo_status_cache()
+    order: list[str] = []
+
+    async def _status(cfg: Any, *, state: Any = None):
+        order.append("its own state read" if state is None else "a handed state")
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    slots = asyncio.Semaphore(1)
+    await slots.acquire()  # the one slot is held
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
+    with idle_time(asyncio.get_running_loop(), clock):
+        call = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        order.append("slot freed")
+        slots.release()
+        await call
+        assert order == ["slot freed", "its own state read"]
+        await slots.acquire()
+        refused = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        clock.advance(settings.code_status_ttl_s - 1)
+        await _settled()
+        assert not refused.done()
+        clock.advance(1)
+        await _settled()
+        assert refused.done() and isinstance(refused.exception(), OverloadedError)
+        assert len(order) == 2
     index_status.reset_repo_status_cache()
 
 
@@ -527,6 +753,43 @@ async def test_the_producers_scan_is_remembered_while_the_indexed_head_stands(
 
 
 @pytest.mark.asyncio
+async def test_the_producers_of_an_index_being_built_are_read_again_at_the_building_ceiling(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """While an entry's index is built its tree moves under one head, so the producers
+    kept for that head are read again after `code_status_building_counts_ttl_s`, as its
+    counts are, and not held for the steady ceiling."""
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    scans: list[str] = []
+
+    class _Tree:
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            scans.append("manifests")
+            return {"package.json", "go.mod"}
+
+    cfg = repo_config(org="acme", namespace="code-x", repo="acme/x")
+    head = "a" * 40
+    state = {"git_head": {"value": head}, "bootstrap_stage": {"value": "indexing"}}
+
+    async def _candidates() -> list[str]:
+        found, _ = await index_status._index_quality(
+            _Tree(), cfg, state, git_head=head, fetch_overdue=False
+        )
+        return sorted(found)
+
+    monkeypatch.setattr(settings, "code_status_building_counts_ttl_s", 60.0)
+    monkeypatch.setattr(settings, "code_status_steady_counts_ttl_s", 600.0)
+    assert await _candidates() == ["go", "typescript"] and len(scans) == 1
+    clock.advance(59)
+    assert await _candidates() == ["go", "typescript"] and len(scans) == 1
+    clock.advance(1)
+    assert await _candidates() == ["go", "typescript"] and len(scans) == 2
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
 async def test_a_computation_that_fails_past_the_ttl_fails_the_call_and_keeps_nothing(
     monkeypatch, clock: ManualClock
 ) -> None:
@@ -557,7 +820,6 @@ async def test_a_listing_past_the_ttl_reads_every_state_in_one_statement_and_com
     is cold again: their states are read in one statement, and each row shows a status
     computed from the state this call read."""
     from server.code.app import repos as listing
-    from server.code.app import watches
     from tests.unit.code_fixtures import repo_config
 
     index_status.reset_repo_status_cache()
@@ -565,9 +827,10 @@ async def test_a_listing_past_the_ttl_reads_every_state_in_one_statement_and_com
     pairs = [(c.org, c.namespace) for c in entries]
     read: list[list[tuple[str, str]]] = []
 
-    async def _states(_repo: Any, asked: list[tuple[str, str]], _cfgs: Any) -> dict[Any, Any]:
-        read.append(list(asked))
-        return {p: {"git_head": {"value": f"head-{len(read)}"}} for p in asked}
+    class _Repo:
+        async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
+            read.append(list(asked))
+            return {p: {"git_head": {"value": f"head-{len(read)}"}} for p in asked}
 
     async def _status(cfg: Any, *, state: dict[str, Any]):
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, **state["git_head"])
@@ -575,9 +838,8 @@ async def test_a_listing_past_the_ttl_reads_every_state_in_one_statement_and_com
     async def _no_branches(_entries: Any) -> dict[Any, str]:
         return {}
 
-    monkeypatch.setattr(watches, "read_states", _states)
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    monkeypatch.setattr(listing, "CodeRepo", lambda: None)
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
     monkeypatch.setattr(listing, "_default_branches", _no_branches)
 
     async def _heads() -> list[str]:
@@ -589,6 +851,194 @@ async def test_a_listing_past_the_ttl_reads_every_state_in_one_statement_and_com
     assert await _heads() == ["head-1", "head-1"] and read == [pairs]
     clock.advance(1)
     assert await _heads() == ["head-2", "head-2"] and read == [pairs, pairs]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_listing_whose_warm_up_finds_no_slot_is_refused_whole_after_one_ttl(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """With every status slot held, the warm-up of each row of a listing is refused one
+    TTL after the listing began, and that refusal is the listing's answer (503
+    OVERLOADED). A row does not ask again, which would wait up to a TTL more for each
+    refused row, and no status sends a read."""
+    import asyncio
+
+    from server.code.app import repos as listing
+    from server.core.errors import OverloadedError
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    entries = [repo_config(org="acme", namespace=ns, repo=f"acme/{ns}") for ns in ("a", "b", "c")]
+
+    class _Repo:
+        async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
+            return {}
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
+    monkeypatch.setattr(listing, "_default_branches", _no_branches)
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))
+    began = clock.t
+    with idle_time(asyncio.get_running_loop(), clock):
+        with pytest.raises(OverloadedError) as refused:
+            status_of, _ = await listing._warm_statuses(entries)
+            for c in entries:
+                await status_of(c)
+    assert clock.t - began == settings.code_status_ttl_s  # one TTL, not one for each row
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
+    assert n["calls"] == 0
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_listing_row_whose_warm_up_failed_another_way_asks_once_more(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """Only the refusal for a status slot is the listing's answer. A warm-up that failed
+    any other way (a read of its status failed) leaves its row to ask once more, and the
+    row shows the status that second computation built."""
+    from server.code.app import repos as listing
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    asked: list[str] = []
+
+    async def _status(cfg: Any, *, state: Any = None):
+        asked.append(cfg.namespace)
+        if asked.count(cfg.namespace) == 1 and cfg.namespace == "b":
+            raise ConnectionError("a read failed")
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    class _Repo:
+        async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
+            return {}
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
+    monkeypatch.setattr(listing, "_default_branches", _no_branches)
+    entries = [repo_config(org="acme", namespace=ns, repo=f"acme/{ns}") for ns in ("a", "b")]
+    status_of, _ = await listing._warm_statuses(entries)
+    assert [(await status_of(c)).namespace for c in entries] == ["a", "b"]
+    assert sorted(asked) == ["a", "b", "b"]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_status_is_dated_before_the_state_read_its_caller_hands_it(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A caller that read the state hands it over with the clock reading it took before
+    that read, and the status is dated there, since its head is as old as that read.
+    After a read that took 10 s of a 30 s TTL the status is kept and published for the
+    20 s left, not for 30 s from the start of its computation."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    n = _counted_statuses(monkeypatch)
+    dates: list[float] = []
+
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
+        dates.append(began)
+
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+    began = clock.t
+    clock.advance(10)  # the caller's state read
+    first = await index_status._repo_status_cached(cfg, state={}, began=began)
+    await asyncio.sleep(0)  # the publish is a task of its own
+    assert dates == [began]
+    clock.advance(19)
+    assert await index_status._repo_status_cached(cfg) is first and n["calls"] == 1
+    clock.advance(1)
+    assert (await index_status._repo_status_cached(cfg)).v == 2
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_caller_joins_a_computation_within_a_ttl_of_its_date_not_of_its_start(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A running computation is shared while the status it builds is younger than a TTL,
+    counted from its date. One built on a state read that took 10 s of a 30 s TTL is
+    joined for the 20 s left; a caller after that starts its own, since the first one's
+    head is then a TTL old."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    done = asyncio.Event()
+    n = {"calls": 0}
+
+    async def _status(cfg: Any, *, state: Any = None):
+        n["calls"] += 1
+        mine = n["calls"]
+        await done.wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    cfg = SimpleNamespace(org="acme", namespace="code-x")
+
+    async def _asking(**read: Any) -> asyncio.Task[Any]:
+        call = asyncio.create_task(index_status._repo_status_cached(cfg, **read))
+        await _settled()
+        return call
+
+    began = clock.t
+    clock.advance(10)  # the first caller's state read
+    first = await _asking(state={}, began=began)
+    clock.advance(19)
+    inside = await _asking()
+    assert n["calls"] == 1
+    clock.advance(1)
+    late = await _asking()
+    assert n["calls"] == 2
+    done.set()
+    assert [(await call).v for call in (first, inside, late)] == [1, 1, 2]
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_listing_dates_its_statuses_before_its_state_read(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """The listing takes its statuses' date before the one state read they are built on:
+    after a read that took 10 s of a 30 s TTL they answer for the 20 s left, and the
+    listing after that reads the states again."""
+    from server.code.app import repos as listing
+    from tests.unit.code_fixtures import repo_config
+
+    index_status.reset_repo_status_cache()
+    _counted_statuses(monkeypatch)
+    entries = [repo_config(org="acme", namespace=ns, repo=f"acme/{ns}") for ns in ("a", "b")]
+    reads: list[int] = []
+
+    class _Repo:
+        async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
+            reads.append(len(asked))
+            clock.advance(10 if len(reads) == 1 else 0)
+            return {p: {} for p in asked}
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(listing, "CodeRepo", _Repo)
+    monkeypatch.setattr(listing, "_default_branches", _no_branches)
+    monkeypatch.setattr(settings, "code_status_ttl_s", 30.0)
+    await listing._warm_statuses(entries)
+    clock.advance(19)
+    await listing._warm_statuses(entries)
+    assert reads == [2]
+    clock.advance(1)
+    await listing._warm_statuses(entries)
+    assert reads == [2, 2]
     index_status.reset_repo_status_cache()
 
 

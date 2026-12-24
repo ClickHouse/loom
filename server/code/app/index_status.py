@@ -11,7 +11,7 @@ import json
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -58,8 +58,9 @@ from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
 from server.core.ch import sequential_reads, set_quota_key, shared_context
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import OverloadedError
 from server.core.single_flight import SingleFlight
+from server.core.slots import acquire_slot
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -72,35 +73,70 @@ logger = logging.getLogger(__name__)
 
 # The status is caller-independent and costly per repository (a state read plus four git
 # subprocesses; a serial listing of ~20 repositories took over a second), so one answer per
-# (org, namespace) serves every caller for `code_status_ttl_s`, counted from the start of
-# its computation, and none after that: a caller that asks once after a pause would act on
-# a head as old as the pause. Past it the call computes the status, and the callers that
-# arrive within that TTL of the computation's start share it; one that arrives later
-# computes its own, so a computation that outlasts the TTL runs beside the next one. A
-# status built on the state its caller read is dated when its task starts, after that
-# read: its head can be older than the status's age by the latency of that read, which the
-# statement's class deadline bounds. A cold listing computes the misses concurrently under
-# a small semaphore instead of in series; a computation waits for its slot for a TTL at
-# most and then fails its callers, so a key has one computation waiting, not one per TTL.
+# (org, namespace) serves every caller. Its rules, stated here and named where they apply:
+# - Date. A status is dated at the clock reading taken before the state read it is built
+#   on: its caller's, when the caller read the state and hands it over, else the
+#   computation's own. Every age below counts from that date.
+# - Kept. A status answers for `code_status_ttl_s` and not after: a caller that asks once
+#   after a pause would act on a head as old as the pause. One that is a TTL old when its
+#   computation ends answers the callers that waited for it and is neither kept nor
+#   published.
+# - Joined. Past the TTL the call computes the status. A caller joins a running
+#   computation dated less than a TTL before it asks; a later one starts its own, which
+#   runs beside the older one.
+# - Slots. A computation holds one of the process's status slots, so a cold listing
+#   computes its misses side by side under a small bound instead of in series. It waits
+#   for the slot until its status would be a TTL old, then sends no read and fails its
+#   callers (503 OVERLOADED, `_SLOTS_BUSY`), so the wait never ages a state its caller
+#   handed over past the TTL. A key has one computation waiting for a slot per TTL at
+#   most: the wait ends at the TTL read when it starts, so a lowered TTL leaves the
+#   older, longer wait beside the next.
 # The entry keeps the notes of the reads its status fell back on, and each answer it serves
 # names them again. The cap bounds memory, since a whole status is up to about 235 KiB: a
 # listing of more entries than it holds reads each status once, from the cache, a published
 # row or a computation.
-# (when its computation began, the status, the notes of its reads)
+# (its date, the status, the notes of its reads)
 _Kept = tuple[float, CodeIndexStatusOutput, list[str]]
 _status_cache: TtlCache[tuple[str, str], _Kept] = TtlCache(
     lambda: settings.code_status_ttl_s, name="code.repo_status", maxsize=4096
 )
-# Dated on the clock a kept status's age is read from, through this module's `time` at
-# each reading.
-_status_computing: SingleFlight[tuple[str, str], _Kept] = SingleFlight(lambda: time.monotonic())
+
+
+def _status_clock() -> float:
+    """The clock a status is dated on and aged by, read through this module's `time` at
+    each call."""
+    return time.monotonic()
+
+
+_status_computing: SingleFlight[tuple[str, str], _Kept] = SingleFlight(_status_clock)
 _status_sem = asyncio.Semaphore(8)
+# The `reason` of the refusal a wait for a status slot ends in.
+_SLOTS_BUSY = "status_busy"
+
+
+@contextlib.asynccontextmanager
+async def _status_slot(began: float) -> AsyncIterator[None]:
+    """One of the process's status slots for a status dated `began`, waited for until that
+    status would be a TTL old and then refused (the module's rules). A free slot is taken
+    at any age, and only a slot that was acquired is released."""
+    slots = _status_sem
+    left = settings.code_status_ttl_s - (time.monotonic() - began)
+    await acquire_slot(slots, "code index status slot", wait_s=max(0.0, left), reason=_SLOTS_BUSY)
+    try:
+        yield
+    finally:
+        slots.release()
+
+
+def slot_refused(error: object) -> bool:
+    """Whether `error` is the refusal a wait for a status slot ended in."""
+    return isinstance(error, OverloadedError) and error.extra.get("reason") == _SLOTS_BUSY
 
 
 def _kept_status(key: tuple[str, str]) -> _Kept | None:
-    """The kept status of `key` whose computation began less than `code_status_ttl_s` ago.
-    The setting is live and the cache gave the entry the TTL of its put, so a lowered one
-    is checked here."""
+    """The kept status of `key` dated less than `code_status_ttl_s` ago. The setting is
+    live and the cache gave the entry the TTL of its put, so a lowered one is checked
+    here."""
     hit = _status_cache.get(key)
     if hit is None or time.monotonic() - hit[0] >= settings.code_status_ttl_s:
         return None
@@ -108,19 +144,27 @@ def _kept_status(key: tuple[str, str]) -> _Kept | None:
 
 
 async def _repo_status_cached(
-    cfg: Any, *, state: IndexState | None = None, listing: bool = False
+    cfg: Any,
+    *,
+    state: IndexState | None = None,
+    began: float | None = None,
+    listing: bool = False,
 ) -> CodeIndexStatusOutput:
     """The status kept within `code_status_ttl_s`, else one computed for this call and the
-    calls that arrive within that TTL of its start: a page load after a pause waits for
-    the reads of a cold status rather than show the index as it was when the process was
-    last asked. `state` is the namespace's state when the caller has read it, which a
-    computation started here builds on.
+    callers that join it (the module's rules): a page load after a pause waits for the
+    reads of a cold status rather than show the index as it was when the process was last
+    asked. `state` is the namespace's state when the caller has read it, and `began` the
+    reading of `_status_clock` the caller took before that read: a computation started
+    here builds on that state and is dated `began` (now, when no read came before).
 
-    An entry another Loom instance indexes is never kept: its status is built from the
-    state read for this call (`state`, else one read here), which another process's
-    apply moves."""
+    An entry another Loom instance indexes is never kept: another process's apply moves
+    its state, so each call builds its status, inside a status slot. It builds on `state`,
+    which the wait for the slot never ages past the TTL (the module's rules), and with
+    none handed it reads its own once it holds the slot."""
+    if began is None:
+        began = time.monotonic()
     if externally_indexed(cfg):
-        async with _status_sem:
+        async with _status_slot(began):
             return await (
                 _repo_status(cfg, state=state) if state is not None else _repo_status(cfg)
             )
@@ -137,16 +181,13 @@ async def _repo_status_cached(
             if published is not None:
                 return published
         # Every caller reads this answer, so it runs outside the first caller's best-effort
-        # claim, pool share, cut flag, scan slot account and search leg. A computation
-        # that began a TTL ago is not joined: its reads are older than the status this
-        # caller may be answered. Shielded: a caller that stops waiting cancels nothing.
-        kept = await asyncio.shield(
-            _status_computing.start(
-                key,
-                functools.partial(_compute_repo_status, cfg, state=state),
-                context=shared_context(),
-                max_age_s=settings.code_status_ttl_s,
-            )
+        # claim, pool share, cut flag, scan slot account and search leg.
+        kept = await _status_computing.run(
+            key,
+            functools.partial(_compute_repo_status, cfg, began, state=state),
+            context=shared_context(),
+            max_age_s=settings.code_status_ttl_s,
+            began=began,
         )
     degradations.restore(kept[2])
     return kept[1]
@@ -157,9 +198,8 @@ STATUS_SNAPSHOT_KEY = "status_snapshot"
 
 def published_status_snapshot(state: IndexState | None) -> CodeIndexStatusOutput | None:
     """The status the `status_snapshot` state row holds, while the row's date is at most
-    `code_status_ttl_s` old: another process published it, dated at the start of its
-    computation. None for no row, an older one, or one that does not parse (the caller
-    computes)."""
+    `code_status_ttl_s` old: another process published it under its status's date. None
+    for no row, an older one, or one that does not parse (the caller computes)."""
     if not state:
         return None
     row = state.get(STATUS_SNAPSHOT_KEY)
@@ -216,11 +256,11 @@ def slim_status_snapshot_json(st: CodeIndexStatusOutput) -> str:
 
 
 async def _publish_status_snapshot(cfg: Any, st: CodeIndexStatusOutput, began: float) -> None:
-    """The computed status, published for the other processes' listings and dated when
-    its computation began (`began`, a `time.monotonic()` reading): a reader counts the
-    row's age from its date, so each process serves the status for what is left of
-    `code_status_ttl_s`, as this one does its kept entry. A failed publish keeps this
-    process's memo and nothing else."""
+    """The computed status, published for the other processes' listings under the status's
+    date (`began`, a `time.monotonic()` reading): a reader counts the row's age from its
+    date, so each process serves the status for what is left of `code_status_ttl_s`, as
+    this one does its kept entry. A failed publish keeps this process's memo and nothing
+    else."""
     try:
         await CodeRepo().set_state(
             cfg.org,
@@ -236,41 +276,26 @@ async def _publish_status_snapshot(cfg: Any, st: CodeIndexStatusOutput, began: f
         )
 
 
-async def _compute_repo_status(cfg: Any, *, state: IndexState | None = None) -> _Kept:
-    """One status, computed and kept with the notes of its reads. It runs as the task its
-    callers share (`_status_computing`), in a context of its own: its notes are each
-    caller's to list, and its reads are charged to the org's quota bucket rather than to
-    the caller that happened to start it. With no slot free within `code_status_ttl_s` of
-    its start it sends no read and fails its callers (503)."""
+async def _compute_repo_status(cfg: Any, began: float, *, state: IndexState | None = None) -> _Kept:
+    """One status dated `began`, computed in a status slot and kept with the notes of its
+    reads. It runs as the task its callers share (`_status_computing`), in a context of
+    its own: its notes are each caller's to list, and its reads are charged to the org's
+    quota bucket rather than to the caller that happened to start it."""
     set_quota_key(org_quota_key(cfg.org))
-    began = time.monotonic()  # before the wait for a slot, which the status's age covers
-    slots = _status_sem
-    try:
-        await asyncio.wait_for(slots.acquire(), settings.code_status_ttl_s)
-    except TimeoutError:
-        # A status that waited a TTL could be neither kept nor published, so its reads
-        # would be wasted. The key's next computation starts at this age
-        # (`_repo_status_cached`), so a key has one computation waiting, not one per TTL.
-        raise BackendUnavailableError(
-            "The repository's index status was not computed: the server is busy with "
-            "other status reads; retry shortly."
-        ) from None
-    try:
+    async with _status_slot(began):
         # its own notes: a listing computes the other repositories' statuses alongside
         with degradations.scoped():
             # a caller without a prefetched state (a listing row whose warm-up raised, a
             # status call whose state read failed, tests' fakes) keeps the one-argument call
             st = await (_repo_status(cfg, state=state) if state is not None else _repo_status(cfg))
             noted, whole = degradations.current(), degradations.keepable()
-    finally:
-        slots.release()
     kept = (began, st, noted)
     if time.monotonic() - began >= settings.code_status_ttl_s:
-        # The answer of the calls that waited for it and of none after. Its row is not
-        # published: the status reader (`published_status_snapshot`) would refuse it by
-        # age, and it would replace the row of a computation that began after this one.
-        # The lag reader (`_snapshot_lags`) does not read a row's date: it serves the lags
-        # of the row published before, while the heads match.
+        # A TTL old: neither kept nor published. The status reader
+        # (`published_status_snapshot`) would refuse the row by age, and it would replace
+        # the row of a computation dated after this one. The lag reader (`_snapshot_lags`)
+        # does not read a row's date: it serves the lags of the row published before,
+        # while the heads match.
         return kept
     _status_cache.put((cfg.org, cfg.namespace), kept, started=began)
     if whole:  # another process's listing would serve the row without its notes
@@ -299,9 +324,9 @@ _lag_cache: TtlCache[tuple[str, str, str], int] = TtlCache(
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
     lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16
 )
-# The producers a tree calls for, by (org, namespace, indexed head). The scan is two reads
-# of the namespace's file rows, every row of a tree with no root `go.mod`, and two of the
-# four statements a caller past the status TTL waits for. Its answer moves when the index
+# The producers a tree calls for, by (org, namespace, indexed head). The scan is a read of
+# the root's manifests and, for a tree with no root `go.mod`, a second one over every file
+# row of the namespace; a status computation waits for both. Its answer moves when the index
 # does, so it is read once per head; the counts' ceiling (`_counts_max_age_s`) bounds a
 # repair that leaves the head in place, as it does for the counts. The ceiling is a live
 # setting, so the entry keeps when it was read and each read checks its age.
@@ -894,6 +919,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     cfg = entry or _adhoc_repo(org, ns)
 
     external = externally_indexed(entry)
+    began = _status_clock()  # before the state read: the date of a status computed from it
     read = await _state_for_status(org, ns)
     if external:
         if read is None:
@@ -905,7 +931,7 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         # The same 30 s status `code.repos` serves, on
         # a copy — the fields below are this call's, not the cached row's. A computation
         # started here builds on this call's state read instead of sending it again.
-        st = (await _repo_status_cached(cfg, state=read)).model_copy()
+        st = (await _repo_status_cached(cfg, state=read, began=began)).model_copy()
     state = read or {}
     unfinished = shipment_unfinished(state, external=external)
     # The two stats fields come from the rows the

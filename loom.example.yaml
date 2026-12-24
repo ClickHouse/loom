@@ -3137,7 +3137,9 @@ settings:
 
   # Seconds one (org, namespace)'s index status serves every caller before it is
   # computed again, and the longest a computation waits for one of the process's status
-  # slots before its callers get 503 BACKEND_UNAVAILABLE. [live]
+  # slots before its callers get 503 OVERLOADED. A `code.repos` listing whose statuses
+  # eight computations at a time cannot finish within one TTL is refused that way: raise
+  # the TTL for it. [live]
   # code_status_ttl_s: 30.0
 
   # Seconds an entry's symbol statistics are cached for its status. [live]

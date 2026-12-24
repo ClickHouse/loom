@@ -48,12 +48,12 @@ async def test_the_listing_reads_a_published_status_before_computing(
     index_status.reset_repo_status_cache()
     computed: list[str] = []
 
-    async def _boom(cfg: Any, *, state: Any = None) -> Any:
+    async def _boom(cfg: Any, began: float, *, state: Any = None) -> Any:
         computed.append(cfg.namespace)
         st = CodeIndexStatusOutput(
             org="acme", namespace=cfg.namespace, repo="acme/x", branch="main"
         )
-        return 0.0, st, []  # the entry a computation keeps: its start, the status, its notes
+        return began, st, []  # the entry a computation keeps: its date, the status, its notes
 
     monkeypatch.setattr(index_status, "_compute_repo_status", _boom)
 

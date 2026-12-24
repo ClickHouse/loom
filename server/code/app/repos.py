@@ -19,7 +19,13 @@ from server.code.api.models_repos import (
 from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
-from server.code.app.index_status import _kept_status, _repo_status_cached, _s
+from server.code.app.index_status import (
+    _kept_status,
+    _repo_status_cached,
+    _s,
+    _status_clock,
+    slot_refused,
+)
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import (
@@ -361,16 +367,24 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     """Every entry's status warmed concurrently (cache misses only), and beside them its
     mirror's default branch, so the listing's rows read both without a round trip each:
     (the reader of an entry's status, the default branches by (org, namespace)). Every
-    namespace's state, the shared counts row included, is read in one statement, handed to
-    each status computation, so a cold listing issues one read for the table instead of two
-    per namespace (74 statements → a handful). An entry another Loom instance indexes is
-    never kept (`_repo_status_cached`): its status is built from this read, sequentially
-    consistent, since another process applies its shipments."""
+    cold namespace's state, the shared counts row included, is read in one statement,
+    handed to each status computation, so a cold listing issues one read for the table
+    instead of two per namespace (74 statements → a handful); the statuses are dated
+    before that read. An entry another Loom instance indexes is never kept
+    (`_repo_status_cached`), so it is in that read on every call, which is then
+    sequentially consistent: another process applies its shipments.
+
+    A warm-up that found no status slot within the TTL is the listing's answer: the reader
+    raises its refusal for that entry's row, so `code.repos` answers 503 OVERLOADED for
+    the whole listing. Every warm-up shares the listing's date, so their waits for a slot
+    end together, one TTL after it; asking again for each refused row could wait a TTL
+    per row. A warm-up that failed any other way leaves its row to ask once more."""
     from server.code.app import watches
 
     cold = [
         c for c in entries if externally_indexed(c) or _kept_status((c.org, c.namespace)) is None
     ]
+    began = _status_clock()
     states: dict[tuple[str, str], dict[str, Any]] = {}
     if cold:
         try:
@@ -379,23 +393,30 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
             )
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    # The rows read the warmed statuses from here, not the cache: a listing of more entries
-    # than the cache holds would otherwise miss every one of them again, in order. A warm-up
-    # that raised leaves none, and its row asks again.
-    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
-
-    async def warm(c: Any) -> None:
-        key = (c.org, c.namespace)
-        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
-
-    async def status_of(c: Any) -> CodeIndexStatusOutput:
-        st = statuses.get((c.org, c.namespace))
-        return st if st is not None else await _repo_status_cached(c)
-
-    _, branches = await asyncio.gather(
-        asyncio.gather(*(warm(c) for c in entries), return_exceptions=True),
+    warm_ups, branches = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _repo_status_cached(
+                    c, state=states.get((c.org, c.namespace)), began=began, listing=True
+                )
+                for c in entries
+            ),
+            return_exceptions=True,
+        ),
         _default_branches(entries),
     )
+    # The rows read the warmed statuses from here, not the cache: a listing of more entries
+    # than the cache holds would otherwise miss every one of them again, in order.
+    warmed = {(c.org, c.namespace): got for c, got in zip(entries, warm_ups, strict=True)}
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        got = warmed.get((c.org, c.namespace))
+        if isinstance(got, BaseException):
+            if slot_refused(got):
+                raise got
+            got = None
+        return got if got is not None else await _repo_status_cached(c)
+
     return status_of, branches
 
 

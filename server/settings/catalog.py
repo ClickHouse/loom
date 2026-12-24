@@ -2739,7 +2739,9 @@ class CodeSettings(BaseModel):
     code_compaction_timeout_s: Annotated[float, LIVE] = Field(default=900.0, gt=0)
     # Seconds one (org, namespace)'s index status serves every caller before it is
     # computed again, and the longest a computation waits for one of the process's status
-    # slots before its callers get 503 BACKEND_UNAVAILABLE.
+    # slots before its callers get 503 OVERLOADED. A `code.repos` listing whose statuses
+    # eight computations at a time cannot finish within one TTL is refused that way: raise
+    # the TTL for it.
     code_status_ttl_s: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # Seconds an entry's symbol statistics are cached for its status.
     code_status_symbol_stats_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)

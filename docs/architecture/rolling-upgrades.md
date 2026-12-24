@@ -3106,8 +3106,18 @@ in ClickHouse as before.
      or reports its fetch tier failing where it cannot reach the remote: remove the
      entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
      ([rollback note](../operations/upgrades.md#rollback)).
-     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     The two builds also date the status snapshot differently, in the same row, column
+     and key: N dates it at the clock reading its computation takes before its state
+     read, N-1 at the publication. Each serves a row for `code_status_ttl_s` from its
+     date, so N-1 serves N's row for a TTL less the time its computation took, and N
+     serves N-1's row for a TTL after its publication. Past the TTL N computes the
+     status for the call that asks, and answers 503 `OVERLOADED` (`reason`
+     `status_busy`) where every status slot of the process stays busy until the status
+     would be a TTL old; N-1 answers with its last status while it computes the next.
+     A rollback needs no step for the snapshot.
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side of the entry,
+     `tests/unit/test_ui_read_caches.py` and `tests/integration/test_code_status_age.py`
+     the snapshot's date; the mixed-version gate does not check this rule.
 
 153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
