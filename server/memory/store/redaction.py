@@ -675,6 +675,50 @@ async def keep_history_redaction(
     await ch.insert("loom.memory_versions", [row])
 
 
+async def reemit_head_terms(
+    key: IdentityKey, head: Any, *, apply: bool, ch: _CHClient | None = None
+) -> bool:
+    """For `loom restore-carry` in a restored copy: the key's live private search rows of
+    the text of `head`, its live head, that name an entity or concept the head does not, a
+    later version's of the same text, which a backup that copied the search rows after the
+    memory tables holds with what that version named, and a redaction of it removed. Each
+    is re-emitted with the head's entities and concepts, as `heal_divergent_entities`
+    re-emits a row whose entities left its head's: the head stays searchable. Tags and
+    files are the caller's labels, not text a redaction removes. Returns whether any is
+    held; without `apply`, counted and left."""
+    from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
+
+    if head is None or not is_content_hash(str(head.content_sha256 or "")):
+        return False
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await live_embedding_rows_for_key(
+        ch or _default_client(),
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        memory_key=memory_key,
+    )
+    # A search row stores its entities lowercased.
+    entities = {str(e).lower() for e in head.entities or ()}
+    concepts = {str(c) for c in head.concepts or ()}
+    stale = [
+        r
+        for r in rows
+        if r.get("scope") == "private"
+        and str(r.get("content_sha256") or "") == head.content_sha256
+        and not (
+            {str(e).lower() for e in r.get("entities") or ()} <= entities
+            and {str(c) for c in r.get("concepts") or ()} <= concepts
+        )
+    ]
+    if stale and apply:
+        terms = {"entities": list(head.entities or ()), "concepts": list(head.concepts or ())}
+        await reemit_rows(stale, terms, ch=ch or _default_client())
+    return bool(stale)
+
+
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
     """The key's live search rows, which copy the head's terms and tags, re-emitted without
     what `scrub_beside_value` clears on the head: with `terms` the terms, every row, and
@@ -1059,10 +1103,6 @@ async def profile_versions_built_from(
     return [(str(r["mid"]), int(r["version"])) for r in rows]
 
 
-# The columns of a search row that hold text of their own, beside its excerpt.
-FACET_COLUMNS = ("entities", "tags", "files", "concepts")
-
-
 async def _live_texts(
     ch: _CHClient, org: str, ns: str, agent: str, user_id: str, session_id: str, key: str
 ) -> tuple[list[str], list[str]]:
@@ -1143,7 +1183,6 @@ async def key_derivative_scrubs(
     through: int | None,
     redacted_sha: str = "",
     live_sha: str = "",
-    live_facets: dict[str, list[str]] | None = None,
     set_chunks_kept: Sequence[str] | None,
     ch: _CHClient | None = None,
 ) -> list[Scrub]:
@@ -1155,9 +1194,6 @@ async def key_derivative_scrubs(
     through: the redaction's version stamp; a hashed row stamped after it is a newer
         write's (None: no bound).
     redacted_sha / live_sha: the redacted version's and the live head's content hashes.
-    live_facets: the live head's entities, tags, files and concepts (`FACET_COLUMNS`): a
-        search row of its text that names one the head does not is another version's
-        (None: not judged).
     set_chunks_kept: the chunk hashes the Postgres authority's live heads write; None on
         the ClickHouse authority."""
     ch = ch or _default_client()
@@ -1175,14 +1211,6 @@ async def key_derivative_scrubs(
     if head_live and is_content_hash(live_sha):
         other_text = f"if({hashed}, content_sha256 != {{ls:String}}, {other_text})"
         bound["ls"] = live_sha
-    if head_live and live_facets is not None:
-        # Entities are stored lowercased on a search row.
-        for column in FACET_COLUMNS:
-            other_text += (
-                f" OR NOT hasAll({{lf_{column}:Array(String)}}, "
-                f"arrayMap(x -> lower(toString(x)), {column}))"
-            )
-            bound[f"lf_{column}"] = sorted({str(v).lower() for v in live_facets.get(column, [])})
     # Not a newer write's: a row without a real hash cannot be matched to a write, so it
     # is judged whenever it landed.
     not_newer = "1"

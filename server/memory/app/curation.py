@@ -929,6 +929,7 @@ async def redact_version_with_copies(
     shared_used: set[tuple[str, int]] | None = None,
     requests_through: datetime | None = None,
     requests_kept: Collection[HeldRow] = (),
+    shared_promoted_by: int | None = None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -944,8 +945,10 @@ async def redact_version_with_copies(
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
     `shared_carried` names shared copies of the key the copy may hold no row of and
-    `shared_bounds` every scrubbed copy of the key the record names, with the store's bound
-    (`_scrub_shared_copies`, which puts in `shared_used` those it takes), and
+    `shared_bounds` every scrubbed copy of the key the record names, with the store's bound,
+    and `shared_promoted_by` the version stamp past which a copy of the text the record
+    does not name is a later promotion (`_scrub_shared_copies`, which puts in
+    `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
     copy's history may lack the version they were written with (`_purge_kind_records`),
     and `requests_through` bounds the change requests deleted to those asked by then, less
@@ -1015,6 +1018,7 @@ async def redact_version_with_copies(
                 shared_used=shared_used,
                 requests_through=requests_through,
                 requests_kept=requests_kept,
+                shared_promoted_by=shared_promoted_by,
             )
 
 
@@ -1038,6 +1042,7 @@ async def _scrub_version(
     shared_used: set[tuple[str, int]] | None,
     requests_through: datetime | None,
     requests_kept: Collection[HeldRow],
+    shared_promoted_by: int | None,
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -1097,6 +1102,8 @@ async def _scrub_version(
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
+    if restored:  # a later version's search row of the head's text names what it named
+        await memory_repo.reemit_head_terms(target_key, head_now, apply=True)
     _, shared_keys = await _scrub_shared_copies(
         target_key,
         target.content_sha256,
@@ -1105,6 +1112,7 @@ async def _scrub_version(
         carried=shared_carried,
         bounds=shared_bounds,
         used=shared_used,
+        promoted_by=shared_promoted_by,
     )
     from server.memory.app.definition_review import redact_candidates
 
@@ -1352,6 +1360,7 @@ async def _scrub_shared_copies(
     bounds: Sequence[tuple[str, int, int]] = (),
     used: set[tuple[str, int]] | None = None,
     named_only: bool = False,
+    promoted_by: int | None = None,
 ) -> tuple[bool, set[str]]:
     """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
     `content_sha256`, or that an earlier run scrubbed, and their search rows; return
@@ -1365,8 +1374,10 @@ async def _scrub_shared_copies(
     (every scrubbed copy of the key the record names, those an earlier call took included)
     names is bounded by the earlier of the store's next version, which a later promotion
     the copy lacks moved, and the copy's, a promotion since the record was written. A copy
-    of the text above every copy of its key they name is left: one promoted since the
-    store's redaction, which it did not scrub. `used`
+    of the text they do not name is left when it is above every copy of its key they name,
+    or its version stamp is above `promoted_by` (the redaction's time and the clocks'
+    bound, as `next_version` stamps it): one promoted since the store's redaction, which it
+    did not scrub. `used`
     gets the (key, version) of each copy of `carried` it takes either way. With
     `named_only`, or when `head_now` holds the text, only the copies `carried` names: the
     head stays, and the store's redaction scrubbed those copies whatever a restored copy's
@@ -1382,11 +1393,22 @@ async def _scrub_shared_copies(
     copies = await memory_repo.shared_copies(org, namespace, source)
     bound = {(k, v): after for k, v, after in (*bounds, *carried)}
     named = {(k, v) for k, v, _ in carried}
-    # A copy of the text above every copy of its key the record names is a promotion since
-    # the store's redaction, which left it.
     newest_named: dict[str, int] = {}
     for k, v in bound:
         newest_named[k] = max(newest_named.get(k, 0), v)
+
+    def selected(c: SharedCopy) -> bool:
+        if c.value == REDACTED_VALUE:
+            return True
+        if _content_sha256_of_stored(c.value) != content_sha256:
+            return False
+        if (c.memory_key, c.version) in bound:
+            return True
+        # Of the text and not named: a promotion since the store's redaction, which left it,
+        # when it is above every copy of its key named or promoted past the redaction.
+        later = c.version > newest_named.get(c.memory_key, c.version)
+        return not later and (promoted_by is None or c.version <= promoted_by)
+
     shared = [
         c._replace(
             next_shared_version=earliest_next_shared(
@@ -1394,14 +1416,7 @@ async def _scrub_shared_copies(
             )
         )
         for c in copies
-        if (
-            c.value == REDACTED_VALUE
-            or (
-                _content_sha256_of_stored(c.value) == content_sha256
-                and c.version <= newest_named.get(c.memory_key, c.version)
-            )
-        )
-        and (not named_only or (c.memory_key, c.version) in named)
+        if selected(c) and (not named_only or (c.memory_key, c.version) in named)
     ]
     in_copy = {(c.memory_key, c.version) for c in copies}
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
@@ -1467,6 +1482,7 @@ async def scrub_absent_version(
     shared_carried: Sequence[tuple[str, int, int]] = (),
     shared_bounds: Sequence[tuple[str, int, int]] = (),
     shared_used: set[tuple[str, int]] | None = None,
+    shared_promoted_by: int | None = None,
 ) -> tuple[bool, set[str]]:
     """What `memory.redact` scrubs of a version of `key` by the key or by its text, hashed
     `content_sha256`, rather than by its rows: `loom restore-carry apply` runs it for a
@@ -1474,11 +1490,13 @@ async def scrub_absent_version(
     the memory tables. Against the key's live head, read again as the redaction reads it:
     with `derived`, the key's search, chunk and code-link rows that hold text that head does
     not, or the version's (`key_derivative_scrubs`), a search row of the head's text that
-    names an entity, tag, file or concept the head does not among them, a memory.set chunk
-    judged by the copy's heads (`_copy_set_chunks`); with `shared`, the shared copies
+    names an entity or concept the head does not re-emitted with the head's
+    (`reemit_head_terms`), a memory.set chunk judged by the copy's heads
+    (`_copy_set_chunks`); with `shared`, the shared copies
     promoted from the key that hold the version's text, and their search rows, those the
     store scrubbed (`shared_carried`, those taken put in `shared_used`) included, each
-    under the store's bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with
+    under the store's bound (`shared_bounds`), and one promoted past `shared_promoted_by`
+    left, as `_scrub_shared_copies` scrubs them; with
     `suggestions`, the link and kind suggestions bound to the version's text. Of a text
     the head holds too, the suggestions stay, and the shared copies but those the record
     names (`named_only`). Without `apply`, counted and left. Returns whether any held
@@ -1512,12 +1530,10 @@ async def scrub_absent_version(
             through=memory_repo.next_version(),
             redacted_sha=content_sha256,
             live_sha=_live_sha(head),
-            # A backup that copied the search rows after the memory tables holds a later
-            # version's row of the head's text, with what that version named.
-            live_facets=_facets(head),
             set_chunks_kept=await _copy_set_chunks(key, head),
         )
         found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
+        found = await memory_repo.reemit_head_terms(key, head, apply=apply) or found
     keys: set[str] = set()
     if shared:
         held, keys = await _scrub_shared_copies(
@@ -1529,6 +1545,7 @@ async def scrub_absent_version(
             carried=shared_carried,
             bounds=shared_bounds,
             used=shared_used,
+            promoted_by=shared_promoted_by,
         )
         found = found or held
     if suggestions and content_sha256 != _live_sha(head):
@@ -1591,18 +1608,6 @@ async def _copy_set_chunks(key: IdentityKey, head: MemoryRow | None) -> list[str
 
 def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
-
-
-def _facets(head: MemoryRow | None) -> dict[str, list[str]] | None:
-    """The head's entities, tags, files and concepts, which its search row holds."""
-    if head is None:
-        return None
-    return {
-        "entities": head.entities,
-        "tags": head.tags,
-        "files": head.files,
-        "concepts": head.concepts,
-    }
 
 
 async def _kept_set_chunks(

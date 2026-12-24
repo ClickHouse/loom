@@ -34,6 +34,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"head": None, "rows": 1, "others": [], "shared_rows": 1}
     seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET))]
     seen |= {"derived": [], "runs": [], "read": [], "scrubbed": [], "held": [], "dropped": []}
+    seen["reemitted"] = []
 
     async def get_by_key(identity: Any, memory_key: str, **_: Any) -> Any:
         return seen["head"]
@@ -85,6 +86,10 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def no_inputs(org: str, head: Any) -> str:
         return ""
 
+    async def reemit(key: Any, head: Any, *, apply: bool) -> bool:
+        seen["reemitted"].append((key, head, apply))
+        return False
+
     monkeypatch.setattr(repos, "require_registry_read", lambda: None)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_repo, "key_derivative_scrubs", scrubs)
@@ -95,6 +100,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
     monkeypatch.setattr(memory_repo, "shared_key_versions", key_versions)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
+    monkeypatch.setattr(memory_repo, "reemit_head_terms", reemit)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     monkeypatch.setattr(curation, "_live_link_inputs", no_inputs)
     monkeypatch.setattr(link_suggestions, "redacted_held", held)
@@ -188,9 +194,8 @@ async def test_a_head_holding_the_text_keeps_its_copies_and_suggestions(
     assert await _scrub(True) == (False, set())
     ((_, kwargs),) = seen["derived"]
     assert (kwargs["head_live"], kwargs["live_sha"]) == (True, SHA)
-    # A search row of the text is the head's only when it names nothing the head does not.
-    facets = {"entities": ["vault"], "tags": ["ops"], "files": [], "concepts": []}
-    assert kwargs["live_facets"] == facets
+    # A search row of the text that names what the head does not takes the head's terms.
+    assert seen["reemitted"] == [(KEY, seen["head"], True)]
     assert seen["read"] == seen["scrubbed"] == seen["held"] == []
 
 
@@ -302,3 +307,16 @@ async def test_only_the_carried_copies_the_scrub_takes_are_named_taken(
     await _scrub(False, shared_carried=carried, shared_used=used)
     assert used == {("k-shared", 4), ("k-carried", 2)}
     assert len(seen["held"]) == 1  # the suggestions of the head's text are not read
+
+
+async def test_a_copy_of_the_text_promoted_past_the_redaction_stays(
+    seen: dict[str, Any],
+) -> None:
+    """The record names no copy of the key: a copy of the text whose version stamp is past
+    the redaction's time and the clocks' bound was promoted since, which the store's
+    redaction left, and one at or below it goes."""
+    args = {"derived": False, "suggestions": False}
+    assert await _scrub(True, **args, shared_promoted_by=3) == (False, set())
+    assert seen["scrubbed"] == []
+    assert await _scrub(True, **args, shared_promoted_by=4) == (True, {"k-shared"})
+    assert seen["scrubbed"] == [["k-shared"]]

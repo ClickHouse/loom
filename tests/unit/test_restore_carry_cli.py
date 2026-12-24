@@ -244,13 +244,13 @@ def _store(
         "moved_at": 0,
         "head_version": 0,
     }
+    # The change request rows the store holds on a redacted key: none.
+    ch.on("toUnixTimestamp64Milli(asked_at) AS asked", [])
     # The history rows an apply wrote of versions its copy lacked, by default none.
     ch.on("AND startsWith(source_trace, {carried:String})", applied or [])
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
     ch.on("JSONExtractString(subject, 'shared_source') AS source", [])
-    # The change request rows the store holds on a redacted key: none.
-    ch.on("toUnixTimestamp64Milli(asked_at) AS asked", [])
     ch.on("AS versions FROM (", [])
     ch.on(re.compile(r"AS sha FROM loom\.memory_versions\s+WHERE org"), history or [])
     ch.on("GROUP BY namespace, mid, v", kept or [])
@@ -3623,6 +3623,8 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             # but those the store holds, of which the record names none.
             "requests_through": AFTER.replace(tzinfo=None) + _ASKED_MARGIN,
             "requests_kept": set(),
+            # A copy of its text promoted past its second and the clocks' bound is later.
+            "shared_promoted_by": restore_carry._second_end_ns(AFTER + restore_carry.clock_skew()),
         }
         (audit,) = [a for op, a in copy.audits if op == "memory.redact"]
         assert audit["subject"]["redacted_by"] == "human:erin" and audit["namespace"] == "n"
@@ -3735,6 +3737,7 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_scrubs_what_its_key_and
     each = [(name, "o", k) for k in ("k", "shared-k") for name in held]
     flags = {"derived": True, "shared": True, "suggestions": True, "shared_carried": []}
     flags |= {"shared_bounds": [], "shared_used": set()}
+    flags["shared_promoted_by"] = restore_carry._second_end_ns(AFTER + restore_carry.clock_skew())
     assert _run(path, apply=False, ch=copy.ch) == 0
     out = capsys.readouterr().out
     assert f"{line}would issue, {only}\n" in out and f"{copied}{kept(False)}" in out

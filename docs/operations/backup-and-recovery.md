@@ -1974,15 +1974,17 @@ rows of its text: what the store's redaction takes by the key or by the text, ra
 by the version's rows, is scrubbed by the key and hash the record holds of the version,
 against the copy's head, on every apply, and the dry run counts it. That is the key's
 search, chunk and code-link rows that hold text the copy's heads do not, or the version's
-(a search row of the head's text that names an entity, tag, file or concept the head does
-not is another version's, which a backup that copied the search rows after the memory tables
-holds), a `memory.set` chunk judged by the values of the copy's heads of the key rather than by
+(a search row of the head's text that names an entity or concept the head does not, a later
+version's, which a backup that copied the search rows after the memory tables holds, takes
+the head's entities and concepts and stays, as it does under a version the copy holds), a
+`memory.set` chunk judged by the values of the copy's heads of the key rather than by
 the chunks it holds live, which may be a later write's; the shared copies of the text
 promoted from the key, with their search rows, and those the store's redaction scrubbed,
 which the file names by key and version, where the copy holds no row of them (a backup
-that copied the shared tables before the promotion), but not a copy of the text above every
-copy of its key the file names, which a promotion since the redaction holds, and the link
-and kind suggestions
+that copied the shared tables before the promotion), but not a copy of the text the file
+does not name that is above every copy of its key the file names, or was promoted past the
+redaction's second and the clocks' bound: a promotion since the redaction, which the store
+kept; and the link and kind suggestions
 bound to it; the typed records of the version, told by the key's versions in the store that
 the file holds, as the store's redaction tells them, less those it kept; and the cached
 answers and precedents of the key and of those copies' keys. When the copy's head holds the
@@ -1990,8 +1992,9 @@ same text, the head stays, and so do the suggestions and the shared copies of th
 but those the file names, which go. Every path takes the change requests on the key that
 the store's redactions of it deleted: those asked by the end of the file's last redaction
 of the key, within a minute's bound on the clocks' skew. The store keeps a request asked
-since, and so does the copy, and the file names every request the store holds on the key,
-which the apply leaves, within that bound too. An apply's own `memory.redact` row names that end, so a file
+since, and so does the copy, and the file names every request the store holds on each
+redacted key, which the apply leaves, within that bound too, on the profile keys built from
+the memory as well. An apply's own `memory.redact` row names that end, so a file
 exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
 the apply writes the version's history row as the redaction leaves it, with the version's
 hash and the redaction's time and reason (the reason and the actor are the mark's, split by

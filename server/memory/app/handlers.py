@@ -1539,7 +1539,9 @@ async def _carried_retire(
     # The chunks go as the deletes retired them, which the trace names: a later clear
     # retired none.
     rule = restore_carry_chunks(trace)
-    checked = None if carried is None else carried[1] if rule is None else rule.checked
+    checked = None if carried is None else carried[1]
+    if rule is not None:
+        checked = rule.checked
     op = "memory.delete_version" if checked is not None else "memory.delete"
     await _retire_derived(
         row,

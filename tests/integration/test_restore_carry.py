@@ -2743,6 +2743,313 @@ async def test_a_redaction_of_a_held_version_carries_its_shared_copy_to_another_
         record = tmp_path / f"again-{n}.jsonl"
 
 
+async def test_a_redaction_s_text_promoted_after_it_stays_shared(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store redacted a version of a key it had never promoted, so the record names no
+    shared copy, then wrote the same text again past the clocks' bound and promoted it.
+    The backup copied the memory tables before the key was written and the shared tables
+    after the promotion: the apply leaves the promotion, as the store did."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"again-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    text = f"the first head: {_HEAD_SECRET}"
+    first = await o.call("memory.set", {**k, "value": text})
+    await o.set("u", key, "the second head")
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    await asyncio.sleep(_SKEW_S + 1.1)  # past the redaction's second and the clocks' bound
+    await o.set("u", key, text)
+    await o.call("memory.promote", k)
+    live = (
+        "SELECT count() FROM loom.shared FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND position(value, {s:String}) > 0"
+    )
+    assert _count(ch_client, live, o.org, k=key, s=_HEAD_SECRET) == 1
+    backup |= {t: _rows(ch_client, o.org, t) for t in ("shared", "shared_versions")}
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, live, o.org, k=key, s=_HEAD_SECRET) == 1
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, live, o.org, k=key, s=_HEAD_SECRET) == 1, out
+
+
+@pytest.mark.parametrize("how", ["extracted entities", "a later version's tag"])
+async def test_a_copy_head_s_search_row_of_its_text_stays_with_the_head_s_terms(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    """The backup copied the memory tables while the head held a text, and the search rows
+    once the store wrote that text's row again with what the copy's head lacks: the
+    entities the extractor found, or a later version of the same text with a tag. After the
+    backup the store wrote and redacted another version. The apply keeps the head's search
+    row, searchable, with the head's entities: a redaction removes text, and a tag is the
+    caller's label."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store.entities import apply_entities_batch
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"terms-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    head_text = "the head text of the key"
+    written = await o.call("memory.set", {**k, "value": head_text, "memory_type": "semantic"})
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
+    if how == "extracted entities":
+        found = {"version": int(written["version"]), "entities": ["extracted"]}
+        found |= {"org": o.org, "namespace": o.ns, "session_id": "-", **k}
+        found["content_sha256"] = written["content_sha256"]
+        assert (await apply_entities_batch([found], ch=store))["memory_embeddings"] >= 1
+    else:
+        await o.set("u", key, "another text")
+        await o.call("memory.set", {**k, "value": head_text, "tags": ["later-tag"]})
+    row = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND scope = 'private' AND tombstoned_at IS NULL "
+        "AND position(content_excerpt, {s:String}) > 0"
+    )
+    assert _count(ch_client, row, o.org, k=key, s=head_text) == 1
+    backup["memory_embeddings"] = _rows(ch_client, o.org, "memory_embeddings")
+    ended = datetime.now(UTC)
+    secret = await o.call("memory.set", {**k, "value": f"the secret: {_HEAD_SECRET}"})
+    await o.set("u", key, "the last head")
+    scrub = {"memory_id": secret["memory_id"], "version": str(secret["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert head_text in json.dumps((await o.call("memory.get", k))["value"])
+
+    async def traced() -> list[str]:
+        body = {**k, "query": head_text, "top_k": 20, "scope": "private"}
+        hits = (await o.call("memory.search_trace", body))["results"]
+        return [h["content_excerpt"] for h in hits if head_text in h["content_excerpt"]]
+
+    assert await traced()
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, row, o.org, k=key, s=head_text) == 1, out
+    assert await traced(), out
+    extracted = row + " AND has(entities, 'extracted')"
+    assert not _count(ch_client, extracted, o.org, k=key, s=head_text), out
+
+
+async def test_a_held_version_s_search_row_of_the_head_s_text_keeps_none_of_its_entities(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store wrote a version with an entity, another text, then the first text again
+    without it, and redacted the first. The backup copied the search rows after the first
+    write and the memory tables after the third: the copy holds the redacted version below
+    a head of the same text, and the version's search row with its entity. The apply's
+    redaction call leaves that row to the head, with the head's entities."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"held-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    text = f"the first head: {_HEAD_SECRET}"
+    entity = "only-the-redacted-version"
+    first = await o.call("memory.set", {**k, "value": text, "entities": [entity]})
+    backup = {"memory_embeddings": _rows(ch_client, o.org, "memory_embeddings")}
+    await o.set("u", key, "another text")
+    await o.call("memory.set", {**k, "value": text})
+    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
+    ended = datetime.now(UTC)
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    rows = (
+        "SELECT countIf(has(entities, {e:String})), count() FROM loom.memory_embeddings FINAL "
+        "WHERE org = {o:String} AND scope = 'private' AND memory_key = {k:String} "
+        "AND tombstoned_at IS NULL"
+    )
+
+    def held() -> tuple[int, int]:
+        got = ch_client.query(
+            rows, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key, "e": entity}
+        )
+        return tuple(int(v) for v in got.result_rows[0])  # type: ignore[return-value]
+
+    assert held() == (0, 1)  # the store's
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows_of in backup.items():
+        _put_back(ch_client, o.org, t, rows_of.result_rows, rows_of.column_names)
+    assert held() == (1, 1)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert held() == (0, 1), out
+
+
+async def test_a_request_on_a_profile_built_from_a_redacted_memory_asked_since_stays(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store redacted a fact a profile was built from, which deleted the change
+    requests on both keys; two seconds later agents asked to change each memory again,
+    within the clocks' bound, which the store keeps. The backup copied the memory tables
+    before the redaction and the change requests after those asks: the apply leaves both
+    later requests."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.core.datetimes import naive_utc_now
+    from server.core.hashing import sha256_text
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.protection import RefusedChange
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import change_requests
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    fact_key, card_key = f"fact-{uuid.uuid4().hex[:8]}", f"card-{uuid.uuid4().hex[:8]}"
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    fk = {"agent": "a", "user_id": "u", "memory_key": fact_key}
+    fact = await o.call("memory.set", {**fk, "value": f"the fact: {_HEAD_SECRET}"})
+    card = {"agent": "-", "user_id": "u", "memory_key": card_key, "memory_type": "profile"}
+    card |= {"value": f"the card says {_HEAD_SECRET}"}
+    card = await o.call(
+        "memory.set", card | {"source_trace": f"profile.fold:card:{fact['memory_id']}"}
+    )
+    await o.set("u", fact_key, "the second fact")
+    backup |= {t: _rows(ch_client, o.org, t) for t in ("memory", "memory_versions")}
+    scrub = {"memory_id": fact["memory_id"], "version": str(fact["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    await asyncio.sleep(2.1)
+
+    def request(row: dict[str, Any], key: str, agent: str, asker: str) -> dict[str, Any]:
+        asked = RefusedChange(o.org, o.ns, row["memory_id"], key, int(row["version"]), "text", "x")
+        return change_requests.ask_row(
+            asked,
+            fingerprint=sha256_text(f"{key}:{asker}"),
+            requester=asker,
+            identity={"agent": agent, "user_id": "u", "session_id": "-"},
+            reason="it should say x",
+            base_sha256="",
+            asked_by="process:bot",
+            asked_agent="bot",
+            asked_session="",
+            now=naive_utc_now().replace(microsecond=0),
+        )
+
+    later = [request(fact, fact_key, "a", "on-fact"), request(card, card_key, "-", "on-card")]
+    await change_requests.put(later, ch=store)
+    asked = (
+        "SELECT count() FROM loom.memory_change_requests WHERE org = {o:String} "
+        "AND requester = {r:String}"
+    )
+
+    def held() -> dict[str, int]:
+        return {r: _count(ch_client, asked, o.org, r=r) for r in ("on-fact", "on-card")}
+
+    assert held() == {"on-fact": 1, "on-card": 1}
+    backup["memory_change_requests"] = _rows(ch_client, o.org, "memory_change_requests")
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert held() == {"on-fact": 1, "on-card": 1}, out
+
+
 async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(
     control_plane_url: str,
     mint_test_token: Any,

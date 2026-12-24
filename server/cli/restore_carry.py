@@ -440,6 +440,20 @@ _KEPT_HEADS = (
 )
 # The reason a kept head's entry names: the apply's row holds the caller's as a digest.
 KEPT_REASON = "restore-carry"
+# Every change request row the store holds on a key of the org a redaction marked a version
+# of, or an apply's `memory.redact` row names the head of (`_KEPT_HEADS`), each once.
+_HELD_REQUESTS = (
+    "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, "
+    "toString(memory_id) AS mid, toString(fingerprint) AS fp, requester, "
+    "toUnixTimestamp64Milli(asked_at) AS asked FROM loom.memory_change_requests "
+    "WHERE org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) IN ("
+    "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_versions "
+    "WHERE org = {org:String} AND (redacted_at IS NOT NULL OR memory_id IN ("
+    "SELECT toUUIDOrNull(JSONExtractString(subject, 'memory_id')) FROM loom.audit_log "
+    "WHERE org = {org:String} AND event_type = 'memory.redact' "
+    "AND JSONExtractBool(subject, 'restore_carry')))) "
+    "ORDER BY namespace, agent, user_id, session_id, memory_key, mid, fp, requester, asked"
+)
 # The shared versions a redaction scrubbed, every row of each in either table holding the
 # scrubbed value, with the sources each was promoted from and the next shared version of
 # its key (0 for none), as `redaction.shared_copies` reads them: a redaction purged their
@@ -1082,7 +1096,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     order the reads give them, each read to its end first (`_spooled`), so an entry's reads
     of its key run as it is given. A key's first entry names the shared copies of the key a
     redaction scrubbed (`_scrubbed_shared`) and the change request rows the store holds on
-    the key (`change_requests.held_rows`), which its redactions left, and its first of a
+    the key (`_held_requests`), which its redactions left, and its first of a
     version a typed record may copy the key's history in the store (`_key_history`): the
     apply reads them before the steps. An entry whose store's head may serve the version's
     value, or of a version a typed record may copy, carries the ids of the store's records
@@ -1106,7 +1120,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     sql = _REDACTIONS.format(
         served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
     )
-    shared: dict[tuple[str, str], list[list[Any]]] | None = None  # read on the first entry
+    shared: _KeyReads | None = None  # read on the first entry
     named: set[tuple[str, ...]] = set()
     records: dict[tuple[str, ...], list[Any]] = {}
     histories: dict[tuple[str, ...], list[Any]] = {}
@@ -1118,11 +1132,11 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         if record_key not in named:
             named.add(record_key)
             if shared is None:
-                shared = await _scrubbed_shared(ch, org)
+                shared = _KeyReads(await _scrubbed_shared(ch, org), await _held_requests(ch, org))
             source = promotion_source(org, namespace, *key)
             entry |= {
-                "shared": shared.get((namespace, source), []),
-                "requests_kept": await _held_requests(ch, org, namespace, key),
+                "shared": shared.copies.get((namespace, source), []),
+                "requests_kept": shared.requests.get(record_key, []),
             }
         schemas = entry.get("record_schemas") or []
         if not (entry["head_keeps"] or entry["head_value"] or schemas):
@@ -1161,14 +1175,31 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         yield await carried(_kept_head_entry(org, r), key)
 
 
-async def _held_requests(
-    ch: Any, org: str, namespace: str, key: tuple[str, str, str, str]
-) -> list[list[Any]]:
-    """The change request rows the store holds on a redacted key, which its redactions of
-    the key left (`change_requests.held_rows`): the apply leaves them in the copy."""
-    from server.memory.store import change_requests
+class _KeyReads(NamedTuple):
+    """What the export reads once of `org` for the first redaction entry of each key: the
+    shared copies a redaction scrubbed, by namespace and source (`_scrubbed_shared`), and
+    the change request rows the store holds, by namespace and key (`_held_requests`)."""
 
-    return [list(r) for r in await change_requests.held_rows(org, namespace, key, ch=ch)]
+    copies: dict[tuple[str, str], list[list[Any]]]
+    requests: dict[tuple[str, ...], list[list[Any]]]
+
+
+async def _held_requests(ch: Any, org: str) -> dict[tuple[str, ...], list[list[Any]]]:
+    """The change request rows the store holds on each key of `org` a redaction marked or
+    an apply kept the head of (`_HELD_REQUESTS`), by namespace and key: its redactions of
+    the key left them, and the apply leaves them in the copy (`purge_keys`'s `kept`), as
+    `change_requests.HeldRow` names a row."""
+    from server.core.ch_stream import stream_rows
+
+    held: dict[tuple[str, ...], list[list[Any]]] = {}
+    async for r in stream_rows(ch, _HELD_REQUESTS, {"org": org}):
+        key = tuple(
+            str(r[c]) for c in ("namespace", "agent", "user_id", "session_id", "memory_key")
+        )
+        held.setdefault(key, []).append(
+            [str(r["mid"]), str(r["fp"]), str(r["requester"]), int(r["asked"])]
+        )
+    return held
 
 
 def _kept_records(
@@ -3453,9 +3484,21 @@ def _asked_through(run: _Apply, e: dict[str, Any]) -> datetime:
 
 
 def _asked_kept(run: _Apply, e: dict[str, Any]) -> set[HeldRow]:
-    """The change request rows the store holds on the entry's key, which its redactions of
-    the key left (`change_requests.held_rows`): none of an older build's record."""
-    return run.requests_kept.get(_entry_key(e), set())
+    """The change request rows the store holds on the redacted keys of the entry's
+    namespace, which its redactions left (`_held_requests`): a redaction
+    deletes the requests on the profile keys built from the memory too, which the record
+    names on their own entries. Each names its memory id, so another key's match no row
+    of the entry's. None of an older build's record."""
+    where = (str(e["org"]), str(e["namespace"]))
+    return {r for key, rows in run.requests_kept.items() if key[:2] == where for r in rows}
+
+
+def _promoted_by(e: dict[str, Any]) -> int:
+    """The last version stamp (`next_version`'s epoch ns) a shared copy promoted by the
+    entry's redaction carries, within the clocks' bound (`clock_skew`): a copy of its text
+    promoted past it that the record does not name is a later promotion, which the store's
+    redaction left (`_scrub_shared_copies`)."""
+    return _second_end_ns(_at(e["at"]) + clock_skew())
 
 
 def _asked_margin() -> timedelta:
@@ -4002,6 +4045,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         shared_used=used,
         requests_through=_asked_through(run, e),
         requests_kept=_asked_kept(run, e),
+        shared_promoted_by=_promoted_by(e),
     )
     _take_requests(run, e)  # the call deleted the key's
     _take_shared(run, used, e)
@@ -4163,6 +4207,7 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
                 shared_carried=_shared_left(run, e),
                 shared_bounds=run.shared.get(_entry_key(e), []),
                 shared_used=used,
+                shared_promoted_by=_promoted_by(e),
             )
             run.taken.update(_taken_by(e))
             _take_shared(run, used, e)
