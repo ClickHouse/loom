@@ -489,7 +489,7 @@ async def test_a_check_and_a_dry_run_compile_their_rules_off_the_loop(
     _sampling(monkeypatch, [_ticket("https://tracker.example.com/acme/41", "ENG-12")])
     p = _profile(extractors=[BARE, TICKET], container=CONTAINER)
 
-    async def unchecked(*_: Any) -> None:
+    async def unchecked(*_: Any, **__: Any) -> None:
         return None
 
     for step in ("check", "dry run"):
@@ -953,7 +953,8 @@ async def test_extractors_run_off_the_loop_and_keep_it_responsive(
 
     monkeypatch.setattr(item_links_write, "contribute", beating)
     await item_links_write.on_wave([stored(r) for r in rows])
-    assert len(ran_on) == 3 * items and loop_thread not in ran_on
+    assert len(ran_on) == len(item_links_write._CONTRIBUTORS) * items
+    assert loop_thread not in ran_on
     assert compiled_on and loop_thread not in compiled_on
     assert cache_reads_off_loop == []
     assert lags and max(lags) < 0.05

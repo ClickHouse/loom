@@ -92,7 +92,8 @@ session was served:
 
 1. the keys the plugin kept for the session (`served_keys` on `memory.set_from_messages`);
 2. the keys the session's reads served under its run, from [read receipts](../../architecture/read-receipts.md):
-   the session start pack, prompt recall and file context.
+   the session start pack, prompt recall, a subagent's recall, the lookup after a failed
+   command and file context.
 
 Of the newest of those keys (32 from each source), the ones whose row shares a word with
 what the user said in the window are shown, the most shared words first. A head is the

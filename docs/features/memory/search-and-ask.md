@@ -918,8 +918,9 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.
 - **A row attested moments ago can be absent from a `reviewed_only` search** until its
-  search copy carries the attestation; the vector reconcile worker repairs a copy that
-  missed it.
+  search copy carries the attestation: `memory.verify` writes it there after it answers,
+  and `memory.proposal_decide` before it answers an acceptance. The vector reconcile
+  worker repairs a copy that missed it.
 
 ## Related
 

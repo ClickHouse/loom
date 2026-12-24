@@ -8,8 +8,9 @@ in the text, and the rules Loom ships. It then covers the
 [relation registry](#relation-registry): what each relation a link can name means in a
 namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
 derivation record are stored in; the [addresses](#addresses) and address keys they name;
-how `knowledge.get` [reads an item's links](#reading-links); and how
-[erasure](#erasure) and a privacy purge remove them.
+how `knowledge.get` [reads an item's links](#reading-links); the typed
+[facets](#facets) a source profile reads of its items; and how [erasure](#erasure) and a
+privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -461,14 +462,15 @@ live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
 | `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`       |
 | `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | the link writer           |
 | `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv` |
-| `document_facets`      | typed field value of an item, keyed by field and value                                | no writer yet             |
+| `document_facets`      | typed field value of an item, keyed by field and value                                | the link writer           |
 | `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
 | `item_derivations`     | item: the revision, digests and counts of its last derivation                         | the link writer           |
 | `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | no writer yet             |
 
 `server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
 `address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`), and holds the
-link writer's statements.
+link writer's statements; `server/knowledge/store/document_facets.py` builds and reads
+the facet rows.
 
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
@@ -594,23 +596,25 @@ than the item states, never fewer.
 A source's removal retracts what the source's items own before the removal is recorded
 (`retract_source`), over the items whose derivation record the source wrote and that is
 `pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
-Then, a page of items at a time in address order, three more tombstone each live link of
-the source classes, then each alias, then mark the page's records still `pending`
-`retracted`. Each statement of a page reads only the page's range of addresses and its
-items' rows. A page holds as many items as three million link rows allow (the tombstones
-and their end rows, `RETRACT_PAGE_ROWS`). The first page of an attempt counts each item at
-the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links an
-unchanged item holds (`first_page`), so it fits the tightest bound a statement of it runs
-under: the per-statement bound of the turn lease or claim it runs in
+Then, a page of items at a time in address order, four more tombstone each live link of
+the source classes, then each alias, then each facet value, then mark the page's records
+still `pending` `retracted`. Each statement of a page reads only the page's range of
+addresses and its items' rows. A page holds as many items as three million rows of one
+statement allow (`RETRACT_PAGE_ROWS`): a link's tombstone and its two end rows, a facet
+value's tombstone and its item-keyed copy. The first page of an attempt counts each item
+at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
+an unchanged item holds (`first_page`), so it fits the tightest bound a statement of it
+runs under: the per-statement bound of the turn lease or claim it runs in
 (`leases.statement_bound`: 9 s under a 60 s document claim or sources lease, 18 s under
 the two-minute turn lease), or the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a
-removal's own retraction. Each next page counts
-each item at the link rows per item of the page before, with at most four times its items
-and at most 50,000 (`next_page`). A dense run of items after a sparse one can still meet a
-page too large and be cut. A failed statement leaves the records of its page and of the
-pages after it `pending`. The retry starts at that page with a first page again and keeps
-what the failed attempt finished, so retries converge, and a removal that already ran
-writes no row. While the source stays, its syncs derive the items left again
+removal's own retraction. Each next page counts each item at the rows per item of the
+page before's largest statement, with at most four times its items and at most 50,000
+(`next_page`), so items with many facet values and few links do not grow a page past
+the bound. A dense run of items after a sparse one can still meet a page too large and
+be cut. A failed statement leaves the records of its page and of the pages after it
+`pending`. The retry starts at that page with a first page again and keeps what the
+failed attempt finished, so retries converge, and a removal that already ran writes no
+row. While the source stays, its syncs derive the items left again
 as they do a failed wave's. A record a wave wrote `current` while a page's statements
 ran stays `current`, since the wave's rows may have landed after the tombstones read, so
 the next pass selects it. The statements go with no deduplication token, and each
@@ -803,9 +807,9 @@ its relation alone made strong.
 registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
 switches, the field rules, the container rule, the version, the digest and the key kinds
 its extractors declare, `key_kinds`, which a search's source filter reads), `trust`
-(one row per entry, its position kept) and `reference` (one row per extractor, its
-canonical JSON and position), all in `PROFILE_RULE_KINDS`, which the exclusion reader
-skips. A source with no row of its id runs the defaults at version 0. A reader takes the
+(one row per entry, its position kept), `reference` (one row per extractor, its
+canonical JSON and position) and `facet` (one row per [facet rule](#facets)), all in
+`PROFILE_RULE_KINDS`, which the exclusion reader skips. A source with no row of its id runs the defaults at version 0. A reader takes the
 rows of the source's own id alone, as an exclusion rule's reader does, so rows a retired
 source left under its name are no later source's, which starts from the defaults, and an
 apply writes them removed. An apply runs under the namespace's sources lease: it reads
@@ -964,11 +968,11 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `read_in_part` once, plain and under its label, and its asserter is held, so the write
   keeps the live links it did not state again as stored.
 - **Keys.** A write whose stored row names the sync as its author, as the derive's
-  `_sourced` reads it (the sync's own, or a rechunk or reindex of a synced item's
-  unchanged text, which `writes._author_for` leaves to the sync), keys its chunks before
-  it takes the source's claim (`key_outputs.keyed`): the item's profile as the derive
-  reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for a
-  range check of a key output, the highest numbers stored in its container
+  `written_by_source` reads it (the sync's own, or a rechunk or reindex of a synced
+  item's unchanged text, which `writes._author_for` leaves to the sync), keys its chunks
+  before it takes the source's claim (`key_outputs.keyed`): the item's profile as the
+  derive reads it (`key_outputs.key_profile`, through `source_profile.for_item`) and, for
+  a range check of a key output, the highest numbers stored in its container
   (`source_profile.known_numbers`), then `extraction.key_matches`, the derive's scan of
   the body under the same filters and order for the extractors with a key output, which
   share a match limit, a scan budget and, for the rules a deployment wrote, 8,192
@@ -1415,7 +1419,7 @@ lap starts (`domain.item_derive.due`):
 - as a backfill, when the profile's version passes the version the last lap targeted:
   an apply that changed the profile;
 - as a catch-up, while no lap runs, when the class digests this build applies
-  (`applied_classes`: `links`, `extractors` and `keys`) differ from those the last lap
+  (`applied_classes`: `links`, `extractors`, `facets` and `keys`) differ from those the last lap
   targeted: the first lap once the link writers run, a build that applies a new class,
   or a new version of a shipped extractor.
 
@@ -1562,6 +1566,114 @@ whose waves fail at every check never hold it in place; one that reads to the la
 record leaves the next to start from the first. A repair that fails files nothing, so
 the next one starts where it did.
 
+## Facets
+
+A source profile's `facets` (`server/knowledge/domain/facets.py`) are rules that read
+typed field values of each item, such as a severity, a component or a time to
+resolve, from its stored copy. They write no link: the `facets` contributor of the link
+writer (`server/knowledge/app/facet_rules.py`) runs beside the link contributors, under
+its own class digest, and its rows go to `loom.document_facets`.
+
+**Rules.** A rule names its `id`, the `field` it sets, its `type`, and where its raw
+values are read (`rule.kind`):
+
+| Kind        | Raw values                                                                                   |
+| ----------- | -------------------------------------------------------------------------------------------- |
+| `field`     | the value at a dotted metadata path; a list gives one value a member                         |
+| `label_map` | each label of a metadata list that an entry matches, exactly or as a prefix, as its value    |
+| `path_map`  | each path of a metadata field or a section's lines, as the entry with the longest prefix     |
+| `template`  | the first line under a heading of the first generation whose headings all appear in the text |
+| `title_tag` | bracketed tags in the title, mapped by entries or kept as written                            |
+| `section`   | the listed headings that appear, or the lines under them, each through an optional pattern   |
+| `derived`   | other facets of the item: `duration` between two datetimes, or `first_of` the inputs         |
+| `capture`   | an RE2 pattern's matches in the title or the text, outside code; the first by default        |
+
+The non-derived rules run in profile order, then the derived ones, and the first rule
+that yields a value wins its field, so a later rule of the same field is a fall-through.
+Each raw value is parsed to its type and stored in canonical text, with a typed column
+for ordering: `keyword` (at most 256 characters), `enum` (one of the rule's `values`,
+matched without case, stored as listed), `number`, `version` (`1.2.3`, its parts kept),
+`datetime` (UTC, 1900 to 2299), `duration` (seconds, from a number or ISO 8601),
+`boolean`, `person` (a person's entity address) and `address`. A rule with `multi` off
+holds its first value and counts each other one it reads as `multi`. Rules are data: the
+module holds no label, heading or taxonomy. A value is never read from a passage the
+stored text hides, nor by a `capture` rule from a fenced block or an inline code span of
+the text, and a heading inside a hidden passage opens no section. A derive reads the
+text, its sections and its code only for the rules that read them, so a profile of
+metadata and title rules makes no pass over the text.
+
+**Drops.** A raw value that is not stored is counted under its rule and reason:
+`empty`, `too_long` (a keyword, person or address past 256 characters), `enum_unknown`,
+`type_invalid`, `out_of_range`, `contact_dropped` (a person or address that holds a
+contact, plain or percent-encoded), `multi`, `cap` (past
+`LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX`, 64 by default, in profile order, and a value of a
+rule past as many distinct ones as that bound, all the rule could keep, counted each
+time the rule reads it and never held; a repeat of a held value is no drop),
+`pattern_unloadable` and `code_unknown` (a `capture` match in the text past the point
+where the scan for code stopped at its bound of 10,000 marks, so whether it lies in code
+is not known).
+An item no generation of a template rule matched counts `template_unmatched`. An item's
+derivation record counts `facet:<reason>`, and a stored rule of a kind this build does
+not read counts `facet:rule_unknown` on each record; the sync state answers
+`facets_written`, `facets_dropped` and `facet_rules`, each rule's `written`, `dropped`
+and `unmatched` over the last pass.
+
+**Checks.** An apply or a dry run refuses (422 `VALIDATION_FAILED`) more rules than
+`LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX` (256; `facet_rules_max`), counting the
+stored rules of a kind this build does not read, a rule that takes the id of one of
+those (`facet_id_unread`), an enum without values (`facet_enum_values`), a derived rule
+whose input no rule before it sets, or a `duration` that does not read two datetime
+fields (`facet_derived_input`), a pattern RE2 refuses (`facet_pattern`), and a field two
+rules declare with two types (`facet_field_type`). Each rule is a `facet` row of the
+profile (`p_facet_<id>`), its JSON without defaults and its position. A row of a kind
+this build does not read is kept across an apply at its place among the rules this
+build reads: a stored rule stays on its side of it unless the change puts it past a
+stored rule on the other side, a new rule joins the stored rule after it, and the row
+moves only when a rule before it takes its position. A later build so reads every rule
+in its order. The patterns compile once per facet digest, and a path map's lookup is
+built with them.
+
+**Writes.** The `facets` class digest covers `facets` and `trust`, and is empty with no
+rule, so a source without facets starts no lap. A derive reads each owner's live facet
+values in one keyed read of `loom.document_facet_items` and replaces them by the wanted
+ones (`facet_diff`, keyed `(field, value)`): a new value is inserted, one whose type,
+rule, explain, source or writer changed is written again past its version, and a live
+value no longer wanted is tombstoned with its owner's identity kept. The revision is
+not compared, so an unchanged item writes nothing at any revision. A value written by
+a stored rule of a kind this build does not read is a later build's, and a derive keeps
+it; a build whose derive runs no facets contributor reads and writes no facet row. The
+rows go to `loom.document_facets` only; the view fills the item-keyed table. An item's
+deletion, a source's removal and a profile with no facet rule tombstone the values it
+holds, and a pushed item and a declaration item write none.
+
+**Reads.** `knowledge.get` answers `facets` for a live item a source's sync wrote, as
+the derive tells (its writer and its source tags), by field, each field's values sorted,
+at most `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX`, in one keyed read beside its other reads,
+so a mirrored copy's facets are served exactly when its text is. With
+`explain: "facets"` it answers `facet_explain`: each value's rule, input
+(`metadata.<path>`, `title`, `text` or `derived`), the map entry, template generation
+or derived inputs, and, when the value was read from the revision served, its span and
+up to 160 characters of the served text there. A value was read from the revision
+served when it was written at it, or written before it and given again unchanged by a
+derive of it whose record read every stored rule. The item's derivation record is read
+first, then the values, each with sequential consistency: a derive writes its facet
+rows before its record, so the values hold every row of the derive the record names. A
+value of a later revision than the one served, which a derive may write after the
+item's read, has neither span nor excerpt. A text span is an offset into the text the
+answer serves, so it counts no passage the answer leaves out, and a value such a
+passage overlaps has neither span nor excerpt. A failed read leaves
+`facets` and `facet_explain` out and names `facets_unread` in `degraded`. The dashboard
+shows them beside an item's properties.
+
+**Dry run.** A profile dry run lists each sampled item's facet values under the change,
+added and removed first, at most 50 an item, with the totals `facets_added`,
+`facets_removed`, `facets_unchanged` and `facets_dropped`, and drops by
+`facet:<rule id>:<reason>`. `facets_dropped` counts the values dropped, as the sync
+does: a template that matched no generation is listed among an item's drops
+(`template_unmatched`) and drops no value. It writes nothing, and reads each item as a
+read serves its text (`source_profile._as_served`), so a passage a read leaves out gives
+no value.
+
 ## Erasure
 
 The census lists all eight tables, so the residue check reads each one
@@ -1644,6 +1756,21 @@ version and a new shipped rule each ship with a fleet gate, as a migration marke
 the link writers, under which a build runs the change only once every live replica
 ships it. Every shipped rule is at version 1, and no such gate exists yet.
 
+A build that predates facets writes no facet row and retracts none. Its derivation
+records hold no `facets` digest, so once every replica runs a build with facets, each
+item such a build derived is behind and derived again. An item's deletion it runs
+leaves the item's facet values live, which no read serves: `knowledge.get` reads facets
+only for a live item. A person's edit of a synced item it runs leaves them live too,
+and no read serves them either: `knowledge.get` reads facets only for an item a
+source's sync wrote, as the derive tells. A source's removal it runs with
+`delete_documents: false` marks the items' records `retracted` and leaves their facet
+values live, and `knowledge.get` serves them with the documents it keeps: the source is
+gone, so no removal by this build selects those items again. A later write of the
+address or a purge replaces or removes these residues, and so does this build's
+deletion of a kept document. Such a build names `explain` in `ignored_args` and answers
+neither `facets` nor `facet_explain`: the dashboard then lists no facets, or says that
+the server does not explain them.
+
 A rollback below migration 324 after rows were written leaves a gap. While any live
 replica is behind, `may_hold_rows` reads closed, so a deletion, a source's removal or a
 move retracts nothing, and the earlier build retracts nothing either. The rows those
@@ -1716,6 +1843,13 @@ crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
   `digest_current`, `encode`, `decode`.
 - `server/knowledge/domain/extraction.py`: `CompiledExtractor`, `ContainerSpec`,
   `container_of`, `item_facts`, `highest_numbers`, `mention_address`, `contribute`.
+- `server/knowledge/domain/facets.py`: `FacetRule` and its rule kinds, `parse_rule`,
+  `parse`, `extract`, `FacetResult`, `facet_diff`.
+- `server/knowledge/app/facet_rules.py`: `facets_contributor`.
+- `server/knowledge/app/facet_reads.py`: `read_facets` and `item_facets`, a fetch's
+  facets and their explanation.
+- `server/knowledge/store/document_facets.py`: `facet_row`, `owned_row`, `live_facets`,
+  `insert_facets`, `item_facets`.
 - `server/knowledge/domain/item_keys.py`: `KeySpan`, `KEY_KIND_CHARS_MAX`, `key_value`,
   `spans_of`, `assign`.
 - `server/knowledge/app/key_outputs.py`: `Keyed`, `KeyProfile`, `key_profile`, `keyed`,
@@ -1723,8 +1857,8 @@ crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
 - `server/knowledge/domain/declared_links.py`: `declared`, `stated`.
 - `server/knowledge/domain/trust_policy.py`: `Origin`, `origin_of`, `decide`.
 - `server/knowledge/app/source_profile.py`: `for_sources`, `read`, `for_item`,
-  `validate`, `validate_extractors`, `compiled_extractors`, `extraction_contributor`,
-  `known_numbers`, `apply`, `preview`.
+  `validate`, `validate_extractors`, `validate_facets`, `compiled_extractors`,
+  `compiled_facets`, `extraction_contributor`, `known_numbers`, `apply`, `preview`.
 - `server/knowledge/app/source_governance.py`: `_retired_links`, the governance pass's
   retraction of what a source removed in the last day still holds.
 - `server/knowledge/app/item_links_read.py`: `scope_for`, `authority_terms`,

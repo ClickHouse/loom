@@ -30,8 +30,7 @@ from typing import Any, Final, Literal
 
 from server.core.errors import ValidationError
 from server.knowledge.domain import reference_rules, source_fields, trust_policy
-from server.knowledge.domain.addresses import entity_address, is_person_address
-from server.knowledge.domain.declared_links import holds_contact
+from server.knowledge.domain.addresses import entity_address, holds_contact, is_person_address
 from server.knowledge.domain.item_links import (
     Authority,
     Basis,

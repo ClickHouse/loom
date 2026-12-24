@@ -2,11 +2,11 @@
 
 A source's link profile says which of its items' metadata fields name other items,
 people or entities, whether the URLs in their text are links, which references in their
-text its extractors read, and which of those links are strong. Each item's links are
-derived from its stored copy, so agents can follow an issue to the change that fixed
-it, or a page to the pages it cites, without reading the text again. This guide edits a
-profile on the dashboard, the server CLI and HTTP, previews each change before it is
-written and applies it.
+text its extractors read, which of those links are strong, and which typed field values
+(facets) each item carries. Each item's links and facets are derived from its stored
+copy, so agents can follow an issue to the change that fixed it, or read an incident's
+severity, without reading the text again. This guide edits a profile on the dashboard,
+the server CLI and HTTP, previews each change before it is written and applies it.
 
 A profile belongs to a source that the server syncs. A source assigned to a worker takes
 none, and no link of its items is derived from their fields or text: its items are its
@@ -22,6 +22,7 @@ worker's.
 | `trust`        | `[]`    | Trust entries: the origins whose links are strong                                |
 | `extractors`   | `[]`    | Reference extractors: rules that find references in each item's title and body   |
 | `container`    | `null`  | How an item's own container and number are read from its address                 |
+| `facets`       | `[]`    | Facet rules: typed field values read of each item                                |
 
 A change is a patch. Each key sent replaces that part of the stored profile, a key left
 out keeps what is stored, and `[]` clears a list. So a change of one field rule sends
@@ -240,6 +241,65 @@ the key kind in `kinds` looks the query's terms up as its keys, so `search.query
   ([apply, backfill and cancel](#apply-backfill-and-cancel)). Keys are not part of what
   is embedded, so a write that only changes keys reuses every stored vector.
 
+## Facets
+
+A facet rule reads one typed field of each item, such as a severity, a component, a
+version or a time to resolve, and `knowledge.get` returns the item's values by field
+(`facets`). A rule names its `id`, the `field` it sets, the value `type`, and where the
+raw values are (`rule.kind`):
+
+| Kind        | Reads                                                                                |
+| ----------- | ------------------------------------------------------------------------------------ |
+| `field`     | the value at a dotted metadata path (`path`); a list gives one value a member        |
+| `label_map` | the labels of a metadata list (`path`, default `labels`) that an entry matches       |
+| `path_map`  | file paths of a metadata field or a section's lines, by the longest matching prefix  |
+| `template`  | the first line under a heading, for the first generation whose headings all appear   |
+| `title_tag` | bracketed tags in the title, such as `[P1]`, mapped by `entries` or kept as written  |
+| `section`   | which listed headings appear (`take: heading`), or the lines under them (`lines`)    |
+| `derived`   | other facets: `duration` from a start to an end datetime, or `first_of` the inputs   |
+| `capture`   | an RE2 pattern's first match, or every match, in the title or the text, outside code |
+
+A map entry lists the texts it `match`es and the `value` they give. A `label_map` or
+`title_tag` entry matches a text exactly, or as a prefix with `prefix: true`; a
+`path_map` entry always matches as a prefix and takes no `prefix`. A `section` or
+`capture` pattern takes the group named `value`, else the first group, else the whole
+match. The value types are `keyword`, `enum` (with its `values`, matched without case),
+`number`, `version`, `datetime`, `duration` (seconds, or ISO 8601 such as `P1DT2H`),
+`boolean`, `person` (a person's entity address) and `address`. `multi: false` keeps the
+first value and counts each other one it reads as `multi`.
+
+- **Order.** The first rule that gives a field a value wins it, so a later rule of the
+  same field is a fall-through. `derived` rules run after the others, and their inputs
+  must be set by rules before them.
+- **Drops.** A raw value that does not parse to its type is dropped and counted under
+  its rule, never stored as text: `empty`, `too_long` (a keyword, person or address past
+  256 characters), `enum_unknown`, `type_invalid`, `out_of_range` (a negative duration, a
+  datetime outside 1900 to 2299), `contact_dropped` (a person or address that holds a
+  contact, plain or percent-encoded), `multi`, and `cap`, a value past the item's
+  `LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX` (64 by default), in profile order. A rule holds
+  no more distinct values than that bound, and counts each further one as `cap` each
+  time it reads it. A value is never read from a passage the text hides, and a heading
+  there opens no section. A `capture` match past the first 10,000 code marks of a text
+  is dropped as `code_unknown`, since whether it lies in code is not known.
+- **Checks.** A profile holds at most 256 facet rules
+  (`LOOM_KNOWLEDGE_FACET_RULES_PER_SOURCE_MAX`), counting any stored rule of a kind the
+  server does not read, which a later version wrote and the server keeps. An apply or a
+  dry run refuses a rule that takes the id of such a rule (`facet_id_unread`), an enum
+  without values (`facet_enum_values`), a derived input no earlier rule sets
+  (`facet_derived_input`), a pattern RE2 refuses (`facet_pattern`) and a field declared
+  with two types (`facet_field_type`).
+- **When.** Each item's facets are derived with its links: the sync writes them for the
+  items it stores, and the backfill after an apply for the stored ones. An unchanged
+  item's values are not written again. An item an agent or a person writes, and a
+  worker's copy, get none.
+
+`knowledge.get` with `explain: "facets"` also answers `facet_explain`: for each value,
+its rule, what it read (`metadata.<path>`, `title`, `text` or `derived`), and the map
+entry, template generation or derived inputs that gave it. A value read from the
+revision the answer serves also has its span in the title or the text the answer serves
+and up to 160 characters of the text there. The dashboard shows an item's facets beside
+its properties, with **Explain**.
+
 ## Trust
 
 A link is strong when a trust entry matches its origin or, for a field rule's link, when
@@ -276,22 +336,26 @@ that give a key, those that give none (`key_too_long`, `key_capped`), the candid
 hidden passage the preview reads (a hidden slide or sheet, or one a person showed to
 agents; `key_hidden`, counted before the exclusions, validators and repeats are checked)
 and the extractors whose scan stopped short (`key_read_in_part`); an item with a key is
-listed even when its links do not change. The preview reads each item as an agent reads
+listed even when its links do not change. With a facet rule, each item lists its facet
+values under the change, added and removed ones first, up to 50, and what each facet rule
+dropped by reason, and the totals count `facets_added`, `facets_removed`,
+`facets_unchanged` and `facets_dropped`. The preview reads each item as an agent reads
 it: a [hidden passage](../features/knowledge.md#hidden-text) no person showed to agents
-gives no match, link, key or count, and the characters a match or key names count in that
-text. Applying the change still derives links from the whole stored text, so the preview
-may list fewer links than a write under the change adds. A range check in a preview reads
-the highest number among the sampled items you can read. A dry run leaves a
-[read receipt](../architecture/read-receipts.md) of each item it lists, as a read of the
-item would. A writer of the namespace may preview a change, and a namespace administrator
-applies it. A refused rule names its place, such as `profile.links[1].relation`. A change
-that sends neither `extractors` nor `container` does not check the stored extractors
-again, which passed when they were stored: it is refused only for a field rule that takes
-an extractor's id, or for turning `person_edges` off while an extractor names people.
+gives no match, link, key, facet value or count, and the characters a match or key names
+count in that text. Applying the change still derives links from the whole stored text,
+so the preview may list fewer links and facet values than a write under the change adds.
+A range check in a preview reads the highest number among the sampled items you can read.
+A dry run leaves a [read receipt](../architecture/read-receipts.md) of each item it
+lists, as a read of the item would. A writer of the namespace may preview a change, and a
+namespace administrator applies it. A refused rule names its place, such as
+`profile.links[1].relation`. A change that sends neither `extractors` nor `container`
+does not check the stored extractors again, which passed when they were stored: it is
+refused only for a field rule that takes an extractor's id, or for turning `person_edges`
+off while an extractor names people.
 
 The dry run also counts the stored items the apply's backfill would examine and names
 the profile classes whose digests change (`backfill`). A preview that changes no link,
-extractor or key output answers no items, and so does a preview of a
+extractor, key output or facet rule answers no items, and so does a preview of a
 [mirrored](../features/knowledge.md#who-reads-a-sources-copies) source, whose counts are
 not shown.
 
@@ -336,16 +400,17 @@ change the profile from a server of that release.
 
 Library → **Sources** → a source's details → **Content** holds **Link profile** for a
 namespace administrator: the two switches, the **Field rules**, **Trust**,
-**Extractors** and **Container** lists, and **Dry run** and **Apply**. **Add rule**
-opens the list's template as JSON, and a row's menu edits or removes the rule; in
-**Extractors** it also offers each rule Loom ships that the profile does not name, added
-by its id. **Container** holds one rule, and removing it clears the key. **Content** also
-lists the extractors the stored profile runs, with what each matched, linked and dropped
-since its version first ran, and the items its scan read in part. **Dry run** sends only
-the keys you changed, and its preview marks each match in its context with its outcome
-and lists each item's **Keys**, with "+N more" past the 20 listed, and says how many
-items the apply would re-derive; **Apply** is enabled once a dry run of exactly those
-changes succeeded, and any edit asks for a new one.
+**Extractors**, **Container** and **Facets** lists, and **Dry run** and **Apply**.
+**Add rule** opens the list's template as JSON, and a row's menu edits or removes the
+rule; in **Extractors** it also offers each rule Loom ships that the profile does not
+name, added by its id, and in **Facets** a template of each rule kind. **Container**
+holds one rule, and removing it clears the key. **Content** also lists the extractors
+the stored profile runs, with what each matched, linked and dropped since its version
+first ran, and the items its scan read in part. **Dry run** sends only the keys you
+changed, and its preview marks each match in its context with its outcome and lists each
+item's **Keys**, with "+N more" past the 20 listed, and says how many items the apply
+would re-derive; **Apply** is enabled once a dry run of exactly those changes succeeded,
+and any edit asks for a new one.
 
 While a backfill runs, the source's row in the list reads `Re-deriving 1,200 / 5,000`
 when no sync progress is shown, and **Coverage** in its details shows the backfill's
@@ -364,8 +429,11 @@ loom knowledge source update --namespace eng --name tickets --profile-file profi
 ```
 
 Without `--apply` the update is a dry run and prints the preview, with one
-`key error_code:62 12-20` line for each key an item would get and, when the answer
-counts any, a `backfill: 5,000 items` line for the stored items the apply would examine;
+`key error_code:62 12-20` line for each key an item would get, one
+`+ facet severity=SEV-2  (severity)` line for each facet value it gains (`-` for one it
+loses), one `dropped severity: enum_unknown 1` line for each facet rule and reason that
+dropped a value and, when the answer counts any, a `backfill: 5,000 items` line for the
+stored items the apply would examine;
 the apply prints `backfill: started for profile version 3` when it starts one. `--json`
 prints the answer as JSON. The file is sent alone: an update that also changes items,
 tags or another setting, or that gives `--dry-run`, `--apply` or `--json` without the
@@ -457,8 +525,115 @@ Stop writing links from a source, keeping its rules:
 { "link_edges": false }
 ```
 
+## Facet recipes
+
+Read an item's component from its labels, and fall through to the paths of the files it
+changed when no label names one:
+
+```json
+{
+  "facets": [
+    {
+      "id": "component_label",
+      "field": "component",
+      "type": "keyword",
+      "rule": {
+        "kind": "label_map",
+        "entries": [
+          { "match": ["comp-billing", "billing"], "value": "billing" },
+          { "match": ["comp-search"], "prefix": true, "value": "search" }
+        ]
+      }
+    },
+    {
+      "id": "component_path",
+      "field": "component",
+      "type": "keyword",
+      "rule": {
+        "kind": "path_map",
+        "input": { "source": "field", "path": "files" },
+        "entries": [
+          { "match": ["src/billing/"], "value": "billing" },
+          { "match": ["src/search/", "src/search/index/"], "value": "search" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Read a severity from two generations of an incident template, the newer one first:
+
+```json
+{
+  "facets": [
+    {
+      "id": "severity",
+      "field": "severity",
+      "type": "enum",
+      "values": ["SEV-1", "SEV-2", "SEV-3"],
+      "rule": {
+        "kind": "template",
+        "generations": [
+          { "id": "v2", "detect": ["Impact", "Severity"], "heading": "Severity" },
+          { "id": "v1", "detect": ["Summary", "Priority"], "heading": "Priority" }
+        ]
+      }
+    }
+  ]
+}
+```
+
+An item that matches neither generation is counted `template_unmatched` under the
+rule, and gets no severity.
+
+Compute the time to resolve from two metadata times, in seconds:
+
+```json
+{
+  "facets": [
+    {
+      "id": "opened",
+      "field": "opened_at",
+      "type": "datetime",
+      "rule": { "kind": "field", "path": "created" }
+    },
+    {
+      "id": "closed",
+      "field": "resolved_at",
+      "type": "datetime",
+      "rule": { "kind": "field", "path": "resolved" }
+    },
+    {
+      "id": "resolve_time",
+      "field": "time_to_resolve",
+      "type": "duration",
+      "rule": { "kind": "derived", "op": "duration", "inputs": ["opened_at", "resolved_at"] }
+    }
+  ]
+}
+```
+
+Read the first version an item's text says it was fixed in:
+
+```json
+{
+  "facets": [
+    {
+      "id": "fixed_in",
+      "field": "fixed_in",
+      "type": "version",
+      "rule": { "kind": "capture", "pattern": "[Ff]ixed in (?P<value>v?[0-9]+(?:\\.[0-9]+)*)" }
+    }
+  ]
+}
+```
+
+A version is stored as written (`v2.4.1`), and a text that is not one, such as `next`,
+is dropped as `type_invalid`.
+
 ## Related
 
 - [Links](../architecture/links.md#profiles-and-trust): how profiles are stored, derived
-  and checked.
+  and checked, and [facets](../architecture/links.md#facets).
 - [Knowledge documents](../features/knowledge.md#link-profiles).

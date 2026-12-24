@@ -479,13 +479,21 @@ def begin_request() -> RequestWork:
 
 
 def begin_call() -> None:
-    """`begin_request` for one MCP entry that writes a ledger row (a `tools/call`, an
-    `initialize`, a primer read for the `loom` prompt or `loom_activate`, and a token
-    refusal's row), and the request-scoped state a batch would carry over: it runs its
-    entries in one task, so the previous entry's hint, traffic class, consumer, run,
-    budget shape and source would otherwise ride every later row. Each HTTP request
-    runs in its own context."""
+    """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
+    over: it runs its entries in one task, so the previous entry's hint, traffic class,
+    consumer, runs, budget shape, source, read scope and request tag would otherwise ride
+    every later row, audit row and statement. Each HTTP request runs in its own context.
+
+    `mcp._dispatch_request` calls it for each message it serves, and a token refusal's
+    row in a context of its own. A `tools/call` runs it twice: `mcp_call._call_tool`
+    begins its call again because unit tests call it directly and its gates read the
+    work bag this binds. In between, the dispatch binds only the token, which this leaves
+    bound, and the token's consumer, which the call binds again: `loom_activate` before
+    its primer, any other tool from its arguments."""
     from server.core import source_context
+    from server.core.ch import set_query_tag
+    from server.core.logging_config import request_id_var
+    from server.identity.domain.read_scope import clear_request_read_filters
     from server.observability.budget_shape import note_budget_shape
     from server.observability.consumer import set_current_consumer
     from server.observability.ledger import set_hint_context
@@ -506,6 +514,11 @@ def begin_call() -> None:
     set_claim_stamped(False)
     note_budget_shape("")
     source_context.note("")
+    # The gate binds a call's own scope; a row filed with none takes the token's alone.
+    clear_request_read_filters()
+    # An entry that files a row tags its statements with its own id (`bind_request`).
+    request_id_var.set(None)
+    set_query_tag("")
 
 
 async def emit_budget_violation(
