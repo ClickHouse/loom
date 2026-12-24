@@ -150,12 +150,17 @@ async def test_an_orgs_deletion_pages_on_the_readers_array(
 ) -> None:
     """Rows that differ only in `subjects`, some of whose elements the array's text form
     quotes, go one a batch, in key order: each cursor reads back as the array it was taken
-    from (a `"null"` element as the string, not a NULL, which would sort after it). Another
-    org's row stays."""
+    from (a `"null"` element as the string: a cursor of `{NULL}` sorts after the next row,
+    which the walk would then skip). Another org's row stays."""
     async with _authority(monkeypatch) as admin:
         row = _read("run:a", "r1")
         # In key order.
-        readers: tuple[list[str], ...] = ([], ["ana lee", 'o"brien, {x}\\y'], ["null"])
+        readers: tuple[list[str], ...] = (
+            [],
+            ["ana lee", 'o"brien, {x}\\y'],
+            ["null"],
+            ["nz"],
+        )
         await run_reads_pg.insert([{**row, "subjects": s} for s in readers])
         await run_reads_pg.insert([{**row, "org": "beta"}])
         (batch,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.run_reads"]
