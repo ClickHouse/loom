@@ -486,6 +486,15 @@ owed whether or not a cross-repository answer lists the repository under
 `calls_not_extracted`: that cause names only a repository that holds no call, reference or
 import at all, so one that also holds TypeScript, Python, Go or IDL code is not named.
 
+Terraform and HCL definitions are named as Terraform's expressions spell them
+(`var.region`, `local.tags`, `module.vpc`, `aws_s3_bucket.logs`) after their module, the
+file's directory with `.` between its parts: `var.region` of
+`infra/modules/vpc/variables.tf` is `infra.modules.vpc::var.region`. The files at the top
+of the repository are the module `.`, so `var.region` of `main.tf` is `.::var.region` and
+that of `root/variables.tf` is `root::var.region`. A reference binds to the definition in
+its own file, else to the one definition of its name in the repository; a reference in
+another file never binds to a definition in a directory at the top, such as `infra/`.
+
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run
 `loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
@@ -506,7 +515,12 @@ the repository under `calls_not_extracted`, unless the step above ran after ever
 ran that build. In a repository that also holds `.java`, `.kt` or `.kts` files, re-read
 those files with the `--paths-file` step above after `--languages scala`, which re-reads the
 Scala files only: their calls and bases that name Scala definitions bind only then. After a
-build that resolves Scala imports, run `--languages scala` again.
+build that resolves Scala imports, run `--languages scala` again. After upgrading to a
+build that names the top-level Terraform module `.`, re-read the namespace's `.tf` and
+`.hcl` files once with `loom code backfill --paths-file` and `--edges-second-pass` at the
+indexed commit; until then a file at the top keeps its `root::` names. A memory an
+earlier build linked to a definition of such a file reads it as missing once the file
+changes, and the memory's next version links it again.
 
 ## How an agent uses it
 

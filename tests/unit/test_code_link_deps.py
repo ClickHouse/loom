@@ -817,6 +817,31 @@ async def test_two_go_directories_of_one_package_scope_call_their_own_namesakes(
     assert (world.marks(0), world.marks(1)) == ([("helper", head)], [("helper", head)])
 
 
+@pytest.mark.parametrize("computed", [True, False])
+async def test_a_top_level_terraform_read_is_not_the_namesake_in_a_root_directory(world, computed):
+    """Fails when the repository's top level and a top-level `root/` directory have one HCL
+    scope: `var.region` of `main.tf` and of `root/variables.tf` then share an id under two
+    local names, whose row names `root/variables.tf`, so the pass reads neither file for
+    the other and follows the `var.region` of `root/` for the link to `aws_s3_bucket.b`,
+    which reads the one of its own module. A change there marks the link, and a link
+    computed whole names the commit of that change, not of the change of its own."""
+    region = 'variable "region" {\n  type = string\n}\n'
+    mine = region + '\nresource "aws_s3_bucket" "b" {\n  bucket = var.region\n}\n'
+    theirs = "root/variables.tf"
+    base = world.repo.commit({"main.tf": mine, theirs: region})
+    await world.calls(base, ("main.tf", "aws_s3_bucket.b"), ("main.tf", "var.region"))
+    world.index.holds(await _defined(base, theirs, "var.region"))
+    await world.follow(base)
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=computed)
+    default = '  default = "eu-west-1"\n}'
+    await world.follow(world.repo.commit({theirs: region.replace("}", default)}))
+    assert world.marks() == []
+    head = world.repo.commit({"main.tf": mine.replace("}", default, 1)})
+    await world.link(base, "main.tf", "aws_s3_bucket.b", computed=False, mid="late")
+    await world.follow(head)
+    assert (world.marks(0), world.marks(1)) == ([("var.region", head)], [("var.region", head)])
+
+
 async def test_a_short_budget_leaves_the_loop_room_and_each_c_link_reads_its_own_file(
     world, monkeypatch
 ):

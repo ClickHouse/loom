@@ -15,6 +15,7 @@ from server.code.domain.extract.lang_hcl import (
     resolve_imports,
     wanted_paths,
 )
+from server.code.domain.extract.name_scope import gate_name_table
 
 MAIN = b"""# the network module
 terraform {
@@ -139,6 +140,21 @@ def test_references_bind_within_the_module_and_repo_wide() -> None:
     assert ("local.tags", "local.name", 1.0) in got
     assert ("aws_vpc.main", "var.cidr", 0.6) in got, "a variable in another file of the module"
     assert all(e.edge_kind == "reads" for e in edges)
+
+
+def test_the_top_level_module_has_a_scope_no_directory_has() -> None:
+    """Fails when the repository's top level and a `root/` directory share one scope: their
+    `var.region` then share one id. The top level's scope is dotted, so the name gate keeps
+    its definitions for a reference in another of its files."""
+    region = b'variable "region" {\n  type = string\n}\n'
+    top = parse_hcl("variables.tf", region).symbols[0]
+    nested = parse_hcl("root/variables.tf", region).symbols[0]
+    assert (top.qualified_name, nested.qualified_name) == (".::var.region", "root::var.region")
+    assert top.id != nested.id
+    main = parse_hcl("main.tf", b'resource "aws_s3_bucket" "b" {\n  bucket = var.region\n}\n')
+    table = gate_name_table({"var.region": [(top.id, top.qualified_name, top.kind)]}, "hcl")
+    edges = bind_sites(main, reference_sites(main), table, SITE_RULES)
+    assert [(e.to_qualified_name, e.confidence) for e in edges] == [(".::var.region", 0.6)]
 
 
 def test_module_sources_and_terragrunt_paths_resolve_to_files() -> None:
