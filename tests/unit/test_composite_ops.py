@@ -565,8 +565,10 @@ async def test_a_discard_writes_only_the_pending_version(world: _World) -> None:
     assert world.refreshed == []
     remove = next(op for op in OPERATIONS if op.name == "knowledge.composite.remove")
     assert remove.audit_subject is not None
+    # The transport hands the builder the dumped answer, never the model.
     assert remove.audit_subject(
-        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending), out
+        CompositeRemoveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=pending),
+        out.model_dump(mode="json"),
     ) == {"name": "blocker_fixes", "digest": pending, "removed": [pending]}
 
     with pytest.raises(NotFoundError):

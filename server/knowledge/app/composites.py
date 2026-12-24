@@ -446,24 +446,30 @@ async def handle_list(input: CompositeListInput) -> CompositeListOutput:
     return CompositeListOutput(composites=entries, applied=applied, truncated=truncated)
 
 
-def set_audit_subject(i: CompositeSetInput, o: CompositeSetOutput) -> dict[str, Any]:
+# The audit builders read the answer as the transport passes it, the dumped response body.
+def set_audit_subject(i: CompositeSetInput, response: dict[str, Any]) -> dict[str, Any]:
     """The name and the digest: never the description or a request, since the audit log
     outlives erasures and the digest names the version."""
     return {
         "name": i.name,
-        "digest": o.digest,
-        "state": o.state,
+        "digest": response.get("digest"),
+        "state": response.get("state"),
         "dry_run": i.dry_run,
         "parts": len(i.parts),
     }
 
 
-def approve_audit_subject(i: CompositeApproveInput, o: CompositeApproveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "superseded": o.superseded, "changed": o.changed}
+def approve_audit_subject(i: CompositeApproveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": i.name,
+        "digest": i.digest,
+        "superseded": response.get("superseded"),
+        "changed": response.get("changed"),
+    }
 
 
-def remove_audit_subject(i: CompositeRemoveInput, o: CompositeRemoveOutput) -> dict[str, Any]:
-    return {"name": i.name, "digest": i.digest, "removed": o.removed}
+def remove_audit_subject(i: CompositeRemoveInput, response: dict[str, Any]) -> dict[str, Any]:
+    return {"name": i.name, "digest": i.digest, "removed": response.get("removed")}
 
 
 # ---- the catalogue cards ----------------------------------------------------------------
