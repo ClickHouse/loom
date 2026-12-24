@@ -38,21 +38,13 @@ def test_the_command_line_inspector_is_the_third_inspector() -> None:
 
 def _dashboard_inspectors() -> set[str]:
     """The consumers the Fetches tab words as a look, read from its source: the
-    members of its `INSPECTOR_CONSUMERS` set, a name resolved to the constant `api.ts`
-    exports."""
-    src = REPO_ROOT / "frontend/src"
-    page = (src / "views/skills/FetchesTab.tsx").read_text(encoding="utf-8")
+    members of its `INSPECTOR_CONSUMERS` set, each a string."""
+    page = (REPO_ROOT / "frontend/src/views/skills/FetchesTab.tsx").read_text(encoding="utf-8")
     listed = re.search(r"const INSPECTOR_CONSUMERS[^=]*= new Set\(\[(.*?)\]\);", page, re.S)
     assert listed, "FetchesTab.tsx declares no INSPECTOR_CONSUMERS set"
-    api = (src / "api.ts").read_text(encoding="utf-8")
-    names = set()
-    for member in (m.strip() for m in listed.group(1).split(",") if m.strip()):
-        found = re.fullmatch(r'"([^"]+)"', member) or re.search(
-            rf'^export const {re.escape(member)} = "([^"]+)";$', api, re.M
-        )
-        assert found, f"{member} is neither a string nor a constant of api.ts"
-        names.add(found.group(1))
-    return names
+    members = [m.strip() for m in listed.group(1).split(",") if m.strip()]
+    assert all(re.fullmatch(r'"[^"]+"', m) for m in members), f"not all strings: {members}"
+    return {m.strip('"') for m in members}
 
 
 def test_the_command_words_the_servers_inspectors_as_looks() -> None:

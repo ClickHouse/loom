@@ -12,7 +12,6 @@ import {
   skillUsage,
   type SkillFetchSubject,
   type SkillUsageResponse,
-  UI_CONSUMER,
 } from "../../api";
 import { ListTime, Loading, SectionHeading } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -40,8 +39,9 @@ const OVER: Record<string, string> = {
   http: "over HTTP (the command, an SDK or a job)",
 };
 
-/** The server's inspectors; tests/unit/test_inspector_consumers.py holds this copy to them. */
-const INSPECTOR_CONSUMERS: ReadonlySet<string> = new Set([UI_CONSUMER, "loom-assistant", "loom-cli-inspect"]);
+/** The server's inspectors; tests/unit/test_inspector_consumers.py holds this copy to them.
+ *  Each a string: a name imported from the boot module would add an export to the index chunk. */
+const INSPECTOR_CONSUMERS: ReadonlySet<string> = new Set(["loom-ui", "loom-assistant", "loom-cli-inspect"]);
 
 const WINDOWS = SKILL_USAGE_WINDOWS.map((days) => ({ value: String(days), label: windowLabel(days) }));
 
