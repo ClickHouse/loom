@@ -14,8 +14,10 @@ console.log(`server ${p.buildCommit}: ok=${p.ok}, ops the SDK does not know: ${p
 
 // 2. A throwaway namespace for the example (an operator registers real ones). Registering
 // one that already exists takes its admin, so a refusal here means "it is there already".
+// The example does not know its token's subject, and a server that requires a token
+// refuses an owner who is nobody in the org; "" registers no owner.
 await pack.client
-  .callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" })
+  .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
   .catch((e) => {
     if (!(e instanceof LoomError)) throw e;
   });

@@ -38,10 +38,10 @@ async def main() -> None:
 
         # 2. A throwaway namespace for the example. Registering one that already
         # exists takes its admin, so a refusal here means "it is there already".
+        # The example does not know its token's subject, and a server that requires a
+        # token refuses an owner who is nobody in the org; "" registers no owner.
         try:
-            await bot.call(
-                "namespace.register", {"owner_email": "example@loom.test", "kind": "bench"}
-            )
+            await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
         except LoomError:
             pass
 

@@ -40,8 +40,10 @@ async function build(expectedRevision) {
   });
 }
 
+// The example does not know its token's subject, and a server that requires a token
+// refuses an owner who is nobody in the org; "" registers no owner.
 await pack.client
-  .callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" })
+  .callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" })
   .catch((e) => {
     if (!(e instanceof LoomError)) throw e;
   });

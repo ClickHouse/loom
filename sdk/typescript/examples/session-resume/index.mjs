@@ -21,7 +21,9 @@ if (!["tell", "ask"].includes(verb) || !text) {
 const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "ts-session-resume";
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
-await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" }).catch(() => {});
+// The example does not know its token's subject, and a server that requires a token
+// refuses an owner who is nobody in the org; "" registers no owner.
+await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" }).catch(() => {});
 
 const bot = pack.agent("assistant");
 const SESSION_ID = process.env.SESSION_ID ?? "session-resume-demo";

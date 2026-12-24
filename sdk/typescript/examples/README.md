@@ -17,7 +17,7 @@ live result. Each directory contains its own README and script.
 |     | [question-ask-and-wait](./question-ask-and-wait/)         | an agent asks a person on its run, then waits for the answer with the same op                   |
 
 The memory and session examples read `LOOM_BASE_URL`, `LOOM_API_KEY` and `LOOM_ORG` and
-register a throwaway namespace. Code lookup reads the server and token from the SDK's
+register a throwaway namespace with no owner. Code lookup reads the server and token from the SDK's
 environment, takes the organization and namespaces as arguments, and uses an existing index.
 The copy rule example reads the same three variables, takes a namespace and a rule id, and
 uses a rule a person saved: it registers nothing.
