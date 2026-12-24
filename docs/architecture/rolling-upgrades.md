@@ -18253,8 +18253,8 @@ in ClickHouse as before.
      mixed-version gate does not check this rule: it drives each build over HTTP, and no op
      writes entity records yet, so it has no person-kind write to send.
 
-771. **Field classes are written once every replica masks them**
-     (`391_grant_field_classes.sql` and `pg_migrations/159_grant_field_classes.sql`;
+772. **Field classes are written once every replica masks them**
+     (`392_grant_field_classes.sql` and `pg_migrations/159_grant_field_classes.sql`;
      `field_classes.FIELD_CLASSES_MIGRATION`). N masks the values of a facet field a
      source profile declares with a class, and reads the classes a grant lists from the
      grant's `field_classes` column, which N-1 neither writes nor reads. N-1 would serve
@@ -18263,7 +18263,7 @@ in ClickHouse as before.
      with `[]`. So N refuses a `grants.create` that lists `field_classes`, and a profile
      apply or source add whose facet rule gains a class, 503 `OVERLOADED`
      `rollout_incomplete` with a 30-second retry until `machines.fleet_at` says every
-     live process runs migration 391: no class exists while N-1 serves, so N masks
+     live process runs migration 392: no class exists while N-1 serves, so N masks
      nothing N-1 serves. On ClickHouse, a grant N-1 writes once classes exist lists
      none, which masks more and never less; N's next write of the grant without the
      field keeps the classes of its live row. Under the Postgres authority, N-1's upsert
@@ -18503,7 +18503,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build names `field_classes` in `ignored_args`; once the base build stops, this build
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
-  rule 771; skipped where the base build has the column);
+  rule 772; skipped where the base build has the column);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
