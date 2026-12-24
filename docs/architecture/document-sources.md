@@ -951,14 +951,14 @@ listing that stops part-way stays owed. The source that waited longest is claime
 first. `claim` answers `retry_after_s`, between 15 seconds and the sync interval, when
 nothing is due.
 
-| How the turn ended                                                        | `status`          | `reason` | Next turn                                                                                  |
-| ------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `listing: complete`, no error                                             | `ok`              |          | After the interval                                                                         |
-| `listing: partial`, no error                                              | `importing`       |          | At once                                                                                    |
-| `reconnect_required`                                                      | `needs_reconnect` |          | After the row changes or `sync_now`                                                        |
-| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`         | the code | After the row changes or `sync_now`                                                        |
-| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`          | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
-| `access_revoked`                                                          | `revoked`         |          | Only after the source is assigned again                                                    |
+| How the turn ended                                                         | `status`          | `reason` | Next turn                                                                                  |
+| -------------------------------------------------------------------------- | ----------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                              | `ok`              |          | After the interval                                                                         |
+| `listing: partial`, no error                                               | `importing`       |          | At once                                                                                    |
+| `reconnect_required`                                                       | `needs_reconnect` |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`, `api_version_changed` | `blocked`         | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal`  | `failed`          | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                           | `revoked`         |          | Only after the source is assigned again                                                    |
 
 A status that waits for a person is pinned to the row version it was decided on, so
 assigning the source again offers it once more. The documents a turn leaves out because

@@ -10,6 +10,11 @@ Every tool the mapping names is pinned: before its first call the reader lists t
 server's tools once, and a tool that is missing, not advertised read-only or advertised
 under another definition than the mapping pins refuses the turn with `mapping_changed`.
 A tool the mapping does not name is never called. An advertised hint grants nothing.
+
+A mapping whose `api_version` the server reports in `serverInfo` has it compared before
+the tools are listed, by a session that learns it (`sync_types.ServesVersion`): another
+version ends the turn `api_version_changed`. A host's channel and a recording report
+none, and are held to the tool pins alone.
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from ..sync_binding import SyncBinding
 from ..sync_types import (
     ONE_DOCUMENT,
     ReaderError,
+    ServesVersion,
     SourceReader,
     ToolCaller,
     ToolDefinition,
@@ -37,7 +43,7 @@ from ..sync_types import (
 )
 from ..upstream_http import REQUEST_TIMEOUT_S, PinnedOrigin, Resolver, is_path
 from ..upstream_mcp import McpSession
-from .mapped import MappedReader, Reply, bound_reader, profiled_mapping
+from .mapped import MappedReader, Reply, bound_reader, check_version, profiled_mapping
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -85,11 +91,15 @@ class McpBinder:
             self._pins.setdefault(call.tool, set()).add(call.definition_sha256)
 
     async def verify(self, deadline: float) -> None:
-        """Refuse `mapping_changed` unless every tool the mapping names is advertised
-        read-only, under the definition each of its calls pins. A listing that fails
-        for a code of one document is `upstream_unavailable`: it reads no document, and
-        counted on the document whose call it came first in, it would repeat for every
-        other one while the turn ended without an error."""
+        """Refuse `api_version_changed` when the server names another version than the
+        mapping's, and `mapping_changed` unless every tool the mapping names is
+        advertised read-only, under the definition each of its calls pins. A listing
+        that fails for a code of one document is `upstream_unavailable`: it reads no
+        document, and counted on the document whose call it came first in, it would
+        repeat for every other one while the turn ended without an error."""
+        version = self._mapping.api_version
+        if version is not None and version.server_info and isinstance(self._caller, ServesVersion):
+            check_version(version.value, await self._caller.server_version(deadline))
         try:
             advertised = await _advertised(self._caller)
         except ReaderError as e:
@@ -147,6 +157,9 @@ class McpSite:
         call_timeout_s: float = REQUEST_TIMEOUT_S,
     ) -> None:
         self._mapping = profiled_mapping(profile, "tool", own_keys=frozenset({"path"}))
+        # The upstream API version the mapping was reviewed against, which a
+        # qualification report names.
+        self.api_version = self._mapping.approved_api_version
         path = profile.config.get("path")
         if not isinstance(path, str) or not is_path(path) or "?" in path:
             raise ValueError("an mcp_mapped profile names the server's path at its origin")

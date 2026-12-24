@@ -29,6 +29,11 @@ not pass the profile.
 
 A version 2 mapping proves no removal here: `removed` answers no `gone` for one, and the
 turn retires nothing its full listing leaves unnamed (`removal_needs_proof`).
+
+A mapping that names the upstream API version it was reviewed against (`api_version`)
+has its binder compare it with the version the upstream reports, where the mapping says
+the upstream reports it: another version ends the turn `api_version_changed`
+(`check_version`).
 """
 
 from __future__ import annotations
@@ -92,6 +97,10 @@ if TYPE_CHECKING:
 
 MAX_CHECKPOINT_BYTES = 4096
 _TITLE_BYTES = 4096
+# The characters of a reported API version a refusal carries at most, and what it
+# carries for a version with a character that is no visible ASCII.
+VERSION_SHOWN_MAX: Final = 64
+UNPRINTABLE: Final = "unprintable"
 # A page position of the offset and page number styles: a whole number.
 _NUMBER: Final = re.compile(r"0|[1-9][0-9]{0,8}")
 # The template member a follow-up reads a value of the fetch or the listing with.
@@ -134,6 +143,24 @@ class Binder(Protocol):
         page, which an HTTP request asks in place of the call's path and query. A call
         the mapping does not hold raises `tool_not_allowed`."""
         ...
+
+
+def check_version(approved: str, reported: Any) -> None:
+    """Refuse `api_version_changed` when the version the upstream reported is not
+    `approved`, the one the mapping was reviewed against. A number reads as JSON writes
+    it, and a missing or other value as none. The refusal's detail is the reported
+    version cut to VERSION_SHOWN_MAX visible ASCII characters, UNPRINTABLE for one with
+    any other character, '' for none: never more of the upstream's text."""
+    if isinstance(reported, str):
+        text = reported.strip()
+    elif isinstance(reported, int | float) and not isinstance(reported, bool):
+        text = json.dumps(reported)
+    else:
+        text = ""
+    if text == approved:
+        return
+    shown = text[:VERSION_SHOWN_MAX] if all(33 <= ord(c) <= 126 for c in text) else UNPRINTABLE
+    raise ReaderError("api_version_changed", detail=shown)
 
 
 async def _go() -> None:

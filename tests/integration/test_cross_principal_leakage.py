@@ -7582,8 +7582,10 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
-            # The body echoes the namespace the caller named; nothing of the row.
+            # The body echoes the namespace the caller named; nothing of the row, and no
+            # summary of what the profile's spec proved there.
             assert not any(s in r.text.replace(home, "") for s in secrets), f"{who} {op}"
+            assert '"spec"' not in r.text, f"{who} {op}"
         # Its own namespace lists nothing of it.
         own = {"org": seed.org, "namespace": seed.ns_b}
         if who != "other_org":

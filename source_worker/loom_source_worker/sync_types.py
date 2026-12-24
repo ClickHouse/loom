@@ -30,6 +30,9 @@ ReaderCode = Literal[
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
+    # The upstream reports another API version than the one its mapping was reviewed
+    # against: a person reviews the mapping again.
+    "api_version_changed",
 ]
 # The codes that concern one document: the turn counts it and goes on.
 ONE_DOCUMENT: frozenset[ReaderCode] = frozenset(
@@ -41,8 +44,9 @@ class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again."""
+    is text the approved mapping itself holds, or with `api_version_changed` the version
+    the upstream reported, at most 64 visible ASCII characters: with `upstream_disabled`,
+    what an upstream admin does to turn the API on again."""
 
     def __init__(
         self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
@@ -145,6 +149,16 @@ class ToolCaller(Protocol):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult: ...
+
+
+@runtime_checkable
+class ServesVersion(Protocol):
+    """A `ToolCaller` whose session learns the version its server names when it opens
+    (`serverInfo.version`). A host's channel and a recording name none."""
+
+    async def server_version(self, deadline: float) -> str:
+        """The version the server named, the session opened first; '' for none."""
+        ...
 
 
 class SourceReader(Protocol):

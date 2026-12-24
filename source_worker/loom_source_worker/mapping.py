@@ -3,8 +3,9 @@
 A mapping pins each tool by the digest of its advertised definition, builds every call
 from an argument template, and says how a result is read. Version 2 adds HTTP calls,
 follow-up calls, listing levels, pagination styles, JSON paths, dates and authors, error
-states, a link pattern, live operations, pacing, the `conformance` block and a field
-profile (`fields`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
+states, a link pattern, live operations, pacing, the `conformance` block, a field
+profile (`fields`) and the upstream API version the mapping was reviewed against
+(`api_version`): the keys `V2_DEFAULTS` names. A version 1 mapping is a version 2
 mapping without them. `load` checks the complexity budget (`mapping_budget`) before the
 model, and admits nothing the format does not name.
 """
@@ -73,6 +74,8 @@ PathSpec = _Path | _JsonPath
 # The list of items in a result: empty, or `$`, when the result is itself the list.
 _ItemsPath = Annotated[tuple[_Name, ...], Field(max_length=8)] | _JsonPath
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# An HTTP header's name.
+_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 
 
 class _Model(BaseModel):
@@ -304,6 +307,38 @@ class ErrorState(_Model):
         return self
 
 
+class ApiVersion(_Model):
+    """The upstream API version the mapping was reviewed against, in its digest, and
+    where the upstream reports the version it serves: an answer header of every HTTP
+    request (`header`), a JSON path of the first success of the listing or the fetch in a
+    turn (`path` and `binding`), or a protocol server's `serverInfo.version` when its
+    session opens (`server_info`). A report of another version ends the turn
+    `api_version_changed`. With `request_header`, every HTTP request asks for the
+    version in that header."""
+
+    # The alphabet a qualification report writes an API version in, so the version
+    # a report names is the mapping's own.
+    value: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
+    request_header: _Header | None = None
+    header: _Header | None = None
+    path: _JsonPath | None = None
+    binding: Literal["list", "fetch"] | None = None
+    server_info: bool = False
+
+    @model_validator(mode="after")
+    def _one_report(self) -> ApiVersion:
+        if (self.path is None) != (self.binding is None):
+            raise ValueError("api_version: a path is read in its binding's answer, and only it")
+        if (self.header is not None) + (self.path is not None) + self.server_info != 1:
+            raise ValueError("api_version: one of header, path and server_info reports it")
+        named = self.request_header
+        if named is not None and named.lower() in _CREDENTIAL_HEADERS:
+            raise ValueError("api_version: a request header names no credential")
+        if self.server_info and named is not None:
+            raise ValueError("api_version: a protocol server's session sends no version header")
+        return self
+
+
 class Pacing(_Model):
     """The upstream's own rate, which the turn never exceeds, nor its budget's share."""
 
@@ -510,6 +545,7 @@ class Mapping(_Model):
     # What of a fetched record may leave the worker: the keep and redact paths it is
     # read through before any path of the fetch is.
     fields: FieldsSpec | None = None
+    api_version: ApiVersion | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mapping:
@@ -537,7 +573,29 @@ class Mapping(_Model):
                 raise ValueError("a JSON result without a field profile names its text path")
         else:
             _profiled(self.fetch, self.fields)
+        if self.api_version is not None:
+            self._version_reported()
         return self
+
+    def _version_reported(self) -> None:
+        """Refuse an API version the mapping's transport does not report: a header or a
+        JSON path of an HTTP answer, a protocol server's `serverInfo`, and a listing's
+        answer only in a mapping that lists."""
+        version = self.api_version
+        assert version is not None
+        http = {isinstance(call, HttpCall) for call in self.calls()}
+        if (True in http and version.server_info) or (False in http and not version.server_info):
+            raise ValueError(
+                "api_version: an HTTP request reports it in a header or a JSON path, a "
+                "protocol server in its serverInfo"
+            )
+        if version.binding == "list" and self.listing is None:
+            raise ValueError("api_version: a mapping with no listing reads it in the fetch")
+
+    @property
+    def approved_api_version(self) -> str:
+        """The API version the mapping was reviewed against; '' for none named."""
+        return self.api_version.value if self.api_version is not None else ""
 
     def calls(self) -> Iterator[Call]:
         """Every call the mapping makes: the fetch and its follow-ups, the listing and
@@ -623,6 +681,7 @@ V2_DEFAULTS: Final[abc.Mapping[str, Any]] = MappingProxyType(
         "pacing": None,
         "conformance": None,
         "fields": None,
+        "api_version": None,
     }
 )
 # The version 1 fetch keys a mapping is hashed without when it does not name them, so a

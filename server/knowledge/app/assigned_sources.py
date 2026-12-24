@@ -37,6 +37,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hmac
+import logging
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -70,6 +71,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import copy_freshness, mirrors
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.worker_spec import spec_summaries
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -93,6 +95,7 @@ from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
 _FIXED = ("reader", "ref")
+log = logging.getLogger(__name__)
 
 
 async def access_lists_stored() -> bool:
@@ -466,6 +469,25 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
         )
 
 
+async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple[str, ...]:
+    """The fields of an assignment only a person gives (`Operation.person_fields`):
+    `profile_digest`, unless the source is already assigned exactly that digest. Binding
+    a worker profile is a person's act and changing another field of an assignment is
+    not; a name with no assigned source is a new binding. A registration that cannot be
+    read answers as another digest, so the call is refused, never admitted."""
+    try:
+        held = await store.get_source(input.org, input.namespace, domain.normalize_name(input.name))
+        bound = (
+            held is not None
+            and domain.is_assigned(held)
+            and decode_assigned_source(held)[0].profile_digest == input.profile_digest
+        )
+    except Exception as e:  # noqa: BLE001 — an unread registration refuses the call, never admits it
+        log.warning("worker_assign person check unread: %s", type(e).__name__)
+        return ("profile_digest",)
+    return () if bound else ("profile_digest",)
+
+
 async def handle_knowledge_source_worker_assign(
     input: KnowledgeSourceWorkerAssignInput,
 ) -> KnowledgeSourceWorkerAssignOutput:
@@ -546,6 +568,9 @@ async def handle_knowledge_source_worker_assign_preview(
         item_count=len(input.items),
         **limits,
         **(await _switch_preview(plan)),
+        spec=(await spec_summaries(input.org, input.namespace, [config.profile_digest])).get(
+            config.profile_digest
+        ),
     )
 
 

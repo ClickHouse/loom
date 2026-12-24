@@ -620,6 +620,12 @@
           },
           "type": "array"
         },
+        "observed_api_version": {
+          "default": "",
+          "maxLength": 64,
+          "pattern": "^[\\x21-\\x7e]*$",
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },

@@ -273,6 +273,13 @@ describe("syncBadge", () => {
       "warn",
       "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
     ],
+    [
+      "blocked",
+      "api_version_changed",
+      "Blocked",
+      "warn",
+      "The upstream reports another API version than the mapping was reviewed for: review the mapping for the new version, then assign the source its profile.",
+    ],
     ["blocked", "tool_not_allowed", "Blocked", "warn", "This connection is not allowed for this agent."],
     ["blocked", "quota_gone", "Blocked", "warn", "Not synced. Reason: quota_gone."],
     ["revoked", "", "Access withdrawn", "danger", "Access was withdrawn at the provider."],

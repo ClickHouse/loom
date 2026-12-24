@@ -123,6 +123,7 @@ _TABLE = [
     ("tool_not_allowed", "partial", "blocked", "tool_not_allowed"),
     ("server_off", "partial", "blocked", "server_off"),
     ("mapping_changed", "partial", "blocked", "mapping_changed"),
+    ("api_version_changed", "partial", "blocked", "api_version_changed"),
     ("rate_limited", "partial", "failed", "rate_limited"),
     ("upstream_unavailable", "partial", "failed", "upstream_unavailable"),
     ("timeout", "partial", "failed", "timeout"),

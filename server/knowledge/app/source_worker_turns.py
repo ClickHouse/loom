@@ -82,7 +82,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
@@ -881,14 +881,7 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        if input.qualification is not None:
-            after, answer.qualification = conformance.recorded(
-                after,
-                input.qualification,
-                profile_digest=turn.config.profile_digest,
-                done=input.done,
-                now=now,
-            )
+        after, answer.qualification = _spec_reported(after, input, turn.config, now)
         await store.write_state(
             src.org,
             src.namespace,
@@ -907,6 +900,35 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _spec_reported(
+    detail: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    config: AssignedSourceConfig,
+    now: datetime,
+) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
+    """The sync state `detail` once the commit `input` reported on the assigned profile's
+    spec, and the answer's `qualification`: the report it carried
+    (`conformance.recorded`), and on the turn's last commit the upstream API version the
+    turn met (`schedule.api_version_noted`), approved as the stored report names it."""
+    digest = config.profile_digest
+    status: conformance.Status | Literal[""] = ""
+    after = detail
+    if input.qualification is not None:
+        after, status = conformance.recorded(
+            after, input.qualification, profile_digest=digest, done=input.done, now=now
+        )
+    if input.done:
+        after = schedule.api_version_noted(
+            after,
+            error=input.error,
+            profile_digest=digest,
+            approved=conformance.approved_api_version(after, digest),
+            reported=input.observed_api_version,
+            now=now,
+        )
+    return after, status
 
 
 def _profile_read(

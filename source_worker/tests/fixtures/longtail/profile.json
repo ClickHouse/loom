@@ -1,0 +1,50 @@
+{
+  "reader": "http_mapped",
+  "origin": "https://ledger.example.com",
+  "credential": {
+    "kind": "client_secret",
+    "token_url": "https://login.example.com/oauth2/token",
+    "client_id": "acme-ledger-reader",
+    "secret_file": "/run/loom-source-sync/credentials/ledger-client-secret",
+    "scope": "notes.read"
+  },
+  "mapping": {
+    "version": 2,
+    "link_origins": ["https://ledger.example.com"],
+    "limits": {
+      "max_result_bytes": 200000,
+      "max_text_bytes": 100000,
+      "max_pages_per_turn": 8
+    },
+    "api_version": {
+      "value": "2026-01",
+      "request_header": "x-ledger-version",
+      "header": "x-ledger-version"
+    },
+    "fetch": {
+      "http": { "path": ["v2", "notes", { "$value": "document_id" }] },
+      "result": "structured",
+      "id_path": "$.id",
+      "title_path": "$.title",
+      "text_path": "$.body",
+      "link_path": "$.url",
+      "modified_path": "$.updated_at",
+      "media_type": "text/markdown"
+    },
+    "list": {
+      "http": {
+        "path": ["v2", "notes"],
+        "query": { "cursor": { "$value": "cursor" } }
+      },
+      "result": "structured",
+      "items_path": "$.notes",
+      "id_path": "$.id",
+      "revision_path": "$.rev",
+      "modified_path": "$.updated_at",
+      "next_cursor_path": "$.next",
+      "complete": true,
+      "changed_since": false
+    },
+    "removed": { "mode": "listing" }
+  }
+}

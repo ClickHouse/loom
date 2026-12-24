@@ -11,7 +11,9 @@ The rules hold for every request and nothing relaxes one:
 - No redirect is followed, no proxy setting is read, no request is retried, and an
   answer is read uncompressed, so its bound counts the bytes that are parsed.
 - A call ends by its deadline: the connection, the headers and every piece of the body.
-- A credential is a bearer token sent to the origin alone.
+- A credential is a bearer token sent to the origin alone. An origin that answers 401
+  is asked once more only when the token's source holds another token than the one it
+  refused: a minted token it dropped, or a token file rotated since.
 """
 
 from __future__ import annotations
@@ -21,8 +23,8 @@ import ipaddress
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
-from urllib.parse import unquote
+from typing import Final, Literal, Protocol
+from urllib.parse import unquote, urlencode
 
 import httpx
 
@@ -39,8 +41,16 @@ REQUEST_TIMEOUT_S: Final = 30.0
 Method = Literal["GET", "HEAD", "POST"]
 _Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Awaitable[_Address | None]]
-# A bearer token for a call that ends by the deadline it is given.
-Token = Callable[[float], Awaitable[str]]
+
+
+class Token(Protocol):
+    """The bearer token for a call that ends by `deadline`. `refused` is a token the
+    origin just answered 401 to: a source that keeps tokens drops it and answers
+    another, or the same one when it holds no other."""
+
+    async def __call__(self, deadline: float, refused: str = "", /) -> str: ...
+
+
 # What a status that is no success says of the one call that got it. A rate limit and an
 # outage are read first (`Answer.refuse`).
 _STATUS_CODES: Final[Mapping[int, Literal["reconnect_required", "denied", "not_found"]]] = {
@@ -170,30 +180,48 @@ class PinnedOrigin:
         deadline: float,
         headers: Mapping[str, str] | None = None,
         json_body: object | None = None,
+        form: Mapping[str, str] | None = None,
         token: Token | None = None,
         media_types: frozenset[str] = frozenset(),
         every_status: bool = False,
         feed: Callable[[bytes], bool] | None = None,
     ) -> Answer:
         """The answer to `method` at `path`, a path and query of the origin, with
-        `headers` and, for a POST, `json_body`. A body is read up to `limit` bytes: a
-        200's, or with `every_status` every answer's; into the answer, or into `feed`
-        until it answers False. With `media_types`, a body of another type is not read.
-        `token` answers the bearer token sent with the request. `deadline` is on the
-        running loop's clock and bounds the whole call."""
+        `headers` and, for a POST, `json_body` or the fields of `form`. A body is read
+        up to `limit` bytes: a 200's, or with `every_status` every answer's; into the
+        answer, or into `feed` until it answers False. With `media_types`, a body of
+        another type is not read. `token` answers the bearer token sent with the
+        request, and once more after a 401 (`Token`). `deadline` is on the running
+        loop's clock and bounds the whole call."""
         if not is_path(path):
             raise ReaderError("protocol")
+        sent = dict(headers or {})
+        body = b""
+        if json_body is not None:
+            body = json.dumps(json_body).encode()
+            sent["content-type"] = "application/json"
+        elif form is not None:
+            body = urlencode(form).encode()
+            sent["content-type"] = "application/x-www-form-urlencoded"
         try:
             async with asyncio.timeout_at(deadline), self._one:
                 if self._asked:
                     await self._sleep(self._delay_s)
                 self._asked = True
-                sent = dict(headers or {})
+                bearer = ""
                 if token is not None:
-                    sent["authorization"] = f"Bearer {await token(deadline)}"
-                body = b"" if json_body is None else json.dumps(json_body).encode()
-                if body:
-                    sent["content-type"] = "application/json"
+                    bearer = await token(deadline)
+                    sent["authorization"] = f"Bearer {bearer}"
+                answer = await self._send(
+                    method, path, sent, body, limit, deadline, media_types, every_status, feed
+                )
+                if token is None or answer.status != 401:
+                    return answer
+                fresh = await token(deadline, bearer)
+                if fresh == bearer:
+                    return answer
+                await self._sleep(self._delay_s)
+                sent["authorization"] = f"Bearer {fresh}"
                 return await self._send(
                     method, path, sent, body, limit, deadline, media_types, every_status, feed
                 )

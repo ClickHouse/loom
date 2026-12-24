@@ -333,7 +333,7 @@ read service, because the two hold different things:
 | Who starts a request    | Loom dials it, with a signed grant for one read                   | The worker asks Loom for work; nothing dials it                            |
 | Listener                | A Unix socket behind an mTLS proxy                                | None                                                                       |
 | Credential for Loom     | None: it verifies Loom's grants with a public key                 | A service account's token, in a mounted file                               |
-| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file a profile, for a shared upstream                       |
+| Upstream credentials    | Each account's connection record, read from a credential backend  | One credential file, or client credentials files, a profile                |
 | Whose access a read has | The connection of the person the grant names                      | The profile's credential: every reader of the namespace reads every copy   |
 | State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
 | What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
@@ -365,6 +365,11 @@ write. The refusals, each the turn's last commit:
 - `mapping_changed`: a `profile_digest` the worker does not hold, or a profile whose
   `reader` is not the assignment's.
 - `tool_not_allowed`: a profile whose `reader` the worker has no class for.
+- `api_version_changed`: the upstream reports another API version than the profile's
+  mapping was reviewed against
+  ([the API version](source-mapping.md#the-api-version)), sent with
+  `observed_api_version` to a server that lists `api_version_hold`, and as
+  `mapping_changed` to any other.
 
 A profile's credential leaves through one place, `Upstream.token`: the credential file,
 read before each request and sent as a bearer token to the profile's `origin` alone, in
@@ -373,6 +378,20 @@ the one public address the origin's name resolved to (`upstream_http.PinnedOrigi
 path that names another host is refused before a request, and a redirect is answered to
 the reader as it came and followed by nobody, so the credential reaches no address but
 the profile's own origin.
+
+A profile with a `credential` block names OAuth client credentials instead
+(`client_credentials.py`): the token endpoint's URL, the client's id and the absolute
+path of its secret file or of the private key it signs an assertion with. The block holds
+no secret, so the digest Loom stores covers paths and identifiers only, and a secret
+written in it is refused when the profile loads. The worker mints the token itself and
+holds it in the process's memory alone, in one `TokenSource` per profile that every turn
+shares, until five minutes before it expires; the files are read again at each mint, so
+a rotation needs no restart. The mint is a request like any other the worker sends: to
+the one public address of the token endpoint's name, with no redirect followed, its
+answer read to a bound and a refusal ending the turn with a code alone. Loom receives
+none of the secret, the key or a token, in an op, a log line or an error. An origin that
+answers `401` is asked once more with a token minted again
+([client credentials](../guides/document-worker-as-a-service.md#client-credentials)).
 
 **Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
 listing, a fetch, or a removal or move check, to the turn's share of the worker

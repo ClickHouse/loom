@@ -97,6 +97,7 @@ _VALUES: dict[str, Any] = {
     "pacing": {"requests_per_second": 2.5, "concurrency": 2},
     "conformance": {"words": ["listing"]},
     "fields": {"keep": ["body", "id", "title"], "redact": {"title": "mask"}},
+    "api_version": {"value": "2026-01", "server_info": True},
 }
 _HTTP_FETCH = {"path": ["pages", {"$value": "document_id"}], "headers": {"accept": "text/plain"}}
 _HTTP_LIST = {

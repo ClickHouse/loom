@@ -163,6 +163,15 @@ def recorded(
     return after, "stored"
 
 
+def approved_api_version(detail: Mapping[str, Any], profile_digest: str) -> str:
+    """The upstream API version the stored report of `profile_digest` names: the one its
+    mapping was reviewed against. '' for none, an unreadable report or another digest's."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is None or report.spec_digest != profile_digest:
+        return ""
+    return report.api_version
+
+
 def spec_digest(src: KnowledgeSource) -> str:
     """The digest of the spec the source runs: its assigned profile's, a native kind's
     release digest, '' for any other source."""
@@ -235,8 +244,15 @@ def capabilities_for(
         if report is None:
             caps = capabilities_from((), None, digest, unreadable=raw is not None)
         else:
-            claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
-            caps = capabilities_from(claimed, report, digest)
-            if report.stage != "live" and digest and report.spec_digest == digest:
-                caps = _pending(caps, claimed)
+            caps = report_capabilities(report, digest)
     return caps if admin else _shown(caps)
+
+
+def report_capabilities(report: QualificationReport, digest: str) -> Capabilities:
+    """The words `report` proves for the spec `digest`: none of the words it claims for
+    another digest's spec, and none from an offline run (`live_pending`)."""
+    claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
+    caps = capabilities_from(claimed, report, digest)
+    if report.stage != "live" and digest and report.spec_digest == digest:
+        caps = _pending(caps, claimed)
+    return caps

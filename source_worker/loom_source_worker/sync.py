@@ -42,6 +42,12 @@ A reader whose upstream answers that an upstream admin turned its API off ends t
 only against a server that lists `upstream_disabled` among its `server_features`. Any
 other server knows no such error: the turn ends `upstream_unavailable`.
 
+A reader whose upstream reports another API version than its mapping was reviewed
+against ends the turn `api_version_changed`, with the version reported as
+`observed_api_version`, only against a server that lists `api_version_hold`. Any other
+server knows no such error: the turn ends `mapping_changed`, which a person also clears
+by assigning the source the reviewed mapping's profile.
+
 A reader that proves no removal by its listing (`removal_needs_proof`) retires nothing a
 complete listing leaves unnamed.
 
@@ -128,6 +134,9 @@ PUT_DATES = "put_dates"
 # The word that says a commit takes the error `upstream_disabled` and its
 # `disabled_action`.
 UPSTREAM_DISABLED = "upstream_disabled"
+# The word that says a commit takes the error `api_version_changed` and its
+# `observed_api_version`, and holds the source until a person assigns another profile.
+API_VERSION_HOLD = "api_version_hold"
 
 _COUNTS = (
     "listed",
@@ -168,6 +177,8 @@ _TURN_ERRORS = frozenset(
         "internal",
         # Sent only to a server that lists `UPSTREAM_DISABLED`.
         "upstream_disabled",
+        # Sent only to a server that lists `API_VERSION_HOLD`.
+        "api_version_changed",
     }
 )
 # A put the server refused for the one document it carries: the address is taken, the
@@ -225,9 +236,9 @@ class _Spent(Exception):
 class _Live:
     """The calls a turn's qualification makes of the upstream itself, each a step of the
     turn's share as a call of the turn's own reader is. What ends the turn at a step (the
-    upstream's rate limit, a stop, a lost claim, a renewal that failed) is held in
-    `ended`: every later call raises it again and sends nothing, and the turn raises it
-    once the report is made."""
+    upstream's rate limit or another API version, a stop, a lost claim, a renewal that
+    failed) is held in `ended`: every later call raises it again and sends nothing, and
+    the turn raises it once the report is made."""
 
     def __init__(self, step: Callable[[], Awaitable[None]]) -> None:
         self._step = step
@@ -268,7 +279,7 @@ class _Live:
         try:
             return await send()
         except ReaderError as e:
-            if e.code == "rate_limited":
+            if e.code in ("rate_limited", "api_version_changed"):
                 self.ended = e
             raise
 
@@ -529,6 +540,8 @@ class _Turn:
         )
         # Whether the server takes the error `upstream_disabled` and its action.
         self._disabled = UPSTREAM_DISABLED in features
+        # Whether the server takes the error `api_version_changed` and the version seen.
+        self._version_hold = API_VERSION_HOLD in features
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
@@ -581,7 +594,7 @@ class _Turn:
         )
 
     async def run(self) -> TurnReport:
-        listing, error, paced, action = "partial", "", 0, ""
+        listing, error, paced, action, observed = "partial", "", 0, "", None
         try:
             reader = await self._backend.bind(self._binding)
             if not reader.budgeted and not self.pacer.declared:
@@ -617,6 +630,11 @@ class _Turn:
                     action = e.detail
                 else:
                     error = "upstream_unavailable"
+            elif error == "api_version_changed":
+                if self._version_hold:
+                    observed = e.detail
+                else:
+                    error = "mapping_changed"
             if e.observation is not None:
                 # The upstream's rate limit: the last commit reports it before the share
                 # is released.
@@ -624,7 +642,13 @@ class _Turn:
         except LoomError:
             error = "internal"
         try:
-            await self._commit(done=True, listing=listing, error=error, disabled_action=action)
+            await self._commit(
+                done=True,
+                listing=listing,
+                error=error,
+                disabled_action=action,
+                observed_api_version=observed,
+            )
         except ClaimLost:
             return self._report("lost")
         except LoomError:
@@ -725,6 +749,7 @@ class _Turn:
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
         disabled_action: str = "",
+        observed_api_version: str | None = None,
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
@@ -734,7 +759,9 @@ class _Turn:
         its end. Each commit once the reader is bound names the digest of its field
         profile, '' for none (`fields_digest`). A server that does not read these names
         them ignored and records the rest. `disabled_action`, sent only when set, says
-        what an upstream admin does to turn the API on again after `upstream_disabled`."""
+        what an upstream admin does to turn the API on again after `upstream_disabled`;
+        `observed_api_version`, sent unless None, the version the upstream reported with
+        `api_version_changed`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -762,6 +789,8 @@ class _Turn:
             arguments["qualification"] = self._qualification
         if disabled_action:
             arguments["disabled_action"] = disabled_action
+        if observed_api_version is not None:
+            arguments["observed_api_version"] = observed_api_version
         if self._fields_digest is not None:
             arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.

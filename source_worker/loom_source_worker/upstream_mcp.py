@@ -4,7 +4,8 @@ the worker loads no HTTP server.
 
 A session lists the server's tools and calls them, nothing else. It opens with
 `initialize` and the `initialized` notice, then sends each request with the protocol
-version the server answered and the session id it gave, if any. An answer is one JSON
+version the server answered and the session id it gave, if any. It keeps the version the
+server names in `serverInfo` (`server_version`). An answer is one JSON
 body, or an event stream read up to the event that answers the request. Every request
 ends by its deadline and is read to a bound. A failure raises `ReaderError` with the
 reader's code; no text of the server leaves the session.
@@ -126,6 +127,14 @@ class McpSession:
         self._version: str | None = None
         self._session = ""
         self._sent = 0
+        self._server_version = ""
+
+    async def server_version(self, deadline: float) -> str:
+        """`sync_types.ServesVersion`: the version `serverInfo` named when the session
+        opened, the session opened first; '' when it named none."""
+        if self._version is None:
+            await self._open(deadline)
+        return self._server_version
 
     async def list_tools(self) -> list[ToolDefinition]:
         deadline = asyncio.get_running_loop().time() + self._call_timeout_s
@@ -183,6 +192,9 @@ class McpSession:
         version = answer.get("protocolVersion")
         if version not in PROTOCOL_VERSIONS:
             raise ReaderError("protocol")
+        info = answer.get("serverInfo")
+        named = info.get("version") if isinstance(info, dict) else None
+        self._server_version = named if isinstance(named, str) else ""
         self._version = version
         sent = await self._origin.request(
             "POST",

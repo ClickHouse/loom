@@ -276,7 +276,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
     # takes `created_at` and `source_author` and stores them. `put_batch`:
-    # `knowledge.source.worker.put_batch` is served.
+    # `knowledge.source.worker.put_batch` is served. `api_version_hold`: a commit takes
+    # the error `api_version_changed` and its `observed_api_version`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -496,8 +497,18 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "",
         max_length=32,
         description="With `done`: why the turn failed, one of reconnect_required, "
-        "tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, "
-        "timeout, protocol, internal, access_revoked; '' when it did not.",
+        "tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, "
+        "upstream_unavailable, timeout, protocol, internal, access_revoked; '' when it did "
+        "not.",
+    )
+    observed_api_version: str = Field(
+        "",
+        max_length=64,
+        pattern=r"^[\x21-\x7e]*$",
+        description="With the error `api_version_changed`: the API version the upstream "
+        "reported, at most 64 visible ASCII characters, `unprintable` for one with any "
+        "other character, '' for none. The source shows it until a person assigns a "
+        "profile whose mapping names that version.",
     )
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,

@@ -4,10 +4,22 @@ where a person gives it, a command naming its namespace and source in full."""
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+from unittest.mock import AsyncMock
+
 import pytest
 
+from server.knowledge.app import assigned_sources as assigned
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    encode_assigned_source,
+)
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call, mcp_op
+from tests.unit.principals import principal
 
 ORG = "acme"
 NS = "team"
@@ -23,7 +35,7 @@ def test_a_channel_confirmation_is_refused_over_mcp_and_names_where_a_person_con
         org=ORG, namespace=NS, name="chat", confirm_channels=[CHANNEL], members_notified=True
     )
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]
@@ -45,3 +57,113 @@ def test_every_source_command_a_refusal_names_takes_the_namespace_and_the_source
     instead = mcp_op._PERSON_FIELD_INSTEAD[field]
     if "loom knowledge source" in instead:
         assert "--namespace <ns>" in instead and "--name <source>" in instead, field
+
+
+DIGEST = "ab" * 32
+
+
+def _assign(**changed: Any) -> Any:
+    """A worker assignment of the source `wiki`, its fields as `changed` sets them."""
+    body: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "name": "wiki",
+        "worker_subject": "sa:fleet:scout",
+        "reader": "http_mapped",
+        "ref": "pages-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        "selection": "selected",
+        "items": [{"id": "page-1"}],
+        **changed,
+    }
+    return OPERATIONS_BY_NAME["knowledge.source.worker_assign"].input_model(**body)
+
+
+def _held(digest: str = DIGEST) -> KnowledgeSource:
+    """The registry row of `wiki`, assigned the profile `digest`."""
+    return encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="wiki",
+        source_id="11111111-2222-4333-8444-555555555555",
+        worker_subject="sa:fleet:scout",
+        registrant="sa:host",
+        access=NAMESPACE_ACCESS,
+        config=AssignedSourceConfig(
+            version=1,
+            reader="http_mapped",
+            ref="pages-1",
+            generation=1,
+            profile_digest=digest,
+            selection="selected",
+            changed_since=False,
+            max_documents=2000,
+            paused=False,
+        ),
+        items=(AssignedItem(id="page-1"),),
+    )
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The source `get_source` answers, under "row": None for no source; an exception
+    is raised. Each read's (org, namespace, name) is kept under "reads"."""
+    state: dict[str, Any] = {"row": None, "reads": []}
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        state["reads"].append((org, namespace, name))
+        if isinstance(state["row"], Exception):
+            raise state["row"]
+        return state["row"]
+
+    monkeypatch.setattr(assigned.store, "get_source", get_source)
+    return state
+
+
+def _refusal(given: Any) -> dict[str, Any] | None:
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign"]
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
+    return None if refused is None else refused["result"]["structuredContent"]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [None, "other_digest", OSError("the registry did not answer")],
+    ids=["unknown_name", "another_digest", "unread"],
+)
+def test_binding_a_worker_profile_is_refused_over_mcp(registry: dict[str, Any], row: Any) -> None:
+    """Fails when a call that binds a source to a digest it is not assigned, creates an
+    assignment, or comes while the registry cannot be read is served over MCP, or the
+    refusal does not name the command a person runs."""
+    registry["row"] = _held("cd" * 32) if row == "other_digest" else row
+    shown = _refusal(_assign())
+    assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
+    assert shown["fields"] == ["profile_digest"]
+    assert "loom knowledge source assign" in shown["instead"]
+    assert "--profile-digest" in shown["instead"]
+    assert registry["reads"] == [(ORG, NS, "wiki")]
+
+
+def test_an_assignment_that_keeps_its_digest_is_served_over_mcp(
+    registry: dict[str, Any],
+) -> None:
+    registry["row"] = _held()
+    assert _refusal(_assign(items=[{"id": "page-2"}], paused=True)) is None
+
+
+def test_a_caller_the_role_gate_refuses_is_told_that_first(
+    registry: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the registry is read for a caller the gate refuses, so a caller without
+    the role learns whether a source is assigned a digest."""
+    monkeypatch.setattr(mcp_call.gates, "authorize", AsyncMock(side_effect=PermissionError("no")))
+    role_refusal = {"isError": True, "structuredContent": {"code": "AUTH_INSUFFICIENT"}}
+    monkeypatch.setattr(mcp_call, "forbidden_result", AsyncMock(return_value=role_refusal))
+    monkeypatch.setattr(mcp_call, "_emit_refused", lambda *_a, **_k: True)
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign"]
+    viewer = principal("viewer", org=ORG, namespaces=(NS,))
+    answer = asyncio.run(mcp_call._authorize_call(7, op, _assign(), {}, viewer, "req-1"))
+    assert isinstance(answer, dict)
+    assert answer["result"]["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+    assert registry["reads"] == []

@@ -137,4 +137,5 @@ class HostBackend:
             make_reader=make_reader,
             credential_mode="connected",
             live_ops=tuple(MappedOperation(op, mapping, binder_of) for op in mapping.live_ops),
+            api_version=mapping.approved_api_version,
         )

@@ -36,6 +36,7 @@ from server.knowledge.api.models_catalog import (
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_DOCUMENTS,
@@ -759,6 +760,23 @@ class KnowledgeSourceSyncFields(BaseModel):
     )
 
 
+class KnowledgeSourceApiVersionHeld(BaseModel):
+    """A source held because its upstream reports another API version than the one its
+    profile's mapping was reviewed against."""
+
+    approved: str = Field(
+        default="",
+        description="The API version the profile's qualification report names: the one "
+        "its mapping was reviewed against. Empty when no report of the profile is stored.",
+    )
+    reported: str = Field(
+        default="",
+        description="The API version the upstream reported, at most 64 visible ASCII "
+        "characters; `unprintable` for one with any other character, empty for none.",
+    )
+    at: str = Field(default="", description="When the sync pass that saw it ended, ISO UTC.")
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -783,8 +801,9 @@ class KnowledgeSourceSync(BaseModel):
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
     # namespace (the first one found); for an assigned source tool_not_allowed,
-    # server_off or mapping_changed, or why its sync pass `failed` (rate_limited,
-    # upstream_unavailable, timeout, protocol, internal); '' otherwise.
+    # server_off, mapping_changed or api_version_changed (see `api_version_held`), or why
+    # its sync pass `failed` (rate_limited, upstream_unavailable, timeout, protocol,
+    # internal); '' otherwise.
     reason: str = ""
     # When an assigned source's worker last completed a sync pass without an error, ISO
     # UTC; '' = never, and for every other source.
@@ -878,6 +897,14 @@ class KnowledgeSourceSync(BaseModel):
         "completes with every document it listed sent again or already current, an absence "
         "check that ran to its end and every copy it found absent retired, and for every "
         "other source.",
+    )
+    api_version_held: KnowledgeSourceApiVersionHeld | None = Field(
+        default=None,
+        description="Only for a source assigned to a worker subject: the last sync pass ended "
+        "`api_version_changed`, because the upstream reported another API version than the "
+        "profile's mapping was reviewed against. The source takes no turn until a person "
+        "assigns it a profile whose mapping names the version, which ends the hold. Null "
+        "otherwise.",
     )
     fields: KnowledgeSourceSyncFields | None = Field(
         default=None,
@@ -2791,4 +2818,10 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
         "the switch; '' otherwise. It covers the source, its version, the access it takes "
         "and the live grants made on the namespace itself (those `readers` counts), never "
         "the counts.",
+    )
+    spec: WorkerSpecSummary | None = Field(
+        None,
+        description="What the spec of `profile_digest` is proven to do, from the newest "
+        "qualification report of that digest on a source of this namespace. Null when no "
+        "source here holds one.",
     )

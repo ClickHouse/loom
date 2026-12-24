@@ -1275,6 +1275,8 @@ export const BLOCKED_LINE: Record<string, string> = {
   server_off: "The connection was turned off for this agent.",
   mapping_changed:
     "The connection's tools changed or are no longer allowed: check the connection's tool policy, then approve the mapping again.",
+  api_version_changed:
+    "The upstream reports another API version than the mapping was reviewed for: review the mapping for the new version, then assign the source its profile.",
   tool_not_allowed: "This connection is not allowed for this agent.",
   retention_unreadable:
     "Sync stopped: Loom couldn't read this source's retention settings, so it reads and deletes nothing.",

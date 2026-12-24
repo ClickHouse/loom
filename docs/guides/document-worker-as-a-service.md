@@ -43,6 +43,8 @@ A profile is a JSON file: the reader to run and that reader's configuration.
   the credential only to `origin` and follows no redirect. Leave both out for a reader
   that needs neither. An `http` origin is admitted only at a loopback address written
   as a literal, such as `http://127.0.0.1:8123`, and never beside a `credential_file`.
+  A `credential` block in place of the file has the worker mint the token with OAuth
+  [client credentials](#client-credentials).
 
 Put the file in the directory the settings name as `profiles_dir`, then print its
 digest with the worker version that will run:
@@ -214,6 +216,7 @@ service:
 | `ok`, `importing` |                                                                           | The worker reads the source; `importing` goes on with the next turn.                                  | None.                                                                                       |
 | `needs_reconnect` |                                                                           | The profile's credential or password file could not be read, or the upstream refused the credential.  | Replace the credential in the secret store, then run `sync_now`.                            |
 | `blocked`         | `mapping_changed`                                                         | The assignment's `reader` is not the reader of the profile with its digest, or the reader refused it. | Correct the assignment, or mount the changed profile and assign the source with its digest. |
+| `blocked`         | `api_version_changed`                                                     | The upstream reports another API version than the profile's mapping was reviewed against.             | See [the upstream's API version](#the-upstreams-api-version).                               |
 | `blocked`         | `tool_not_allowed`                                                        | The worker holds the profile and has no reader class of that name.                                    | Run a worker build that registers the reader, then run `sync_now`.                          |
 | `blocked`         | `tool_not_allowed`                                                        | A `table` profile does not name the source's namespace or item, or its user is not read-only.         | See [what ends a table turn](#what-ends-a-table-turn-and-what-is-counted).                  |
 | `failed`          | `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | Loom, the upstream or the reader failed.                                                              | None: the turn is retried by itself, each wait twice the last up to six hours.              |
@@ -766,7 +769,8 @@ call of its mapping is a tool call. Each profile's origin is `https`, and it tak
 other key.
 
 - Every request goes to the one public address the origin's name resolved to, with the
-  credential file read before it and sent as a bearer token. No redirect is followed, no
+  credential file read before it, or a token minted from
+  [client credentials](#client-credentials), sent as a bearer token. No redirect is followed, no
   proxy setting is read, and a next page the upstream names on another origin is
   refused.
 - A tool is called only while the server advertises it read-only under the definition
@@ -783,6 +787,94 @@ other key.
   and a `403`, `404` or `410` costs that one document.
 - A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
   its listing marks removed is neither fetched nor taken as proof of a removal.
+
+### Client credentials
+
+An upstream that takes OAuth client credentials is read with a token the worker mints
+itself. The profile names a `credential` block in place of a `credential_file`:
+
+```json
+{
+  "reader": "http_mapped",
+  "origin": "https://api.example.com",
+  "credential": {
+    "kind": "client_secret",
+    "token_url": "https://login.example.com/oauth2/token",
+    "client_id": "acme-docs-reader",
+    "secret_file": "/run/loom-source-sync/credentials/docs-client-secret",
+    "scope": "pages.read"
+  },
+  "mapping": { "version": 2 }
+}
+```
+
+| Key           | Meaning                                                                                                                                                    |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | `client_secret`: the secret is sent as the client's Basic authorization. `private_key_jwt`: the client signs an assertion with its private key (RFC 7523). |
+| `token_url`   | The token endpoint, an `https` URL with no user name.                                                                                                      |
+| `client_id`   | The client's id.                                                                                                                                           |
+| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                                 |
+| `key_file`    | `private_key_jwt` only: the absolute path of the PEM file that holds the private key.                                                                      |
+| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                             |
+| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                         |
+| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                             |
+| `scope`       | The scope asked for. Optional.                                                                                                                             |
+
+- The block names files and identifiers only. A secret, a password, a token or a key
+  written in it is refused when the profile loads, so the profile's digest, which
+  `--check` prints and Loom stores, covers no secret. Each file is a secret file, owned
+  by the worker's user or root with mode `0400` or `0440`.
+- The files are read again at each mint, so a rotated secret or key is used from the
+  next mint on, with no restart. A token lives only in the worker's memory and is minted
+  again five minutes before it expires, or a fifth of its life before then when that is
+  shorter. One mint runs at a time, and every turn of the process shares its token.
+- The token endpoint is asked as the origin is: at one public address, with no redirect
+  followed and its answer read to 64 KiB. A refusal of the client (`400`, `401`) ends the
+  turn `reconnect_required`, a wait it asks for `rate_limited`, an outage
+  `upstream_unavailable`, and any other answer that grants no bearer token `protocol`. No answer body, form field or token reaches a
+  log line, an error or Loom.
+- An origin that answers `401` is asked once more with a token minted again; a second
+  `401` ends the turn `reconnect_required`. The same holds for a `credential_file` whose
+  token changed in between.
+
+### The upstream's API version
+
+A mapping names the upstream API version it was reviewed against, and where the
+upstream reports the version it serves. The version is in the mapping, so in the
+profile's digest:
+
+```json
+{
+  "api_version": {
+    "value": "2026-01",
+    "request_header": "x-api-version",
+    "header": "x-api-version"
+  }
+}
+```
+
+- `value` is the reviewed version: letters, digits and `.`, `_`, `:`, `-`, at most 64.
+  A qualification report names it.
+- Exactly one place reports the served version: `header`, an answer header read on
+  every HTTP answer that carries it; `path` with `binding` (`list` or `fetch`), a JSON
+  path read in the first successful answer of that call in a turn, where a missing value
+  reads as none; or `"server_info": true` for an `mcp_mapped` profile, the version the
+  protocol server names when its session opens. `request_header` asks every HTTP
+  request for `value` in that header.
+- A report of any other version ends the turn `api_version_changed` before the answer
+  is read. Loom records the version the upstream reported, cut to 64 visible ASCII
+  characters or `unprintable`, and blocks the source: the source list shows
+  `sync.api_version_held` with the `approved` version, from the profile's stored
+  qualification report, the `reported` one and when the turn ended. The source takes no
+  turn until a person acts.
+- To read the new version, review the mapping against it, set `value` and anything
+  else that changed, mount the profile and assign the source with its new digest. The
+  assignment ends the hold, and the next qualification under the new digest proves the
+  source's words again: the old digest's report proves nothing for it. A `sync_now`
+  instead runs one more turn on the reviewed mapping, which ends the hold only when the
+  upstream reports the reviewed version again.
+- A Loom server that does not list `api_version_hold` among the claim's
+  `server_features` is sent `mapping_changed` instead, which blocks the source too.
 
 ## A table of documents in a team's own ClickHouse
 
