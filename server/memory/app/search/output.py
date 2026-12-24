@@ -469,9 +469,7 @@ async def flag_upstream(
         h._upstream_ranked_down = move and flag is not None and not notes.held
 
 
-def mark_not_current(
-    hits: list[_MemorySearchHit], caller: settled_first.Caller | None = None
-) -> None:
+def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller | None) -> None:
     """Mark each refuted or set-aside row, and each that `caller` ranks lower
     (`settled_first.mark`), to move below current rows of equal relevance, as a row whose
     code changed moves (`code_change.rank_down`, under the same setting): it stays findable.

@@ -9,10 +9,11 @@ from typing import Any
 
 import pytest
 
+from server.memory import store
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import search_pages
 from server.memory.app.loom_search import fanout
-from server.memory.app.search import handle_memory_search, handler
+from server.memory.app.search import computed, handle_memory_search, handler, telemetry
 from server.memory.domain.fact_scope import PROPOSED_TAG, ServeLine, rank_reasons
 from server.memory.domain.request_repo import (
     set_request_lineage,
@@ -193,6 +194,19 @@ async def test_a_filler_row_past_the_window_does_not_rise(world: SimpleNamespace
     assert await _order() == ["x", "y", "z"]
 
 
+async def test_a_tier_row_is_not_served_again_from_the_ranked_tail(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tier's row of `a` names no namespace and holds another excerpt than its ranked one."""
+    _hold(world, x=(ELSEWHERE,), y=(ELSEWHERE,), z=(), a=(), b=())
+
+    async def newest(identity: Any, **asked: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key="a", value="the whole of a", tags=[])]
+
+    monkeypatch.setattr(store, "list_by_namespace", newest)
+    assert await _order(recent_first=1) == ["a", "b", "x"]
+
+
 async def test_recall_credit_goes_to_the_rows_served(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -205,6 +219,33 @@ async def test_recall_credit_goes_to_the_rows_served(
     _hold(world, x=(ELSEWHERE,), y=(ELSEWHERE,), a=())
     assert await _order(top_k=1) == ["a"]
     assert credited == [["a"]]
+
+
+@pytest.mark.parametrize("held", [[], ["a"]])
+async def test_a_computed_row_takes_no_recall_credit(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, held: list[str]
+) -> None:
+    decided: list[str] = []
+    credited: list[list[str]] = []
+
+    async def count(ctx: Any) -> dict[str, Any]:
+        return {"op": "count", "count": 2}
+
+    async def decide(input: MemorySearchInput) -> SimpleNamespace:
+        decided.append(input.query)
+        return SimpleNamespace(credited=True, disclosure="credited")
+
+    def schedule(input: MemorySearchInput, hits: list[Any]) -> None:
+        credited.append([h.memory_key for h in hits])
+
+    monkeypatch.setattr(computed, "_maybe_derived_aggregate", count)
+    monkeypatch.setattr(telemetry, "_recall_credit_decision", decide)
+    monkeypatch.setattr(telemetry, "_schedule_recall_credit", schedule)
+    _hold(world, **dict.fromkeys(held, ()))
+    out = await handler.handle_memory_search_op(_asked(auto_touch=True))
+    assert _keys(out) == ["derived_aggregate", *held]
+    assert out.reinforcement == ("credited" if held else None)
+    assert (len(decided), credited) == ((1, [held]) if held else (0, []))
 
 
 async def test_an_answer_with_no_such_row_is_the_one_without_the_step(

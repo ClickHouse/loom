@@ -7546,7 +7546,7 @@ def test_a_not_current_hit_ranks_below_an_equal_current_hit(
     }
     for hit in hits:
         hit.kind_state = kind_state(*states.get(hit.memory_key, ("semantic", ())))
-    mark_not_current(hits)
+    mark_not_current(hits, None)
     assert [h._kind_ranked_down for h in hits] == [True, False, True, False, False]
     out = move_stale(hits, _search())
     assert [h.memory_key for h in out] == ["hyp:open", "b", "c", "hyp:x", "exp:y"]

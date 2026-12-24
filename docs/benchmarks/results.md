@@ -3661,7 +3661,9 @@ What the numbers do not cover:
 
 The same run checks the marks on notes that a replaced decision made outdated. The search
 marked 26 of the 26 such notes it showed, and none of the 64 that were newer, confirmed or said
-themselves that the thing was replaced; the hook marked 12 of 12 and none of 17. For all 12
+themselves that the thing was replaced; the hook marked 12 of 12 and none of 17. Both also
+marked every note that is as old as those and still true: 17 of 17 in the search and 7 of 7 in
+the hook. This kind has no gate ([noise tiers](./methodology.md#noise-tiers)). For all 12
 prompts both reads kept the order of the notes.
 
 The [report](../../bench/results/memory_degradation.json) holds the counts of each tier and

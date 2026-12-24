@@ -67,9 +67,8 @@ class Caller:
 async def caller_of(input: MemorySearchInput) -> Caller | None:
     """The caller of `input`, None for a search that ranks no memory lower. A request that
     names no lineage works in the session it names, else in the conversation its client
-    declared, as a save with `only_for` reads them: an MCP connection sends no lineage, and
-    its own session's memories would move. The connection sends one repository, a hook every
-    one its checkout answers to."""
+    declared: an MCP connection sends no lineage, and its own session's memories would
+    move. The connection sends one repository, a hook every one its checkout answers to."""
     if not input._ranks_settled:
         return None
     line = await current_serve_line(input.org, input.namespace)
@@ -124,7 +123,7 @@ async def rising(
     capped = cap_rows_per_session(
         [*window, *ranked], _diversify_session_cap(input, ctx.query_shape)
     )
-    rows = next_rows([h for h in capped if id(h) not in held], window, places)
+    rows = next_rows([h for h in capped if id(h) not in held], window, places, input.namespace)
     stale = await pg_validation.stale_flags(input.org, input.namespace, rows)
     rows = [h for h, gone in zip(rows, stale, strict=True) if not gone]
     _decorate_hits(rows, input=input)
