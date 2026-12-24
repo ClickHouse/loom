@@ -1122,6 +1122,7 @@ type BulkSetResult struct {
 	Peers           *[]MemorySetPeer `json:"peers,omitempty"`
 	Next            *string          `json:"next,omitempty"`
 	PinnedBlockerID *string          `json:"pinned_blocker_id,omitempty"`
+	Advisories      *[]string        `json:"advisories,omitempty"`
 	OntologyNotes   *[]OntologyNote  `json:"ontology_notes,omitempty"`
 }
 
@@ -26903,15 +26904,16 @@ type SourceNote struct {
 
 // SourceProfile is a model used by Loom operations.
 type SourceProfile struct {
-	LinkEdges   *bool                   `json:"link_edges,omitempty"`
-	PersonEdges *bool                   `json:"person_edges,omitempty"`
-	Links       *[]LinkFieldRule        `json:"links,omitempty"`
-	Trust       *[]TrustEntry           `json:"trust,omitempty"`
-	Extractors  *[]json.RawMessage      `json:"extractors,omitempty"`
-	Container   Optional[ContainerRule] `json:"container,omitempty"`
-	Facets      *[]FacetRule            `json:"facets,omitempty"`
-	Blocks      *[]BlockRule            `json:"blocks,omitempty"`
-	Boilerplate *[]BoilerplateRule      `json:"boilerplate,omitempty"`
+	LinkEdges           *bool                   `json:"link_edges,omitempty"`
+	PersonEdges         *bool                   `json:"person_edges,omitempty"`
+	Links               *[]LinkFieldRule        `json:"links,omitempty"`
+	Trust               *[]TrustEntry           `json:"trust,omitempty"`
+	Extractors          *[]json.RawMessage      `json:"extractors,omitempty"`
+	Container           Optional[ContainerRule] `json:"container,omitempty"`
+	Facets              *[]FacetRule            `json:"facets,omitempty"`
+	Blocks              *[]BlockRule            `json:"blocks,omitempty"`
+	Boilerplate         *[]BoilerplateRule      `json:"boilerplate,omitempty"`
+	UnresolvableSchemes *[]string               `json:"unresolvable_schemes,omitempty"`
 }
 
 // SourceRef is a model used by Loom operations.

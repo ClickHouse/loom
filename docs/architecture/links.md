@@ -9,8 +9,9 @@ in the text, and the rules Loom ships. It then covers the
 namespace; the [tables](#tables-and-keys) a link, an alias, a facet value and a
 derivation record are stored in; the [addresses](#addresses) and address keys they name;
 how `knowledge.get` [reads an item's links](#reading-links); the typed
-[facets](#facets) a source profile reads of its items; and how [erasure](#erasure) and a
-privacy purge remove them.
+[facets](#facets) a source profile reads of its items; the
+[target checks](#target-checks) that record whether each link's target resolves; and how
+[erasure](#erasure) and a privacy purge remove them.
 
 Reference rules are pure code with no I/O and no settings: a caller hands
 `server/knowledge/domain/reference_rules.py` a rule and a text and reads the matches.
@@ -452,20 +453,23 @@ the earlier build writes the entry's relation fields back to their defaults
 
 ## Tables and keys
 
-Every row of these tables is derived from one item, its owner, and carries the identity
-tuple of its writer. Migration 317 creates them; the link writer stores rows once every
-live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
+Every row of these tables is derived from one item, its owner. Migration 317 creates the
+link tables, whose rows carry the identity tuple of their writer; the link writer stores
+rows once every live replica runs migration 324 ([rolling upgrade](#rolling-upgrade)).
+Migration 381 creates `link_target_checks`, whose rows the `link_target_check` worker
+writes with the identity tuple of each link it checks.
 
-| Table                  | One row per                                                                           | Written by                |
-| ---------------------- | ------------------------------------------------------------------------------------- | ------------------------- |
-| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)` | the link writer           |
-| `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                | `item_link_ends_mv`       |
-| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                              | the link writer           |
-| `address_alias_owners` | the same alias, keyed by its owner                                                    | `address_alias_owners_mv` |
-| `document_facets`      | typed field value of an item, keyed by field and value                                | the link writer           |
-| `document_facet_items` | the same value, keyed by item                                                         | `document_facet_items_mv` |
-| `item_derivations`     | item: the revision, digests and counts of its last derivation                         | the link writer           |
-| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                         | `knowledge.links.audit`   |
+| Table                  | One row per                                                                                 | Written by                     |
+| ---------------------- | ------------------------------------------------------------------------------------------- | ------------------------------ |
+| `item_links`           | link an owner asserts: `(namespace, owner_uri, asserter, relation, to_key, from_key)`       | the link writer                |
+| `item_link_ends`       | end of a link: an `out` row at its from-key, an `in` row at its to-key                      | `item_link_ends_mv`            |
+| `address_aliases`      | alias an owner asserts, keyed by the alias's address key                                    | the link writer                |
+| `address_alias_owners` | the same alias, keyed by its owner                                                          | `address_alias_owners_mv`      |
+| `document_facets`      | typed field value of an item, keyed by field and value                                      | the link writer                |
+| `document_facet_items` | the same value, keyed by item                                                               | `document_facet_items_mv`      |
+| `item_derivations`     | item: the revision, digests and counts of its last derivation                               | the link writer                |
+| `link_audit_labels`    | audit sample of a source's reference extractor, and its label                               | `knowledge.links.audit`        |
+| `link_target_checks`   | link a source's item asserts: whether its target resolves ([target checks](#target-checks)) | the `link_target_check` worker |
 
 `server/knowledge/store/item_links.py` builds the rows of `item_links` (`link_row`),
 `address_aliases` (`alias_row`) and `item_derivations` (`derivation_row`), and holds the
@@ -2065,17 +2069,130 @@ A build that predates block and strip rules skips their rows, reads no block and
 nothing; its derivation records hold no `blocks` digest, so a later build derives those
 items again and strips the copies it wrote, which name no `strip_profile`.
 
+## Target checks
+
+The `link_target_check` worker (`server/knowledge/app/link_checks.py`) keeps one row in
+`loom.link_target_checks` (migration 381) for each link a source's item asserts, keyed
+as the link is, under the name of the source that wrote the item
+(`item_derivations.source_name`). The row copies the link's identity tuple and holds the
+target's canonical address, its scheme and container, a `state` and when it was
+checked:
+
+| State          | Meaning                                                                                        |
+| -------------- | ---------------------------------------------------------------------------------------------- |
+| `resolved`     | a stored document or a live entity record answers the target                                   |
+| `unresolved`   | nothing answers it                                                                             |
+| `unresolvable` | its scheme is one the source declares in `profile.unresolvable_schemes`; it is never looked up |
+
+A link an agent or a person asserted, a link to a person entity and a link of an item no
+source wrote get no row, and neither does an item of a reserved namespace: the worker
+walks only the namespaces of active sources read in their own namespace.
+
+**Holders.** A target resolves where a live head answers its address: an item through a
+live alias of its key (8 aliases a key at most, those of ordinary namespaces first) or a
+stored form of the address in the link's own namespace, an entity through a live record
+of its kind (`item_links_read.resolve_keys`). That lookup
+has no reach filter, since only the worker calls it and its answer never reaches a
+caller. `holders` names at most 16 ordinary namespaces that hold the target, and
+`mirrored` says a mirror or another reserved namespace holds it, which a row never
+names.
+
+**Schemes.** A scheme is the address's lower-cased scheme, with or without `//`
+(`legacy` for `legacy://app/42` and `legacy:42`), `entity` for an entity address, and
+`https://<host>` for a web address, whichever of `http` and `https` it names, so a
+single site can be declared. The container is the address up to its last `/`. A declared
+value is stored that way: lower-cased, a trailing `:` or `://` dropped, sorted and each
+once; a bare `http` or `https` and anything else that is not a scheme or a site is
+refused (422 `bad_scheme`, naming the value's path). An add that declares schemes, or an
+update that changes them to a non-empty list, is refused 503 `rollout_incomplete` until
+every live replica runs migration 381, and an empty list leaves a profile's digest and
+row as they were.
+
+**The pass.** Each pass gives the namespaces, from where the last one stopped, at most 50
+pages between them, and each namespace a turn. A page is one read with the lookup of up
+to 1,000 of its rows; each further batch of lookups a read needs is a page of its own,
+which starts only while the turn has one left, so a read cut short keeps its step's
+cursor before it (the tail's after the last batch written). The steps of a turn:
+
+1. the recheck rotation, first for a quarter of the turn: the current check rows in key
+   order, the `unresolved` ones checked more than 15 minutes ago looked up again. A
+   rotation that finished a lap less than 15 minutes ago rests, so a namespace with
+   nothing new costs one page;
+2. when a source's declared schemes changed, a walk of that source's rows: rows in a
+   newly declared scheme become `unresolvable` with no lookup, and rows whose scheme is
+   no longer declared are looked up. The walk resumes from its key in the next turn. A
+   change of the declared schemes while it runs, back to the ones last applied included,
+   starts it again over the sources it covered and those whose schemes changed;
+3. the new links. A namespace's first visit walks the live links it already holds in
+   key order, 1,000 a page; after it, the raw link versions are read in version order
+   from where the walk began, 10,000 a page, through the `version` index of
+   `item_links`. A version younger than 5 minutes waits for a later pass, so a write that
+   lands late never falls behind the cursor. A retracted link's row becomes a tombstone;
+4. the rotation again, with what steps 2 and 3 left, one lap a turn at most.
+
+Every key-order page binds its cursor column by column and reads one thread in blocks of
+its size, so it reads a small multiple of its size however large the namespace is. Every
+page, and a turn's read of its cursor and fence, reads with sequential consistency. The
+new-links cursors are high-water marks, so a page a replica behind a link write answered
+would leave that link behind them. A check row is written at the version of the link
+row it checks, so a link's rows stand in the link's own order whatever clock each
+insert meets, a retraction's tombstone above the row it retracts. The rotation and the
+walk of step 2 rewrite each row they read at the version read: the rewrite wins over
+that row as the later insert of the tie, and the row of any later link version, a
+retracted link's tombstone among them, wins over the rewrite, so an older replica's
+answer cannot bring that row back. Each step's cursor is written after its page's insert
+and fence, so a pass cut anywhere reads that page again and writes the same rows. A
+new-links page's rows are counted once its cursor is written, so a turn tried again
+counts none twice.
+
+**Resolved rows are not rechecked.** A target removed after its link resolved stays
+`resolved` until the link is written again: a lap over every resolved row would cost a
+lookup per link.
+
+**Erasure fence.** A turn reads nothing but a fence a cut turn left (below) while an
+erasure that reaches its namespace is open, any user erasure of the org included. A page
+that read before an erasure began or ended deletes, after its insert, the rows whose
+link `item_links` no longer holds, and ends the turn with its cursor where it was. The
+delete counts as done once every active replica applied it, so a replica that is down
+holds back no turn. A page with nothing to write ends it the same way, so no cursor is
+written while such an erasure runs. The keys of a page's rows are written to the
+namespace's fence row in one write before its first insert, and cleared at the end of
+the turn. The row names each item, asserter and relation once, with the two key numbers
+of each of its links, about 45 bytes a link. A turn cut between an insert and its check,
+by a failed statement or a stopped process, leaves them there, and the namespace's next
+turn, an attempt in the same pass included, first deletes the rows of those keys whose
+link is gone.
+
+**Cursors.** The worker keeps a namespace's cursor and its fence in two
+`loom.code_index_state` rows of the state namespace `link_target_check`, keyed by the
+org and namespace as JSON. The cursor names the key of the last row each step read, an
+item address among it. A namespace erasure deletes both rows of the namespace in its
+`item_links.delete` step, and an org deletion every one of the org's. A user erasure, a
+privacy purge and a hold release leave them as they are: each step's position stays the
+key of the last row it read until its next page moves it, and the fence holds keys only
+within the turn that wrote them, or until the next turn finishes it.
+
+**Rollout.** The worker writes no row until every live replica runs migration 381: an
+earlier build's erasure has no step for the table. A rollback to such a build leaves the
+rows unread and unerased, so the table and the worker's cursors are deleted around it
+([upgrades](../operations/upgrades.md), [rolling upgrades](rolling-upgrades.md) rule 751).
+The worker reports `resolved`, `unresolved`, `unresolvable_skipped`, `rechecked`,
+`retracted`, `failed` and `namespaces` on its status row, with the namespaces an open
+erasure or an unreadable profile held back, the rows the fence withdrew and the pages
+used in its outcome, and the metrics `loom.link_target_checks` and
+`loom.links.unresolved_ratio` ([telemetry](../features/observability/telemetry.md)).
+
 ## Erasure
 
-The census lists all eight tables, so the residue check reads each one
+The census lists all nine tables, so the residue check reads each one
 (`server/erasure/store/census.py`). Their steps are in
 `server/erasure/store/steps_item_links.py`:
 
-| Step                     | Tables                                                                    |
-| ------------------------ | ------------------------------------------------------------------------- |
-| `item_links.delete`      | `item_link_ends`, `item_links`, `address_alias_owners`, `address_aliases` |
-| `document_facets.delete` | `document_facet_items`, `document_facets`, `item_derivations`             |
-| `link_audits.delete`     | `link_audit_labels`                                                       |
+| Step                     | Tables                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------- |
+| `item_links.delete`      | `item_link_ends`, `item_links`, `link_target_checks`, `address_alias_owners`, `address_aliases` |
+| `document_facets.delete` | `document_facet_items`, `document_facets`, `item_derivations`                                   |
+| `link_audits.delete`     | `link_audit_labels`                                                                             |
 
 A namespace erasure deletes every row of the namespace, and every audit sample of its
 sources and of its items. A user erasure deletes by whole key: every version of each key
@@ -2084,19 +2201,21 @@ person entity, a `person:` assertion the user made (whoever owns it), or an audi
 the user labelled or that ends at the user's person entity. Deleting only the versions the
 user wrote would let a read of the newest version serve an older one again. A key list is
 read from both tables of a pair, so a run that stopped between two deletes finds what it
-left on the retry. Another item's link that names an erased address stays: that item's
-own text states it.
+left on the retry. A link's check row goes with the link, after it in each key chunk, and
+its keys are read from the check table too, so a run that stopped between the two finds
+it. Another item's link that names an erased address stays: that item's own text states
+it.
 
 A person erasure (a `speaker` scope) binds none of these steps. Its rewrite of a
 source's item is a write of the item, which derives it again from the rewritten text, so
 a link only the removed turns stated is tombstoned. Its `speaker.purge_versions` purge
 then reaches the tables as any privacy purge does (below): a removed document's rows go
-from all eight, and below each rewritten head the keys its owner no longer asserts. The
+from all nine, and below each rewritten head the keys its owner no longer asserts. The
 person's link ends, aliases, person facet values and
 `person:` assertions go in a `user_id` erasure of the person.
 
-A legal hold keeps a held owner's rows. A link or alias row belongs to the item that
-asserts it, so its hold kind is `owner_doc`, which names the row by
+A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item
+that asserts it, so its hold kind is `owner_doc`, which names the row by
 `cityHash64(namespace, owner_uri)`; the facet and derivation tables use `doc`
 ([legal holds](legal-holds.md)). The held addresses of a scope are read from the
 owner-keyed tables too, so the release runner deletes their rows once the hold ends. The
@@ -2105,10 +2224,11 @@ them: their sort keys put an address key or a field before the owner, and every 
 reaches the owner-keyed table last, so a stopped run leaves its rows there.
 
 A privacy purge (`server/knowledge/store/document_purge.py`) deletes every row a whole
-address owns in all eight tables. Below a live head's revision it keeps the derivation
+address owns in all nine tables. Below a live head's revision it keeps the derivation
 record and the keys the live text still asserts, and deletes every version of each link,
-alias and facet value whose newest version is a tombstone, the end and alias copies
-first, then the owner-keyed table, each key bound by the newest version the read saw.
+alias and facet value whose newest version is a tombstone, the end, check and alias
+copies first, then the owner-keyed table, each key bound by the newest version the read
+saw, which a check row shares with the link version it checks.
 A link tombstone is therefore no durable change event. Audit samples go below the floor
 of the item they sample.
 

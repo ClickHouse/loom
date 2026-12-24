@@ -385,11 +385,11 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeUnknownError(ValidationError):
-    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for`
-    `session` or `branch` and the call names none: a session is the `X-Loom-Lineage`
-    header or the `session_id`, a branch the `X-Loom-Branch` header with `X-Loom-Repo`.
-    Nothing was written. Name it, or leave `only_for` out for a memory that applies
-    everywhere."""
+    """422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the
+    call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the
+    `X-Loom-Conversation-Id` header) nor, for `branch`, a branch and its repository; or it
+    has the tag `scope:branch` and the call names no branch. Nothing was written. Send
+    `session_id`, or leave `only_for` out for a memory that applies everywhere."""
 
     code = "SCOPE_UNKNOWN"
     status_code = 422
@@ -1936,7 +1936,10 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
-    nothing was written); a
+    nothing was written); a `knowledge.source.add` whose profile declares
+    `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
+    live replica lacks the link target checks table (the same reason and retry; nothing
+    was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`

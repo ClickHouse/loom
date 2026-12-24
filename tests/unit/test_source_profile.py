@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import request_tail
+from server.core import hashing, request_tail
 from server.core.ch_errors import retry_may_pass
 from server.core.errors import (
     AuthInsufficientError,
@@ -1181,3 +1181,116 @@ async def test_the_listing_shows_a_lap_and_its_counts_only_where_counts_are_show
     closed = [KnowledgeSourceEntry(name="tickets", kind="linear")]
     await sources._fill_derivations("acme", [SOURCE], closed, stored, {"tickets"})
     assert closed[0].derivation is None
+
+
+# ---- unresolvable schemes ----
+
+
+def _fleet(monkeypatch: pytest.MonkeyPatch, *, at: bool) -> list[int]:
+    """The link target checks' fleet gate, open or shut; the migrations it was asked."""
+    asked: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return at
+
+    monkeypatch.setattr(source_profile.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(source_profile, "get_client", lambda: None)
+    return asked
+
+
+def test_a_profile_without_schemes_keeps_the_digest_and_row_it_had() -> None:
+    """A build without the field digested and stored every profile without it: an empty
+    list leaves both as they were, so no stored profile reads as changed."""
+    p = _profile(links=[FIXED_BY])
+    before = p.model_dump(mode="json")
+    del before["unresolvable_schemes"]
+    assert profiles.digest(p) == hashing.sha256_value(before)
+    [(_, _, row)] = [e for e in profiles.encode(p, 1, extra={}) if e[0] == "profile"]
+    assert "unresolvable_schemes" not in row
+    declared = _profile(links=[FIXED_BY], unresolvable_schemes=["legacy"])
+    assert profiles.digest(declared) != profiles.digest(p)
+    assert profiles.decode(_rows(declared, 2)) == StoredProfile(declared, 2)
+
+
+def test_the_schemes_a_profile_takes_are_bounded() -> None:
+    with pytest.raises(PydanticValidationError):
+        _profile(unresolvable_schemes=[f"s{i}" for i in range(65)])
+    with pytest.raises(PydanticValidationError):
+        _profile(unresolvable_schemes=[""])
+
+
+async def test_an_apply_stores_the_schemes_canonical_once_the_fleet_runs_the_checks(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _fleet(monkeypatch, at=False)
+    sent = _profile(unresolvable_schemes=["Legacy:", "http://Docs.Example.com", "legacy"])
+    with pytest.raises(OverloadedError) as e:
+        await source_profile.apply(SOURCE, sent)
+    assert e.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert asked == [381] and profile_world.rows == [] and profile_world.audits == []
+    _fleet(monkeypatch, at=True)
+    answer = await source_profile.apply(SOURCE, sent)
+    assert answer.changed and len(profile_world.audits) == 1
+    stored = profiles.decode(profile_world.live()).profile
+    assert stored.unresolvable_schemes == ["https://docs.example.com", "legacy"]
+    # sending them again in another spelling changes nothing
+    again = await source_profile.apply(
+        SOURCE, _profile(unresolvable_schemes=["LEGACY://", "https://docs.example.com"])
+    )
+    assert not again.changed
+
+
+async def test_an_apply_waits_for_the_fleet_only_when_the_declared_schemes_change(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declaration stored before a rollback stays on the source: its other edits, and
+    the declaration's withdrawal, apply while a replica without the checks serves."""
+    profile_world.store(_profile(unresolvable_schemes=["legacy"]), 1)
+    asked = _fleet(monkeypatch, at=False)
+    edit = await source_profile.apply(SOURCE, _profile(link_edges=False))
+    assert edit.changed and asked == []
+    stored = profiles.decode(profile_world.live()).profile
+    assert (stored.link_edges, stored.unresolvable_schemes) == (False, ["legacy"])
+    with pytest.raises(OverloadedError):
+        await source_profile.apply(SOURCE, _profile(unresolvable_schemes=["issue", "legacy"]))
+    assert asked == [381]
+    withdrawn = await source_profile.apply(SOURCE, _profile(unresolvable_schemes=[]))
+    assert withdrawn.changed and asked == [381]
+    assert profiles.decode(profile_world.live()).profile.unresolvable_schemes == []
+
+
+async def test_a_bad_scheme_is_refused_by_its_path(profile_world: ProfileWorld) -> None:
+    with pytest.raises(ValidationError) as e:
+        await source_profile.apply(SOURCE, _profile(unresolvable_schemes=["legacy", "https"]))
+    assert e.value.extra["reason"] == "bad_scheme"
+    assert e.value.extra["field"] == "profile.unresolvable_schemes[1]"
+    assert profile_world.rows == []
+
+
+async def test_an_add_declaring_schemes_waits_for_the_fleet_before_the_source_is_stored(
+    profile_world: ProfileWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    added: list[str] = []
+
+    async def add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
+        added.append(input.name)
+        return KnowledgeSourceAddOutput(name=input.name, kind=input.kind, namespace=input.namespace)
+
+    monkeypatch.setattr(sources, "_add", add)
+    _fleet(monkeypatch, at=False)
+    sent = KnowledgeSourceAddInput.model_validate(
+        {
+            "org": "acme",
+            "namespace": "eng",
+            "name": "tickets",
+            "kind": "linear",
+            "profile": {"unresolvable_schemes": ["legacy"]},
+        }
+    )
+    with pytest.raises(OverloadedError):
+        await sources.handle_knowledge_source_add(sent)
+    assert added == []
+    # a dry run stores nothing and does not wait
+    await sources.handle_knowledge_source_add(sent.model_copy(update={"dry_run": True}))
+    assert added == ["tickets"] and profile_world.rows == []

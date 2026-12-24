@@ -26560,6 +26560,7 @@ class SourceProfile(TypedDict, total=False):
     facets: NotRequired[list["FacetRule"]]
     blocks: NotRequired[list["BlockRule"]]
     boilerplate: NotRequired[list["BoilerplateRule"]]
+    unresolvable_schemes: NotRequired[list[str]]
 
 
 class LinkFieldRule(TypedDict, total=False):
@@ -31265,6 +31266,7 @@ class BulkSetResult(TypedDict, total=False):
     peers: NotRequired[list["MemorySetPeer"]]
     next: NotRequired[str]
     pinned_blocker_id: NotRequired[str]
+    advisories: NotRequired[list[str]]
     ontology_notes: NotRequired[list["OntologyNote"]]
 
 

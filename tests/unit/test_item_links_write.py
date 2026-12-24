@@ -1018,7 +1018,7 @@ async def test_off_loop_moves_a_long_text_step_to_a_thread() -> None:
 
 async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.knowledge.app.document_rules import NamespaceAnchorRules
-    from server.knowledge.domain.anchor_grammar import AnchorRules
+    from server.knowledge.domain.anchor_grammar import AnchorRules, RepoScope
     from server.knowledge.domain.frontmatter import read_frontmatter
 
     ran_on: list[int] = []
@@ -1033,7 +1033,9 @@ async def test_parse_uses_off_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     for chars in (20_000, 1_000):
         row = doc("kb://docs/p.md", actor="agent:bot", tags=(), content="# Title\n" + "x" * chars)
         fm = read_frontmatter(row.content)
-        await anchoring._parse(row, fm, inputs, AnchorRules(), None, None)
+        scope = RepoScope((), "none", "")
+        setting = anchoring._Setting(None, fm, (), inputs, scope, {}, AnchorRules(), {})
+        await anchoring._parse(row, setting, None, None)
     loop_thread = threading.get_ident()
     assert ran_on[0] != loop_thread and ran_on[1] == loop_thread
 

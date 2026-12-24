@@ -441,6 +441,32 @@ async def _suggested(
     return set(await entity_pairs.open_suggestion_forms(org, nss, kinds, names))
 
 
+async def holders(org: str, addresses: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """Each of the entity `addresses` -> the namespaces, sorted, with a live record its
+    alias rows or its own key reach; an address no live record answers is absent. No
+    reach filter: the link target check calls it with no caller, and its answer never
+    reaches one. One alias read and one key read per kind and MAX_ADDRESSES addresses."""
+    canon = {a: address_of(ref.kind, ref.key) for a in addresses if (ref := parse_address(a))}
+    refs = {c: ref for c in canon.values() if (ref := parse_address(c)) is not None}
+    if not refs:
+        return {}
+    kinds = sorted({ref.kind for ref in refs.values()})
+    held = await asyncio.gather(*(kind_namespaces(org, k) for k in kinds))
+    every = dict(zip(kinds, held, strict=True))
+    found: dict[str, tuple[str, ...]] = {}
+    for part in batched(sorted(refs), MAX_ADDRESSES):
+        reached = await _found(org, {a: refs[a] for a in part}, every, sequential=False)
+        for a, f in reached.items():
+            live = [
+                ns
+                for ns, ts in f.by_ns.items()
+                if any(t.record.state == "live" for t in ts.values())
+            ]
+            if live:
+                found[a] = tuple(sorted(live))
+    return {a: found[c] for a, c in canon.items() if c in found}
+
+
 async def resolve_links(org: str, links: Sequence[MentionRef]) -> list[Resolution]:
     """The resolution of each of `links`, aligned with them
     (docs/architecture/entity-identity.md#resolving-a-mention):

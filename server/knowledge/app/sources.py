@@ -2415,9 +2415,10 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     await require_source_admin(input.org, input.namespace, source_profile.ADMIN_REASON)
     if not input.dry_run:
         await source_profile.require_open()
-    await source_profile.validate_all(
-        input.org, input.namespace, profiles.merge(profiles.SourceProfile(), input.profile)
-    )
+    merged = profiles.merge(profiles.SourceProfile(), input.profile)
+    await source_profile.validate_all(input.org, input.namespace, merged)
+    if not input.dry_run:
+        await source_profile.require_schemes_open(merged)
     out = await _add(input)
     if input.dry_run:
         return out

@@ -2390,6 +2390,8 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
         "pinned": 0,
         "status_text": "active",
         "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
         "matched_files": ["src/a.py"],
         "version": 6,
         "content_sha256": SHA,

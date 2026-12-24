@@ -15,6 +15,7 @@ Offsets are code points of the stored text, end exclusive. Pure: no I/O.
 from __future__ import annotations
 
 import json
+import re
 from bisect import bisect_right
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -25,6 +26,8 @@ from server.knowledge.domain import section_split
 if TYPE_CHECKING:
     from server.knowledge.domain.extract.artifact import Locator
 
+# A line `section_split.frontmatter_block` opens or closes a frontmatter with.
+_RULE_LINE = re.compile(r"^---\r*$", re.MULTILINE)
 LABELLED_ONLY: frozenset[str] = frozenset({"hidden_slide", "hidden_sheet"})  # served, labelled
 # The reasons an extractor marks a block with (`docs/reference/extractor-contract.md`), and
 # the only ones an extractor's response may carry (`validate.parse_artifact`'s default).
@@ -317,6 +320,13 @@ def excluded(span: HiddenSpan, visible: Collection[str] = ()) -> bool:
     return span.reason not in LABELLED_ONLY and span.passage_sha256 not in visible
 
 
+def cut_ranges(spans: Sequence[HiddenSpan]) -> list[tuple[int, int]]:
+    """The ranges of `spans` a default read leaves out while no person shows a passage
+    (`excluded`): the most any read cuts. A parse, which has no reader, reads a
+    frontmatter with them blanked, so its record holds nothing a read leaves out."""
+    return [(s.start, s.end) for s in spans if excluded(s)]
+
+
 def holds_hidden_text(hidden_json: str, visible: Collection[str] = ()) -> bool:
     """Whether a row's original holds a passage default reads leave out, so only a person
     downloads its bytes. Unverified: those bytes do not change with the text. Spans that
@@ -468,6 +478,29 @@ def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
+
+
+def frontmatter_text(text: str, ranges: Sequence[tuple[int, int]]) -> str:
+    """The start of `text` with `ranges` (in order and apart) blanked that a frontmatter
+    is read from (`section_split.frontmatter_block`): through the first `---` line after
+    the opening one that no range touches, as a blanked line is no `---` line; '' when
+    the text opens no frontmatter so blanked. `read_frontmatter` of it equals that of the
+    whole text blanked, and only the ranges before its end are blanked. Each `---` line
+    is checked against the ranges by bisection, not one range at a time."""
+    ends = [e for _, e in ranges]
+
+    def touched(start: int, end: int) -> bool:
+        i = bisect_right(ends, start)  # the first range that ends past `start`
+        return i < len(ends) and ranges[i][0] < end
+
+    first = text.find("\n")
+    if first < 0 or touched(0, first) or text[:first].lstrip("\ufeff").rstrip("\r") != "---":
+        return ""
+    close = next((m for m in _RULE_LINE.finditer(text, first + 1) if not touched(*m.span())), None)
+    if close is None:
+        return ""
+    end = min(close.end() + 1, len(text))
+    return blank_ranges(text[:end], [(s, min(e, end)) for s, e in ranges if s < end])
 
 
 def shape_changed(

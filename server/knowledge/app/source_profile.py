@@ -33,10 +33,12 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Final
 
+from server.auth import machines
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import query_step_tag, sequential_reads
+from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
@@ -64,6 +66,7 @@ from server.knowledge.domain import (
     extraction,
     facets,
     hidden_text,
+    link_checks,
     machine_blocks,
     reference_rules,
 )
@@ -442,9 +445,10 @@ async def validate_all(
     """The one check of a merged profile, which an apply, a preview and an add run: its
     field rules, then its extractors and container rule, then its facet rules beside the
     stored ones of a kind this build does not read (`unread`, by rule id), then its block
-    and strip rules, then what its block and dictionary facet rules read. `sent` holds
-    the keys a change sends (None on an add, which sends them all): the extractors' own
-    checks run only for a change that sends one of EXTRACTOR_KEYS
+    and strip rules, then what its block and dictionary facet rules read, then its
+    unresolvable schemes, which it leaves in their stored form (`parse_schemes`). `sent`
+    holds the keys a change sends (None on an add, which sends them all): the extractors'
+    own checks run only for a change that sends one of EXTRACTOR_KEYS
     (`validate_extractors`). The relation registry is read at most once, when a rule
     checked names a relation (`_names_relations`)."""
     own = sent is None or not sent.isdisjoint(EXTRACTOR_KEYS)
@@ -457,6 +461,16 @@ async def validate_all(
     validate_blocks(p, index)
     validate_boilerplate(p)
     await validate_facet_sources(org, namespace, p)
+    p.unresolvable_schemes = list(link_checks.parse_schemes(p.unresolvable_schemes))
+
+
+async def require_schemes_open(p: SourceProfile) -> None:
+    """Refuse a profile that declares unresolvable schemes until every live replica runs
+    the link target checks (503 `rollout_incomplete`): an older build refuses the field at
+    the wire (422) and runs no check worker, so no replica takes a declaration another
+    refuses, and none is stored before a worker would act on it."""
+    if p.unresolvable_schemes:
+        await machines.require_fleet(get_client(), link_checks.LINK_CHECKS_MIGRATION)
 
 
 def _names_relations(p: SourceProfile, specs: Sequence[ExtractorSpec], *, own: bool) -> bool:
@@ -611,7 +625,7 @@ async def validate_facet_sources(org: str, namespace: str, p: SourceProfile) -> 
                 f"{where}.dataset_id",
                 "dictionary_dataset_missing",
                 f"facet {r.id}: no live dataset {d.dataset_id} of {d.source_uri} in "
-                f"{namespace}; ingest it there first",
+                f"{quoted_name(namespace)}; ingest it there first",
             )
         for name in ("key_column", "value_column"):
             column = getattr(d, name)
@@ -1283,6 +1297,10 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
             digest = profiles.digest(p)
             if digest == profiles.digest(before.profile):
                 return ProfileAnswer(profile_version=before.version, digest=digest, changed=False)
+            # Only a change asks: a declaration an older build kept through a rollback
+            # does not hold back the source's other edits.
+            if p.unresolvable_schemes != before.profile.unresolvable_schemes:
+                await require_schemes_open(p)
             version = before.version + 1
             actor = writer_actor()
             await audit.emit_strict(

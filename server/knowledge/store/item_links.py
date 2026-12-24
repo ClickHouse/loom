@@ -24,6 +24,7 @@ from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.key_range import after_named_sql
+from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import source_fields
@@ -1007,6 +1008,33 @@ async def alias_rows(
         )
 
     return await _each_part(read, ch_params.chunks(list(keys)))
+
+
+ALIAS_ROWS_PER_KEY: Final = 8  # not a setting: the aliases one target check reads of a key
+
+
+async def alias_targets(
+    org: str, keys: Sequence[int], *, ch: _CHClient | None = None
+) -> list[tuple[int, str, str]]:
+    """(alias key, namespace, canonical address) of the live aliases at each of `keys` in
+    any namespace, ALIAS_ROWS_PER_KEY a key at most, those of ordinary namespaces first: a
+    mirror's name sorts before most, and a key held in many places would otherwise read as
+    held by mirrors alone. No reach, since only the link target check reads it and its
+    answer reaches no caller. One read per form field's worth of keys."""
+    client = ch or _default_client()
+    out: list[tuple[int, str, str]] = []
+    for part in ch_params.chunks(sorted(set(keys))):
+        rows = await client.query_all(
+            f"SELECT alias_key, namespace, canonical_address FROM {ALIAS_TABLE} FINAL "
+            "WHERE org = {org:String} AND alias_key IN {keys:Array(UInt64)} AND removed = 0 "
+            f"ORDER BY alias_key, {reserved_name_sql()}, namespace, canonical_address "
+            f"LIMIT {ALIAS_ROWS_PER_KEY} BY alias_key",
+            params={"org": org, "keys": part},
+        )
+        out += [
+            (int(r["alias_key"]), str(r["namespace"]), str(r["canonical_address"])) for r in rows
+        ]
+    return out
 
 
 async def owned_alias_addresses(

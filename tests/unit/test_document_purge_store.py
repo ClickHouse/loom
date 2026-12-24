@@ -1355,7 +1355,8 @@ def test_the_postgres_floors_keep_what_the_locked_heads_hold() -> None:
 
 
 # The tables derived from one item: its links (with their end rows), the aliases it
-# asserts, its facet values, its derivation record and the audit samples of its matches.
+# asserts, its facet values, its derivation record, the audit samples of its matches and
+# the checks of its links' targets.
 _LINK_TABLES = tuple(f"loom.{t}" for t in item_link_rows.TABLES)
 
 
@@ -1376,12 +1377,13 @@ async def _rows_of(kept: KeptCH, uri: str) -> dict[str, int]:
 
 
 async def _seed_owned(kept: KeptCH, uri: str, *, revision: int) -> None:
-    """One row of `uri` in each table: a link, an alias, a facet value, a derivation
-    record and an audit sample, all at `revision`."""
+    """One row of `uri` in each table: a link and its target's check, an alias, a facet
+    value, a derivation record and an audit sample, all at `revision`."""
     links = item_link_rows
     await links.insert(
         kept, "loom.item_links", [links.link(uri, "kb://b.md", ns=NS, revision=revision)]
     )
+    await links.insert(kept, "loom.link_target_checks", [links.check(uri, "kb://b.md", ns=NS)])
     await links.insert(kept, "loom.address_aliases", [links.alias(uri, f"{uri}.old", uri, ns=NS)])
     await links.insert(
         kept, "loom.document_facets", [links.facet(uri, "status", "open", ns=NS, revision=revision)]
@@ -1422,6 +1424,7 @@ async def test_a_whole_purge_leaves_no_row_the_item_owns(world: _World, tmp_path
             "loom.document_facet_items": 1,
             "loom.item_derivations": 1,
             "loom.link_audit_labels": 1,
+            "loom.link_target_checks": 1,
         }
     }
     await document_purge.purge_documents(
@@ -1440,7 +1443,8 @@ async def test_a_whole_purge_leaves_no_row_the_item_owns(world: _World, tmp_path
 async def _seed_retracted(kept: KeptCH) -> None:
     """a.md at revision 3: a live link K1; a link K2, a `person:` link, an alias and a
     facet value each tombstoned at revision 3; a live facet value; its derivation record;
-    an audit sample of revision 2 and one of revision 3."""
+    an audit sample of revision 2 and one of revision 3; the checks of K1, of K2 and of
+    K2's tombstone."""
     links = item_link_rows
     person = "person:human:ana"
     await links.insert(
@@ -1473,6 +1477,15 @@ async def _seed_retracted(kept: KeptCH) -> None:
         ],
     )
     await links.insert(kept, "loom.item_derivations", [links.derivation("a.md", ns=NS, revision=3)])
+    await links.insert(
+        kept,
+        "loom.link_target_checks",
+        [
+            links.check("a.md", "kb://k1.md", ns=NS, link_version=2),
+            links.check("a.md", "kb://k2.md", ns=NS, link_version=1),
+            links.check("a.md", "kb://k2.md", ns=NS, link_version=2, removed=True),
+        ],
+    )
     await links.insert(
         kept,
         "loom.link_audit_labels",
@@ -1512,6 +1525,7 @@ async def test_purge_below_a_head_drops_retracted_keys(world: _World, tmp_path: 
         "loom.document_facet_items": 1,
         "loom.item_derivations": 1,
         "loom.link_audit_labels": 1,  # the sample of revision 3
+        "loom.link_target_checks": 1,  # K1's
     }
     read = [s.sql.split(" FROM ")[1].split(" ")[0] for s in ch.statements("max(version) AS top")]
     assert read == ["loom.item_links", "loom.address_alias_owners", "loom.document_facet_items"]
@@ -1522,6 +1536,7 @@ async def test_purge_below_a_head_drops_retracted_keys(world: _World, tmp_path: 
     ]
     assert order == [
         "DELETE FROM loom.item_link_ends",
+        "DELETE FROM loom.link_target_checks",
         "DELETE FROM loom.item_links",
         "DELETE FROM loom.address_aliases",
         "DELETE FROM loom.address_alias_owners",
@@ -1541,7 +1556,8 @@ async def test_purge_below_a_head_drops_retracted_keys(world: _World, tmp_path: 
 async def test_each_retracted_key_is_bound_by_its_own_newest_version(
     world: _World, tmp_path: Path
 ) -> None:
-    """K2's version written after the read, below K3's tombstone, stays; K3 goes."""
+    """K2's version written after the read, below K3's tombstone, stays, and so does the
+    check written for it; K3 goes, its check too."""
     kept = _linked(tmp_path)
     links = item_link_rows
     await links.insert(
@@ -1550,6 +1566,14 @@ async def test_each_retracted_key_is_bound_by_its_own_newest_version(
         [
             links.link("a.md", "kb://k2.md", ns=NS, version=1, removed=True),
             links.link("a.md", "kb://k3.md", ns=NS, version=10, removed=True),
+        ],
+    )
+    await links.insert(
+        kept,
+        "loom.link_target_checks",
+        [
+            links.check("a.md", "kb://k2.md", ns=NS, link_version=5),
+            links.check("a.md", "kb://k3.md", ns=NS, link_version=10, removed=True),
         ],
     )
     world.heads = {"a.md": _head(3, "A", live=True)}
@@ -1570,6 +1594,8 @@ async def test_each_retracted_key_is_bound_by_its_own_newest_version(
     left = await kept.query_all("SELECT to_address, version FROM loom.item_links")
     assert left == [{"to_address": "kb://k2.md", "version": 5}]
     assert await item_link_rows.count(kept, "loom.item_link_ends") == 2
+    checks = await kept.query_all("SELECT to_address, version FROM loom.link_target_checks")
+    assert checks == [{"to_address": "kb://k2.md", "version": 5}]
 
 
 async def test_a_purge_with_no_retracted_key_sends_no_delete(world: _World) -> None:
@@ -1645,11 +1671,12 @@ async def test_the_record_counts_while_its_derive_is_behind(world: _World, tmp_p
 # -- the governance guard -----------------------------------------------------------------
 
 # The tables a purge below a floor takes the link, alias and facet keys their owner no
-# longer asserts from.
+# longer asserts from, with the target checks of those links.
 _RETRACTED_TABLES: Final = frozenset(
     {
         "loom.item_links",
         "loom.item_link_ends",
+        "loom.link_target_checks",
         "loom.address_aliases",
         "loom.address_alias_owners",
         "loom.document_facets",

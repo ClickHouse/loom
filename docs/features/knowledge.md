@@ -384,6 +384,12 @@ operation.
   and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
   Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
   ([a source's upstream rate](#a-sources-upstream-rate)).
+- A source's unresolvable schemes (`profile.unresolvable_schemes` on
+  `knowledge.source.add` and `update`): in the dashboard, a source's details → Content →
+  Link profile → **Unresolvable schemes**, for a namespace administrator;
+  `loom call knowledge.source.update` with `profile`; over MCP, an update through
+  `loom_op`. Links to those schemes are counted apart and never looked up
+  ([unresolvable schemes](../guides/source-profiles.md#unresolvable-schemes)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -6730,9 +6736,12 @@ they say. Agents never read a marked passage:
 - The coding plugins' file hook (`memory.for_file`) prints a covering section's text
   without it.
 - A line of the [frontmatter](#frontmatter-properties) inside it declares nothing: no
-  property, replaced document or decision, and no repository. `knowledge.get` answers
-  `properties` and `rests_on` null, and only the documents a write's `replaces` field
-  named in `replaces`, when the text it serves leaves part of the frontmatter out.
+  property, anchor, switch, replaced document or decision, and no repository.
+  `knowledge.get` reads `properties`, `rests_on` and the frontmatter's `replaces` from the
+  frontmatter of the text it serves, and the record a `knowledge.list` row and
+  `property_equals` read is parsed with every such passage blanked. A passage a person
+  shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
+  in the record, which no reader's choice changes.
 - A source profile reads the text without it: no link, mention or facet value comes
   from it, so neither the `links` nor the `facets` of a `knowledge.get` name anything
   only the passage states. The one exception is a
@@ -7672,13 +7681,16 @@ document's tags or other metadata keeps its properties and its place in the filt
 `knowledge.get` reads the properties from the text it returns, a deleted document's
 included. A deleted document's list row and a copy of a source answer `null`, and so does
 a read at a past time answered with passages (`as_recorded: identified`), which returns
-no text. So does a `knowledge.get` that leaves any of the frontmatter out: a passage the
-original [hid](#hidden-text) in it, or, under `machine_authored: "exclude"`, a document a
-bot or an agent wrote, or a turn one wrote that holds it
-([text machines wrote](provenance.md#ranking-text-machines-wrote)). The record a list row
-and `property_equals` read is parsed with the hidden passages blanked, so a property a
-hidden line declares is in neither; a record parsed by an earlier build holds it until
-the document's record is parsed again.
+no text. A frontmatter line `knowledge.get` leaves out declares no property it serves:
+a passage the original [hid](#hidden-text) in it, or, under
+`machine_authored: "exclude"`, a document a bot or an agent wrote, or a turn one wrote
+that holds it ([text machines wrote](provenance.md#ranking-text-machines-wrote)). The
+record a list row and `property_equals` read is parsed with every passage a default read
+leaves out blanked, so the list and `knowledge.get` serve the same properties unless a
+person shows such a passage to agents, or the read leaves out machine-written text. A
+record an earlier build parsed holds a property a hidden line declares until the
+document's record is parsed again
+([hidden text](../architecture/living-documents.md#hidden-text)).
 
 ## Checking a quote
 
