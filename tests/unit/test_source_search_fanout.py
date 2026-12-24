@@ -200,7 +200,7 @@ async def test_base_scope_failure_leaves_other_search_sections_available(monkeyp
     assert payload["knowledge"]["error"] and payload["knowledge"]["results"] == []
     assert payload["memory"]["results"] == []
     assert payload["profile"]["results"] == [
-        {"key": "ordinary-profile", "content": "still available"}
+        {"key": "ordinary-profile", "content": "still available", "audience_label": "members"}
     ]
 
 

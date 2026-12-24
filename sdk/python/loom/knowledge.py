@@ -98,9 +98,10 @@ class SearchHit:
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
     # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
-    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
-    # `unknown` when the server could not read it or does not label hits. Check it before
-    # repeating the hit to other people.
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`, and
+    # under an audience the audience it was served for; `unknown` when the server could
+    # not read it or does not label hits. `loom.audience.within` says whether an audience
+    # may see the hit.
     audience_label: str = "unknown"
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.

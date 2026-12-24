@@ -33,6 +33,7 @@ from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
 from server.core.evidence import MatchedBy
+from server.core.ifc import UNKNOWN
 from server.core.read_envelope import (
     Applied,
     AudienceEcho,
@@ -308,9 +309,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     recheck_permissions: RecheckPermissions = 0
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
-    # `ref`, `next` and `source_class`, and a knowledge hit its label (`audience_label`,
-    # `machine_authored`, `_meta`). An unknown name is refused (reason `unknown_field`).
-    # Unset = every field but a knowledge hit's `facets`, which are read only when named.
+    # `ref`, `next`, `source_class` and `audience_label`, and a knowledge hit the rest of
+    # its label (`machine_authored`, `_meta`). An unknown name is refused (reason
+    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
+    # only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default
@@ -509,6 +511,8 @@ class LiveSearchHit(BaseModel):
     # The connected source the hit came from: the namespace it is registered in and its
     # name there; null from a build that does not state it.
     source: LiveSourceRef | None = None
+    # Read through the asker's own connected account, so only the asker may see it.
+    audience_label: Literal["personal"] = "personal"
 
 
 class LiveRowHit(BaseModel):
@@ -682,6 +686,10 @@ class CatalogSearchHit(BaseModel):
     # How to read on: `knowledge.get` of the card, or for an operation a `live.query` call
     # with its golden parameters that can be sent unchanged.
     next: NextCall | None = None
+    # Who may read the card: its namespace's audience label, under a named audience the
+    # audience it was served for; `item_access` for an operation, which its card lists only
+    # to the roles and subjects it admits; `unknown` when the label could not be read.
+    audience_label: str = UNKNOWN
 
 
 class CatalogSearchSection(TypedDict, total=False):
@@ -725,6 +733,10 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # The readable names of the request's `namespaces` (None when it names none): a cut
     # parks them in place of the names sent (`parked.park`). Private, never on the wire.
     _named: tuple[str, ...] | None = PrivateAttr(default=None)
+    # The namespace the memory section's search was addressed to (`fanout.memory_home`),
+    # which holds each of its rows that names none: a cut parks such a row naming it when
+    # it is not the request's (`parked.park`). "" on a page. Private, never on the wire.
+    _memory_home: str = PrivateAttr(default="")
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)
@@ -834,6 +846,9 @@ TRACKER_HIT_FIELDS: tuple[str, ...] = (
     "fixed_in_source",
     "backported_to",
 )
+# The lists of tracker records a `tracker` section holds: `results`, and a duplicate
+# check's `closest` and `nearest` beside it.
+TRACKER_ITEM_LISTS: tuple[str, ...] = ("results", "closest", "nearest")
 # The hits `fields` projects on `search.query`: a hit of any section but the profile's and
 # the tracker's, whose records `TRACKER_HIT_FIELDS` names. A memory or knowledge hit also
 # carries `SearchSectionHit`'s keys.
