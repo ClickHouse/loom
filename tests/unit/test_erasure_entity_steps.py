@@ -717,6 +717,7 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
     pinned = saga_steps.pin_detail(["h1"], detail)
     assert json.loads(pinned) == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
+    assert saga_steps.pinned_person_hashes({"detail": pinned}) == ["h1"]
     # written as every other writer of the row's `detail` writes it, which reads it back
     assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
     assert saga_steps.pin_detail(None, detail) == detail
@@ -724,6 +725,7 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     # a `detail` that is no JSON object is kept as it is, by the pin as by the record
     for kept in ("[1]", "not json"):
         assert saga_steps.pin_detail(["h1"], kept) == kept
+        assert saga_steps.pinned_person_hashes({"detail": kept}) is None
         assert receipts.with_reach(kept, [], datetime(2026, 1, 2)) == kept
 
 

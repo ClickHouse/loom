@@ -116,10 +116,11 @@ async def plan(
         joined = await _joined_by_keys(org, own) - own
         rows = await _pairs_naming(org, own | joined)
         if more := _joined_by_decisions(rows, own) - own - joined:
+            joined |= more
+            _bounded(joined, PLAN_RECORDS_MAX, "joined records")
             # The rows naming a record a decision joined: its decisions and mentions go
             # with it, though no further record joins through them.
             rows = await _pairs_naming(org, more, rows)
-            joined |= more
         records = {(ns, address_of(kind, key)) for ns, kind, key in own | joined}
         owners, mentions, kept = _decided(rows, records)
         kept_rows = tuple(sorted(kept))
@@ -294,8 +295,10 @@ async def _held_elsewhere(
     by a live alias resolving the address to that record, or more records hold it than one
     identity has (VERIFIED_HOLDERS_MAX, a shared address to the reads); and the key of
     each address held so in any namespace of the reach, a record by its key only in a
-    namespace that holds its kind, the only ones a mention resolves through
-    (`kind_namespaces`). A mention of it may name that record."""
+    namespace that holds its kind, the only ones a mention resolves through, read past
+    the process cache (`read_kind_namespaces`). A mention of it may name that record.
+    LoomServerError past KIND_NAMESPACES_MAX such namespaces, whose cut list may leave
+    out the other holder."""
     planned = {(ns, address_key(org, address_of(kind, key))) for ns, kind, key in refs}
     targets = await entity_link_reads.alias_targets(
         org, sorted({k for _, k in keyed.values()}), reach, per_key=VERIFIED_HOLDERS_MAX + 1
@@ -319,7 +322,12 @@ async def _held_elsewhere(
     for _, kind, key in named:
         by_kind[kind].add(key)
     for kind, keys in sorted(by_kind.items()):
-        held_in = await namespace_ontology.kind_namespaces(org, kind)
+        held_in, cut = await namespace_ontology.read_kind_namespaces(org, kind)
+        if cut:
+            raise LoomServerError(
+                f"the namespaces holding entity kind {kind} exceed "
+                f"{namespace_ontology.KIND_NAMESPACES_MAX}; nothing was erased"
+            )
         nss = held_in if reach is None else sorted(set(held_in) & set(reach))
         for ns, _, key in await records_store.refs_holding(
             org, nss, kind, sorted(keys), per_key=per_key

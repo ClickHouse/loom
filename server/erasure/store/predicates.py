@@ -627,9 +627,10 @@ def label_actors(spellings: Iterable[str]) -> list[str]:
 def user_params(
     org: str, uid: object, spellings: Sequence[str], contact_keys: Sequence[str]
 ) -> dict[str, Any]:
-    """What every user predicate binds, the census's and a release's alike: the user id,
-    the user's spellings lower-cased, the principals their labels carry, their person
-    entity's ends and their entity person keys."""
+    """What the user predicates of a user-scope census bind (`census.table_residue`,
+    `census.document_residue`): the user id, the user's spellings lower-cased, the
+    principals their labels carry, their person entity's ends and their entity person
+    keys."""
     return {
         "uid": uid,
         "spellings": list(spellings),

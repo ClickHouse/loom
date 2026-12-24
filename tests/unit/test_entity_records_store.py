@@ -3,11 +3,11 @@ text, the owners read decides, the row builder fills every column, a key read se
 every record asked for and a match-key read bounds each key's holders alone; a write
 waits for the fleet and the link writers, a person kind's for the person erasure too,
 refuses what no record of the kind can be and an actor that is no pipeline's, refuses a
-record of a person an erasure keeps out, refuses a record its kind's stored spec does not take or that
-holds a contact in clear, holds the kind's lease around the owners read so two origins
-racing for one key cannot both write it, refuses a key another origin owns live, stores
-only new or changed records with their aliases first, and keeps a record's first
-sighting."""
+record of a person an erasure keeps out, refuses a record its kind's stored spec does
+not take or that holds a contact in clear, holds the kind's lease around the owners read
+so two origins racing for one key cannot both write it, refuses a key another origin
+owns live, stores only new or changed records with their aliases first, and keeps a
+record's first sighting."""
 
 from __future__ import annotations
 

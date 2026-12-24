@@ -995,30 +995,29 @@ flowchart TD
   record also holds, such as a handle two people share, is not the person's alone: the
   other record's rows stay, and so do the mention links naming the address when another
   record holds it in any namespace the erasure reaches that holds its kind, since a
-  mention resolves through every such namespace its reader can read. An admin's decision that tied a mention to
-  another record stays, with its alias, where the person's record has since taken that
-  mention's address. A user saga keeps the hashes of the user's
+  mention resolves through every such namespace its reader can read. An admin's decision
+  that tied a mention to another record stays, with its alias, where the person's record
+  has since taken that mention's address. A user saga keeps the hashes of the user's
   verified emails in its ledger rows from its start, so its census, and its replay after
   a ClickHouse restore, still find the person's records once a later step has untied
   those emails from the user in the directory. The records go last, once nothing they
-  name is left, so a run cut short finds them again.
-  A user erasure reaches every namespace of the org. A speaker erasure reaches every
-  namespace under an org admin's confirmation, and only its scope's namespaces under a
-  namespace admin's: there, a mention link in the scope whose record lies outside it
-  stays, with that record, until an org admin confirms the erasure. Nor is a record
-  outside the scope read to tell whether an address is someone else's, so a mention link
-  in the scope of one of the person's addresses goes though another record outside the
-  scope holds that address too. The census counts
-  the records and pairs left, and the step counts the links and aliases. A legal hold
-  does not keep these rows: the mention links a held document asserts go too, while the
-  document stays. After a speaker erasure, a record holding one of the person's emails
-  is not written again in the namespaces its keep-out entries cover, its scope's
-  namespaces. A user erasure writes no keep-out entry, and an org admin's confirmation
-  writes none in the namespaces outside its scope: there, a later catalogue or
-  identity-stream sync that still returns the person writes their record again, until
-  the source drops them. A later derivation of a document that still names the person
-  writes a fresh mention link, which resolves to nothing while no record of the person
-  exists.
+  name is left, so a run cut short finds them again. A user erasure reaches every
+  namespace of the org. A speaker erasure reaches every namespace under an org admin's
+  confirmation, and only its scope's namespaces under a namespace admin's: there, a
+  mention link in the scope whose record lies outside it stays, with that record, until
+  an org admin confirms the erasure. Nor is a record outside the scope read to tell
+  whether an address is someone else's, so a mention link in the scope of one of the
+  person's addresses goes though another record outside the scope holds that address
+  too. The census counts the records and pairs left, and the step counts the links and
+  aliases. A legal hold does not keep these rows: the mention links a held document
+  asserts go too, while the document stays. After a speaker erasure, a record holding
+  one of the person's emails is not written again in the namespaces its keep-out entries
+  cover, its scope's namespaces. A user erasure writes no keep-out entry, and an org
+  admin's confirmation writes none in the namespaces outside its scope: there, a later
+  catalogue or identity-stream sync that still returns the person writes their record
+  again, until the source drops them. A later derivation of a document that still names
+  the person writes a fresh mention link, which resolves to nothing while no record of
+  the person exists.
 - **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
   takes every consent whose person is the user, or that the user set or revoked, under
   any spelling the directory ties to them, and a namespace erasure every consent that

@@ -1769,12 +1769,19 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit is None:
         started, generation = time.monotonic(), _kind_namespaces.generation
         with sequential_reads():
-            names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
-        hit = (tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX)
+            hit = await read_kind_namespaces(org, kind)
         _kind_namespaces.put(key, hit, started=started, generation=generation)
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
+
+
+async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
+    """The first KIND_NAMESPACES_MAX namespaces of `kind_namespaces`, read now, past the
+    process cache, and whether more hold the kind: for a decision, such as an erasure's,
+    that a stale or cut list must not steer. A failed read raises."""
+    names = await store.entity_kind_namespaces(org, kind, limit=KIND_NAMESPACES_MAX + 1)
+    return tuple(names[:KIND_NAMESPACES_MAX]), len(names) > KIND_NAMESPACES_MAX
 
 
 async def next_entity_namespace(

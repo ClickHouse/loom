@@ -1,22 +1,24 @@
-"""What a person's erasure plans of the entity plane: their records, found by a person key
-any version held or by their user id; the records one hop joins to them, by a verified
-key held by one of theirs or an unrevoked `same`, and no second hop, judged over the
-holders the reads serve, a long-retired one left out, and a key many records share read
-no further than tells it shared; the addresses a mention of them names, declared
-aliases, every alias their records and decisions own, retracted ones too, and each
-mention a `same` tied to a record, never one only suggested, each in the namespace where
-it is theirs and none a record outside the plan also holds there, however many
+"""What a person's erasure plans of the entity plane: their records, found by a person
+key any version held or by their user id; the records one hop joins to them, by a
+verified key held by one of theirs or an unrevoked `same`, and no second hop, judged
+over the holders the reads serve, a long-retired one left out, and a key many records
+share read no further than tells it shared; the addresses a mention of them names,
+declared aliases, every alias their records and decisions own, retracted ones too, and
+each mention a `same` tied to a record, never one only suggested, each in the namespace
+where it is theirs and none a record outside the plan also holds there, however many
 namespaces hold it, and the mention links only of those no one else holds in any
-namespace of the reach that holds their kind; a record's own address naming the pair rows of the record even
-where someone else's alias holds it, and keeping a stranger's `same` that ties the
-address, once a mention, to the stranger; and the owners of their alias rows. Under a
-reach every read binds it and nothing outside is planned; past a bound, the pair bound
-counted on the rows read and the kept rows' on their width too, the plan fails closed.
-Over clickhouse-local, the step then leaves none of the person's rows and every
-stranger's, a stranger's pair, alias and mention links naming the person's address of
-another namespace, an address of theirs a stranger shares, one a stranger's records hold
-in more namespaces than the read of other holders reaches, or a stranger's decision on
-the person's record address with the suggestion row it decided, among them, deletes the
+namespace of the reach that holds their kind, those namespaces read past the process
+cache; a record's own address naming the pair rows of the record even where someone
+else's alias holds it, and keeping a stranger's `same` that ties the address, once a
+mention, to the stranger; and the owners of their alias rows. Under a reach every read
+binds it and nothing outside is planned; past a bound, the joined bound counted on the
+records a decision joins too, the pair bound on the rows read, the kept rows' on their
+width too, and past the namespaces a kind's read returns, the plan fails closed. Over
+clickhouse-local, the step then leaves none of the person's rows and every stranger's, a
+stranger's pair, alias and mention links naming the person's address of another
+namespace, an address of theirs a stranger shares, one a stranger's records hold in more
+namespaces than the read of other holders reaches, or a stranger's decision on the
+person's record address with the suggestion row it decided, among them, deletes the
 person's alias row whose owner-keyed copy is missing by its key, and counts each row it
 left once in each table."""
 
@@ -268,9 +270,13 @@ class Plane:
                     out[(ns, k)] = sorted(canon)[:per_key]
             return out
 
+        async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
+            held = sorted({r["namespace"] for r in p.records if r["kind"] == kind} - p.kindless)
+            cap = namespace_ontology.KIND_NAMESPACES_MAX
+            return tuple(held[:cap]), len(held) > cap
+
         async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
-            held = {r["namespace"] for r in p.records if r["kind"] == kind}
-            return tuple(sorted(held - p.kindless))
+            raise AssertionError("an erasure plan never reads the process cache")
 
         async def refs_holding(
             org: str, namespaces: Sequence[str], kind: str, keys: Sequence[str], *, per_key: int
@@ -331,6 +337,7 @@ class Plane:
         monkeypatch.setattr(records_store, "rows_of_refs", rows_of_refs)
         monkeypatch.setattr(records_store, "by_match_keys", by_match_keys)
         monkeypatch.setattr(records_store, "refs_holding", refs_holding)
+        monkeypatch.setattr(namespace_ontology, "read_kind_namespaces", read_kind_namespaces)
         monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
         monkeypatch.setattr(pairs_store, "pairs_naming", pairs_naming)
@@ -685,6 +692,33 @@ async def test_a_plan_past_a_bound_fails_closed(
         await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
 
 
+async def test_the_records_a_decision_joins_count_toward_the_joined_bound(
+    plane: Plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No key joins a record to Ada's, and `same` decisions tie it to two others: those
+    count toward the joined bound as the records a key joins do."""
+    plane.record("ada", email="ada@example.com")
+    for other in ("bo", "cy"):
+        plane.decision(_addr("ada"), _addr(other), f"d-{other}")
+    monkeypatch.setattr(plans, "PLAN_RECORDS_MAX", 1)
+    with pytest.raises(LoomServerError, match="joined records exceed 1; nothing was erased"):
+        await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+
+
+async def test_a_kind_more_namespaces_hold_than_the_read_returns_fails_closed(
+    plane: Plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespaces holding Ada's kind are read past the process cache, the first
+    KIND_NAMESPACES_MAX of them: one left out of the list may hold a stranger's record
+    keyed as one of her addresses, whose mention links would go with hers, so the plan
+    fails closed."""
+    plane.record("ada", email="ada@example.com")
+    plane.record("ada", ns="ops")
+    monkeypatch.setattr(namespace_ontology, "KIND_NAMESPACES_MAX", 1)
+    with pytest.raises(LoomServerError, match=f"kind {KIND} exceed 1; nothing was erased"):
+        await plans.plan(ORG, _keys("ada@example.com"), user_id=None)
+
+
 async def test_kept_rows_past_one_form_field_fail_closed(plane: Plane) -> None:
     """The pair deletes bind the rows they keep as one list: strangers' decisions on Ada's
     record address whose rows, though under the count bound, take more than one form field
@@ -833,10 +867,10 @@ def _local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     ch = rows.kept(tmp_path, ddl("entity_records"), ddl("entity_pairs"))
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
-        return ("eng", "hr", "ops", "sales")  # every namespace a case writes holds the kind
+    async def read_kind_namespaces(org: str, kind: str) -> tuple[tuple[str, ...], bool]:
+        return ("eng", "hr", "ops", "sales"), False  # every namespace a case writes holds it
 
-    monkeypatch.setattr(namespace_ontology, "kind_namespaces", kind_namespaces)
+    monkeypatch.setattr(namespace_ontology, "read_kind_namespaces", read_kind_namespaces)
     return ch
 
 

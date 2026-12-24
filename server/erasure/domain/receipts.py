@@ -209,6 +209,13 @@ def with_key(detail: str, key: str, value: object) -> str:
     return detail if parsed is None else _dumped({**parsed, key: value})
 
 
+def key_of(detail: str, key: str) -> Any:
+    """The value of `key` in the ledger row's `detail`; None when it holds none or is no
+    JSON object."""
+    parsed = _object(detail)
+    return None if parsed is None else parsed.get(key)
+
+
 def _object(detail: str) -> dict[str, Any] | None:
     """The ledger row's `detail` decoded, {} for none; None for one that is no JSON object,
     which a writer keeps as it is."""

@@ -2309,15 +2309,15 @@ which plans from the person's entity records
 mention link (`relation = 'mentions'`) to one of the person's entity addresses that no
 record outside the plan holds: their record addresses, the declared and lookup alias
 addresses their records own, and the mention addresses a `same` decision tied to them.
-Both end rows go, then the link row and its check row. It deletes the entity alias rows (`entity:`
-canonical addresses) that the person's records and decisions own, or that are keyed by
-one of their addresses in the namespace where it is theirs, by whole key from both alias
-tables. Its reach is every namespace of the org for a user erasure and for a speaker
-erasure an org admin confirmed, and the stored scope's namespaces for one a namespace
-admin confirmed. These rows carry `user_id` `-`, so no user predicate of the census
-matches them: the step counts what it left before it deletes the records, and a speaker
-erasure's residue plans again and counts them. The step binds no legal hold: a held
-document's mention links of the person go too.
+Both end rows go, then the link row and its check row. It deletes the entity alias rows
+(`entity:` canonical addresses) that the person's records and decisions own, or that are
+keyed by one of their addresses in the namespace where it is theirs, by whole key from
+both alias tables. Its reach is every namespace of the org for a user erasure and for a
+speaker erasure an org admin confirmed, and the stored scope's namespaces for one a
+namespace admin confirmed. These rows carry `user_id` `-`, so no user predicate of the
+census matches them: the step counts what it left before it deletes the records, and a
+speaker erasure's residue plans again and counts them. The step binds no legal hold: a
+held document's mention links of the person go too.
 
 A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item
 that asserts it, so its hold kind is `owner_doc`, which names the row by

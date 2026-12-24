@@ -752,10 +752,7 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
 def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
     """The person hashes a user saga's ledger row pins in its `detail`; None while it
     pins none, as a row an older build wrote."""
-    try:
-        hashes = json.loads(str(row.get("detail") or "{}")).get(PINNED_PERSON_HASHES)
-    except (ValueError, AttributeError):
-        return None
+    hashes = receipts.key_of(str(row.get("detail") or ""), PINNED_PERSON_HASHES)
     return [str(h) for h in hashes] if isinstance(hashes, list) else None
 
 

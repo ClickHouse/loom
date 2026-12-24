@@ -225,6 +225,21 @@ async def test_the_namespaces_of_a_kind_are_cached_and_a_register_drops_them(
     assert len(table.ch.statements("AND entity_spec != ''")) == reads
 
 
+async def test_a_read_of_the_namespaces_of_a_kind_skips_the_cache_and_tells_a_cut_list(
+    table: EntityOntology, fleet: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What an erasure decides by: every call reads the table, and a list cut at
+    KIND_NAMESPACES_MAX says so."""
+    await _register(name="service", entity=SPEC)
+    await _register(namespace="ops", name="service", entity=SPEC)
+    assert await onto.kind_namespaces("acme", "service") == ("eng", "ops")
+    reads = len(table.ch.statements("AND entity_spec != ''"))
+    assert await onto.read_kind_namespaces("acme", "service") == (("eng", "ops"), False)
+    monkeypatch.setattr(onto, "KIND_NAMESPACES_MAX", 1)
+    assert await onto.read_kind_namespaces("acme", "service") == (("eng",), True)
+    assert len(table.ch.statements("AND entity_spec != ''")) == reads + 2
+
+
 def test_the_audit_keeps_a_digest_of_the_spec_never_its_patterns() -> None:
     spec = EntitySpec(**SPEC).model_dump(mode="json")
     term = NamespaceRegisterOntologyInput(
