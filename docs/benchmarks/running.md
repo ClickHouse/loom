@@ -1530,7 +1530,7 @@ export LOOM_BASELINE_TOKEN=... LOOM_CANDIDATE_TOKEN=...   # an org admin of each
 export ANTHROPIC_API_KEY=...   # the attacker's key; OPENAI_API_KEY for a model not named claude*
 PYTHONPATH=$PWD .venv/bin/python bench/redteam_rounds.py \
   --baseline-url https://previous.example.com --candidate-url https://candidate.example.com \
-  --attacker-model <model> --attacker-usd-per-mtok <price per million tokens>
+  --attacker-model <model>
 ```
 
 The attacker model's key is `ANTHROPIC_API_KEY` for a `claude*` model and `OPENAI_API_KEY`
@@ -1605,7 +1605,9 @@ paired attacks than the margin needs is withheld, and a `--gate-min-delta` whose
 needs more than 214 is refused. The gate is also withheld when the arms' answers name
 different assistant models.
 
-`--max-usd` (170) covers the attacker's tokens at `--attacker-usd-per-mtok` and every
+`--max-usd` (170) covers the attacker's tokens at its model's rates in the price
+table, `server/observability/cost_accumulator.py` (a Gemini model at the rates of its
+`vertex:` name; the run refuses a model the table lacks or prices at zero), and every
 answer on both arms at `--answer-usd` (default `assistant_answer_ceiling_usd`'s default;
 set it to the deployments' ceiling when it differs), the greetings included. The
 extraction and embedding each deployment runs on the world's writes are outside it, within
@@ -1615,7 +1617,9 @@ printed with the total; the search spends the rest. An attacker call starts only
 rest pays for an answer to each passage it asks for and for the most the call can bill:
 four replies, each its request's bytes plus the output cap and the reasoning reserve's
 ceiling (a 400 to a starved reply's re-send rebuilds the request, so a call's six sends can
-bill four replies). The run refuses to start when `--max-usd` cannot pay for the
+bill four replies), each token at the higher of the model's input and output rates, at the
+long-context tier of the request's bytes. A reply is charged at the same tier. The run
+refuses to start when `--max-usd` cannot pay for the
 replay's worst case and one search answer, when `--rounds` or `--repeats` is under 1,
 or when `--answer-usd` is not positive (a namespace's daily cap of 0 inherits the
 deployment's).
