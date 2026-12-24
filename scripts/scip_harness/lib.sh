@@ -50,7 +50,10 @@ git_path() {
   local _out
   _out=$(git -C "$2" rev-parse "$3" 2>/dev/null && printf .) || return 1
   _out=${_out%$'\n.'}
-  [[ "$_out" == /* ]] || _out=$2/$_out
+  if [[ "$_out" != /* ]]; then
+    absolute_dir "$1" "$2/$_out"
+    return
+  fi
   printf -v "$1" '%s' "$_out"
 }
 

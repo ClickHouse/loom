@@ -491,6 +491,20 @@ def test_a_harness_reads_a_path_as_git_does(tmp_path: Path, given: str, want: st
         assert done.stdout == (os.path.normpath(f"{root}/{want}") if want else "")
 
 
+def test_the_repository_of_a_folder_behind_a_link_is_the_one_git_uses(tmp_path: Path) -> None:
+    """In `x/link`, which leads to `real/repo/sub`, git prints `../.git` for the common
+    directory. A sandbox mounts a path by its text, and `x/link/../.git` reads as `x/.git`."""
+    for repo in ("real/repo", "x"):
+        (tmp_path / repo / "sub").mkdir(parents=True)
+        _git(tmp_path / repo, "init", "-q")
+    (tmp_path / "x" / "link").symlink_to("../real/repo/sub", target_is_directory=True)
+    done = _lib(
+        tmp_path, 'git_path DIR "$1" --git-common-dir && printf %s "$DIR"', f"{tmp_path}/x/link"
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == str(tmp_path.resolve() / "real" / "repo" / ".git")
+
+
 def test_a_folder_is_no_checkout_for_the_clone_its_name_without_a_newline_is(
     tmp_path: Path,
 ) -> None:
