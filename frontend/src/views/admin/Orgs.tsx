@@ -507,10 +507,11 @@ export function Orgs() {
           preset={preset}
           inUse={unregistered}
           onClose={() => setDialog(null)}
-          onCreated={(org) => {
+          onCreated={(org, mailedTo) => {
             setDialog(null);
             reload();
             if (org.owner_claim) setClaim({ org, reissued: false });
+            else if (mailedTo) toast(`${org.name}'s owner claim was mailed to ${mailedTo}`, "ok");
             // A resent create answers the org it made, with no claim once that one is spent.
             else
               toast(
@@ -558,10 +559,11 @@ function CreateDialog({
   preset: string;
   inUse: string[];
   onClose: () => void;
-  onCreated: (org: OrgClaimed) => void;
+  onCreated: (org: OrgClaimed, mailedTo: string) => void;
 }) {
   const [name, setName] = useState(preset);
   const [displayName, setDisplayName] = useState("");
+  const [ownerEmail, setOwnerEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const refusal = name ? orgNameRefusal(name) : null;
@@ -569,8 +571,9 @@ function CreateDialog({
     if (!name || refusal) return;
     setBusy(true);
     setError(null);
+    const owner = ownerEmail.trim();
     try {
-      onCreated(await createOrg(name, displayName.trim()));
+      onCreated(await createOrg(name, displayName.trim(), owner), owner);
     } catch (e) {
       setError(humanizeError(e));
       setBusy(false);
@@ -586,7 +589,9 @@ function CreateDialog({
       >
         <div className="space-y-4">
           <p className="text-sm text-text-muted leading-relaxed">
-            The org is active at once. Its owner becomes its first org admin with the one-time claim shown next.
+            The org is active at once. Its owner becomes its first org admin with a one-time claim: mailed to the
+            owner's email when you give one, which the org keeps as its owner address, else shown next for you to hand
+            over.
           </p>
           <TextField
             id="org-create-name"
@@ -602,6 +607,13 @@ function CreateDialog({
             value={displayName}
             onChange={setDisplayName}
             maxLength={200}
+          />
+          <TextField
+            id="org-create-owner"
+            label="Owner's email (optional)"
+            value={ownerEmail}
+            onChange={setOwnerEmail}
+            maxLength={320}
           />
           {inUse.includes(name) && (
             <Alert
