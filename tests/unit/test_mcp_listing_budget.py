@@ -1486,10 +1486,11 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that
     # ends `loom_search`'s `contains` description (9 tokens).
-    # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
+    # `loom_context_pack`'s `only_sections` values `vocabulary` (3 tokens) and
+    # `private_notes` (4 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
     # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens).
-    assert _tok({"tools": union}) <= 13_380
+    assert _tok({"tools": union}) <= 13_382
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
