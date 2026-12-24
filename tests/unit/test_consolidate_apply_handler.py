@@ -251,6 +251,30 @@ async def test_applying_a_previewed_cluster_calls_no_model_and_embeds_once(
     assert world.claims == [('consolidate-apply:["o", "n", "a", "u"]', 120)]
 
 
+@pytest.mark.parametrize("copied", ["imported", "external"])
+@pytest.mark.asyncio
+async def test_a_summary_sent_back_fenced_as_served_is_applied_under_the_copied_class(
+    monkeypatch: pytest.MonkeyPatch, copied: str
+) -> None:
+    # A copied cluster's summary reaches an MCP client fenced; that client sends it back
+    # as it read it. Fails when the apply skips it, or stores the fence or no copied class.
+    from server.memory.domain import prompt_fence
+
+    rows = _two_row_cluster()
+    rows[0]["source_class"] = copied
+    world = _World(monkeypatch, rows)
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    assert cluster["source_class"] == copied
+    nonce = prompt_fence.new_nonce()
+    cluster["canonical_value"] = prompt_fence.fence_block(
+        "data", "canonical_value", _SUMMARY, nonce
+    )
+    out = await _apply([cluster])
+    assert _outcomes(out) == [("applied", "")]
+    (summary,) = world.summaries()
+    assert (summary["value"], summary["source_class"]) == (_SUMMARY, copied)
+
+
 @pytest.mark.parametrize("altered", ["canonical_value", "canonical_key", "member"])
 @pytest.mark.asyncio
 async def test_a_text_the_caller_altered_is_skipped_as_changed(

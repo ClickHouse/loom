@@ -53,6 +53,7 @@ from server.memory.app.ask.reader import _answer_chars, _AskReader, _check_premi
 from server.memory.app.ask.result import (
     MemoryAskResult,
     _keys_of,
+    answer_class,
     answer_grounding,
     pool_composition,
 )
@@ -200,6 +201,7 @@ def _synthesized_result(
     _pool_facts, _pool_chunks = pool_composition(run.memories)
     return MemoryAskResult(
         answer=ans.answer,
+        source_class=answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages),
         source="synthesized",
         pool_facts=_pool_facts,
         pool_chunks=_pool_chunks,

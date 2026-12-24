@@ -4,11 +4,13 @@ answer, the grounding label and the synthesis pool's composition."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any, Literal
 
 from server.memory.app.ask.prompts import _INFERENCE_MARK, _WORLD_KNOWLEDGE_MARK
+from server.memory.domain import provenance
 from server.memory.domain.ask_definitions import other_claims
 
 AnswerGrounding = Literal["", "memory", "mixed"]
@@ -28,6 +30,10 @@ def answer_grounding(answer: str, *, allow_world: bool) -> AnswerGrounding:
 @dataclass
 class MemoryAskResult:
     answer: str = ""
+    # The copied class of the records the answer, its notes and the entities it followed
+    # were built from (`answer_class`); `imported` until a route names them: a precedent,
+    # a record or a route that reads them otherwise is served as copied.
+    source_class: str = "imported"
     # synthesized | retrieval_only | abstained | record
     source: str = "synthesized"
     abstain: bool = False
@@ -151,6 +157,16 @@ class MemoryAskResult:
     # The ANSWER count was rewritten from the model's own ITEMS verdicts:
     # the list said N, the model said something else.
     count_recomputed: bool = False
+
+
+def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
+    """The class an answer built from `rows` (memory hits), the other claims of the
+    definitions among them and the knowledge `passages` is served under: the copied class
+    of the strictest of them (`provenance.copied_of`), a row that names no class counted
+    as copied."""
+    listed = list(rows)
+    held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
+    return provenance.copied_of(str(getattr(r, "source_class", "") or "") for r in held)
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:

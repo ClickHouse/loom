@@ -100,6 +100,8 @@ def _derived_evidence_hit(
         similarity=1.0,
         rank_score=rank,
         source="derived",
+        # Computed from derived facts; copied when a memory they were read from is.
+        source_class=str(agg.get("source_class") or "") or "derived",
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,

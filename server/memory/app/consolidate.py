@@ -53,7 +53,7 @@ from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.triple_projections import link_carried_facts
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, prompt_fence, provenance
 from server.memory.domain import labels as label_rules
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
@@ -86,6 +86,7 @@ _LOSSY_MERGE = "merge lost distinguishing values: "
 _NO_JSON = "no JSON object in merge response"
 _NOT_OBJECT = "merge response JSON is not an object"
 _NO_CANONICAL = "merge response lacked canonical_key/value"
+_FENCE_QUOTED = "merge response quotes a fence marker"
 _LEFT_LIVE = "merged rows left live: "
 # A cluster left alone, or a summary refused, because a required regression suite covers
 # a key: an automatic writer does not revise such a key.
@@ -95,11 +96,15 @@ _OWN_REASONS = (
     _NO_JSON,
     _NOT_OBJECT,
     _NO_CANONICAL,
+    _FENCE_QUOTED,
     _LEFT_LIVE,
     _CHECKS_REQUIRED,
 )
 # `error_summary`'s shape: a kind and a code, never a message.
 _SUMMARY = re.compile(r"[A-Za-z_]\w*(?: (?:code|status|sqlstate) \w+)*")
+# A marker of the fence the merge prompt wraps each member in: a summary is stored as the
+# model wrote it, so one that quotes the fence is no summary.
+_FENCE_MARK = re.compile(r"<</?memory ")
 _UNSHOWN_FAILURE = "the merge failed; the error is in the server log"
 
 _SUPPRESSION_TAG = "polarity:negative"
@@ -146,6 +151,8 @@ def _parse_merge_response(text: str) -> tuple[str, str]:
     value = str(parsed.get("canonical_value", "")).strip()
     if not key or not value:
         raise ValueError(_NO_CANONICAL)
+    if _FENCE_MARK.search(key) or _FENCE_MARK.search(value):
+        raise ValueError(_FENCE_QUOTED)
     return key, value
 
 
@@ -304,7 +311,8 @@ def _consolidation_canonical_row(
         # A consolidated row is derived from its merged sources; the writer is
         # whoever ran the consolidation (or the worker).
         "actor": writer_actor(fallback="process:consolidation"),
-        "source_class": "derived",
+        # Copied when a merged row was, so a read fences the summary as it did its members.
+        "source_class": cluster_class(cluster) or "derived",
         # How each source's writer knew its text says nothing of the merged text: no class.
         "evidence_class": "",
         # A canonical row is new: it starts unlocked (locked sources never
@@ -469,6 +477,7 @@ SELECT
     m.memory_type,
     m.value,
     m.content_sha256,
+    m.source_class,
     m.created_at,
     m.tags,
     m.files,
@@ -577,6 +586,12 @@ def _hash_key() -> bytes:
     return hashlib.sha256(b"loom.consolidate-cluster:" + str(settings.jwt_secret).encode()).digest()
 
 
+def cluster_class(cluster: Sequence[Mapping[str, Any]]) -> str:
+    """The class a merge of `cluster` is served and stored under: the copied class of the
+    strictest of its rows (`provenance.copied_of`), '' when every one was written in Loom."""
+    return provenance.copied_of(str(r.get("source_class") or "") for r in cluster)
+
+
 def _previewed(
     input: _Identity, cluster: list[dict[str, Any]], canonical_key: str, canonical_value: str
 ) -> MemoryConsolidateResult:
@@ -590,12 +605,14 @@ def _previewed(
             content_sha256=hash_text(r.get("content_sha256")),
             value=text[:_MEMBER_VALUE_CHARS],
             value_truncated=len(text) > _MEMBER_VALUE_CHARS,
+            source_class=cluster_class([r]),
         )
         for r, text in zip(cluster, texts, strict=True)
     ]
     return MemoryConsolidateResult(
         canonical_key=canonical_key,
         canonical_value=canonical_value,
+        source_class=cluster_class(cluster),
         merged_keys=[m.memory_key for m in members],
         cluster_size=len(cluster),
         cluster_hash=cluster_hash(
@@ -685,8 +702,12 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
     """The LLM's merge of one cluster, checked by the merge guard: (llm_result,
     canonical_key, canonical_value, failure_reason, refused_lossy). The key and
     value are '' when the merge failed or was refused."""
+    # Each value fenced, as `memory.ask` fences every memory: a copied one's text is data.
+    nonce = prompt_fence.new_nonce()
     cluster_text = "\n".join(
-        f"  [{i}] key={r['memory_key']!r}, value={r['value']!r}" for i, r in enumerate(cluster)
+        f"  [{i}] key={r['memory_key']!r}, value:\n"
+        + prompt_fence.fence(str(r["memory_key"]), str(r["value"]), nonce)
+        for i, r in enumerate(cluster)
     )
     user = f"Memories to merge:\n{cluster_text}\n\nMerged memory JSON:"
     llm_result = None
@@ -694,7 +715,7 @@ async def _ask_merge(llm: Any, cluster: list[dict[str, Any]]) -> tuple[Any, str,
     failure_reason = ""
     try:
         llm_result = await llm.complete(
-            system=_MERGE_SYSTEM,
+            system=f"{_MERGE_SYSTEM}\n\n{prompt_fence.FENCE_NOTE}",
             user=user,
             max_tokens=llm_max_tokens("consolidate_merge"),
         )
@@ -1477,6 +1498,7 @@ async def handle_memory_consolidate(
             slots[slot] = MemoryConsolidateResult(
                 canonical_key=canonical_key,
                 canonical_value=canonical_value,
+                source_class=cluster_class(cluster),
                 merged_keys=merged_keys,
                 cluster_size=len(cluster),
             )

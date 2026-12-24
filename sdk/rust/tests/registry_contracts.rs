@@ -1430,6 +1430,11 @@ fn memory_ask() {
         "memory.ask:answer"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.ask:source_class"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.ask:coverage"
@@ -4610,6 +4615,11 @@ fn memory_brief() {
         encoded["answer"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.brief:answer"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.brief:source_class"
     );
     assert_eq!(
         encoded["abstained"],

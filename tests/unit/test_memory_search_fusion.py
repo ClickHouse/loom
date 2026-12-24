@@ -324,3 +324,10 @@ def test_rrf_scores_are_a_function_of_the_hits_not_their_arrival_order() -> None
     assert base["lex_b"] > base["lex_a"]
     # and among the lex_score-0 crowd the nearest wins on both legs
     assert base["k00"] > base["k11"]
+
+
+def test_derived_evidence_takes_the_class_of_the_aggregate() -> None:
+    agg = {"op": "count", "count": 1, "items": []}
+    assert _derived_evidence_hit(agg, [], namespace="ns").source_class == "derived"
+    copied = agg | {"source_class": "external"}
+    assert _derived_evidence_hit(copied, [], namespace="ns").source_class == "external"

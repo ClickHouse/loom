@@ -240,7 +240,8 @@ UNTRUSTED_KEYED_FIELDS: Final = frozenset({"metadata", "properties", "value"})
 # memory matched or names, an uploaded file's name, a fresh read's permalink and a
 # memory's source and provenance pointer name the file a writer changes or the page,
 # document or thread a reader opens, and with a link written as text they would name
-# another.
+# another. A merge's summary (`MemoryConsolidateResult.canonical_value`) is taken back as
+# served by `memory.consolidate_apply`, which reads it out of its fence (`unfenced_exact`).
 UNTRUSTED_EXACT_FIELDS: Final = frozenset(
     {
         "repo_path",
@@ -251,6 +252,7 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
         "permalink",
         "source_resource_id",
         "source_trace",
+        "canonical_value",
     }
 )
 # The text a decision's writer chose (`DecisionRow`, `QuestionPrecedent`), fenced under
@@ -280,10 +282,12 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
-# its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
-# read's `code_moved`) and a decision's text before and after a review corrected it
-# (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
+# shows (`ChainRow.excerpt`, under `rows`), and the values a group of `memory.aggregate`
+# read from its rows (`_AggregateRow.group`, under `rows` too); and of a copied memory, a
+# model's correction of its claim for the code a link names (`CodeLink.suggestion`, under
+# `code` and a file read's `code_moved`) and a decision's text before and after a review
+# corrected it (`ReviewEntry.before`, `.after`). The entries after `answer` say what each
+# fences.
 # Not every `name`, `revision` or `excerpt`: a source's, a coverage note's or a code
 # place's name is Loom's, and so is a document's revision number and a code chunk's
 # excerpt.
@@ -300,7 +304,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt", "group"}),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
@@ -325,6 +329,16 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DefinitionEntry`, `LostName`), by the class of that source
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
+    # an answer built from many records, which names the strictest class of them
+    # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
+    # premise checks and the entity names it followed, held by no key
+    "": frozenset({"answer", "consistency_note", "premise_note", "entity_followed"}),
+    # a merge's summary, written by a model over its members' text
+    # (`MemoryConsolidateResult`)
+    "consolidated": frozenset({"canonical_value"}),
+    # the objects and units of the derived facts a search's computed aggregate lists
+    # (`MemorySearchOutput.derived_aggregate`)
+    "items": frozenset({"object", "unit"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -603,6 +617,21 @@ def fence_parts(block: str) -> tuple[str, str, str]:
     head, _, rest = block.partition("\n")
     text, _, tail = rest.rpartition("\n")
     return f"{head}\n", text, f"\n{tail}"
+
+
+def unfenced_exact(text: str, label: str) -> str:
+    """`text` read out of the one block `fence_untrusted` writes around a field of
+    `UNTRUSTED_EXACT_FIELDS` named `label`, which holds it exactly as written, so an
+    answer sent back as a fenced reply served it reads as it was answered; any other
+    `text` as it is."""
+    head = DATA_FENCE_OPEN.match(text)
+    if (
+        head is None
+        or not text.startswith(f"<<data {fence_label(label)} ")
+        or not text.endswith(f"\n<</data {head.group(1)}>>")
+    ):
+        return text
+    return fence_parts(text)[1]
 
 
 # --- enumeration-shaped queries ----------------------------------------------

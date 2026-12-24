@@ -420,3 +420,30 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
         assert f"FROM loom.derived_facts WHERE {matched}{live}" in sql
         assert sql.endswith(" SETTINGS use_skip_indexes = 0")
         assert (params["org"], params["ns"], params["ls_t0"]) == ("dev", "ns", "ns")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (["asserted", "extracted"], ""),
+        (["asserted", "external"], "external"),
+        (["external", "imported"], "imported"),
+        (["asserted", ""], "imported"),
+    ],
+)
+async def test_the_aggregate_names_the_strictest_class_of_the_memories_it_counts(
+    classes: list[str], served: str
+) -> None:
+    """The scalars' statement reads the classes of the live memories whose operands it
+    counts, under the same test as the operands, so the items' text takes the strictest;
+    a memory that names no class counts as copied."""
+    ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": classes}], [{"object": "tea"}]])
+    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", category="drinks")
+    assert out is not None and out["source_class"] == served
+    sql, _ = ch.calls[0]
+    live = sql.removesuffix(") SETTINGS use_skip_indexes = 0").split(
+        " AND (agent, user_id, session_id, memory_key) IN (SELECT agent, user_id, session_id, "
+        "memory_key FROM loom.memory FINAL "
+    )[-1]
+    assert f"(SELECT groupUniqArray(source_class) FROM loom.memory FINAL {live}) AS " in sql

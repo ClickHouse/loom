@@ -1416,6 +1416,24 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
 
 
+async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows `memory.consolidate` reads to merge, and `memory.consolidate_apply` reads
+    again by the ids a preview answered: the whole identity, or the members sent."""
+    from server.memory.api.models_common import _Identity
+    from server.memory.app import consolidate
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await consolidate.candidates(
+        ch,
+        _Identity(org=ORG, namespace=NS, agent=AGENT, user_id="u1"),
+        age_cutoff=datetime(2026, 1, 1),
+        limit=100,
+        model=MODEL,
+        ids=[one] if c["members"] else (),
+        keys=["k1"] if c["members"] else (),
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1556,6 +1574,12 @@ def cases() -> list[Case]:
             rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
+        Case(
+            "consolidation_candidates",
+            "server.memory.app.consolidate",
+            _consolidation_candidates,
+            {"members": (False, True)},
+        ),
         Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
             "memory_repo.live_revisions",

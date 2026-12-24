@@ -174,6 +174,35 @@ async def test_happy_path_synthesizes_with_citations(ask_env) -> None:
     assert len(ask_env.llm.calls) == 1
 
 
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (("asserted", "extracted"), ""),
+        (("asserted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        # a row that names no class, as one stored before rows kept one, counts as copied
+        (("asserted", ""), "imported"),
+    ],
+)
+async def test_an_answer_names_the_strictest_class_of_the_rows_it_was_built_from(
+    ask_env, classes: tuple[str, str], served: str
+) -> None:
+    """The answer names the copied class of the strictest row of its pool, so a reader
+    fences it as data; an answer of rows written in Loom names none, and an ask that
+    serves no answer names none."""
+    hits = [
+        _hit("m0", excerpt="favorite color is blue"),
+        _hit("m1", excerpt="favorite food is sushi"),
+    ]
+    for hit, source_class in zip(hits, classes, strict=True):
+        # an attested row: synthesis holds an unattested external one out of its pool
+        hit.source_class, hit.verified = source_class, True
+    ask_env.search_output = _search_output(hits)
+    out = await _run()
+    assert (out.source, out.source_class) == ("synthesized", served)
+    assert (await _run(allow_synthesis=False)).source_class == ""
+
+
 async def test_synthesis_without_markers_cites_all_grounding(ask_env) -> None:
     ask_env.llm = _FakeLLM("Blue, and sushi.")  # no [key] markers emitted
     ask_env.search_output = _search_output(

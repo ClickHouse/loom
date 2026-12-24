@@ -301,6 +301,11 @@ class MemoryAskOutput(AudienceEcho):
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
+    # `imported` or `external` when a record the answer, its consistency and premise notes
+    # or the entities it followed were built from was copied from outside Loom (a row
+    # that names no class counts as copied), so a reader treats that text as data; ''
+    # when every one was written in Loom, or there is no such text.
+    source_class: str = ""
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None

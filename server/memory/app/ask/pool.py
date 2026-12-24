@@ -138,6 +138,8 @@ class _AskRun:
     decomposed: list[str] = dc_field(default_factory=list)
     decomp_stats: dict[str, int] = dc_field(default_factory=lambda: {"failed": 0})
     entity_followed: list[str] = dc_field(default_factory=list)
+    # The pool the bridge entities were read from: the answer takes its class too.
+    followed_from: list[Any] = dc_field(default_factory=list)
     pending_evidence_n: int = 0
     model: str = ""  # the retrieval's embedding model
     query_text: str = ""  # the retrieval text (the stem under a scaffold)
@@ -354,6 +356,7 @@ async def _widen_by_question(
     if is_chain_question(question):
         chain_question = True
         pooled = PooledRows(run.ranked, str(search_input.namespace))
+        run.followed_from = list(run.ranked)
         for _bridge in bridge_entities(
             run.ranked,
             question,

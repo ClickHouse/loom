@@ -89332,6 +89332,8 @@ pub struct AggregateRow {
     #[serde(default = "default_aggregate_row_group")]
     pub group: std::collections::HashMap<String, String>,
     pub metric: f64,
+    #[serde(default = "default_aggregate_row_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91056,6 +91058,8 @@ pub struct MemoryAskOutput {
     pub audience: Option<String>,
     #[serde(default = "default_memory_ask_output_answer")]
     pub answer: String,
+    #[serde(default = "default_memory_ask_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_ask_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_ask_output_source")]
@@ -92741,6 +92745,8 @@ pub struct MemoryBriefOutput {
     pub query: String,
     #[serde(default = "default_memory_brief_output_answer")]
     pub answer: String,
+    #[serde(default = "default_memory_brief_output_source_class")]
+    pub source_class: String,
     #[serde(default = "default_memory_brief_output_abstained")]
     pub abstained: bool,
     #[serde(default = "default_memory_brief_output_grounding")]
@@ -95609,6 +95615,8 @@ pub struct ConsolidateMember {
     pub value: String,
     #[serde(default = "default_consolidate_member_value_truncated")]
     pub value_truncated: bool,
+    #[serde(default = "default_consolidate_member_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -95616,6 +95624,8 @@ pub struct ConsolidateMember {
 pub struct MemoryConsolidateResult {
     pub canonical_key: String,
     pub canonical_value: String,
+    #[serde(default = "default_memory_consolidate_result_source_class")]
+    pub source_class: String,
     pub merged_keys: Vec<String>,
     pub cluster_size: Integer,
     #[serde(default = "default_memory_consolidate_result_cluster_hash")]
@@ -167056,6 +167066,9 @@ fn default_memory_aggregate_output_audience() -> Option<String> {
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_aggregate_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_aggregate_output_rows() -> Vec<AggregateRow> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -167286,6 +167299,9 @@ fn default_memory_ask_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_ask_output_answer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_ask_output_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_ask_output_coverage() -> Option<Coverage> {
@@ -167606,6 +167622,9 @@ fn default_memory_brief_output_query() -> String {
 fn default_memory_brief_output_answer() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_brief_output_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_brief_output_abstained() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -167844,11 +167863,17 @@ fn default_memory_clear_output_skipped_protected() -> Integer {
 fn default_memory_consolidate_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_consolidate_result_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_consolidate_result_cluster_hash() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_consolidate_member_value_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_member_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_consolidate_result_members() -> Vec<ConsolidateMember> {
     serde_json::from_str("[]").expect("schema default")
