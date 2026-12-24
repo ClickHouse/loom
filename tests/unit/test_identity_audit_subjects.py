@@ -1,8 +1,8 @@
 """What the audit rows of the org's identity ops, of its default retention and of a live
 source's removal record: the configuration the call changed, in clear; the call's outcome;
-never a secret; an alias's person and address only as keyed hashes; a
-name the call sent that matched nothing stored as null, with no hash and no length.
-`loom.audit_log` outlives an erasure."""
+never a secret; an alias's person and address only as keyed hashes; a name the call sent
+that matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives
+an erasure."""
 
 from __future__ import annotations
 

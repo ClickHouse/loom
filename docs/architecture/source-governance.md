@@ -1262,10 +1262,12 @@ the purge deletes every version. A copy a privacy record already covers is left 
 logged error and never falls back to a restorable retirement; without one (a removal
 that kept its documents), they retire restorably. A worker pass removes inside its
 time budget and its document bound, which each removed copy lowers. The audit row names
-the reason, the requester sent (a principal, or an email address as its org-salted person
-hash, `requester_person_sha256`, the form an erasure's audit row gives a person; none
-when the caller is the requester, whom the row names as its actor), what is left and the
-change id; the change row holds the requester in full.
+the reason, the requester sent (a principal, or an email address as `{"hmac"}`: a hash
+keyed by the root secret and bound to the org and namespace, `removal_audit.requester_hmac`;
+none when the caller is the requester, whom the row names as its actor), what is left and
+the change id; the change row holds the requester in full. The rows of
+`knowledge.source.exclude` and `knowledge.source.set_rules` name a requester the same way,
+and the ledger rows of a removal and an exclusion keep none of it.
 
 ## Revocation of a rolling source
 

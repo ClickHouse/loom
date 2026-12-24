@@ -1496,12 +1496,17 @@ def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
 
 def _value_at(annotation: Any, path: tuple[str, ...], sha: str) -> Any:
     """A value of `annotation`, models built as `_built` builds them, holding `sha` at
-    `path`: at its end, in a map of ids to hashes (`approved_sha256`) where the field
-    takes one, and in a list where the field takes a list and no text."""
+    `path`: at its end, as a value of a map (`approved_sha256`, ids to hashes) where the
+    field takes one, or as its key where the map's values hold no text, and in a list
+    where the field takes a list and no text."""
     if not path:
         members = _members(annotation)
-        if any(get_origin(member) is dict for member in members):
-            return {"m1": sha}
+        for member in members:
+            if get_origin(member) is dict:
+                values = (get_args(member) or (str, Any))[1]
+                if content.text_shape(values)[0]:
+                    return {"m1": _value_at(values, (), sha)}
+                return {sha: _placeholder(values)}
         listed = any(get_origin(m) in (list, tuple, set, frozenset) for m in members)
         return [sha] if listed and str not in members else sha
     step, *rest = path
@@ -1552,25 +1557,66 @@ def test_an_audit_row_keeps_no_hash_an_argument_or_the_answer_names(
     assert not _holds(subject("4471"), sha256_value(_SECRET.format(pin="4471")))
 
 
-def _hashes_of(subject: Any, text: str) -> list[str]:
-    """Where `subject` keeps a hash: each object in it with a `sha256` key, and each value
-    that is a hash of `text` as the server or a reader computes one."""
-    guesses = {sha256_value(text), hashlib.sha256(text.encode()).hexdigest()}
-    found: list[str] = []
+# Pairs of texts of one length, a pair for each shape a caller sends: free text, an email
+# address and a URL. A value built from one of a pair differs from the other's, and a
+# length does not.
+_SAMPLES = (
+    ("Door PIN: 4471", "Door PIN: 9052"),
+    ("ada@example.com", "bob@example.com"),
+    ("https://ada.example/notes", "https://bob.example/notes"),
+)
+# What a builder may raise on a sample its handler would have refused first.
+_REFUSALS = (AttributeError, KeyError, ValueError, Refused)
 
-    def walk(value: Any, at: str) -> None:
-        if isinstance(value, dict):
-            found.extend([at] if "sha256" in value else [])
-            for key, item in value.items():
-                walk(item, f"{at}.{key}")
-        elif isinstance(value, list):
-            for item in value:
-                walk(item, f"{at}[]")
-        elif isinstance(value, str) and any(guess in value for guess in guesses):
-            found.append(at)
 
-    walk(subject, "")
-    return found
+def _strings(value: Any, at: str = "") -> Iterator[tuple[str, str]]:
+    """Each string `value` holds at any depth, keys of its objects included, with its
+    place."""
+    if isinstance(value, dict):
+        for i, (key, item) in enumerate(value.items()):
+            yield f"{at}{{{i}}}", str(key)
+            yield from _strings(item, f"{at}.{key}")
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _strings(item, f"{at}[{i}]")
+    elif isinstance(value, str):
+        yield at, value
+
+
+def _unkeyed_hashes(
+    build: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch
+) -> list[str] | None:
+    """The places where what `build` makes of a sent text holds a value a reader without
+    the root secret computes from the text: a string that changes with the text and not
+    with the secret, and neither holds the text nor is part of it, which a text kept in
+    clear or cut is. So a hash is found under any name, salted or of a normalised text.
+    None when `build` refuses every sample."""
+
+    def strings(text: str) -> dict[str, str]:
+        # A place named by the text, a key that holds it, is the same place for either text.
+        named = re.compile(re.escape(text), re.IGNORECASE)
+        return {named.sub("<text>", at): value for at, value in _strings(build(text))}
+
+    found: set[str] = set()
+    built = False
+    for first, second in _SAMPLES:
+        try:
+            monkeypatch.setattr(settings, "jwt_secret", "census-root-secret-one")
+            one, other = strings(first), strings(second)
+            monkeypatch.setattr(settings, "jwt_secret", "census-root-secret-two")
+            rekeyed = strings(first)
+        except _REFUSALS:
+            continue
+        built = True
+        found |= {
+            at
+            for at, value in one.items()
+            if value != other.get(at)
+            and value == rekeyed.get(at)
+            and value.casefold() not in first.casefold()
+            and first.casefold() not in value.casefold()
+        }
+    return sorted(found) if built else None
 
 
 def _place_steps(place: str) -> tuple[str, ...]:
@@ -1588,28 +1634,34 @@ _AUDITED_TEXTS = sorted(
 )
 
 
-def test_an_audit_row_built_from_an_input_keeps_no_hash_of_any_text() -> None:
+def _shaped_at(op_name: str, place: str, text: str) -> dict[str, Any]:
+    """The subject `audit.input_subject` builds from a call of `op_name` holding `text` at
+    `place`."""
+    return audit._shape(
+        OPERATIONS_BY_NAME[op_name].input_model, _sent_at(_place_steps(place), text)
+    )
+
+
+def test_an_audit_row_built_from_an_input_keeps_no_hash_of_any_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the audit subject `audit.input_subject` builds from the input of an
     audited op keeps a hash of a text sent at any place of it, a nested field or a list
     of records included, marked `LedgerWithheld` or not: any viewer of the namespace reads
     `audit.list`, and an unkeyed hash of a short text, such as a `high` memory's text a
     `memory.apply` preview searched for, confirms a guess of it."""
     assert ("memory.apply", "target.search.query") in _AUDITED_TEXTS
-    text = _SECRET.format(pin="4471")
     hashed = [
-        (op_name, place, at)
+        (op_name, place)
         for op_name, place in _AUDITED_TEXTS
-        for at in _hashes_of(
-            audit._shape(
-                OPERATIONS_BY_NAME[op_name].input_model, _sent_at(_place_steps(place), text)
-            ),
-            text,
-        )
+        if _unkeyed_hashes(functools.partial(_shaped_at, op_name, place), monkeypatch)
     ]
     assert hashed == []
 
 
-def test_a_memory_apply_preview_keeps_no_hash_of_its_search_query() -> None:
+def test_a_memory_apply_preview_keeps_no_hash_of_its_search_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the audit row of a `memory.apply` preview whose target is a search keeps
     the query other than as its length: a writer can search for a `high` memory's text,
     and a viewer below the tier would confirm a guess of it against a hash."""
@@ -1618,7 +1670,13 @@ def test_a_memory_apply_preview_keeps_no_hash_of_its_search_query() -> None:
     subject = _audit_subject_of("memory.apply", {**given, "reason": "r"}, sha256_value(text))
     assert subject["dry_run"] is True
     assert subject["target"]["search"]["query"] == {"chars": len(text)}
-    assert _hashes_of(subject, text) == [] and text not in json.dumps(subject)
+    assert text not in json.dumps(subject)
+
+    def preview(query: str) -> dict[str, Any]:
+        target = ApplyTarget(search=ApplySearch(query=query))
+        return _audit_subject_of("memory.apply", {**given, "target": target, "reason": "r"}, "")
+
+    assert _unkeyed_hashes(preview, monkeypatch) == []
 
 
 _DECLARED_TEXTS = sorted(
@@ -1629,8 +1687,12 @@ _DECLARED_TEXTS = sorted(
     if not names_a_hash(name)
     for place in _text_places(field, name, frozenset({op.input_model}))
 )
-# Values a declared builder needs beside the text, as its handler checked them first.
-_SAMPLE_REST: dict[str, dict[str, Any]] = {"live.source.set_spec": {"spec": {"operations": []}}}
+# Values a declared builder needs beside the text, as its handler checked them first, or
+# to name what the call sent at all (a removal's requester, with its documents only).
+_SAMPLE_REST: dict[str, dict[str, Any]] = {
+    "knowledge.source.remove": {"delete_documents": True},
+    "live.source.set_spec": {"spec": {"operations": []}},
+}
 # Each op, or `op:place`, whose declared builder builds no subject from a sample input, and
 # why. The `org` builders read what their handler left on the input, and
 # `tests/unit/test_identity_audit_subjects.py` runs them on it.
@@ -1639,8 +1701,6 @@ _UNSAMPLED = {
     "org.scim.revoke": "reads the token its handler found",
     "org.sso.delete": "reads the connection its handler removed",
     "org.sso.set": "reads the connection its handler wrote",
-    "knowledge.source.add:rate_budget.classes": "reads a class's budget as a number",
-    "knowledge.source.update:rate_budget.classes": "reads a class's budget as a number",
     "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "
     "names no run and no report",
     "live.source.set_spec:spec": "counts the operations of the spec, an object",
@@ -1650,6 +1710,12 @@ _UNSAMPLED = {
 # Each place whose text a declared builder keeps an unkeyed hash of, and why the hash
 # confirms no guess a reader could make.
 _HASHED_ON_PURPOSE = {
+    **{
+        ("erasure.speaker_preview", f"identifiers.{kind}"): "a person's hash salted by the org "
+        "and a version, never the root secret, so a later step of the erasure compares it "
+        "after a rotation (`docs/architecture/speaker-erasure.md`)"
+        for kind in ("emails", "slack_user_ids", "speaker_names", "upstream_ids")
+    },
     ("grants.accept_invite", "secret"): "the server mints the secret from 32 random bytes "
     "and stores the invitation under its hash",
     ("knowledge.source.exclude", "add"): "a document's address, by the hash the document's "
@@ -1659,25 +1725,30 @@ _HASHED_ON_PURPOSE = {
 }
 
 
-def test_a_declared_audit_subject_keeps_no_unkeyed_hash_of_a_text_sent() -> None:
+def _declared_at(op_name: str, place: str, text: str) -> dict[str, Any]:
+    """The subject the builder `op_name` declares makes of a call holding `text` at
+    `place`."""
+    field, *rest = _place_steps(place)
+    annotation = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field].annotation
+    given = {**_SAMPLE_REST.get(op_name, {}), field: _value_at(annotation, tuple(rest), text)}
+    return _audit_subject_of(op_name, given, sha256_value(_PLAIN[0]))
+
+
+def test_a_declared_audit_subject_keeps_no_unkeyed_hash_of_a_text_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when the `audit_subject` an audited op declares, run on an input that holds a
-    text at one place of it, keeps a hash of that text a reader computes without a secret,
-    where `_HASHED_ON_PURPOSE` does not say why that hash confirms no guess; or when a
-    builder builds no subject from such an input and `_UNSAMPLED` does not say why. A
-    keyed hash (`audit.keyed`) passes: no reader computes it."""
-    text = _SECRET.format(pin="4471")
+    text at one place of it, keeps a value a reader computes from that text without the
+    root secret (`_unkeyed_hashes`), where `_HASHED_ON_PURPOSE` does not say why it
+    confirms no guess; or when a builder builds no subject from such an input and
+    `_UNSAMPLED` does not say why. A keyed hash (`audit.keyed`) passes."""
     hashed: list[tuple[str, str]] = []
     unsampled: set[str] = set()
     for op_name, place in _DECLARED_TEXTS:
-        field, *rest = _place_steps(place)
-        annotation = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field].annotation
-        given = {**_SAMPLE_REST.get(op_name, {}), field: _value_at(annotation, tuple(rest), text)}
-        try:
-            subject = _audit_subject_of(op_name, given, sha256_value(_PLAIN[0]))
-        except (AttributeError, KeyError, ValueError, Refused):
+        found = _unkeyed_hashes(functools.partial(_declared_at, op_name, place), monkeypatch)
+        if found is None:
             unsampled.add(op_name if op_name in _UNSAMPLED else f"{op_name}:{place}")
-            continue
-        hashed.extend([(op_name, place)] if _hashes_of(subject, text) else [])
+        hashed.extend([(op_name, place)] if found else [])
     assert sorted(unsampled) == sorted(_UNSAMPLED)
     assert hashed == sorted(_HASHED_ON_PURPOSE)
 

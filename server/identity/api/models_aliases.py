@@ -68,7 +68,7 @@ class AliasRemoveInput(BaseModel):
     address: _KEYED = Field(min_length=3, max_length=320, description=_ADDRESS)
     # The login handle of the person whose alias the handler removed, '' when it removed
     # none: what the audit row keys (`person_aliases.remove_audit_subject`).
-    _holder: str = PrivateAttr(default="")
+    _holder: str = PrivateAttr()
 
 
 class AliasRemoveOutput(BaseModel):

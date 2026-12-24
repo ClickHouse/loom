@@ -643,7 +643,8 @@ async def test_mcp_serves_no_op_whose_row_reads_what_its_handler_kept(
     """A subject that reads a private attribute of the input needs the input its handler
     ran on, which the HTTP transport hands it (the case above). MCP serves none of these
     ops: a call is refused before a handler runs and writes no audit row."""
-    for name in ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke"):
+    held = ("org.issuers.set", "org.sso.set", "org.sso.delete", "org.scim.revoke")
+    for name in (*held, "person.alias_remove"):
         assert mcp_op.is_hidden(name), name
     (c,) = (await org_sso.handle_set(_set())).connections
     ch = RecordingCH(strict=False).install(monkeypatch, "server.observability.audit")

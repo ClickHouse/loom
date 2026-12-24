@@ -610,6 +610,11 @@ def _reason(default: str) -> Any:
     return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
 
 
+# A requester the audit row holds as a keyed hash when it is an email address
+# (`removal_audit.requester_hmac`), so the ledger keeps nothing of it.
+_KeyedRequester = Annotated[str, LEDGER_HIDDEN]
+
+
 def _requester() -> Any:
     return Field(
         "",
@@ -3608,7 +3613,7 @@ class KnowledgeSourceRemoveInput(BaseModel):
     )
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -3670,7 +3675,7 @@ class KnowledgeSourceExcludeInput(BaseModel):
         "document rule (knowledge.source.set_rules) with its dry run and confirm.",
     )
     reason: Reason | None = _reason("other")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):

@@ -4,16 +4,15 @@ the op's other records keep only as a keyed hash.
 `loom.agent_events.args` holds an unkeyed digest of a call's arguments (`_sha256`), with no
 org, namespace or secret in it, and `erasure.export` hands those rows to a namespace admin
 and an org admin. A `grants.resolve` audit row keeps the addresses a call asked about only
-as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`),
-an alias's rows its person and address and an SSO connection's row an address, each bound
-to the org, a suite's audit
+as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
+removal's row its requester's address bound to the namespace, an alias's rows its person
+and address and an SSO connection's row an address, each bound to the org, a suite's audit
 row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
-hashes. Were those values in the digest, a reader of the export would test
-a guessed value against every call offline. So the input marks each such field
-`LEDGER_HIDDEN`, and the map and its digest are built without it and without every
-argument the input does not declare (`event_args.read_args`). The digest still covers the
-call's other arguments, and the policy gate, a `policy.check` dry run and the stored row
-read it alike."""
+hashes. Were those values in the digest, a reader of the export would test a guessed value
+against every call offline. So the input marks each such field `LEDGER_HIDDEN`, and the
+map and its digest are built without it and without every argument the input does not
+declare (`event_args.read_args`). The digest still covers the call's other arguments, and
+the policy gate, a `policy.check` dry run and the stored row read it alike."""
 
 from __future__ import annotations
 
@@ -63,6 +62,8 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
     ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    ("knowledge.source.remove", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
+    ("knowledge.source.exclude", "requester", {**_SCOPE, "name": "people"}, _ADDRESSES),
     (
         "knowledge.source.add",
         "crawl_options",
@@ -194,6 +195,12 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
     "server.identity.app.person_aliases:person_hmac": [
         ("person.alias_add", "person"),
         ("person.alias_remove", "person"),
+    ],
+    # `knowledge.source.set_rules` also sends a requester, inside each rule of `add`: the
+    # ledger's map leaves `add` out, and `_sha256` digests it with the rest of the call.
+    "server.knowledge.app.removal_audit:requester_hmac": [
+        ("knowledge.source.remove", "requester"),
+        ("knowledge.source.exclude", "requester"),
     ],
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
