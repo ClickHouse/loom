@@ -401,11 +401,12 @@ async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
     """The role `creator` holds on `namespace` through grants alone, no token counted. On a
     collection, the rule the gate's creator cap reads (`authz.subject_grant_role`): its own,
     its groups' and everyone's grants there or on a collection above, and a public grant
-    there at viewer. Elsewhere its direct grant (`authz.grant_role_for`), so a service
+    there at viewer. Elsewhere its direct grant (`authz.grant_role_for`, through the
+    request's memo of it that the gate fills for a delegated token), so a service
     account's inheritance from its own creator does not count. A read that fails answers
     None, noted: the namespace is refused, never admitted."""
     if not sharing.is_collection(namespace):
-        return await authz.grant_role_for(org, namespace, creator)
+        return await authz._creator_grant(org, namespace, creator)
     try:
         return await authz.subject_grant_role(org, namespace, creator)
     except Exception as e:  # noqa: BLE001 — an unreadable grant refuses, never admits

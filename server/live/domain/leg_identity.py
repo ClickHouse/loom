@@ -6,12 +6,13 @@ own sign-in session, or under the personal agent token they minted for their own
 with the signed `live_accounts` claim, the check every other reader of a connected account
 makes (`connected_accounts.reading_subject`). Any other token is neither: one with no
 sign-in session, one a person minted without that claim (a Standard token, or a personal
-token minted with it off or before it existed), a delegation, which lets a bot read what
-the person reads in Loom but never drive their account, and a trusted caller acting for
-them, which names a person without their consent. An `obo` leg reads as a person through a
-grant signed for each call (`server.live.domain.hop_grant`), so it runs only when a person
-stands behind the request with their consent: their own sign-in session, their personal
-agent token with `live_accounts`, or a bot holding their delegation.
+token minted with it off or by a server that does not sign it), a delegation, which lets a
+bot read what the person reads in Loom but never drive their account, and a trusted caller
+acting for them, which names a person without their consent. An `obo` leg reads as a
+person through a grant signed for each call (`server.live.domain.hop_grant`), so it runs
+only when a person stands behind the request with their consent: their own sign-in
+session, their personal agent token with `live_accounts`, or a bot holding their
+delegation.
 
 The broker asks before a leg's credential is used, and the leg's runner reads only the
 answer (`LegContext.identity`), never the request's token or reach. Pure.

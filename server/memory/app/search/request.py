@@ -71,7 +71,8 @@ async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     their roles. A delegated token (it carries `creator`) acts at no more than its
     creator's live grant there, as the gate admits it (`delegation.creator_role`): the
     lower of the two, and viewer where the creator holds none (an org-readable
-    repository). Viewer and writer each have a configurable ceiling (0 = none);
+    repository). That grant is read only when a ceiling below the token's own role could
+    lower `top_k`. Viewer and writer each have a configurable ceiling (0 = none);
     admin and above are uncapped, and so is a request with no token (dev
     mode). Returns the input (copied when lowered) and the ceiling applied,
     0 when none."""
@@ -86,16 +87,24 @@ async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
         role = max(auth.wielded_roles, default=None)
-    if role is not None and auth.creator:
+    if role is None:
+        return input, 0
+    top_k = int(getattr(input, "top_k", 0) or 0)
+    viewer = int(settings.memory_search_top_k_ceiling_viewer)
+    writer = int(settings.memory_search_top_k_ceiling_writer)
+
+    def lowers(ceiling: int) -> bool:
+        return 0 < ceiling < top_k
+
+    # The creator's grant only lowers the role, so it is read where a lower role's
+    # ceiling would cut what this one leaves.
+    if auth.creator and role > Role.VIEWER and (lowers(viewer) or lowers(writer)):
         held = await creator_role(input.org, input.namespace, auth.creator)
         role = min(role, held or Role.VIEWER)
-    if role is None or role >= Role.ADMIN:
+    if role >= Role.ADMIN:
         return input, 0
-    if role >= Role.WRITER:
-        ceiling = int(settings.memory_search_top_k_ceiling_writer)
-    else:
-        ceiling = int(settings.memory_search_top_k_ceiling_viewer)
-    if ceiling <= 0 or int(getattr(input, "top_k", 0) or 0) <= ceiling:
+    ceiling = writer if role >= Role.WRITER else viewer
+    if not lowers(ceiling):
         return input, 0
     return input.model_copy(update={"top_k": ceiling}), ceiling
 

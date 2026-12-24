@@ -128,6 +128,40 @@ async def test_a_delegated_token_is_held_to_its_creators_grant_on_the_namespace(
     assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 30
 
 
+async def test_a_delegated_tokens_creator_grant_is_read_only_where_a_ceiling_could_cut(
+    ceilings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the ceilings off, or `top_k` under every ceiling a lower role has, the
+    creator's grant could change nothing, so it is not read."""
+    from server.auth import delegation
+
+    reads: list[str] = []
+
+    async def creator_role(org: str, namespace: str, creator: str) -> Role | None:
+        reads.append(namespace)
+        return Role.VIEWER
+
+    monkeypatch.setattr(delegation, "creator_role", creator_role)
+    current_auth_var.set(
+        AuthInfo(
+            subject="sa:bot",
+            org="clickhouse",
+            namespaces=("*",),
+            roles=(Role.ADMIN,),
+            is_service_account=True,
+            creator="alice",
+        )
+    )
+    assert (await _apply_top_k_ceiling(_input(5, ns="team")))[1] == 0  # under both
+    ceilings.memory_search_top_k_ceiling_viewer = 0
+    ceilings.memory_search_top_k_ceiling_writer = 0
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 0  # both off
+    assert reads == []
+    ceilings.memory_search_top_k_ceiling_viewer = 10
+    assert (await _apply_top_k_ceiling(_input(60, ns="team")))[1] == 10
+    assert reads == ["team"]
+
+
 def test_output_field_and_ledger_key_exist() -> None:
     from server.memory.api.models_search import MemorySearchOutput
     from server.observability.event_args import IDENTIFIER_KEYS, project_result

@@ -2297,8 +2297,8 @@ async def handle_namespace_browse(
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
     caller with a grant or request there (a delegated token's own or its creator's), a flat
-    admin (a delegated token only where its creator holds admin in the org) or a caller
-    with auth off, as `code.repos` lists one; a restricted
+    admin (a delegated token only where its creator holds an admin grant in the org) or a
+    caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the

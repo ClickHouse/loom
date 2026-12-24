@@ -848,12 +848,15 @@ and reads the live sources that read upstream as a person
 any token: name namespaces and a role for each, set an expiry, and turn off **Search my
 connected accounts live** (`--no-live-accounts`, `live_accounts: false`). A token minted
 with live accounts off, or by a server that does not sign the claim, reads no connected
-account live.
+account live. The token list does not show which one a token is: to change it, make a new
+token and revoke the old one.
 
-It administers nothing you did not name. To let it manage a namespace's members, settings
-or erasure, name that namespace at `admin` (**Only what you choose** in the dashboard,
-`--namespace-role app=admin` on the command line), so a default token that leaks, or that a
-prompt injection steers, can neither grant, delete nor erase.
+Unless you are an org admin, it administers nothing you did not name. To let it manage a
+namespace's members, settings or erasure, name that namespace at `admin` (**Only what you
+choose** in the dashboard, `--namespace-role app=admin` on the command line), so a default
+token that leaks, or that a prompt injection steers, can neither grant, delete nor erase.
+An org admin's sign-in gives a default token `admin`, which acts wherever they hold an
+admin grant; name the namespaces and roles to keep it narrower.
 
 An admin's limits still hold. A restricted namespace is read only when the token names it
 and holds a grant there of its own, never above `writer`, and a collection only when its

@@ -235,7 +235,7 @@ class _Restricted:
 async def _top_k_ceiling(auth: AuthInfo) -> int:
     asked = MemorySearchInput(org=HOME, namespace="personal", agent="*", query="q", top_k=500)
     with acting_as(auth):
-        return _apply_top_k_ceiling(asked)[1]
+        return (await _apply_top_k_ceiling(asked))[1]
 
 
 async def _restricted_admin(auth: AuthInfo) -> bool:
@@ -261,6 +261,11 @@ def role_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "restricted_serve", True)
     monkeypatch.setattr(settings, "memory_search_top_k_ceiling_viewer", 10)
     monkeypatch.setattr(settings, "memory_search_top_k_ceiling_writer", 30)
+
+    async def creator_role(org: str, namespace: str, creator: str) -> Role:
+        return Role.ADMIN  # a creator who caps nothing: the token's own role decides
+
+    monkeypatch.setattr(delegation, "creator_role", creator_role)
 
 
 @pytest.mark.parametrize("site", list(ROLE_READERS))

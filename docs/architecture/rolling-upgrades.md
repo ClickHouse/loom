@@ -17973,7 +17973,8 @@ in ClickHouse as before.
      N reads a missing claim as false, so it keeps what it had until the person mints
      another. N-1 ignores the body's `live_accounts` as an unknown key and answers none.
      N also counts a delegated token's flat `admin` in the closed rows of
-     `namespace.browse` and `code.repos` only where its creator holds `admin` in the org,
+     `namespace.browse` and `code.repos` only where its creator holds an admin grant in
+     the org,
      and caps a delegated token's memory search `top_k` at its creator's grant, where N-1
      goes by the token's own role: each replica answers by its own rule, and neither
      stores anything. The principal digest (`context.principal_of`) counts the claim on N

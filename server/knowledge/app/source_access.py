@@ -209,6 +209,10 @@ class ReadPlan:
     # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
     # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
+    # The person whose connected accounts the reader reads live (their sign-in, or their
+    # personal agent token with `live_accounts`), read once for the copies past their
+    # recheck age; "" when it reads none.
+    _reading_subject: str | None = field(default=None, repr=False)
     # A leak probe's synthetic reader (`probe_plan`): `_prepare` takes it in place of the
     # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
     # None for every plan `prepare` builds.
@@ -571,7 +575,9 @@ class ReadPlan:
     async def _answers(self, age: RecheckAge, uri: str) -> bool:
         """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
         its kind's reader re-reads the address, a shared source's reader reads the item's
-        access list, and a connected account's copy is asked by its owner alone."""
+        access list, and a connected account's copy is asked by its owner alone, from
+        their sign-in or their personal agent token with `live_accounts`
+        (`connected_accounts.reading_subject`, as `fresh.verify` asks it)."""
         from server.knowledge.app import read_item
 
         entry = read_item.reader_for(age.kind)
@@ -579,8 +585,8 @@ class ReadPlan:
             return False
         if age.owner is None:
             return entry.reads_access
-        own = await _reader_own_subject(self, self._auth) if self._auth is not None else ""
-        return bool(own) and own == age.owner
+        reader = await _reader_reading_subject(self, self._auth) if self._auth else ""
+        return bool(reader) and reader == age.owner
 
     async def settle(self, items: list[Admitted]) -> list[Admitted]:
         """`items` less the copies past their age that `confirm` leaves out with no ask:
@@ -1219,6 +1225,20 @@ async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
             owner_org, subject = "", ""
         plan._own_subject = subject if owner_org == plan.org else ""
     return plan._own_subject
+
+
+async def _reader_reading_subject(plan: ReadPlan, auth: AuthInfo) -> str:
+    """The person whose connected accounts the reader reads live in the plan's org
+    (`connected_accounts.reading_subject`), read once for this plan."""
+    from server.knowledge.app import connected_accounts
+
+    if plan._reading_subject is None:
+        try:
+            reader_org, subject = await connected_accounts.reading_subject(auth)
+        except Exception:  # noqa: BLE001 — a reader without standing reads no connected copy live
+            reader_org, subject = "", ""
+        plan._reading_subject = subject if reader_org == plan.org else ""
+    return plan._reading_subject
 
 
 async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:

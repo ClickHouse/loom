@@ -127,20 +127,22 @@ protections are incomplete ([document sources](document-sources.md#who-may-read)
 A personal token reads by default what its creator reads, and the person narrows it. With
 no namespaces named, or with `*` among them, its claim covers `*` at the role of the
 sign-in that minted it, as any delegated `*` token's is: `writer` for a person who
-administers no org. The gate's creator cap (`_check_delegated`) holds it to the creator's
-live grant in each namespace on every request, so it reads and writes where the creator
-does, and covers a namespace the creator gains later. It administers a namespace only
-where the person names that namespace at `admin` at mint, so a default token that leaks,
-or that a prompt injection steers, grants, deletes and erases nothing, and lists no closed
-namespace: a listing counts a delegated token's flat `admin` only where its creator
-holds `admin` in the org (`authz.lists_as_flat_admin`), and memory search caps its
-`top_k` at the lower of its role and its creator's grant. A named list keeps the roles
-asked for, each capped by the creator's grant at mint and on every request. A restricted
-namespace still needs the token's own grant there, which the mint caps at `writer`
-(`viewer` on a repository) and the restricted gate's two factors check, and a collection
-still needs its name in the claim (a child token reaches a collection as far as its
-creator does, below), so what an admin restricted stays restricted. A Standard token takes
-the same roles.
+administers no org, `admin` for an org or platform admin. The gate's creator cap
+(`_check_delegated`) holds it to the creator's live grant in each namespace on every
+request, so it reads and writes where the creator does, and covers a namespace the creator
+gains later. A person who administers no org gets a token that administers a namespace
+only where they name that namespace at `admin` at mint, so a default token of theirs that
+leaks, or that a prompt injection steers, grants, deletes and erases nothing; an org
+admin's default token administers where they hold an admin grant, unless they name a
+narrower list. A listing counts a delegated token's flat `admin` only where its creator
+holds an admin grant in the org (`authz.lists_as_flat_admin`), and memory search caps a
+delegated token's `top_k` at the lower of its role and its creator's grant. A named list
+keeps the roles asked for, each capped by the creator's grant at mint and on every
+request. A restricted namespace still needs the token's own grant there, which the mint
+caps at `writer` (`viewer` on a repository) and the restricted gate's two factors check,
+and a collection still needs its name in the claim (a child token reaches a collection as
+far as its creator does, below), so what an admin restricted stays restricted. A Standard
+token takes the same roles.
 
 The same token reads the person's connected accounts live, and the live sources that read
 upstream as a person, as that person, through the signed Boolean `live_accounts` claim
@@ -598,7 +600,8 @@ call on a namespace the caller cannot read, follows the call's role the same way
 A closed namespace takes no join, and to a caller with no grant or request there
 `namespace.join` answers it as a name that does not exist; `code.repos` and
 `namespace.browse` leave it out, but for a flat admin (the adopt path; a delegated token
-only where its creator holds `admin` in the org, `authz.lists_as_flat_admin`). So a closed
+only where its creator holds an admin grant in the org, `authz.lists_as_flat_admin`). So a
+closed
 repository's refusals carry no join hint, and a token whose claim does not cover it is
 refused in a missing name's words; only the note, for a token holding `platform_admin`
 without wielding it, still tells the two apart, as the restricted gate's does. A scoped

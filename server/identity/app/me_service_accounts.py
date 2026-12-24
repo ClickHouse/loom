@@ -364,9 +364,9 @@ async def me_personal_tokens_create(
 ) -> dict[str, object]:
     """Mint a token that reads as its signed-in creator: mirrored documents, and with
     `live_accounts` (on unless the body turns it off) their connected accounts' live
-    legs. Its roles are delegated as any token's: a `*` token takes the sign-in's role
-    (`writer` for a person who administers no org), so an admin role on a namespace is
-    one the person names at mint."""
+    legs. Its roles are delegated as any token's: a `*` token takes the sign-in's role, so
+    for a person who administers no org it is `writer` and an admin role on a namespace is
+    one they name at mint."""
     from server.auth.reader_identity import reader_subject
 
     if not settings.auth_actually_required():

@@ -51,9 +51,9 @@ def reader_subject(auth: AuthInfo | None) -> str:
 def signed_in_subject(auth: AuthInfo | None) -> str:
     """The subject of a person's own sign-in session, issued at a known time in one org;
     '' for any other token, one reading as its creator included. The one token a
-    person's connected account is driven from (`connected_accounts.own_subject`), and with
-    a personal agent token that carries `live_accounts` (`live_accounts_subject`) the ones
-    it is read from and the live broker's `connected` and `obo` legs run for. Wider than
+    person's connected account is driven from (`connected_accounts.own_subject`); a live
+    read of it may also come from their personal agent token (`live_accounts_subject`).
+    Wider than
     `sessions.is_primary_session`, which an act only the person may take requires: it
     admits a third-party client's sign-in session (`first_party` false) and a token made
     from a session (`parents`)."""
