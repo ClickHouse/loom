@@ -6499,27 +6499,34 @@ def test_an_import_through_a_link_moves_by_a_link_on_the_way_to_the_package(
 
 @pytest.mark.parametrize("rewrite", [False, True], ids=["compiler", "rewrite"])
 @pytest.mark.parametrize(
-    ("before", "after"),
+    ("link", "before", "after", "importer"),
     [
-        ("../../../vendor/nm", None),
-        (None, "../../../vendor/nm"),
-        ("../../../vendor/nm", "../../../vendor/nm2"),
+        ("src/node_modules", "../../../vendor/nm", None, "src"),
+        ("src/node_modules", None, "../../../vendor/nm", "src"),
+        ("src/node_modules", "../../../vendor/nm", "../../../vendor/nm2", "src"),
+        ("src/node_modules/@x/lib", "../../../../../versions/v2", None, "src"),
+        ("src/deep/node_modules/@x/lib", "../../../../../../versions/v2", None, "src/deep"),
+        ("src/node_modules/@x", "../../../../vendor/nm/@x", None, "src"),
     ],
-    ids=["deleted", "added", "retargeted"],
+    ids=["deleted", "added", "retargeted", "in-a-node-modules", "deeper", "scope-link"],
 )
 def test_an_import_moves_by_a_tracked_node_modules_link_below_a_member_s_directory(
-    tmp_path: Path, before: str | None, after: str | None, rewrite: bool
+    tmp_path: Path, link: str, before: str | None, after: str | None, importer: str, rewrite: bool
 ) -> None:
     """`versions/v1` and `versions/v2` each hold an `index.ts` and a `package.json` that
     names `@x/lib`. `node_modules/@x` is a link to `packages`, where `packages/lib` is a
     link to `v1`, and `vendor/nm/@x/lib` a link to `v2`, `vendor/nm2/@x/lib` one to `v1`.
-    `web`'s `src/use.ts` imports `@x/lib` under Node10, and `apps/web/src/node_modules`, a
-    link git tracks as `.gitignore`'s `node_modules/` ignores directories alone, leads to
-    `vendor/nm`, or to `vendor/nm2`, or is not there. The window deletes, adds or
-    retargets that link, so the import takes `v2/index.ts` at one end and `v1/index.ts` at
-    the other (tsc 5.9.3), which moves it, though the head holds no `node_modules` there
-    where the window deletes it."""
-    _write(tmp_path, ".gitignore", "node_modules/\n")
+    A source of `web` in `importer` imports `@x/lib` under Node10, and the link `link` in
+    `apps/web` git tracks: `src/node_modules` itself, as `.gitignore`'s `node_modules/`
+    ignores directories alone, leading to `vendor/nm` or `vendor/nm2`; or, where
+    `.gitignore` names the root's `/node_modules/` alone, `@x/lib` in `src/node_modules`
+    or `src/deep/node_modules`, leading to `v2`, or `@x` in `src/node_modules`, leading to
+    `vendor/nm/@x`. The window deletes, adds or retargets that link, and git takes away
+    each directory a deletion empties, so the import takes `v2/index.ts` at one end and
+    `v1/index.ts` at the other (tsc 5.9.3), which moves it, though the head holds no
+    `node_modules` there where the window deletes it."""
+    named = link.endswith("/node_modules")
+    _write(tmp_path, ".gitignore", "node_modules/\n" if named else "/node_modules/\n")
     for version in ("1", "2"):
         manifest = {"name": "@x/lib", "version": f"{version}.0.0"}
         _write(tmp_path, f"versions/v{version}/package.json", json.dumps(manifest))
@@ -6535,17 +6542,24 @@ def test_an_import_moves_by_a_tracked_node_modules_link_below_a_member_s_directo
     options = {"module": "CommonJS", "moduleResolution": "Node10"}
     config = {"compilerOptions": options, "include": ["src"]}
     _write(tmp_path, "apps/web/tsconfig.json", json.dumps(config))
-    _write(tmp_path, "apps/web/src/use.ts", 'import * as lib from "@x/lib";\nexport { lib };\n')
-    link = tmp_path / "apps/web/src/node_modules"
+    use = 'import * as lib from "@x/lib";\nexport { lib };\n'
+    _write(tmp_path, f"apps/web/{importer}/use.ts", use)
+    at = tmp_path / "apps/web" / link
     if before:
-        link.symlink_to(before)
+        at.parent.mkdir(parents=True, exist_ok=True)
+        at.symlink_to(before)
     base = _commit(tmp_path, "base")
     if before:
-        link.unlink()
+        at.unlink()
+        # as a checkout of the head holds none, the directories the deletion empties go
+        for up in at.parents:
+            if up == tmp_path / "apps/web/src" or any(up.iterdir()):
+                break
+            up.rmdir()
     if after:
-        link.symlink_to(after)
+        at.symlink_to(after)
     _commit(tmp_path, "head")
-    rel = "apps/web/src/node_modules"
+    rel = f"apps/web/{link}"
     changed, deleted = ([rel], []) if after else ([], [rel])
     moved = _MOD.sources_moved_for(tmp_path, base, changed, deleted, ["apps/web"], paths=rewrite)
     assert moved == (True, frozenset())

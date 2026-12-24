@@ -3364,9 +3364,11 @@ class _Links:
         from `versions/v1` to `versions/v2`, or deleting it, moves the import of `@x/lib`
         though neither version changes (tsc 5.9.3).
 
-        - A link named `node_modules` counts wherever it lies: a file below its directory
-          resolves a name through it first, and one the window deletes below a config's
-          directory is read nowhere here, as the head holds no `node_modules` there.
+        - A link in or named `node_modules` counts wherever it lies: a file below the
+          directory that holds that `node_modules` resolves a name through it first, and
+          one the window deletes below a config's directory is read nowhere here, as the
+          head can then hold no `node_modules` there: git takes away the directories a
+          deletion empties.
         - Each directory of entries counts by its own names (`_FilesAtBase._names`): a link
           on the way to it, or at the last part of a package's name in it.
         - The compiler reads a package's `package.json` through the entry, so a link on the
@@ -3381,7 +3383,7 @@ class _Links:
         Each directory is read once and each entry by at most one read of its link, so a
         `node_modules/@x` pnpm writes, whose links lead straight to the packages, or one a
         link to a scope directory reaches, costs little more than its listing."""
-        if any(path.rpartition("/")[2] == "node_modules" for path in relinked):
+        if any("node_modules" in path.split("/") for path in relinked):
             return True
         names_of = _FilesAtBase(Path(self.root), frozenset(), frozenset())._names
         scopes: set[str] = set()

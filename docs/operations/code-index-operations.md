@@ -1277,30 +1277,31 @@ memory the workers process has. The full index of such a tree takes about an hou
   the import to `fallback/`, though neither end lists `current/` as a directory. With the
   rewrite or without it, so does a link the window changes on the way from a
   `node_modules/<name>` a member reads, for the name of a package of the checkout, to what
-  that leads to at the head, a package or none, or at the path of one, and any link named
-  `node_modules`, which a file below its directory resolves a name through first: where
-  `node_modules/@x` is a link to `packages/`, retargeting a link `packages/lib` from
-  `versions/v1` to `versions/v2`, or deleting it, moves the import of `@x/lib` though
-  neither tree changes. The check reads no subpath import that no entry of `exports`
-  names, which the compiler resolves by path: one of a package with no `exports`, under
-  any resolution, and, under Node10, which reads no `exports`, one that a package's
-  `exports` leaves out, `@x/lib/other` where they list `./feature` alone, so a window that
-  adds `other.ts` beside the `other.d.ts` such an import takes converts only the files it
-  changed. A subpath import a pattern entry takes counts by the entry's target alone, not
-  by the package's own path. The rewrite leaves a config whose `extends` chain it cannot
-  follow as it is, and patches no project a config references unless it patches that
-  project's config too, while the indexer builds such a project under its own options, so
-  a package such a config or project reaches through a link from a file's directory counts
-  as it does without the rewrite. So does a package a config the rewrite patches reaches
-  through a link, for an entry the compiler can resolve through that link: one with no
-  source at an end of the window, the bare name of a package whose `exports` lists
-  subpaths alone among them, which Node10, reading no `exports`, resolves by the package's
-  own path as a file, its `types`, `main` and `index`, or a subpath below an entry of a
-  pattern export, which the rewrite never aliases; one an alias in effect for the config
-  takes, its own or one its `extends` chain gives it, which the rewrite leaves as it is
-  and the check does not resolve, so it counts whether that alias finds a file or not; or
-  one whose alias names a file no `moduleSuffixes` entry of the config finds, as where
-  they hold no empty entry. Each counts by its target as written, `dist/` for
+  that leads to at the head, a package or none, or at the path of one, and any link in or
+  named `node_modules`, which a file below the directory that holds that `node_modules`
+  resolves a name through first, though a deletion that empties it leaves the head none
+  there: where `node_modules/@x` is a link to `packages/`, retargeting a link
+  `packages/lib` from `versions/v1` to `versions/v2`, or deleting it, moves the import of
+  `@x/lib` though neither tree changes. The check reads no subpath import that no entry of
+  `exports` names, which the compiler resolves by path: one of a package with no
+  `exports`, under any resolution, and, under Node10, which reads no `exports`, one that a
+  package's `exports` leaves out, `@x/lib/other` where they list `./feature` alone, so a
+  window that adds `other.ts` beside the `other.d.ts` such an import takes converts only
+  the files it changed. A subpath import a pattern entry takes counts by the entry's
+  target alone, not by the package's own path. The rewrite leaves a config whose `extends`
+  chain it cannot follow as it is, and patches no project a config references unless it
+  patches that project's config too, while the indexer builds such a project under its own
+  options, so a package such a config or project reaches through a link from a file's
+  directory counts as it does without the rewrite. So does a package a config the rewrite
+  patches reaches through a link, for an entry the compiler can resolve through that link:
+  one with no source at an end of the window, the bare name of a package whose `exports`
+  lists subpaths alone among them, which Node10, reading no `exports`, resolves by the
+  package's own path as a file, its `types`, `main` and `index`, or a subpath below an
+  entry of a pattern export, which the rewrite never aliases; one an alias in effect for
+  the config takes, its own or one its `extends` chain gives it, which the rewrite leaves
+  as it is and the check does not resolve, so it counts whether that alias finds a file or
+  not; or one whose alias names a file no `moduleSuffixes` entry of the config finds, as
+  where they hold no empty entry. Each counts by its target as written, `dist/` for
   `./dist/*.js`; the alias of any other entry resolves before the link. With the rewrite
   or without it, the compiler tries each `moduleSuffixes` entry of the config that takes
   the package on each of those names and on the file an alias names, as text joined before
