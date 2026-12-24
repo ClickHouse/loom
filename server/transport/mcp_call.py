@@ -113,6 +113,7 @@ from server.transport.lean_results import (
     keep_coverage,
     lean_result,
     search_reply_is_places,
+    sent_form,
     tool_text,
 )
 from server.transport.mcp_config import (
@@ -149,6 +150,7 @@ from server.transport.mcp_outcome import (
     _record_success_telemetry,
     _span_identity,
     _success_response,
+    reply_adds,
 )
 from server.transport.mcp_primer import (
     ACTIVATE_WITHOUT_PROFILE_OP,
@@ -399,6 +401,12 @@ def _address_first_claim(arguments: dict[str, Any], readable: list[str]) -> bool
 # wrote answered `{}` / source_not_found under the caller's own slug.
 _MCP_CROSS_AGENT_READS: frozenset[str] = frozenset(
     {"memory.search", "memory.list", "memory.search_trace", "memory.history", "memory.related"}
+)
+
+# A blank writer can hold a different memory from the connection's writer or "-".
+# Other calls still use a blank to ask for the connection default.
+_MEMORY_WRITER_OPS = frozenset(
+    {"memory.get", "memory.verify", "stewardship.assign", "stewardship.get", "stewardship.review"}
 )
 
 
@@ -672,7 +680,13 @@ async def _handled_within_budget(
 
     # Timed from the request's start, so the gates before the handler count.
     began = request_work.request_began()
-    budget = reply_budget(getattr(input_obj, "reply_chars", None), connection_chars(), mcp=True)
+    budget = reply_budget(
+        getattr(input_obj, "reply_chars", None),
+        connection_chars(),
+        mcp=True,
+        sent_form=sent_form(op.output_model, arguments),
+        sent_adds=reply_adds(call),
+    )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         try:
             with (
@@ -1197,7 +1211,9 @@ async def _bind_caller_identity(
         # is not filled in yet), then answered as raised.
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
-    explicit_agent = bool(arguments.get("agent"))
+    explicit_agent = bool(arguments.get("agent")) or (
+        op.name in _MEMORY_WRITER_OPS and arguments.get("agent") == ""
+    )
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and the default may fill it.
     default_fits = _takes_default_namespace(op, arguments, defaults, auth)
@@ -1216,7 +1232,7 @@ async def _bind_caller_identity(
         and not op.name.startswith("code.")
     )
     if defaults:
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth, explicit_agent)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -1264,6 +1280,7 @@ def _fill_identity_defaults(
     defaults: dict[str, Any],
     takes_default_ns: bool,
     auth: Any,
+    explicit_agent: bool,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
     place): the org `filled_org` names; on every op but code.* the default namespace where
@@ -1275,6 +1292,8 @@ def _fill_identity_defaults(
         return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
+        if k == "agent" and explicit_agent:
+            continue
         missing = takes_default_ns if k == "namespace" else not arguments.get(k)
         if v and k != "org" and k in field_names and missing:
             arguments[k] = v

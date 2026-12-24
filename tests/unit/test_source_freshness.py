@@ -161,11 +161,12 @@ def test_an_ok_turn_records_when_it_ended_and_a_failed_one_keeps_it() -> None:
     """Fails when a failed turn moves the time a source last succeeded, or an ok one
     does not record it."""
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(), "2026-03-02T12:00:00+00:00")
+    ok = source_sync.TurnResult()
+    source_sync._record_turn(detail, ok, "2026-03-02T12:00:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     failed = source_sync.TurnResult()
     failed.fail("failed", "http_500")
-    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00")
+    source_sync._record_turn(detail, failed, "2026-03-02T12:10:00+00:00", transcribing=False)
     assert detail["last_ok_at"] == "2026-03-02T12:00:00+00:00"
     assert detail["last_synced_at"] == "2026-03-02T12:10:00+00:00"
 
@@ -178,7 +179,7 @@ def test_a_turn_over_an_older_build_s_ok_state_keeps_when_it_succeeded() -> None
     detail: dict[str, Any] = {"status": "ok", "last_synced_at": stamped}
     limited = source_sync.TurnResult()
     limited.fail("rate_limited", "rate_limited")
-    source_sync._record_turn(detail, limited, _ago(60).isoformat())
+    source_sync._record_turn(detail, limited, _ago(60).isoformat(), transcribing=False)
     assert (detail["status"], detail["last_ok_at"]) == ("rate_limited", stamped)
     upgraded = _src("upgraded")
     snapshot = _publish([upgraded], {upgraded.name: _state(**detail)})

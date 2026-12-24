@@ -206,8 +206,8 @@ class _MemoryForFileHit(
     event: EventFlag | None = None
     # Where the row applies, from its tags, as on memory.get; only on a scoped row.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, as on memory.get; only on a branch row whose
-    # tag is a branch name in a line's form.
+    # The branch a branch row is kept for, as on memory.get; only on a branch row with a
+    # `branch:` tag that is a branch name in a line's form.
     fact_branch: str = ""
 
     @model_validator(mode="after")

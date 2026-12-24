@@ -100,7 +100,6 @@ from server.core.logging_config import request_id_var
 from server.core.shielded import shielded
 from server.observability import degradations
 from server.observability.budgets import effective_budget_ms
-from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
 if TYPE_CHECKING:
@@ -153,11 +152,9 @@ _DEGRADED = frozenset({"busy"})
 
 
 def lead_slots() -> int:
-    """Pool slots the lead's statements hold at once, process-wide: an eighth of the
-    pool (8 of the default 64), so the requests' own reads keep the rest; 8 when the pool
-    is unbounded."""
-    size = int(settings.ch_pool_maxsize)
-    return max(1, size // 8) if size > 0 else 8
+    """Pool slots the lead's statements hold at once, process-wide, as many as each kind
+    of best-effort work holds (`ch.best_effort_limit`)."""
+    return ch.best_effort_limit()
 
 
 def call_slots() -> int:

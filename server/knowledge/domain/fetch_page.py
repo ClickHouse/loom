@@ -20,8 +20,11 @@ from typing import Final
 
 from server.core import escaped_text
 
-# not a setting: room for what the sent reply adds to the answer a page is measured in
-# (the lean MCP rendering of the continuation, the coverage sentence, `ignored_args`)
+# not a setting: room for what the sent reply adds to the answer a page is measured in and
+# the measure leaves out: the mentor's hint, a note or `include_per_item` count taken after
+# the page is planned and, for a page measured as dumped (HTTP, a passage page, an item of
+# a read of several), `ignored_args`, the audience echoed, the `include_per_item` entry
+# and the request's notes, which a page measured as sent counts (`ReplyBudget.as_sent`)
 PAGE_MARGIN_CHARS: Final = 512
 # not a setting: the least text a page that a refusal's budget serves holds
 PAGE_MIN_CHARS: Final = 256

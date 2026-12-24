@@ -51,7 +51,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import machines, reach
+from server.auth import audience_label, machines, reach
 from server.core import governance_journal, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
@@ -59,6 +59,7 @@ from server.core.datetimes import utc_now
 from server.core.errors import error_code, error_kind
 from server.core.evidence import MatchedBy, card_ref, ordered_matches
 from server.core.hashing import sha256_text
+from server.core.ifc import ITEM_ACCESS
 from server.core.read_envelope import LegCoverage, NextCall, fanout_leg
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
@@ -475,10 +476,10 @@ async def _provided(org: str, namespaces: Sequence[str], names: Sequence[str]) -
 
 
 async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_Shown]:
-    """The first `limit` of `ranked` the reader is shown, each with its hit from its card,
-    noted in the request's ref book for a cut to park. A hit's card is a source's, or a
-    provider's for a line of another type, found by its type as well as its name, since
-    cards of two types may share a name."""
+    """The first `limit` of `ranked` the reader is shown, each with its hit from its card
+    and its audience label (`_label`), noted in the request's ref book for a cut to park. A
+    hit's card is a source's, or a provider's for a line of another type, found by its type
+    as well as its name, since cards of two types may share a name."""
     if not ranked:
         return []
     namespaces = sorted({r.namespace for r in ranked})
@@ -498,8 +499,20 @@ async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_S
             shown.append(_Shown(r, hit, (card.namespace, card_receipt_key(card.type, card.name))))
             if len(shown) == limit:
                 break
+    await _label(org, [s.hit for s in shown])
     _note(shown)
     return shown
+
+
+async def _label(org: str, hits: Sequence[CatalogSearchHit]) -> None:
+    """Set each of `hits`' audience label, from one lookup over their namespaces: its
+    namespace's, or `item_access` for an operation, which its live source's card lists
+    only to the roles and subjects the operation admits, not to every reader of the
+    namespace."""
+    named = {h.namespace for h in hits if h.type != "operation"}
+    labels = await audience_label.audience_labels(org, named) if named else {}
+    for h in hits:
+        h.audience_label = ITEM_ACCESS if h.type == "operation" else labels[h.namespace]
 
 
 def _note(shown: Sequence[_Shown]) -> None:
