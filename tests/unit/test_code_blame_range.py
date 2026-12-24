@@ -90,6 +90,25 @@ def test_branch_points_and_first_release() -> None:
     assert br.first_release_of(None, "Fix", points) == ""
 
 
+def test_a_tag_name_holding_a_line_separator_is_one_tag() -> None:
+    """Fails when the tag list is split with `str.splitlines`, which also breaks on
+    separators a tag name can hold: the rest of the name would be read as a line git never
+    wrote, a release cut or its time among them."""
+    odd = "v1\u2028v26.9.1.1-new\u00a0" + "4" * 40 + "\u00a0\u00b2\u2028.1.1-new"
+    points = br.parse_branch_points(
+        f"v26.3.1.1-new {'3' * 40} 1771937490\n{odd} {'5' * 40} 1771937491\n"
+    )
+    assert points == [("26.3", 1771937490, "3" * 40)]
+
+
+@pytest.mark.parametrize("when", ["\u00b2", "9" * 13])
+def test_a_release_cut_is_dated_by_the_ascii_digits_of_a_unix_time(when: str) -> None:
+    """Fails when a tag's date is read with `str.isdigit` alone, which passes digits `int`
+    refuses and sets no length: the tag list would raise, or date a cut past any Unix
+    time, where a line that is no dated tag is skipped."""
+    assert br.parse_branch_points(f"v26.3.1.1-new {'3' * 40} {when}\n") == []
+
+
 def test_porcelain_parses_and_noise_rules_follow_the_extension() -> None:
     lines = br.parse_porcelain(
         _porcelain([(C1, 10, "int x = 1;"), (C1, 11, "  // note"), (C2, 12, "}")])

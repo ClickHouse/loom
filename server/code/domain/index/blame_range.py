@@ -151,14 +151,15 @@ def parse_branch_points(for_each_ref: str) -> list[tuple[str, int, str]]:
     is placed where master moves on to 26.3 — the commit the 26.2 release
     branch is cut at (`merge-base 26.2 26.3` is that commit on the mirror)."""
     out: list[tuple[str, int, str]] = []
-    for line in (for_each_ref or "").splitlines():
+    for line in _git_lines(for_each_ref):
         parts = line.split()
         if len(parts) != 3:
             continue
         m = _NEW_TAG_RE.match(parts[0])
-        if not m or not parts[2].isdigit():
+        when = _unix_time(parts[2])
+        if not m or when is None:
             continue
-        out.append((m.group(1), int(parts[2]), parts[1]))
+        out.append((m.group(1), when, parts[1]))
     out.sort(key=lambda t: t[1])
     return out
 
