@@ -394,7 +394,12 @@ A `slack` source's count is its token check, one page of the app's channels and 
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `github` source's count is the installation's token, one page of the repositories the
 installation reaches and one page of issues updated since the last turn for each
-repository, so its count is two more than its repositories.
+repository: two more than its repositories while that page of 100 names every one of
+them, and one more for each further page of the listing or each repository a listing
+that stops early leaves to be looked up. The token request has no documented rate. A
+source with an item that sets `pulls` also ends the turn with its
+[revalidation](#revalidation) pass, which reads again each stored open pull request whose
+copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
