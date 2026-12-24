@@ -2075,26 +2075,25 @@ def _alias_fields(data: object) -> tuple[str, ...]:
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
     """Whether a window that changes `paths` moves an import of a member through a
-    package's manifest: one changes, adds or deletes a `package.json` the workspace
-    rewrite reads (`scip_ts_paths.py`), outside node_modules and dot-directories, whose
-    name or targets (`_ALIAS_FIELDS`) differ at `base`. The rewrite maps each package's
-    name to the source of the file those name in each other member's config, and without
-    it the compiler follows the workspace's link in node_modules to the package and
-    resolves the import by its `exports`, `types`, `typings`, `typesVersions` and `main`,
-    so the window moves an import of a member whose files it does not change, whether
-    the rewrite runs or not. A manifest that names no package moves one too, by any of
-    those fields: a relative import of its directory resolves by its `main`, `types`,
-    `typings` and `typesVersions`. A manifest the base holds as a link, or below a link to
-    a directory, is read through it to the file it leads to in the tree, as TypeScript
-    reads it (`_followed_at`). Without `base`, or where the base's link leads out of the
-    tree or to nothing, or its manifest is past the read limit, each such `package.json`
-    moves one."""
+    package's manifest: one changes, adds or deletes a `package.json` outside node_modules
+    whose name or targets (`_ALIAS_FIELDS`) differ at `base`, one the workspace rewrite
+    reads (`scip_ts_paths.py`) or one in a dot-directory, which it does not, though a link
+    leads the compiler to a package or a copy there as to one in a plain directory
+    (`_Links`). The rewrite maps each package's name to the source of the file those name
+    in each other member's config, and without it the compiler follows the workspace's
+    link in node_modules to the package and resolves the import by its `exports`, `types`,
+    `typings`, `typesVersions` and `main`, so the window moves an import of a member whose
+    files it does not change, whether the rewrite runs or not. A manifest that names no
+    package moves one too, by any of those fields: a relative import of its directory
+    resolves by its `main`, `types`, `typings` and `typesVersions`. A manifest the base
+    holds as a link, or below a link to a directory, is read through it to the file it
+    leads to in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or
+    where the base's link leads out of the tree or to nothing, or its manifest is past the
+    read limit, each such `package.json` moves one."""
     wanted = {
         path
         for path in map(posix_path, paths)
-        if Path(path).name == "package.json"
-        and "node_modules" not in Path(path).parts
-        and not any(part.startswith(".") for part in Path(path).parts[:-1])
+        if Path(path).name == "package.json" and "node_modules" not in Path(path).parts
     }
     if not wanted:
         return False
@@ -2222,36 +2221,33 @@ def sources_moved_for(
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
     though neither tree changes, and so does a copy of a package of the checkout the
     window adds or deletes in a `node_modules`, or behind a link on the way to one, or
-    whose `package.json` it changes, `exports_moved` reading those outside node_modules
-    and dot-directories, or a file a link in a copy leads to (`_Links.copied`); `changed`
-    holds a manifest a link names where the window changes its file (`manifest_links`).
-    Any other edit adds or deletes nothing, and a file no resolution reaches, or under the
-    rewrite one it reaches after the file it takes, moves no alias. The files of a package
-    also import it by its own name, by its `exports`, and a `#` import by its `imports`,
-    with no link and no alias, under the resolutions that read them
-    (`InEffect.package_scoped`, or where a config's options are unknown), and through a
-    link back to it in a `node_modules` inside the package, or in or above its directory
-    or that of a config it holds, from any of its files, one whose nearest `package.json`
-    is another, or one the compiler reads as `{}`, among them: the configs the package
-    holds innermost, whose directory holds it, or whose `include` or `files`, its own or
-    those its `extends` chain gives it, reach into it, reach it so, whether it lies in a
-    plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
-    `_DotWalks`), each with its own suffixes, and the window moves their projects' imports
-    where it adds or deletes a file such an import can take (`_resolution_moved`,
-    `by_name`), each form an export can be emitted from among them, or changes a link on
-    the way to one."""
+    whose `package.json` there it changes, `exports_moved` reading those outside
+    node_modules, or a file a link in a copy leads to (`_Links.copied`); `changed` holds a
+    manifest a link names where the window changes its file (`manifest_links`). Any other
+    edit adds or deletes nothing, and a file no resolution reaches, or under the rewrite
+    one it reaches after the file it takes, moves no alias. The files of a package also
+    import it by its own name, by its `exports`, and a `#` import by its `imports`, with
+    no link and no alias, under the resolutions that read them (`InEffect.package_scoped`,
+    or where a config's options are unknown), and through a link back to it in a
+    `node_modules` inside the package, or in or above its directory or that of a config it
+    holds, from any of its files, one whose nearest `package.json` is another, or one the
+    compiler reads as `{}`, among them: the configs the package holds innermost, whose
+    directory holds it, or whose `include` or `files`, its own or those its `extends`
+    chain gives it, reach into it, reach it so, whether it lies in a plain directory or in
+    a dot-directory (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own
+    suffixes, and the window moves their projects' imports where it adds or deletes a file
+    such an import can take (`_resolution_moved`, `by_name`), each form an export can be
+    emitted from among them, or changes a link on the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
     relinked = _relinked_at(checkout, base, changed | deleted)
-    # each `package.json` the window changes that `exports_moved` leaves out, in a
-    # `node_modules` or a dot-directory: a copy's moves the import of its name by any
-    # field (`_Links.copied`)
+    # each `package.json` the window changes in a `node_modules`, which `exports_moved`
+    # leaves out: a copy's moves the import of its name by any field (`_Links.copied`)
     manifests = frozenset(
         path
         for path in changed
-        if (parts := path.split("/"))[-1] == "package.json"
-        and any(part == "node_modules" or part.startswith(".") for part in parts[:-1])
+        if path.rpartition("/")[2] == "package.json" and "node_modules" in path.split("/")[:-1]
     )
     if not added and not deleted and not relinked and not manifests:
         return SourcesMoved(False, frozenset())
