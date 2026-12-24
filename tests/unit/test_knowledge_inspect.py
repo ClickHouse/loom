@@ -1855,8 +1855,8 @@ async def test_under_postgres_unpublished_document_commits_are_counted_and_said(
     lines = [s for s in out.skipped if s.startswith("documents.projection: ")]
     assert lines == [
         "documents.projection: 3 document commit(s) whose publication to ClickHouse has not "
-        "finished, 1 of them parked after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the "
-        "document sections may miss them or still count older versions"
+        "finished, 1 of them parked; the document sections may miss them or still count "
+        "older versions"
     ]
     assert len(out.listed) == 2 and not out.listed_complete
 

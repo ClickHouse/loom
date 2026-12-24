@@ -20,6 +20,7 @@ from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
 from server.knowledge.domain.recording_scope import (
+    RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
     RECORDING_SCOPE_MIGRATION,
 )
@@ -495,6 +496,8 @@ def test_the_journal_files() -> None:
         "398_ontology_layer_gate.sql",
         "399_person_erasure_derived_gate.sql",
         "400_tracker_loom_store.sql",
+        "401_org_identity.sql",
+        "402_recording_audience_gate.sql",
     ]
 
 
@@ -521,6 +524,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

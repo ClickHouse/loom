@@ -226,8 +226,20 @@ async def test_the_head_lists_answer_each_live_head_s_permission_list(
 
 
 async def _seed_head(
-    pg_conn: Any, org: str, ns: str, uri: str, version: int, *, deleted: bool, actor: str
+    pg_conn: Any,
+    org: str,
+    ns: str,
+    uri: str,
+    version: int,
+    *,
+    deleted: bool,
+    actor: str,
+    metadata: dict[str, str] | None = None,
 ) -> None:
+    """A head row; `metadata`, when given, as the row's metadata column holds it."""
+    row = {"source_uri": uri, "actor": actor, "content": "text"}
+    if metadata:
+        row["metadata"] = json.dumps(metadata)
     await pg_conn.execute(
         "INSERT INTO loom.knowledge_heads "
         "(org, namespace, source_uri, version, revision, deleted, user_id, row) "
@@ -237,7 +249,7 @@ async def _seed_head(
         uri,
         version,
         deleted,
-        json.dumps({"source_uri": uri, "actor": actor, "content": "text"}),
+        json.dumps(row),
     )
 
 
@@ -1877,8 +1889,7 @@ async def test_inspect_says_what_clickhouse_does_not_hold_and_lists_only_served_
     assert after["listed_complete"] is False
     assert (
         "documents.projection: 1 document commit(s) whose publication to ClickHouse has not finished, "
-        "1 of them parked after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals; the document "
-        "sections may miss them or still count older versions"
+        "1 of them parked; the document sections may miss them or still count older versions"
     ) in after["skipped"]
     assert any(s.startswith("listed.heads: 1 document(s) rewritten") for s in after["skipped"])
     got = await call("knowledge.get", {"source_uri": moved})

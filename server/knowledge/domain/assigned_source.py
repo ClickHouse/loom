@@ -34,10 +34,13 @@ from pydantic import (
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
+    GROUP_EVIDENCE,
     IDENTITY_KIND,
     IDENTITY_STREAM,
     NAMESPACE_ACCESS,
+    ORG_IDENTITY,
     READS_AS,
+    GroupEvidence,
     KnowledgeSource,
     WorkerSourceHistory,
     is_assigned,
@@ -405,6 +408,8 @@ def encode_assigned_source(
     reads_as: dict[str, tuple[str, ...]] | None = None,
     identity_stream: bool = False,
     identity_kind: str = DEFAULT_IDENTITY_KIND,
+    org_identity: bool = False,
+    group_evidence: GroupEvidence | None = None,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
@@ -442,6 +447,8 @@ def encode_assigned_source(
         discover_org_wide=discover_org_wide,
         identity_stream=identity_stream,
         identity_kind=identity_kind,
+        org_identity=org_identity,
+        group_evidence=group_evidence or GroupEvidence(),
     )
     return with_reads_as(row, reads_as or {})
 
@@ -452,6 +459,8 @@ def with_options(
     discover_org_wide: bool | None = None,
     identity_stream: bool | None = None,
     identity_kind: str | None = None,
+    org_identity: bool | None = None,
+    group_evidence: GroupEvidence | None = None,
 ) -> KnowledgeSource:
     """The assigned row `row` with the options sent set, in their fields and in its stored
     options, which hold each key only when not its default, every other key kept as
@@ -461,12 +470,16 @@ def with_options(
         discover_org_wide=row.discover_org_wide if discover_org_wide is None else discover_org_wide,
         identity_stream=row.identity_stream if identity_stream is None else identity_stream,
         identity_kind=row.identity_kind if identity_kind is None else identity_kind,
+        org_identity=row.org_identity if org_identity is None else org_identity,
+        group_evidence=row.group_evidence if group_evidence is None else group_evidence,
     )
     kind = "" if row.identity_kind == DEFAULT_IDENTITY_KIND else row.identity_kind
     for key, value in (
         (DISCOVER_ORG_WIDE, row.discover_org_wide),
         (IDENTITY_STREAM, row.identity_stream),
         (IDENTITY_KIND, kind),
+        (ORG_IDENTITY, row.org_identity),
+        (GROUP_EVIDENCE, row.group_evidence.stored()),
     ):
         row = _with_option(row, key, value)
     return row

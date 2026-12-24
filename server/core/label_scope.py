@@ -1339,6 +1339,11 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _ADMIN_TEXT,
         ),
+        "loom.skill_reviews": (
+            "a reviewer's approval of one skill revision: its name, revision and file hash, "
+            "the reviewer and the time, no text; read only for a revision the skill's own "
+            "read served, which applies the label condition"
+        ),
         **dict.fromkeys(
             (
                 "loom.connected_accounts",

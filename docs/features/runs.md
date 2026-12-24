@@ -621,7 +621,7 @@ client, branch and worktree and, on your own run, who sees it; then its summary,
 requirements, commits and pull requests, intents, decisions and questions, its grade and
 its figures. The figures name the memories the run `used` and, when there are any, those
 that `misled` it and those it `likely used`; your own private notes among them, which
-only you see, are marked `(private)`. `<run>` is a run id; the start of one, four
+the team cannot read, are marked `(private)`. `<run>` is a run id; the start of one, four
 characters or more, matched against the runs active or closed in the last day, which
 exits 2 listing the runs when it matches several and names the run it opened on standard
 error when its id is longer; or `.` or a directory, for your active run whose worktree

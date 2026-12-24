@@ -93,7 +93,9 @@ from server.erasure.store.rows import RequestRow
 from server.identity.app import ontology_refs
 from server.knowledge.app import (
     ingest_jobs,
+    org_identity,
     source_claims,
+    speaker_documents,
     vector_copy_backfill,
     vector_ivf_maintenance,
 )
@@ -1168,6 +1170,29 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
     return await _forget_owner(
         org, user_id, created, principal_steps.forget_collection_owner_by_user
     )
+
+
+async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
+    """The user out of the org identity source's memberships, while their spellings still
+    hold their verified aliases: their addresses written `erased` first, so every later
+    write of a turn holds them out; then, once the designated source's turns that read the
+    lists before those rows have ended, each membership row naming them rewritten without
+    them, and every older version that names them deleted. A turn still running past the
+    wait fails the step (SpeakerTurnsRunning) and the saga's rerun repeats it."""
+    from server.erasure.app import speaker_saga  # it imports this module
+
+    spellings = await folded_spellings(org, user_id)
+    await org_identity.write_erased(org, [s for s in spellings if "@" in s])
+    src = await org_identity.source_of(org)
+    if src is not None:
+        running = await speaker_documents.running_turns(org, [src.namespace])
+        await speaker_documents.wait_turns_end(
+            running,
+            deadline=time.monotonic() + speaker_saga.turn_wait_max_s(),
+            poll_s=speaker_saga.TURN_WAIT_POLL_S,
+        )
+    rewritten = await org_identity.rewrite_members(org, spellings)
+    return rewritten + await ledger_steps.delete_org_identity_members_by_user(org, spellings)
 
 
 async def _alias_names(org: str, user_id: str) -> tuple[list[str], list[str]]:
@@ -2377,6 +2402,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user's name on the evidence pack exports they made; the exports stay.
     ("compliance_exports.scrub", _step_scrub_compliance_exports_by_user),
+    # The user in the org identity source's memberships, found by their spellings while
+    # those still hold their verified aliases: before the alias steps.
+    ("org_identity_members.rewrite", _step_rewrite_org_identity_members_by_user),
     # The user's email aliases, found by the spellings the directory ties to them while it
     # still does, and their name on the aliases they entered for others: the head's rows
     # under Postgres, then the ClickHouse rows.

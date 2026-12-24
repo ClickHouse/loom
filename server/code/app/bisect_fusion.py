@@ -328,9 +328,9 @@ async def rerank_stage(
     when the fused top is weak (see `fu.WEAK_MARGIN` for the measured gain). The wider
     window's `extras` ride along, held back unless the model is confident and they share
     evidence. The call is judged by `carried` too, the tracker whose PRs and issue text
-    the prompt holds. Any failure keeps the fused order, a call held for its endpoint
-    (`ModelEndpointInsecure`) included, and so do LLM-free reads and
-    LOOM_LLM_PROVIDER=none."""
+    the prompt holds. Any failure keeps the fused order, a reply with no `ranking` list
+    and a call held for its endpoint (`ModelEndpointInsecure`) included, and so do
+    LLM-free reads and LOOM_LLM_PROVIDER=none."""
     if not (force or weak) or not pool or not text.strip() or no_llm_call():
         return pool, {}
     from server.llm.client import get_llm_client_for_model
@@ -367,7 +367,10 @@ async def rerank_stage(
                 ),
             )
         body = result.text[result.text.find("{") : result.text.rfind("}") + 1]
-        ranking = [x for x in json.loads(body).get("ranking", []) if isinstance(x, dict)]
+        ranking = json.loads(body).get("ranking")
+        if not isinstance(ranking, list):
+            raise ValueError("the reply's ranking is not a list")
+        ranking = [x for x in ranking if isinstance(x, dict)]
     except ModelEndpointInsecure as e:
         # Held unsent (logged where held), as a rerank keeps its input order.
         return _fused_order(pool, extras, weak, e)
@@ -396,7 +399,8 @@ async def rerank_stage(
         by_number[n].why = ["llm_rerank", *by_number[n].why]
     top_p = picked[0][1] if picked else 0.0
     return [by_number[n] for n in order if n in by_number], {
-        "model": model,
+        # the model that answered: the fallback's when the configured one was down
+        "model": str(getattr(result, "model", "") or model),
         "reranked": len(picked),
         "trigger": "weak" if weak else "asked",
         "top_p": round(top_p, 2),

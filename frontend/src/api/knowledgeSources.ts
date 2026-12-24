@@ -36,6 +36,7 @@ import type {
   UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
@@ -78,6 +79,11 @@ export interface KnowledgeSourceUpdateChanges {
   /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
    *  changed since is refused `notice_changed`, with the new one. */
   expected_notice_sha256?: string;
+  /** A recording source: its whole config, which replaces the stored one. A change that
+   *  reads more people or days, or shows them to more readers, than the source's notice
+   *  said needs `participants_notified: true` in it; without it the server answers
+   *  BAD_CONFIG `notice_required` with the notice in `detail.notice`, writing nothing. */
+  config?: Record<string, unknown>;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -486,6 +492,14 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Stops a chat source's archive import job, or counts what an undo of an ended one
+ *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
+ *  confirm may have queued the undo. The import's own preview and confirm are the command
+ *  line's, which uploaded the export. */
+export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any

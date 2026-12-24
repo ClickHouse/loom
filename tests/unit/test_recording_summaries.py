@@ -933,7 +933,16 @@ def _scoped(**config: Any) -> KnowledgeSource:
 def test_a_summary_listed_meeting_with_no_recording_writes_its_transcript_then_its_summary(
     world: _World,  # noqa: F811
     store: RecordingStore,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    lists_read: list[bool] = []
+    revisions_at = world.revisions_at
+
+    async def _revisions_at(*args: Any, access: bool = False) -> list[dict[str, str]]:
+        lists_read.append(access)
+        return await revisions_at(*args, access=access)
+
+    monkeypatch.setattr(recording_summaries.store, "revisions_at", _revisions_at)
     world.sources = [_scoped()]
     started = _ago(30)
     store.add_summary(ADA, "mt1", started, MARKDOWN, topic="Index review")
@@ -963,6 +972,8 @@ def test_a_summary_listed_meeting_with_no_recording_writes_its_transcript_then_i
     assert [i.source_uri for i, _ in world.upserts] == [summary]
     assert world.docs[summary]["content"] == "## Decisions\n\nThe rollout waits."
     assert store.asked("transcript") == []
+    # A namespace source's copies hold no list: no read of a summary asks for one.
+    assert lists_read and not any(lists_read)
 
 
 def test_a_listed_summary_with_no_change_time_is_read_once(

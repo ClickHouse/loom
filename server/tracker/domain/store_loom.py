@@ -92,7 +92,8 @@ DERIVABLE: Final = (
     }
 )
 # Refs one bound read renders into addresses: `SourceBase._rows` reads a larger refs bound
-# in parts of this size. Not a setting: it bounds one statement's parameters.
+# in parts of this size.
+# not a setting: it bounds one statement's parameters
 BOUND_REFS_MAX: Final = 512
 # The refusal of a binding on Loom's store sent without the namespaces it reads.
 NEEDS_READ_NAMESPACES: Final = (
@@ -100,7 +101,6 @@ NEEDS_READ_NAMESPACES: Final = (
     'least that field, for example store_spec:=\'{"read_namespaces":["team"]}\'; kinds, '
     "columns and relations default to the github kind's"
 )
-_NAME_MAX: Final = 128
 _PLACEHOLDERS: Final = ("{container}", "{number}")
 _LITERAL_RE: Final = re.compile(r"[A-Za-z0-9:/._~-]*")
 _SCHEME_RE: Final = re.compile(r"^[a-z][a-z0-9+.-]*://")
@@ -197,7 +197,7 @@ class StoreSpec(ClosedModel):
         for n in names:
             if (
                 not n
-                or len(n) > _NAME_MAX
+                or len(n) > naming.NAMESPACE_MAX_LEN
                 or not (naming.fits_namespace(n) or naming.is_mirror_name(n) or naming.is_shadow(n))
             ):
                 raise ValueError(f"{n!r} is not a namespace name")

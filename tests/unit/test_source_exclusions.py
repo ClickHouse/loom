@@ -245,6 +245,30 @@ def test_the_row_keeps_the_address_the_upstream_id_and_the_title(
     assert exclusion_rows.reads[-2] == (ORG, HOME, ("notes", "decks"))
 
 
+def test_a_later_exclusion_removes_the_imported_copy(
+    world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
+) -> None:
+    """Fails when the copy read leaves out a copy an archive import wrote
+    (docs/architecture/document-sources.md, "Archive import"): it carries the sync
+    worker's actor and the source's tag, as a live copy does, and the job in its
+    metadata."""
+    chat = world.write(
+        KnowledgeSource(
+            org=ORG,
+            namespace=HOME,
+            name="chat",
+            kind="slack",
+            source_id="22222222-3333-4444-8555-000000000002",
+        )
+    )
+    thread = "slack://T0123ABCD/C0123ABCD/1772355600.000000"
+    _shared_copy(library, chat, thread, "#design · thread started 09:00 UTC · 1 Mar 2026")
+    library.docs[thread]["metadata"] = json.dumps({"source_import_job": "ai_" + "a" * 24})
+    as_admin = principal("admin", subject="ada", namespaces=(HOME,))
+    assert _exclude(as_admin, name="chat", add=[thread]).retired == [thread]
+    assert thread not in library.docs
+
+
 def test_excluding_a_copy_under_legal_hold_writes_nothing(
     world: ops._World,
     library: ops._Library,
