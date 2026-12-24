@@ -2,7 +2,8 @@
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
-stewardship | tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
+questions | parity`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -104,6 +105,8 @@ SDK_COMMANDS = {
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
     "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
     "say whether it is installed (`loom git-hook --help`).",
+    "session": "Print what one coding session cost and which memories it was served, or list "
+    "sessions (`loom session --help`).",
     "runs": "List your active runs and a PR's runs, read one run whole, grade a closed run "
     "and retract a run's credit (`loom runs --help`; `loom history run` prints the text a "
     "run was served).",

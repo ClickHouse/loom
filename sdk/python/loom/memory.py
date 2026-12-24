@@ -71,6 +71,7 @@ from loom.ops import (
     MemoryUpdateByIdOutput,
     MemoryUpdateOutput,
     MemoryVerifyOutput,
+    NamesReplaced,
     UpstreamFlag,
     UseGuidance,
 )
@@ -594,6 +595,10 @@ class MemorySearchHit:
     # row was written or last confirmed, and the newest such change; None otherwise.
     upstream_changed: bool | None = field(default=None, kw_only=True)
     upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
+    # What the memory names that a replaced or set-aside decision was about: the newest one,
+    # its `text` in one line, and how many more there are. Empty and 0 for none.
+    names_replaced: list[NamesReplaced] = field(default_factory=list, kw_only=True)
+    names_replaced_more: int = field(default=0, kw_only=True)
     # True when only a person may change the row: they pinned or verified it, and its
     # namespace's `memory_protection` is `people`.
     protected: bool = field(default=False, kw_only=True)
@@ -711,7 +716,7 @@ class MemorySearchResult(list[MemorySearchHit]):
       • ``degraded`` — what this read fell back on or left out (a provider, a
         store read or a gate), each ``source: effect (kind)``, such as
         ``rerank: input_order_kept (ReadTimeout)``; empty when nothing was noted.
-      • ``next`` — inside a run, how to report the hits the agent relied on.
+      • ``next`` — inside a run, how to report the hits the agent used.
       • ``coverage`` — what the answer covers, on every search: the ``legs``
         searched, each with its state and reason (the memory leg is partly
         searched when a limit left readable namespaces unread), ``complete``,
@@ -904,6 +909,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
         upstream_change=r.get("upstream_change"),
+        names_replaced=r.get("names_replaced") or [],
+        names_replaced_more=int(r.get("names_replaced_more") or 0),
         protected=bool(r.get("protected") or False),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
@@ -1028,10 +1035,13 @@ class MemoryClient:
         agent_id: str | None,
         confidence: float,
         source_trace: str,
+        labels: list[str] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The `memory.set` / `memory.pin` body. An option rides only when set:
-        None, False and an empty string or list are unset; 0 is a value."""
+        None, False and an empty string or list are unset; 0 is a value.
+        `labels` rides whenever it is not None: `[]` declares content from
+        outside Loom."""
         payload = self._identity(user_id, session_id, run_id=run_id, agent_id=agent_id)
         payload.update(
             {
@@ -1050,6 +1060,8 @@ class MemoryClient:
             elif isinstance(v, (list, tuple)):
                 v = list(v)
             payload[name] = v
+        if labels is not None:
+            payload["labels"] = list(labels)
         return payload
 
     async def get(
@@ -1137,6 +1149,9 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1233,6 +1248,19 @@ class MemoryClient:
         words>"}`: read the revision from `page.raw["results"][i]["revision"]`
         of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
         set is sent alone, never coalesced.
+
+        `private=True` saves the memory for the person alone, in their own namespace, which
+        the answer names; it is shown to them beside this one. A server that cannot keep it
+        private saves nothing (`AuthInsufficient` with code `PRIVATE_UNAVAILABLE`, 403). One that
+        predates the field stores it where others read it: that raises `PrivateNotKept`,
+        which names where the text is.
+
+        `labels` names the namespaces the value came from beyond what the run
+        read, `[]` for content from outside Loom; `derived_from_run` names a
+        run whose reads it derives from. A bot's write that read nothing and
+        sends neither is stored with `label_checked: false`. A set with either
+        is sent alone, never coalesced; a server a release behind ignores them
+        and the SDK raises `NotAppliedError`.
         """
         payload = self._set_payload(
             memory_key,
@@ -1259,6 +1287,9 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
+            labels=labels,
+            derived_from_run=derived_from_run,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1389,13 +1420,20 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
+        labels: list[str] | None = None,
+        derived_from_run: str = "",
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
         instead of conflicting.
 
         Returns the server response, as `set` does: a merged or no-op pin
-        says so in `conflict_verdict` / `noop` (its `version` is 0).
+        says so in `conflict_verdict` / `noop` (its `version` is 0). Unlike
+        `set`, a bot's pin that read nothing and sends neither `labels` nor
+        `derived_from_run` is refused 422 `derivation_required` once every
+        live replica records runs' reads; until then it is stored with
+        `label_checked: false`.
         """
         payload = self._set_payload(
             memory_key,
@@ -1422,6 +1460,9 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
+            labels=labels,
+            derived_from_run=derived_from_run,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 
@@ -2109,7 +2150,7 @@ class MemoryClient:
         approved_sha256: str | None = None,
         agent_id: str | None = None,
     ) -> MemoryPromoteOutput:
-        """Promote a private memory to this namespace's shared layer.
+        """Copy one of the namespace's own rows into its shared layer.
 
         Reversible within `reversible_for_days` (default 7) via demote.
         After the window, demote still works but requires admin role. A definition

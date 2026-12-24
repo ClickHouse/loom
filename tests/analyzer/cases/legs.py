@@ -345,6 +345,8 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ident = Identity(org=ORG, namespace=NS, agent=c["agent"], user_id=c["user_id"], session_id="-")
     as_of = _AS_OF if c["as_of"] else None
     await M.get_many_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
+    # What a write's label reads of the memories it cites.
+    await M.label_heads_by_keys(ident, ["k1", "k2"], ch=ch, scope=WHOLE_NAMESPACE)
     await M.get_by_key(
         ident,
         "k1",
@@ -876,7 +878,9 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
+    # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
     await reads.row_dates([(ORG, NS, AGENT, "-", "-", "k")])
     # memory.import's read of each key's newest version in every session of the identity

@@ -17,11 +17,13 @@ A commit carries it as `link_pattern_check`, apart from the report's `checks`.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final, Literal, Protocol
 
 from ..sync_types import ReaderError, SourceReader
@@ -29,6 +31,14 @@ from . import criteria
 from .fake_upstream import Faults, FixtureMiss, Recorded
 from .fixtures import FixtureRefused, FixtureSet, load_fixtures
 from .spec import WORDS, Conformance, Word
+
+log = logging.getLogger(__name__)
+
+# The checks a word's criterion is followed by once it holds, which read through the sync
+# engine: the harness, which the readers reach, imports no engine, so the engine's side
+# passes them (`watermark.STEPS`). Without them those checks are skipped.
+Steps = Mapping[Word, criteria.Check]
+NO_STEPS: Final[Steps] = MappingProxyType({})
 
 QUALIFY_BUDGET_S: Final = 300  # not a setting: one qualification's bound inside a turn
 REASON_MAX: Final = 64  # not a setting: the commit op's bound on a reason
@@ -179,6 +189,21 @@ def _bounded(outside: re.Pattern[str], text: str, most: int) -> str:
     return outside.sub("_", text)[:most]
 
 
+def _logged(results: Iterable[WordResult]) -> tuple[WordResult, ...]:
+    """`results`, a line logged for each claimed word: its outcome and reason, a code,
+    never fixture or upstream text."""
+    results = tuple(results)
+    for result in results:
+        if result.outcome != "not_claimed":
+            log.info(
+                "conformance word=%s outcome=%s reason=%s",
+                result.word,
+                result.outcome,
+                _bounded(_NOT_REASON, result.reason, REASON_MAX),
+            )
+    return results
+
+
 async def _judged(
     word: Word,
     subject: Subject,
@@ -186,12 +211,15 @@ async def _judged(
     *,
     stage: Stage,
     deadline: float,
+    steps: Steps,
 ) -> WordResult:
     criterion = criteria.CRITERIA.get(word)
     if criterion is None:
         return WordResult(word, "failed", "no_criterion", fixtures.name)
     bench = criteria.Bench(subject, fixtures, deadline)
     reason = await _checked(criterion.offline, bench)
+    if not reason and (step := steps.get(word)) is not None:
+        reason = await _checked(step, bench)
     if not reason and stage == "live" and criterion.live is not None:
         live = await _checked(criterion.live, bench)
         reason = f"live:{live}" if live else ""
@@ -248,11 +276,12 @@ async def run(
     stage: Stage,
     deadline: float,
     now: Callable[[], datetime],
+    steps: Steps = NO_STEPS,
 ) -> CapabilityResult:
-    """Each claimed word runs its criterion on `fixtures`; with stage `live`, a word
-    proven there then runs its live check, and a live failure fails it `live:<rule>`.
-    A declared link pattern is then checked on `fixtures` in either stage. `deadline` is
-    on the running loop's clock."""
+    """Each claimed word runs its criterion on `fixtures`, then its step in `steps`;
+    with stage `live`, a word proven there then runs its live check, and a live failure
+    fails it `live:<rule>`. A declared link pattern is then checked on `fixtures` in
+    either stage. `deadline` is on the running loop's clock."""
     claimed = frozenset(subject.conformance.words)
     results: list[WordResult] = []
     for word in WORDS:
@@ -261,12 +290,15 @@ async def run(
         elif fixtures is None:
             results.append(WordResult(word, "failed", "no_fixtures"))
         else:
-            results.append(await _judged(word, subject, fixtures, stage=stage, deadline=deadline))
+            judged = await _judged(
+                word, subject, fixtures, stage=stage, deadline=deadline, steps=steps
+            )
+            results.append(judged)
     checks: tuple[CheckResult, ...] = ()
     if subject.link_pattern:
         checks = (await _link_checked(subject, fixtures, deadline=deadline),)
     return CapabilityResult(
-        subject.spec_digest, stage, subject.api_version, tuple(results), checks, now()
+        subject.spec_digest, stage, subject.api_version, _logged(results), checks, now()
     )
 
 
@@ -282,7 +314,7 @@ def failed(
     """Every claimed word failed with `reason`: the report of a qualification that could
     not run."""
     claimed = frozenset(subject.conformance.words)
-    results = tuple(
+    results = _logged(
         WordResult(word, "failed", reason) if word in claimed else WordResult(word, "not_claimed")
         for word in WORDS
     )
@@ -290,7 +322,12 @@ def failed(
 
 
 async def qualified(
-    subject: Subject, *, stage: Stage, deadline: float, now: Callable[[], datetime]
+    subject: Subject,
+    *,
+    stage: Stage,
+    deadline: float,
+    now: Callable[[], datetime],
+    steps: Steps = NO_STEPS,
 ) -> tuple[CapabilityResult, FixtureSet | None]:
     """`run` on the fixtures the subject's block names, read only when their digest is
     the one it pins, and those fixtures; fixtures that cannot be read fail every claimed
@@ -304,15 +341,23 @@ async def qualified(
         )
     except FixtureRefused as e:
         return failed(subject, f"fixtures_{e.rule}", stage=stage, now=now), None
-    return await run(subject, fixtures, stage=stage, deadline=deadline, now=now), fixtures
+    result = await run(subject, fixtures, stage=stage, deadline=deadline, now=now, steps=steps)
+    return result, fixtures
 
 
 async def qualify(
-    subject: Subject, *, stage: Stage, deadline: float, now: Callable[[], datetime]
+    subject: Subject,
+    *,
+    stage: Stage,
+    deadline: float,
+    now: Callable[[], datetime],
+    steps: Steps = NO_STEPS,
 ) -> CapabilityResult:
     """`qualified`'s report. The subject's readers are closed before it returns."""
     try:
-        result, _fixtures = await qualified(subject, stage=stage, deadline=deadline, now=now)
+        result, _fixtures = await qualified(
+            subject, stage=stage, deadline=deadline, now=now, steps=steps
+        )
         return result
     finally:
         await subject.aclose()

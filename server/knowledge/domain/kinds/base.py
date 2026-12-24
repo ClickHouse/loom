@@ -16,6 +16,7 @@ from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.source_contract import WORDS, Terms, Word
+from server.knowledge.domain.source_profile import SourceProfile
 
 AuthorKind = Literal["person", "bot", "agent"]
 Status = Literal["current", "archived"]
@@ -107,6 +108,9 @@ class KindSpec:
     # request names none: `modified`, the last change, or `created`, when the item began
     # at its source (a meeting's start).
     default_date: Literal["modified", "created"] = "modified"
+    # The profile rules the kind ships, which a derive applies under each source's own
+    # (`source_profile.with_defaults`); None for a kind that ships none.
+    default_profile: SourceProfile | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +134,8 @@ class NativeDocument:
     turn_map: TurnMap | None
     access: AccessList | None  # None: shown to the whole namespace
     counts: Mapping[str, int]  # what the composition left out, by reason
+    # The upstream's own facts of the item its write stores, each under a `source_` key.
+    metadata: Mapping[str, str] = field(default_factory=dict)
 
 
 def capabilities(**held: Support) -> Mapping[Word, Support]:

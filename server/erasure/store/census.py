@@ -556,6 +556,17 @@ _CENSUS: tuple[Substrate, ...] = (
     # erasure reaches them, so no record holds a person's contact, and the writer stores
     # a pipeline's own actor only, never a principal.
     Substrate("loom.entity_records", None, "entity_records.delete", None, sequential=True),
+    # Entity pairs: the suggestions the entity pass writes and the decisions namespace
+    # admins make on entity addresses. A namespace erasure deletes them; a user's replaces
+    # the user as the principal that decided or revoked, empties their words, and the
+    # decision stays in force.
+    Substrate(
+        "loom.entity_pairs",
+        DECISION_PERSON,
+        "entity_pairs.delete",
+        "entity.erase_person",
+        sequential=True,
+    ),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(
         "loom.entity_vectors",
@@ -1058,6 +1069,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # whoever owns them.
     Substrate("loom.item_links", LINK_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.item_link_ends", END_USER, "item_links.delete", "item_links.delete"),
+    Substrate("loom.link_target_checks", LINK_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.address_aliases", ALIAS_USER, "item_links.delete", "item_links.delete"),
     Substrate("loom.address_alias_owners", ALIAS_USER, "item_links.delete", "item_links.delete"),
     # An item's typed facet values (a person value is the person's entity address), the
@@ -1149,7 +1161,8 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       namespace-axis census tables, whose user rows
 #                                       the step counts again itself before the user's
 #                                       rows go.
-#   agent_events.scrub               — identity scrubbed, rows kept for cost;
+#   agent_events.scrub               — identity and what each call addressed
+#                                       rewritten, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
@@ -1566,8 +1579,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
-        "principals and vocabulary values, and holds other text only as a SHA-256 and "
-        "length (`audit.input_subject`)."
+        "principals and vocabulary values, and a row built from an op's input holds other "
+        "text as its length alone (`audit.input_subject`)."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
@@ -1649,6 +1662,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_calibration_result": "calibrated thresholds per namespace; numbers only.",
     "loom.categories": "namespace taxonomy (name, description, summary) authored by the operator",
     "loom.memory_schemas": "admin-authored record schemas.",
+    "loom.knowledge_composites": (
+        "admin-authored composite read declarations; no person: who set, approved or "
+        "removed one is in the audit log."
+    ),
     "loom.memory_schema_fields": "fields of the admin-authored record schemas.",
     "loom.profile_schemas": (
         "admin-authored profile schemas: property names and descriptions; each user's "

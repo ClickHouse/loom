@@ -292,6 +292,9 @@ export interface NamespaceInfo {
   /** false: session captures here record no user correction; true or null/undefined: they
    *  do while the server's setting is on. */
   user_corrections?: boolean | null;
+  /** What the daily clean-up expires here; "" is off. A server a release behind sends no
+   *  field. */
+  clean_up_auto?: CleanUpAuto;
   /** The defaults (manual, 2 passed, 0 failed, never rejects) when none is stored. */
   proposal_policy?: ProposalPolicy;
   /** Whether the curator's scheduled pass reads the namespace: `off` when never set, else
@@ -448,6 +451,10 @@ export async function setConversationLogging(
   });
 }
 
+/** What a namespace's daily clean-up expires: nothing, the memories reported as misleading,
+ *  or those and the ones no agent reported using. */
+export type CleanUpAuto = "" | "misleading" | "misleading_and_unused";
+
 /** The protection rules `namespace.register` takes. */
 export type MemoryProtection = "off" | "people";
 
@@ -475,6 +482,8 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
   coverage_sweep?: boolean | null;
   /** Omit to keep the stored switch. */
   user_corrections?: boolean;
+  /** Omit to keep the stored choice. */
+  clean_up_auto?: CleanUpAuto;
   /** Omit to keep the stored policy; it is written whole. */
   proposal_policy?: ProposalPolicy;
   /** Omit to keep the stored mode. */
@@ -555,6 +564,9 @@ export async function registerNamespace(
   }
   if (opts.user_corrections !== undefined) {
     body["user_corrections"] = opts.user_corrections;
+  }
+  if (opts.clean_up_auto !== undefined) {
+    body["clean_up_auto"] = opts.clean_up_auto;
   }
   if (opts.proposal_policy !== undefined) {
     body["proposal_policy"] = opts.proposal_policy;
@@ -1128,8 +1140,9 @@ export interface MemoryClearResult {
   locked_skipped: number;
 }
 
-/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace
- *  (restorable for 14 days). The agent is sent again as the server's `confirm_subject`. */
+/** POST /v1/memory.clear: tombstones every memory one agent holds in the namespace and
+ *  refuses their text from then on, so no restore brings one back. The agent is sent again
+ *  as the server's `confirm_subject`. */
 export async function clearAgentMemories(
   id: Pick<Identity, "org" | "namespace">,
   agent: string,
@@ -1676,11 +1689,13 @@ export async function memoryHistory(
   memoryKey: string,
   limit: number = 10,
   period: { since?: string; until?: string; cursor?: string } = {},
+  opts: RequestOpts = {},
 ): Promise<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null }> {
   const sent = Object.fromEntries(Object.entries(period).filter(([, value]) => value));
   const out = await post<{ rows: MemoryHistoryEntry[]; next_cursor?: string | null; ignored_args?: string[] }>(
     "/v1/memory.history",
     { ...id, memory_key: memoryKey, limit, ...sent },
+    opts.signal,
   );
   const ignored = (out.ignored_args ?? []).filter((name) => name in sent);
   if (ignored.length) throw new Error(`This server does not read ${ignored.join(", ")} on memory.history.`);

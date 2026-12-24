@@ -848,6 +848,16 @@ back as a new fact. A coding capture's fact that a stored memory already states 
 by `loom.verify_durable`, which reinforces that memory.
 See [Claude Code](../integrations/claude-code.md).
 
+A session that saved or read a [private note](../namespaces-and-sharing.md#private-notes)
+repeats it too. In any namespace but the person's own, the sentences of `messages`,
+`last_messages` and `session_values` that restate one of the person's notes, and their keys
+in `served_keys`, are cut before the turns are stored as evidence or queued, and a fact that
+still restates one is not written. A capture whose every turn is cut writes nothing. The
+facts distilled from observed steps (`observe.record`) leave out the notes of the person who
+wrote each step, one saved after the step included. While the notes cannot be read, the call
+answers 503 `OVERLOADED` with `reason: "private_notes_unread"`, and a queued capture or a
+session of observed steps waits.
+
 ## Fact quality on the read side
 
 A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agent-facing reads
@@ -859,7 +869,7 @@ observe distiller writes (environment facts and pitfalls from one session), it k
 from the vector legs, the closest: sessions in one place write
 hints that restate each other in other words. Nothing is deleted.
 
-To clean stored rows, `loom demote-activity-narration` demotes (confidence × 0.25) or
+To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
 last `--days` are left alone. It never deletes.
@@ -1378,6 +1388,8 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 - `learning_candidates`: rules that wrote a new candidate or this session's support of one.
 - `adopted`: stored undecided memories this capture's user turns decided, each revised
   into a new version ([adoption](#a-users-decision-adopts-a-stored-idea)).
+- `dropped_private`: facts not written because they restate one of the caller's private
+  notes ([echoes](#echoes-session_values)); told only to the person who owns the notes.
 - `ignored_args`: request fields not applied: unknown keys, `agent_learnings=true`
   while the setting is off, and `proposed` and `expire_offered_before` in a namespace that
   is not the caller's own.

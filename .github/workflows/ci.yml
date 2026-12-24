@@ -994,8 +994,10 @@ jobs:
       # their tests are node:test files beside them.
       - name: node --test (hook scripts shared by the Claude Code and Codex plugins)
         run: node --test integrations/claude-code-plugin/tests/*.test.mjs
-      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them.
+      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them,
+      # whatever the suite said.
       - name: node --test (labelled failures replayed through the recall hooks)
+        if: ${{ !cancelled() }}
         run: node --test integrations/claude-code-plugin/tests/replay/failures.test.mjs
       - name: node --test (grep shim)
         run: node --test integrations/grep-shim/tests/*.test.mjs
@@ -1455,6 +1457,7 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
+          tests/integration/test_write_labels_http.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -2005,6 +2008,10 @@ jobs:
           tests/integration/test_change_requests.py
           tests/integration/test_private_reads.py
           tests/integration/test_empty_says_where.py
+          tests/integration/test_session_receipt.py
+          tests/integration/test_private_runs.py
+          tests/integration/test_private_capture.py
+          tests/integration/test_context_pack_private_notes.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
@@ -2028,6 +2035,7 @@ jobs:
           tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
           tests/integration/test_names_replaced.py
+          tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
@@ -2035,6 +2043,7 @@ jobs:
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
+          tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -2203,6 +2212,7 @@ jobs:
           tests/integration/test_corrections_apply.py::test_a_wrong_hash_is_refused_with_the_current_one
           tests/integration/test_corrections_apply.py::test_an_edited_source_makes_the_plan_stale_and_writes_nothing
           tests/integration/test_corrections_apply.py::test_a_moved_target_makes_the_plan_stale
+          tests/integration/test_corrections_apply.py::test_a_row_stored_again_with_its_text_keeps_its_plan
           tests/integration/test_corrections_apply.py::test_a_reviewer_without_source_access_is_refused_and_the_plan_stays_open
           tests/integration/test_corrections_apply.py::test_a_second_accept_answers_applied_with_the_first_accepts_revision
           tests/integration/test_corrections_apply.py::test_accept_on_a_rejected_stale_or_applied_plan_writes_nothing
@@ -2564,7 +2574,7 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about a quarter of an hour in each mode, before the setup.
+    # The two files take about 20 minutes in each mode, before the setup.
     timeout-minutes: 45
     strategy:
       fail-fast: false

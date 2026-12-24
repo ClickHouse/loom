@@ -44,6 +44,9 @@ from server.memory.domain.record_kinds import PRIVATE_TO
 FactScope = Literal["everywhere", "session", "branch", "person"]
 # What a direct save may be kept to (`said_tags`); "" is everywhere.
 OnlyFor = Literal["", "session", "branch"]
+# Why a search ranks a memory below the others: nobody decided it, it applies only to another
+# session, branch or person, or it was learned only in other repositories.
+RankReason = Literal["stage", "scope", "repository"]
 # The scope tags in precedence order.
 SCOPE_TAGS: Final = ("scope:session", "scope:branch", "scope:person")
 _SCOPE_OF_TAG: Final[dict[str, FactScope]] = {
@@ -92,11 +95,26 @@ PROTECTED_ADVISORY: Final = (
     "repositories it was stored for and this save's `repo:` tag was not added; a person can add "
     "it with memory.update and `tags`."
 )
+# What a save for a branch advises when it was kept for its session (`branch_advisory`).
+BRANCH_UNKNOWN_ADVISORY: Final = (
+    "branch_unknown: this call names no branch, so the memory is kept for this session only. "
+    "To keep it for a branch, save it again with the tag branch:<name>."
+)
+# The same for a save that the tag would not help: the call names no repository, or the save
+# has a `branch:` tag already.
+BRANCH_UNUSABLE_ADVISORY: Final = (
+    "branch_unknown: the call names no repository, or this save's `branch:` tag names main, "
+    "master or no valid branch, so the memory is kept for this session only."
+)
 # The `loom.memory.drops` stage of a memory left off a request's line: a drop stage, not
 # an LLM stage.
 DROP_STAGE: Final = "fact_scope"
 
 _BRANCH: Final = re.compile(r"^[a-z0-9._/+-]{1,200}$")
+# The coding plugins send no branch on a checkout's default branch (`lib/line-of-work.mjs`),
+# so a memory kept for it would reach no request. It is one of these unless the remote's HEAD
+# names another, which the server cannot tell.
+_DEFAULT_BRANCHES: Final = frozenset({"main", "master"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +175,12 @@ def normalize_branch(raw: object) -> str:
     `[a-z0-9._/+-]{1,200}`."""
     branch = str(raw or "").strip().lower()
     return branch if _BRANCH.match(branch) else ""
+
+
+def tagged_branch(tags: Iterable[str]) -> str:
+    """The branch a save's own `branch:` tag names, "" for none and for a default branch."""
+    branch = normalize_branch(tag_value(tags, BRANCH_PREFIX))
+    return "" if branch in _DEFAULT_BRANCHES else branch
 
 
 def in_line(
@@ -248,6 +272,23 @@ def same_repository_sql(alias: str = "") -> str:
 
 
 SAME_REPOSITORY_SQL: Final = same_repository_sql()
+
+
+# The tags by which a search asks for the memories each reason ranks lower.
+_ASKS_FOR: Final[Mapping[RankReason, tuple[str, ...]]] = {
+    "stage": (PROPOSED_TAG,),
+    "scope": ("scope:", PERSON_PREFIX, LINEAGE_PREFIX, BRANCH_PREFIX),
+    "repository": (REPO_PREFIX,),
+}
+
+
+def rank_reasons(tags: Collection[str], *, include_scoped: bool = False) -> frozenset[RankReason]:
+    """Why a search with `tags` ranks a memory lower: each `RankReason` but those whose
+    memories it asks for, by a tag of theirs or, for scoped ones, `include_scoped`."""
+    asked = {r for r, prefixes in _ASKS_FOR.items() if any(t.startswith(prefixes) for t in tags)}
+    if include_scoped:
+        asked.add("scope")
+    return frozenset(_ASKS_FOR.keys() - asked)
 
 
 def covers_repositories(kept: Iterable[str], written: Iterable[str]) -> bool:
@@ -360,33 +401,38 @@ def said_tags(
 ) -> list[str]:
     """`tags` with what a direct save's `stage` and `only_for` say. `session` is the
     session the save names; `lineage`, `branch` and `repo` are the request's line as
-    `request_repo` parses it, "" for what is not named. A branch save keeps no other `repo:`
-    tag: `in_line` serves a branch row in every repository its tags name. Refuses an
-    `only_for` the call names no line for, and one that a scope tag in `tags` contradicts;
-    the refusal names `memory_key`, the entry of a batch it is about."""
+    `request_repo` parses it, "" for what is not named. A save for a branch the request does
+    not name takes the one its own `branch:` tag names (`tagged_branch`), and with no branch
+    or repository it is kept for the session, as a captured branch fact is (`scope_tags`). A
+    branch save keeps no other `repo:` tag: `in_line` serves a branch row in every repository
+    its tags name. Refuses an `only_for` the call names no line for, and one that a scope tag
+    in `tags` contradicts; the refusal names `memory_key`, the entry of a batch it is about."""
     said = [t for t in tags if stage != "decided" or t != PROPOSED_TAG]
     if stage == "undecided":
         said.append(PROPOSED_TAG)
-    if only_for == "session":
-        if not (lineage or session):
-            raise ScopeUnknownError(
-                "This call names no session.", field="only_for", memory_key=memory_key
-            )
+    if not only_for:
+        return list(dict.fromkeys(said))
+
+    def unnamed(what: str) -> ScopeUnknownError:
+        return ScopeUnknownError(
+            f"This call names no {what}", field="only_for", memory_key=memory_key
+        )
+
+    branch = branch or tagged_branch(said)
+    if only_for == "branch" and branch and repo:
+        line = ["scope:branch", BRANCH_PREFIX + branch, REPO_PREFIX + repo]
+        read = ("scope:", BRANCH_PREFIX)
+        # Dropped, not refused: MCP adds the tag of the namespace's repository to a save, and
+        # a `branch:` tag may spell this branch in capitals.
+        said = [t for t in said if not t.startswith(REPO_PREFIX) and tagged_branch((t,)) != branch]
+    elif only_for == "branch" and "scope:branch" in said:
+        raise unnamed("branch and repository.")
+    elif lineage or session:
         line = ["scope:session", LINEAGE_PREFIX + (lineage or ascii_lower(session))]
         read = ("scope:", LINEAGE_PREFIX)
-    elif only_for == "branch":
-        if not (branch and repo):
-            raise ScopeUnknownError(
-                "This call names no branch and repository.",
-                field="only_for",
-                memory_key=memory_key,
-            )
-        line = ["scope:branch", BRANCH_PREFIX + branch, REPO_PREFIX + repo]
-        # Dropped, not refused: MCP adds the tag of the namespace's repository to a save.
-        said = [t for t in said if not t.startswith(REPO_PREFIX) or t in line]
-        read = ("scope:", BRANCH_PREFIX)
     else:
-        return list(dict.fromkeys(said))
+        what = "session" if only_for == "session" else "branch and repository, and no session"
+        raise unnamed(f"{what}: pass session_id, and do not save it without only_for.")
     if other := next((t for t in said if t.startswith(read) and t not in line), ""):
         raise ValidationError(
             f"only_for={only_for!r} and the tag {other!r} name different scopes: send one.",
@@ -409,6 +455,20 @@ def restated_tags(
         return joined_repositories(said, stored, protected=protected)
     plain = (t for t in said if not t.startswith(SCOPE_TAG_PREFIXES))
     return list(dict.fromkeys([*scope_tag_subset(stored), *plain]))
+
+
+def without_fallback(tags: Sequence[str], stored: Iterable[str]) -> list[str]:
+    """`tags` of a save for a branch that was kept for its session, said again over a row with
+    `stored` tags: over one kept for a branch the save names no scope, so the row keeps its
+    own (`restated_tags`)."""
+    return kept_tags(tags) if fact_scope_of(stored) == "branch" else list(tags)
+
+
+def branch_advisory(tags: Iterable[str], repo: str) -> str:
+    """What a save for a branch advises when it was stored with `tags` for its session, in a
+    call from `repo` ("" = the call named none)."""
+    taggable = repo and not tag_value(tags, BRANCH_PREFIX)
+    return BRANCH_UNKNOWN_ADVISORY if taggable else BRANCH_UNUSABLE_ADVISORY
 
 
 def kept_advisory(tags: Iterable[str], kept: Iterable[str]) -> str:

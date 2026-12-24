@@ -21,8 +21,9 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -54,7 +55,7 @@ from server.auth.reader_identity import ReaderIdentity
 from server.cli import journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
-from server.code.app import repo_admin
+from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
@@ -68,12 +69,13 @@ from server.core import (
     lease_writes,
 )
 from server.core.ch_params import chunks
+from server.core.datetimes import naive_utc_now
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import org_delete, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import HeldScope, include
-from server.erasure.domain.speaker_match import HashedPerson
+from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
     hold_waits,
@@ -87,9 +89,18 @@ from server.erasure.store import (
 )
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
-from server.erasure.store.speaker_items import Item, decision_item
+from server.erasure.store.speaker_items import (
+    PREVIEW_DOC,
+    PREVIEW_NAMESPACE,
+    PREVIEW_ROWS,
+    PREVIEW_RUNS,
+    Item,
+    decision_item,
+    dumps,
+)
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers
 from server.insights.store import sql_access as sql_access_store
@@ -103,6 +114,7 @@ from server.knowledge.app import (
     source_search,
     vector_ivf_maintenance,
 )
+from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
@@ -113,12 +125,15 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    discussion_turns,
+    document_facets,
     document_removals,
     documents,
     held_items,
     ingestions,
     item_links,
     legal_holds,
+    link_checks,
     revocation_queue,
     source_controls,
     source_governance,
@@ -130,6 +145,8 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import composites as composite_store
+from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
@@ -141,6 +158,11 @@ from server.knowledge.store.legal_holds import active_count as _active_count
 from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
+
+# Imported before the unit suite's stand-ins replace the module's functions for every
+# source removal and profile apply (`audit_retirements`).
+from server.knowledge.store.link_audits import retire_sources as retire_audit_sources
+from server.knowledge.store.link_audits import retire_versions as retire_audit_versions
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
 # of copy stamps (`_no_assigned_sources`).
@@ -156,9 +178,17 @@ from server.memory.app import (
     decision_versions_read,
     run_reads,
 )
-from server.memory.store import MemoryRow, entity_records, history
+from server.memory.store import (
+    Identity,
+    MemoryRow,
+    decision_sources,
+    entity_records,
+    history,
+    label_heads_by_keys,
+)
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
+from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -414,6 +444,177 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
 
 
+Rows = list[dict[str, Any]]
+
+
+def _answering(
+    client: _SettingsRecorder,
+    answers: Mapping[str, Rows | Callable[[dict[str, Any]], Rows]],
+    read: list[str],
+) -> Callable[..., Awaitable[Rows]]:
+    """`client.query_all`, answering a statement that names a marker of `answers` with its
+    rows, or with the rows a function of the statement's parameters gives, and keeping
+    every statement's text in `read`."""
+    record = client.query_all
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> Rows:
+        rows = await record(sql, params, settings, **kw)
+        read.append(sql)
+        answer = next((a for marker, a in answers.items() if marker in sql), rows)
+        return answer(params or {}) if callable(answer) else answer
+
+    return query_all
+
+
+def _speaker_run(*listed: str) -> speaker_saga.SpeakerRun:
+    """A speaker run in one scope namespace whose request selects the person in each
+    address of `listed`. It reads the saga's items through the client, so the selection
+    and the labels the preview showed are statements the funnel checks (the preview record
+    it reads holds nothing). Her code login was read before."""
+    req = sw.request(selection={sw.NS: {uri: ["Ana Ruiz"] for uri in listed}})
+    return dataclasses.replace(sw.run_of(sw.stored(req)), code_logins=("ana",))
+
+
+async def _speaker_selection(client: _SettingsRecorder) -> None:
+    """A speaker run's read of a namespace's selection and of the labels its preview
+    showed, read once with no block open: the run keeps it for whichever step reads it
+    first (`speaker.rewrite` reads it outside any block), and the judgement of the
+    decisions, the version purge and the census decide by what it kept."""
+    uri = "zoom://acme/meetings/planning"
+    run = _speaker_run(uri)
+    assert list(await run.selection(sw.NS)) == [uri]
+    assert await run.shown(sw.NS) == {}
+    assert len(client.sent) == 1, client.sent
+
+
+async def _speaker_quoting_below(client: _SettingsRecorder) -> None:
+    """The judgement `speaker.purge_versions` runs before it purges every row of an
+    address: the selection and the labels the preview showed, which judge a turn below a
+    head, the served decision edge citing a version of it, the map of that version, where
+    the person speaks, and the decision's row. What it answers is purged for good."""
+    uri = "zoom://acme/meetings/planning"
+    said = sw.meeting(uri, [("Ana Ruiz", sw.SHIP)], revision=1)
+    edge = sw.mined_edge(sw.decision("k1", uri), sw.NS, uri, 1, 1)
+    answers = {
+        "FROM loom.decision_sources": [decision_sources._row(edge, 1) | {"changed_at": sw.WHEN}],
+        "FROM loom.discussion_turns": [
+            dict(discussion_turns.turn_row(said.row, said.turn_map, version=1))
+        ],
+    }
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        await speaker_saga._purge_quoting_below(_speaker_run(), sw.NS, {uri: None})
+    # The preview record the selection and the labels shown come from, the edge, the map
+    # it cites, then the row of the decision quoting her there.
+    assert "loom.speaker_erasure_items" in read[0], read
+    assert ["loom.decision_sources" in r for r in read[1:]] == [True, False, False], read
+    assert "loom.discussion_turns" in read[2], read
+
+
+async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
+    """`speaker.decisions` in one namespace: the selection, which lists one document, its
+    page loaded live, then deleted, where it has no head either, and the edges citing any
+    version of it; the decisions mined late from a document the saga recorded, and those
+    read back from the changes the person authored. The step records and purges what they
+    answer."""
+    uri = "zoom://acme/meetings/planning"
+    document = [{"namespace": sw.NS, "key": uri, "value": '{"rev": 3}'}]
+    read: list[str] = []
+    answers = {
+        # The saga's record of the document; the preview record holds nothing.
+        "FROM loom.speaker_erasure_items": lambda p: document if p["kind"] == "document" else [],
+        "FROM loom.code_pr_history": [{"pr_number": 7}],
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: "acme/app"})
+        await speaker_saga._record_decisions(_speaker_run(uri), sw.NS)
+    # The selection first, then the listed page's two loads, the edges citing the document
+    # with no head, the late edges, the changes the person authored and the edges reading
+    # them back.
+    assert "loom.speaker_erasure_items" in read[0], read
+    assert sum("FROM loom.documents" in r for r in read) == 2, read
+    assert sum("FROM loom.decision_sources" in r for r in read) == 3, read
+    assert any("loom.code_pr_history" in r for r in read), read
+
+
+async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
+    """`speaker.rewrite`'s judgement of a listed document that has no head: the passages
+    its preview showed there, their runs, and every stored copy of the address, of which
+    one still holds a run of her turn. The step records what it answers, `erased` here
+    (every row of the address purged), else `already_removed`."""
+    uri = "zoom://acme/meetings/planning"
+    record = {
+        PREVIEW_DOC: {"turns": [{"hash": "t1", "id": "p1"}]},
+        PREVIEW_RUNS: runs_record(sw.ORG, {"t1": sw.SHIP}),
+    }
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: [
+            {"key": uri, "value": dumps(record[p["kind"]])}
+        ],
+        "FROM loom.documents": [{"source_uri": uri, "kept": sw.SHIP, "cut": 0}],
+    }
+    read: list[str] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        held = await speaker_saga._copies_holding(_speaker_run(uri), sw.NS, {uri: None})
+    assert held == {uri}
+    # The preview record's passages and their runs, then the address's stored copies.
+    assert ["loom.speaker_erasure_items" in r for r in read] == [True, True, False], read
+
+
+async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
+    """`speaker.suppress`'s copy of the preview record under the erasure's id: the
+    record's marker, young enough to copy, then each kind of its rows a page at a time, a
+    short page ending the kind. Every step erases by the copy: a listed document it misses
+    leaves the selection."""
+    uri = "zoom://acme/meetings/planning"
+    marker = dumps({"at": naive_utc_now().isoformat()})
+    rows = {
+        PREVIEW_NAMESPACE: [{"namespace": sw.NS, "key": "", "value": marker}],
+        PREVIEW_DOC: [{"namespace": sw.NS, "key": uri, "value": dumps({"matched": []})}],
+    }
+    answers = {"FROM loom.speaker_erasure_items": lambda p: rows.get(p["kind"], [])}
+    read: list[str] = []
+    copied: list[Item] = []
+
+    async def record(items: Sequence[Item]) -> None:
+        copied.extend(items)
+
+    run = sw.run_of(sw.stored(sw.request(preview_id=sw.PREVIEW_ID)))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(run, "record", record)
+        await speaker_saga._copy_preview(run)
+    # The document, then the namespace's marker, last.
+    assert [(kind, key) for kind, _ns, key, _v in copied] == [
+        (PREVIEW_DOC, uri),
+        (PREVIEW_NAMESPACE, ""),
+    ]
+    # The marker, then a page of each kind of row.
+    assert len(read) == 1 + len(PREVIEW_ROWS), read
+
+
+async def _speaker_preview_held(client: _SettingsRecorder) -> None:
+    """Whether a stored speaker scope's saga can still erase by its preview record, for a
+    namespace whose record is past its TTL and whose copy the saga holds: the record's
+    marker, then the copy's. A saga answered lost is listed for re-issue, and its
+    `speaker.suppress` fails `preview_stale`."""
+    copy = [{"namespace": sw.NS, "key": "", "value": "{}"}]
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: copy if p["id"] == sw.ERASURE_ID else []
+    }
+    read: list[str] = []
+    scope = sw.stored(sw.request(preview_id=sw.PREVIEW_ID))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        assert not await speaker_saga.preview_lost(sw.ORG, sw.ERASURE_ID, scope)
+    assert len(read) == 2, read
+
+
 async def _speaker_release(client: _SettingsRecorder) -> None:
     """The speaker runner of a released hold, which reports a document erased."""
     doc = "doc://acme/meetings/planning"
@@ -552,19 +753,16 @@ async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     ]
 
 
-async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
-    """The read under every write of a tombstone (`documents._refuse_held`), which calls
-    the store's reads itself: the namespace's active holds, sent and then answered as one
-    hold that names a source, and the head tags of the address written. Both statements
-    read at sequential consistency."""
+def _hold_on_a_source(namespace: str, source: str) -> dict[str, Any]:
+    """The row of one active hold of `namespace` in `org-a` that names `source`."""
     at = datetime(2026, 1, 1)
-    hold = {
+    return {
         "org": "org-a",
-        "namespace": "team",
+        "namespace": namespace,
         "hold_no": 1,
         "state": "active",
         "reason": "",
-        "targets": [("source", "api", "")],
+        "targets": [("source", source, "")],
         "placed_by": "",
         "placed_at": at,
         "updated_by": "",
@@ -575,6 +773,14 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         "version": 1,
     }
 
+
+async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
+    """The read under every write of a tombstone (`documents._refuse_held`), which calls
+    the store's reads itself: the namespace's active holds, sent and then answered as one
+    hold that names a source, and the head tags of the address written. Both statements
+    read at sequential consistency."""
+    hold = _hold_on_a_source("team", "api")
+
     async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
         await _active_rows(org, namespace, ch=ch)
         return [hold]
@@ -584,6 +790,26 @@ async def _tombstone_hold_check(client: _SettingsRecorder) -> None:
         patch.setattr(legal_holds, "active_rows", one_hold)
         await documents._refuse_held([row])  # type: ignore[list-item]
     assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _held_documents_by_address(client: _SettingsRecorder) -> None:
+    """The read by address a source's pass asks beside a batch it rewrites or purges (the
+    app's `legal_holds.held_documents`): the namespace's active holds, sent and then
+    answered as one hold that names a source, and the head tags of the addresses asked.
+    Both statements read at sequential consistency."""
+    hold = _hold_on_a_source("a", "plans")
+
+    async def one_hold(org: str, namespace: str, *, ch: Any = None) -> list[dict[str, Any]]:
+        await _active_rows(org, namespace, ch=ch)
+        return [hold]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(legal_holds, "active_rows", one_hold)
+        assert await legal_holds_app.held_documents("org-a", "a", ["doc://made-up/one"]) == {}
+    holds, tags = (sql for sql, _ in client.sent)
+    assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
+    assert tags.startswith("SELECT source_uri, arrayFilter(x -> startsWith(x, 'source:')")
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -826,7 +1052,8 @@ async def _clustered_of(client: _SettingsRecorder) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(index_state, "org_build_states", building)
-        assert await saga_steps._clustered_of("acme", "ada") == ([], [])
+        state = await saga_steps.vector_copy_backfill.cluster_state("acme")
+        assert await saga_steps._clustered_of("acme", "ada", state) == ([], [])
     assert len(client.sent) == 3
 
 
@@ -1014,6 +1241,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker selection": _speaker_selection,
+    "speaker decisions below a head": _speaker_quoting_below,
+    "speaker decisions step": _speaker_recorded_decisions,
+    "speaker gone judgement": _speaker_gone_judgement,
+    "speaker preview copy": _speaker_preview_copy,
+    "speaker preview held": _speaker_preview_held,
     # The person's code-host logins and the changes they authored, which decide the code
     # rows a person erasure strips and the decisions read back from them it purges.
     "speaker code logins": lambda c: speaker_code_rows.logins_of(
@@ -1110,6 +1343,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
     "tombstone hold check": _tombstone_hold_check,
+    # The read by address beside a batch a source's pass rewrites or purges.
+    "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
@@ -1534,6 +1769,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "deleted item's link retraction": _deleted_item_retraction,
+    # What a removed source's, and a stopped inline version's, audit retirement lists is
+    # what stops counting toward a verdict.
+    "removed source's audit retirement": lambda c: retire_audit_sources(
+        "acme",
+        "docs",
+        ["notes"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "stopped inline version's audit retirement": lambda c: retire_audit_versions(
+        "acme",
+        "docs",
+        "notes",
+        [("ticket_refs", 2)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The sources retired in the last day are those the governance pass may retract.
     "sources retired since": lambda c: source_store.retired_since(
         datetime(2026, 1, 1, tzinfo=UTC),
@@ -1553,6 +1803,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "notes",
         ch=c,  # type: ignore[arg-type]
     ),
+    # The link target check's erasure fence keeps a check row only while this read finds
+    # its link.
+    "link target check fence": lambda c: link_checks.linked_keys(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "stated:text", "mentions", 1, 2)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Which version of a composite read serves, and what a change of one writes.
+    "composite read versions": lambda c: composite_store.rows("acme", "eng", "blocker_fixes"),
+    "composite read serving": lambda c: composite_store.serving("acme", ["eng"], cap=10),
+    "composite read listing": lambda c: composite_store.listing(
+        "acme", "eng", name="", states=["approved"], cap=10
+    ),
+    "composite read names": lambda c: composite_store.names("acme", "eng"),
     # The owners of a kind's keys decide which records an origin may write.
     "entity record owners": lambda c: entity_records.owners(
         "acme",
@@ -1666,6 +1931,52 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A run's record labels its writes: its begin row, its levels and its markers.
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
+    # The heads of the memories and documents a write cites decide its label.
+    "label heads of cited memories": lambda c: label_heads_by_keys(
+        Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
+        ["k1", "k2"],
+        scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A search's facet counts admit a mirror's copies by the list each group carries, and
+    # count them by the admission term that picks the copies of the admitted lists.
+    "facet counts' access-list groups": lambda c: document_facets.mirror_groups(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}"],
+        {"org": "acme", "nss": ["acl-mirror"]},
+        mirrors=["acl-mirror"],
+        source_tags=["source-id:s1"],
+        coarse=["anyone"],
+        groups=2,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facet counts over admitted mirrored copies": lambda c: document_facets.counts(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        fields=["component"],
+        values=10,
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A facets dataset aggregates and measures the fields of the same count set.
+    "facets dataset presence over admitted mirrored copies": lambda c: document_facets.presence(
+        ["org = {org:String}", "namespace IN {nss:Array(String)}", document_facets.admission_sql()],
+        {"org": "acme", "nss": ["docs", "acl-mirror"]},
+        columns=[("component", "keyword")],
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "facets dataset aggregate over admitted mirrored copies": lambda c: facet_query_store.run(
+        "SELECT count() FROM loom.chunks WHERE org = {org:String}",
+        {"org": "acme"},
+        mirrors=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

@@ -106,6 +106,11 @@ class TestDecodeControls:
         got = sc.decode_controls(row, kind="gdrive", source_id=SID).controls
         assert (got.secret_policy, got.secret_allow_patterns) == ("hold", ("acme-\\d+",))
 
+    def test_github_decodes_its_retention(self) -> None:
+        row = _row(retention_days=365, retention_scope="all")
+        got = sc.decode_controls(row, kind="github", source_id=SID).controls
+        assert (got.retention_days, got.retention_scope) == (365, "all")
+
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
         row = _row(retention_days=30, optout_reaction="no_entry_sign")
@@ -136,6 +141,17 @@ class TestMerge:
         assert sc.merge("notion", named, RetentionRequest(retention_days=30)).retention_days == 30
         sent = sc.merge("linear", blank, RetentionRequest(retention_days=30, retention_scope="all"))
         assert sent.retention_days == 30
+
+    def test_github_needs_all_named_once(self) -> None:
+        """An issue is no meeting transcript: retention there names every document."""
+        blank = StoredControls(sc.defaults("github", SID), "")
+        with pytest.raises(BadConfigError) as e:
+            sc.merge("github", blank, RetentionRequest(retention_days=365))
+        assert e.value.extra["reason"] == "scope_required"
+        sent = sc.merge(
+            "github", blank, RetentionRequest(retention_days=365, retention_scope="all")
+        )
+        assert (sent.retention_days, sent.retention_scope) == (365, "all")
 
     def test_out_of_range_days_are_refused(self) -> None:
         blank = StoredControls(sc.defaults("gdrive", SID), "")
@@ -311,6 +327,14 @@ class TestTimesAndBounds:
         files = [f.name for f in sorted(migrations.glob("*.sql")) if creates.search(f.read_text())]
         assert files == [f"{sc.SOURCE_CONTROLS_MIGRATION:03d}_knowledge_source_controls.sql"]
 
+    def test_each_retention_gate_names_its_file(self) -> None:
+        """Fails when a renumbered migration leaves a kind's retention gate waiting on
+        another file."""
+        migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+        assert sc.RETENTION_GATES == {"github": sc.GITHUB_RETENTION_MIGRATION}
+        named = f"{sc.GITHUB_RETENTION_MIGRATION:03d}_github_retention_gate.sql"
+        assert (migrations / named).is_file()
+
     def test_one_instant_compares_equal_however_it_was_read(self) -> None:
         aware = datetime(2026, 11, 4, 11, 15, 0, 456789, tzinfo=UTC)
         naive = aware.replace(tzinfo=None)
@@ -352,3 +376,38 @@ class TestTimesAndBounds:
         from server.knowledge.app import source_governance
 
         assert sc.CHANGES_WINDOW >= source_governance.SETTLE_AFTER + timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("kind", "days", "gated"),
+    [("github", 365, True), ("github", 0, False), ("gdrive", 30, False)],
+)
+def test_retention_on_a_gated_kind_waits_for_the_fleet(
+    monkeypatch: pytest.MonkeyPatch, kind: str, days: int, gated: bool
+) -> None:
+    """Fails when retention on a `github` source is written while a replica that reads
+    the row as unreadable still runs: that replica would block the source's turns."""
+    import asyncio
+
+    from server.auth import machines
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import source_controls
+
+    seen: list[int] = []
+    behind = {sc.GITHUB_RETENTION_MIGRATION}
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        seen.append(migration)
+        return migration not in behind
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    controls = sc.SOURCE_CONTROLS_MIGRATION
+    if gated:
+        with pytest.raises(OverloadedError):
+            asyncio.run(source_controls.require_controls_fleet(kind, days))
+        assert seen == [controls, sc.GITHUB_RETENTION_MIGRATION]
+        behind.clear()
+        seen.clear()
+    asyncio.run(source_controls.require_controls_fleet(kind, days))
+    assert seen == ([controls, sc.GITHUB_RETENTION_MIGRATION] if gated else [controls])

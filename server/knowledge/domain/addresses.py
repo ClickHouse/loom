@@ -21,6 +21,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
+from urllib.parse import unquote
 
 from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.document_access import source_id
@@ -31,6 +32,9 @@ ADDRESS_CHARS_MAX: Final = 2_048  # not a setting: the stored address bound
 ENTITY_KEY_CHARS_MAX: Final = 512  # not a setting: an entity key's bound
 KIND_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 ENTITY_SCHEME: Final = "entity:"
+# The longest canonical entity address: the scheme, a kind of 64 characters (`KIND_RE`), `/`
+# and a key of ENTITY_KEY_CHARS_MAX.
+ENTITY_ADDRESS_CHARS_MAX: Final = len(ENTITY_SCHEME) + 64 + 1 + ENTITY_KEY_CHARS_MAX
 PERSON_KIND: Final = "person"
 # A mirrored item's stored address ends with `#<its source's id>` (`sources.mirror_uri`),
 # the id in its canonical lower-case form: a pattern Python's `re` and RE2 read alike.
@@ -135,6 +139,13 @@ def person_address(principal: str) -> str:
     ValueError("contact_in_clear") for a contact-shaped principal: it has no plain person
     address."""
     return entity_address(PERSON_KIND, principal)
+
+
+def holds_contact(text: str) -> bool:
+    """Whether `text` holds a contact as it stands or percent-decoded once: an address
+    keeps its query byte for byte, and an email in a query value is most often encoded
+    (`?attendee=ada%40example.com`)."""
+    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
 
 
 def is_person_address(address: str) -> bool:

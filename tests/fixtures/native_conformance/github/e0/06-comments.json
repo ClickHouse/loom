@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/graphql",
+    "body": "{\"query\":\"\\nquery($owner: String!, $name: String!, $number: Int!, $last: Int!, $before: String) {\\n  repository(owner: $owner, name: $name) {\\n    issue(number: $number) {\\n      comments(last: $last, before: $before) {\\n        totalCount\\n        pageInfo { hasPreviousPage startCursor }\\n        nodes {\\n          databaseId body url createdAt isMinimized\\n          author { __typename login ... on User { databaseId } ... on Bot { databaseId } }\\n        }\\n      }\\n    }\\n  }\\n}\\n\",\"variables\":{\"owner\":\"acme\",\"name\":\"handbook\",\"number\":3,\"last\":100,\"before\":null}}"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"data\":{\"repository\":{\"issue\":{\"comments\":{\"totalCount\":1,\"pageInfo\":{\"hasPreviousPage\":false,\"startCursor\":\"c0\"},\"nodes\":[{\"databaseId\":9003,\"body\":\"Seen on the main branch.\",\"url\":\"https://github.com/acme/handbook/issues/3#issuecomment-9003\",\"createdAt\":\"2026-01-01T03:00:00Z\",\"isMinimized\":false,\"author\":{\"__typename\":\"User\",\"login\":\"acme-writer\",\"databaseId\":501}}]}}}}}"
+  }
+}

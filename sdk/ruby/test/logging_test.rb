@@ -317,12 +317,14 @@ class LoggingTest < LoomTest
   def with_redact_headers(double)
     logging = Loom::Logging.singleton_class
     logging.send(:alias_method, :redact_headers_of_the_module, :redact_headers)
-    logging.send(:define_method, :redact_headers, &double)
-    yield
-  ensure
-    logging.send(:remove_method, :redact_headers)
-    logging.send(:alias_method, :redact_headers, :redact_headers_of_the_module)
-    logging.send(:remove_method, :redact_headers_of_the_module)
+    begin
+      logging.send(:define_method, :redact_headers, &double)
+      yield
+    ensure
+      logging.send(:remove_method, :redact_headers)
+      logging.send(:alias_method, :redact_headers, :redact_headers_of_the_module)
+      logging.send(:remove_method, :redact_headers_of_the_module)
+    end
   end
 
   def test_the_header_copy_of_the_debug_line_is_not_built_without_a_logger_or_above_debug

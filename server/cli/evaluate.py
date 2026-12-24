@@ -52,7 +52,7 @@ from server.cli._client import (
 )
 from server.cli.demo import explain_http, resolve_identity
 from server.cli.okf import register_okf_cli
-from server.observability.instance import instance_label
+from server.observability.instance import LITE_LABEL_PREFIX, instance_label
 from server.settings import settings
 
 KEY = "payments/retry-policy"
@@ -72,6 +72,18 @@ WORK_S = 180
 NOT_BESIDE_THE_SERVER = (
     "Part two needs to run in Loom's container: "
     'docker compose --project-directory "$HOME/.loom" exec loom loom evaluate memory --part-two'
+)
+NOT_UNDER_LITE = (
+    "Part two does not run under Loom Lite: it opens the stores beside the running server, "
+    "and chDB lets one process open them."
+)
+# Step 6 writes the copy after the run read its namespace. A Standard token is a bot's,
+# whose write carries the label of what its token read, and this build stores no labelled
+# write: the import is refused 422 label_too_wide with cause unstored.
+IMPORTED = (
+    "loom import exits 0 under a person's token: your sign-in, a My coding agent token or "
+    "one from loom mint-token --user-token. A Standard token's import is refused "
+    "label_too_wide"
 )
 
 # The tests replace these module names with a scripted server.
@@ -267,9 +279,9 @@ def _guarded(run: Run) -> str:
     return " (409 PINNED_CONFLICT)"
 
 
-def _shipped(run: Run, *argv: str) -> None:
+def _shipped(run: Run, *argv: str, expected: str = "") -> None:
     """`loom <argv>`, the shipped command, with this run's token. What it prints is shown
-    only when it fails."""
+    only when it fails, after `expected` (by default `loom <command> exits 0`)."""
     parser = argparse.ArgumentParser(prog="loom")
     register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(argv)
@@ -280,7 +292,8 @@ def _shipped(run: Run, *argv: str) -> None:
             code = args.func(args)
         except SystemExit as e:
             code = e.code
-    _want(code == 0, f"loom {argv[0]} exits 0", f"exit {code}: {printed.getvalue()}")
+    expected = expected or f"loom {argv[0]} exits 0"
+    _want(code == 0, expected, f"exit {code}: {printed.getvalue()}")
 
 
 def _portable(run: Run) -> str:
@@ -295,7 +308,7 @@ def _portable(run: Run) -> str:
     with tempfile.TemporaryDirectory(prefix="loom-evaluate-") as bundle:
         _shipped(run, "export", *server, "--namespace", run.namespace, "--out", bundle)
         _shipped(run, "lint", bundle)
-        _shipped(run, "import", bundle, *server, "--namespace", run.copy)
+        _shipped(run, "import", bundle, *server, "--namespace", run.copy, expected=IMPORTED)
     exported, read_back = kept(run.namespace), kept(run.copy)
     same = exported == read_back and read_back["pinned"] is True and read_back["files"] == [FILE]
     _want(same, str({**exported, "pinned": True, "files": [FILE]}), read_back)
@@ -337,7 +350,13 @@ PART_ONE = (
 
 
 def _not_beside_the_server(run: Run, health: dict[str, Any]) -> str:
-    """Why part two cannot run here, '' when it can. Nothing is written."""
+    """Why part two cannot run here, '' when it can. Nothing is written. Under Loom Lite
+    (this shell's `LOOM_STORAGE=chdb`, or a server that `loom lite` labelled `lite:<port>`)
+    it never can: it opens the server's stores in this process."""
+    if settings.storage == "chdb" or str(health.get("instance_label") or "").startswith(
+        LITE_LABEL_PREFIX
+    ):
+        return NOT_UNDER_LITE
     root = Path(settings.code_repos_root).absolute()
     held = root if root.exists() else root.parent
     if health.get("instance_label") != instance_label() or not os.access(held, os.W_OK | os.X_OK):

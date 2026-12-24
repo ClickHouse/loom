@@ -160,8 +160,8 @@ is loaded first and never embedded or ranked
 
 ## 5. Record a task as a run
 
-A run is one agent execution: what it was asked, what it relied on and how it ended.
-Naming the memories a run relied on is the feedback loop: those keys are credited in
+A run is one agent execution: what it was asked, what it used and how it ended.
+Naming the memories a run used is the feedback loop: those keys are credited in
 search ranking, and a later grade can count the outcome against them.
 
 ```python
@@ -174,7 +174,7 @@ async def handle_task(a: Agent) -> None:
             run.final_response = "I don't have the user's seat preference."
         else:
             best = hits[0]
-            run.used(best.memory_key)  # relied on, not merely retrieved
+            run.used(best.memory_key)  # used, not only served
             run.final_response = f"Booked an aisle seat ({best.content_excerpt})"
         await a.memory.set(
             "support/booking/berlin",
@@ -196,7 +196,7 @@ The same two calls are available directly as `a.run.begin(goal=...)` and
 `a.run.complete(run_id, status=..., memories_used=[...], final_response=...)`;
 `run.complete` also takes a `reflection` (what worked, what failed, lessons) that is
 stored as a `reflection` memory. `a.run.get(run_id)` replays a run with what it wrote,
-recalled and cost. [Runs](../features/runs.md) covers reflections, retention and grades.
+was served and cost. [Runs](../features/runs.md) covers reflections, retention and grades.
 
 ## 6. Put it together
 

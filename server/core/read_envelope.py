@@ -112,6 +112,8 @@ LEG_WORDS: Final = {
     "live": "live sources",
     # The linked items a search's `expand` adds to its hits.
     "links_expand": "linked items",
+    # A search's facet value counts over every item that passes its filters.
+    "facet_counts": "facet counts",
     # The sections of a context pack that no search names otherwise.
     "other_namespaces": "other namespaces",
     "working_memory": "working memory",
@@ -155,6 +157,7 @@ REASON_WORDS: Final = {
     "owner": "a connected account read only in its owner's own session",
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
+    "access_lists": "too many access lists to check",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
@@ -327,8 +330,8 @@ class LegCoverage(_NullsLeftOut):
     """One corpus or source a read searched: its state and why."""
 
     # memory, knowledge, profile, conversations, tracker, catalog, skills, code, live,
-    # live:<name>, links_expand (the linked items a search added to its hits), or a
-    # context.pack section's name.
+    # live:<name>, links_expand (the linked items a search added to its hits), a
+    # context.pack section's name, or facet_counts (a search's facet value counts).
     leg: str = Field(min_length=1, max_length=LEG_CHARS)
     state: LegState
     # A `LEG_REASONS` value, or the error code of a leg that failed.

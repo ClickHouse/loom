@@ -985,7 +985,11 @@ async def note_catch_up(
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list is served; an insert whose acknowledgement was lost may still have kept the position
         degradations.partial("code_catch_up", "cursor_write_failed", e)
-        log.warning("catch-up position of %s not kept (non-fatal): %s", namespace, e)
+        log.warning(
+            "catch-up position of %s not confirmed, it may have been kept (non-fatal): %s",
+            namespace,
+            e,
+        )
         return False, "write_failed"
     return True, ""
 
@@ -1140,7 +1144,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     carries none); a chunk hit is its parent row at version 0 (the read held the passage,
     not the row). None for a hit of another plane (a summary, a record, a computed row):
     it is no stored memory row. `hit` is the search's own model: a dumped hit has lost
-    the private version."""
+    its private field `_row_version`."""
     get = _field(hit)
     source = str(get("source") or "fact")
     if source == _PASSAGE_SOURCE:
@@ -1149,7 +1153,7 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
         return Item(MEMORY, *hit_row(hit, namespace), 0)
     if source not in _ROW_SOURCES or not get("memory_key"):
         return None
-    # The private version is the stored row the answer's text came from, when that is
+    # `_row_version` is the stored row the answer's text came from, when that is
     # not the hit's own: a tier row, a governed definition's shared copy, a whole body
     # read after the search.
     version = int(get("_row_version") or get("version") or 0)

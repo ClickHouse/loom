@@ -21,11 +21,12 @@ Pure: no I/O. Every pattern is linear; `dropped` and `note_text` cut a text to `
 from __future__ import annotations
 
 import calendar
+import functools
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
-from typing import Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 from server.memory.domain.decision_statement import premise_text
 from server.memory.domain.graph_quality import has_file_extension
@@ -510,3 +511,14 @@ def sentence(
         day=day if at.year == now.year else f"{day} {at.year}",
         where=label_text(f"{namespace}/{memory_key}", _WHERE_CHARS),
     )
+
+
+def lead(hit: Any) -> str:
+    """What the line of a served hit (a model or its dump) says before the memory's text: the
+    `SHORT` of its newest `names_replaced`, or "" for a hit that has none."""
+    served = hit.get if isinstance(hit, Mapping) else functools.partial(getattr, hit)
+    marks = served("names_replaced", None)
+    if not marks:
+        return ""
+    newest = marks[0]
+    return f"{newest['text'] if isinstance(newest, Mapping) else newest.text}. "

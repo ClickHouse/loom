@@ -30,12 +30,13 @@ from server.memory.api.models_common import (
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
+from server.memory.api.models_replaced import NamesReplacedOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.event_refs import EventFlag
-from server.memory.domain.fact_scope import FactScope, ServeLine
+from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
@@ -107,11 +108,13 @@ class MemorySearchFields(BaseModel):
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
     )
-    # Which rows to read: "private" = the namespace's rows as their writers stored them,
-    # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
-    # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
-    # definition whose term or alias the query names is served first.
-    scope: Literal["private", "shared"] = "private"
+    # Under either, a governed definition whose term or alias the query names is served first.
+    scope: Literal["private", "shared"] = Field(
+        default="private",
+        description="`private` reads the namespace's own rows, whoever wrote them, and `shared` "
+        "the rows promoted to its shared layer; `private` is not about privacy. A private note "
+        "is one saved with `private: true`.",
+    )
     # "this" reads input.namespace only; "all_mine" also the caller's own
     # namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
     # "taken_up" reads input.namespace as "this" does and answers up to three hits of
@@ -162,7 +165,7 @@ class MemorySearchFields(BaseModel):
     # lives in tags ("kind:lesson", "source:…") reads it from the hit instead
     # of one memory.get per hit.
     include_tags: bool = False
-    # Carry each hit's reliance counters on the response —
+    # Carry each hit's usage counters on the response —
     # `reinforcement_count` (the folded rank signal), `used_count` (an agent's
     # label: memory.outcome used / run.complete memories_used),
     # `used_cited_count` (memory.ask's own credit for citing the key),
@@ -186,7 +189,7 @@ class MemorySearchFields(BaseModel):
     include_superseded: bool = False
     # `status='proposed'` rows (facts on trial; a human
     # administrator accepts one, no policy does) are served only here, when
-    # asked. A run that opts in and relies on one names it in run.complete's
+    # asked. A run that opts in and uses one names it in run.complete's
     # memories_used, so a later run.grade can count the outcome against it.
     include_proposed: bool = False
     # Carry per-hit `explanation` and `score_components`: only `true` does; unset and
@@ -563,11 +566,13 @@ class MemorySearchFields(BaseModel):
     # exposure ledger and the query node name it; no leg filters on it.
     _reader_session_id: str | None = None
     # Internal: the line of work context.pack serves (`serve_line.current_serve_line`), set
-    # by a pack alone. The undecided hits leave before the verdict, and until then none
-    # takes another hit with it (`memory_stage.may_be_undecided`); a taken-up hit off the
-    # line, or undecided, gives its place to the next one before the cut to
-    # `TAKEN_UP_HITS`; and a computed row or a digest rests on the memories the pack serves
-    # (`pack_rule.rule_of`). None (every other search) answers every hit, labelled.
+    # by a pack alone. No leg reads a private note of another namespace
+    # (`filters.leg_input`), so an `all_mine` search ranks none; the undecided hits leave
+    # before the verdict, and until then none takes another hit with it
+    # (`memory_stage.may_be_undecided`); a taken-up hit off the line, or undecided, gives its
+    # place to the next one before the cut to `TAKEN_UP_HITS`; and a computed row or a digest
+    # rests on the memories the pack serves (`pack_rule.rule_of`). None (every other search)
+    # answers every hit, labelled.
     _serve_line: ServeLine | None = None
     # Internal: the `repo:` tags of the checkout an automatic surface serves
     # (`request_repo.current_request_repos`). A row tagged only with other repositories
@@ -577,6 +582,14 @@ class MemorySearchFields(BaseModel):
     # `private_results` (`search.private`). An op that serves them sets it; any other
     # in-process search never sees one it did not ask for.
     _private_notes: bool = False
+    # Internal: True marks each hit that names what a replaced decision was about
+    # (`guidance.flag_replaced`). An op that serves the mark sets it; memory.ask and any
+    # other in-process search read none.
+    _names_replaced: bool = False
+    # Internal: why this search ranks a memory below the others (`settled_first`). Set by
+    # memory.search and search.query, less the reasons whose memories the call asks for;
+    # empty for any other in-process search, whose order these reasons do not change.
+    _ranks_settled: frozenset[RankReason] = frozenset()
     # Internal: the private notes a read of another namespace takes or leaves out
     # (`SearchQuery.private_tag`).
     _private_tag: str | None = None
@@ -652,7 +665,9 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOptional):
+class _MemorySearchHit(
+    DecisionTrustOptional, KindStateOptional, PrivateNoteOptional, NamesReplacedOptional
+):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not
@@ -679,7 +694,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOpti
         # Only a row the namespace's protection covers says so.
         if not self.protected:
             data.pop("protected", None)
-        # Same rule for the reliance counters (`include_usage`).
+        # Same rule for the usage counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
                 data.pop(name, None)
@@ -781,6 +796,9 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOpti
     # A refuted or set-aside row: `code_change.rank_down` moves it below current rows of
     # equal relevance as it moves a row whose code changed; it stays findable.
     _kind_ranked_down: bool = False
+    # Undecided, or applies elsewhere than where the caller works (`settled_first`):
+    # `code_change.rank_down` moves it as it moves a refuted row; it stays findable.
+    _elsewhere_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
     # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
@@ -843,8 +861,8 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional, PrivateNoteOpti
     # add a flat 1.0). After an external reranker that changed the order it is
     # the pool's score for the rank the row now holds, its own in
     # score_components.rank_score_pre_rerank; a kept order changes no score. A
-    # row moved down for stale code (score_components.code_changed_places) scores
-    # between its new neighbours; a decision loom_search merges in keeps its own.
+    # row moved down (score_components.code_changed_places, not_here_places, ...)
+    # scores between its new neighbours; a decision loom_search merges in keeps its own.
     # A key's newest row in a better-ranked row's place (score_components.newest_of_key)
     # scores as that place, above its own by score_components.newest_of_key_lift.
     # For the per-component decomposition read score_components (explain=true).
@@ -1146,7 +1164,7 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # The embedding model the query was embedded with.
     embedding_model: str
     # Protocol nudge, set only when the call carried a run_id: how to report
-    # which of these hits the agent relied on (run.complete memories_used).
+    # which of these hits the agent used (run.complete memories_used).
     # A description is read once; a field on the response is read every call.
     next: str = ""
     # The identity's working-memory blocks, rendered as markdown, when the

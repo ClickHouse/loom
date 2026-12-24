@@ -85,11 +85,12 @@ await tools.close();
   `definitions()` before `load()` raises.
 - `instructions` is the text the server's `initialize` answered with: how to use the
   toolset's tools and, for a caller with a token, the caller's authored profile. It holds
-  no memories recalled at session start, which the server adds for other MCP clients: the
-  helper reads memory through its own calls, which carry the Agent's audience. An MCP
-  client's host gives it to its model, and the server records the handshake as a read of
-  the profile, so put it in the model's system prompt. For an Agent with an audience it
-  raises `LoomError`: the profile is the caller's own, which no audience narrows.
+  none of the memories served at session start, which the server adds for other MCP
+  clients: the helper reads memory through its own calls, which carry the Agent's
+  audience. An MCP client's host gives it to its model, and the server records the
+  handshake as a read of the profile, so put it in the model's system prompt. For an Agent
+  with an audience it raises `LoomError`: the profile is the caller's own, which no
+  audience narrows.
 - The connection runs as the Agent. The Agent's name is the MCP client name, which the
   server takes as the connection's agent for its writes and ledger rows, lower-cased with
   each run of other characters made one hyphen, and `codex-mcp-client` taken as `codex`.
@@ -1609,7 +1610,7 @@ await agent.invoke("Which seat should I pick for my trip?");
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
 - **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
   **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager injects no context at all; a hit below the floor
+  a weak match, so the Memory Manager adds no context at all; a hit below the floor
   in a response that does not abstain is left out too. Each entry's metadata carries
   `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
 

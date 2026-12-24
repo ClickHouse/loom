@@ -89,8 +89,10 @@ _temp_dir: Path | None = None
 
 
 class ChdbUnavailable(RuntimeError):
-    """The installed chDB cannot run Loom: missing, or older than `MIN_CHDB_CORE`.
-    `reason` is the message, in Loom's words: it quotes no engine text."""
+    """chDB cannot do what Loom asks: it is missing or older than `MIN_CHDB_CORE`, lacks
+    what Loom uses, another process holds the data directory, or a statement names a login,
+    which its one user would ignore. `reason` is the message, in Loom's words: it quotes no
+    engine text."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -159,9 +161,7 @@ def _start_refusal(e: BaseException, path: Path) -> ChdbUnavailable | None:
     None. The text is read here and kept nowhere."""
     text = str(e)
     if f"Code: {DIRECTORY_LOCKED}." in text:
-        return ChdbUnavailable(
-            f"another process has {path} open: Loom Lite is already running there"
-        )
+        return ChdbUnavailable(f"another process (such as Loom Lite) has {path} open")
     # The driver includes the connection string, with embedded_keeper=1, in every
     # open failure. Only an unrecognized option points to an older engine.
     if "Unknown option" in text:

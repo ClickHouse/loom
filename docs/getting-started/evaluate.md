@@ -163,8 +163,8 @@ found a lesson. A patch score measures whether it completed the work.
 when you investigate why outcomes differ.
 
 1. **Choose tasks from the repository's history.** Include a task that depends on
-   an earlier decision, one with an outdated lesson, and one with no useful prior
-   memory. Record the starting commit, issue text, and required tests for each.
+   an earlier decision, one with a lesson whose code changed, and one with no
+   useful prior memory. Record the starting commit, issue text, and required tests for each.
 2. **Freeze what the agent can know.** Give the memory-enabled runs only lessons
    available before the task started. Give both runs a source snapshot of the
    starting commit or a repository containing only that commit and its
@@ -174,7 +174,7 @@ when you investigate why outcomes differ.
    For a comparison of memory alone, index the same source in both setups and
    keep the model, ordinary tools, and budgets fixed. Give each setup its own
    memory scope and credentials. Start the baseline with an empty store and
-   verify that its code lookups and hook-injected context contain no saved
+   verify that its code lookups and the context its hooks add contain no saved
    lessons. When a tool changes search or capture too, compare the complete
    setups.
 3. **Use fresh sessions and separate workspaces.** Start both runs at the recorded
@@ -199,8 +199,8 @@ For an illustrative six-task pilot, count the paired outcomes like this.
 
 The memory run passes 4 of 6 tasks and the baseline passes 3 of 6. Inspect the
 tasks where the two runs disagree. If the baseline-only pass came from the
-task with an outdated lesson, check whether the agent relied on that lesson
-before editing the code. Repeat representative tasks to see whether the same
+task with the lesson whose code changed, check whether the agent used that
+lesson before editing the code. Repeat representative tasks to see whether the same
 pattern holds across fresh sessions.
 
 For a purchase or rollout decision, set your acceptance threshold before running

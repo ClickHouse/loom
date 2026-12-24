@@ -157,6 +157,14 @@ def retry_may_pass(e: BaseException) -> bool:
     return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
 
 
+def store_wide(e: BaseException) -> bool:
+    """Whether a failure is the store's, which no item causes: it does not answer
+    (`no_answer`), or is in a state of its own that clears by itself
+    (`is_passing_state`). Any other failure a retry may pass is a statement past its
+    deadline, which an item's own size can cause at every pass."""
+    return no_answer(e) or is_passing_state(e)
+
+
 async def clickhouse_answers() -> bool:
     """ClickHouse answers a trivial query now."""
     from server.core.ch import get_client
@@ -227,25 +235,54 @@ _CHDB_THROW_IF_START = re.compile(r"Code: 395\. DB::Exception: ")
 _THROW_IF_END = re.compile(r"[.:](?:\s|$)")
 
 
-# A password in a CREATE or ALTER USER that a message quotes: each `BY '<password>'`
-# after its IDENTIFIED, escaped quotes and all. The closing quote is optional: a syntax
-# error quotes the statement cut to 160 characters, which can end inside the literal.
+# A string literal a message quotes, escaped quotes and all. The closing quote is
+# optional: a syntax error quotes the statement from where parsing failed, cut to 160
+# characters, which can end inside the literal.
+_LITERAL = r"'(?:[^'\\]|\\.)*'?"
+# The passwords such a quote can carry. In a CREATE or ALTER USER: each `BY '<password>'`
+# after its IDENTIFIED, and after each authentication type that takes a password or its
+# hash, for a quote that starts past the IDENTIFIED. In a named collection: its `password`
+# key.
 _IDENTIFIED = re.compile(r"\bIDENTIFIED\b", re.IGNORECASE)
-_BY_LITERAL = re.compile(r"\b(BY\s+)'(?:[^'\\]|\\.)*'?", re.IGNORECASE)
+_BY_LITERAL = re.compile(rf"\b(BY\s+){_LITERAL}", re.IGNORECASE)
+_SECRET_AUTH_TYPES = (
+    "plaintext_password",
+    "sha256_password",
+    "double_sha1_password",
+    "bcrypt_password",
+    "scram_sha256_password",
+    "sha256_hash",
+    "double_sha1_hash",
+    "bcrypt_hash",
+    "scram_sha256_hash",
+)
+_AUTH_TYPE_BY_LITERAL = re.compile(
+    rf"\b((?:{'|'.join(_SECRET_AUTH_TYPES)})\s+BY\s+){_LITERAL}", re.IGNORECASE
+)
+_PASSWORD_KEY = re.compile(rf"\b(password\s*=\s*){_LITERAL}", re.IGNORECASE)
+
+
+def cut_passwords(line: str) -> str:
+    """`line` with each password literal a quoted statement holds replaced by `'…'`:
+    each `BY` literal past the first IDENTIFIED or after a password authentication type,
+    and each `password = ` literal. Any other literal stays, but one that follows a
+    password literal the quote cut short goes with the rest of the line."""
+    if found := _IDENTIFIED.search(line):
+        line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
+    line = _AUTH_TYPE_BY_LITERAL.sub(r"\1'…'", line)
+    return _PASSWORD_KEY.sub(r"\1'…'", line)
 
 
 def error_line(e: BaseException, limit: int | None = 200) -> str:
     """The first line of an error a person can read, at most `limit` characters
     (None: all of it): without the driver's prefix and the URL it appends, and
-    with the literal after each `BY` past the first IDENTIFIED replaced by `'…'`
-    before the line is shortened, or the exception's type when it has no text."""
+    with each password a quoted statement holds cut out (`cut_passwords`) before
+    the line is shortened, or the exception's type when it has no text."""
     lines = str(e).splitlines()
     if not lines:
         return type(e).__name__
     line = _DRIVER_PREFIX.sub("", lines[0]).split(" (for url")[0]
-    if found := _IDENTIFIED.search(line):
-        line = line[: found.end()] + _BY_LITERAL.sub(r"\1'…'", line[found.end() :])
-    return line[:limit]
+    return cut_passwords(line)[:limit]
 
 
 def error_code(e: BaseException | str) -> int | None:
@@ -296,4 +333,5 @@ __all__ = [
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "store_wide",
 ]

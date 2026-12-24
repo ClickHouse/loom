@@ -1,8 +1,10 @@
 """The reads behind a person's private notes: the namespaces a person owns, whether one holds
-a note about a team, and the heads it holds under a note's key."""
+a note about a team, the heads it holds under a note's key, every text its notes had, and
+which keys a namespace holds."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from typing import Any
 
@@ -10,12 +12,20 @@ from server.core import label_scope, pg, pg_registry
 from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.naming import SENTINEL
+from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.domain.expire_reasons import MOVED_TO_TEAM
+from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import pg_memory
+from server.memory.store.reads import namespace_version
+from server.memory.store.rows import read_memory_value
 
-# not a setting: rows come oldest first and `server.memory.app.private_notes.home_of`
-# takes the first one the person owns, so the bound drops only newer namespaces, unless
-# this many older names have one of the prefixes but not the person's own form
+log = logging.getLogger(__name__)
+
+# not a setting: rows come oldest first and the home is the first row `person_owns` passes
+# (`server.memory.app.private_notes.home_of`), so the bound drops only namespaces newer
+# than the home, unless this many older names have one of the prefixes but not the
+# person's own form
 _OWNED_MAX = 20
 
 _OWNED_SQL = f"""
@@ -53,6 +63,28 @@ _TAGGED_SQL = """
 SELECT 1 AS held FROM loom.memory
 WHERE org = {org:String} AND /*label*/ AND has(tags, {tag:String})
 LIMIT 1
+"""
+
+# Any version of any identity answers: a deleted memory's key is still its namespace's.
+_KEYS_SQL = """
+SELECT memory_key FROM loom.memory
+WHERE org = {org:String} AND /*label*/ AND memory_key IN {keys:Array(String)}
+LIMIT 1 BY memory_key
+"""
+
+# not a setting: the texts one read of a person's notes indexes inside the private echo's
+# one-second wait (`private_echo._READ_S`) and its cache of 200 people; past it the oldest
+# go unread, and the read logs it
+_TEXTS_MAX = 20_000
+# Every text of every note, deleted ones too, each with the newest version that holds it.
+_TEXTS_SQL = f"""
+SELECT memory_key, value, toStringCutToZero(content_sha256) AS content_sha256, version,
+       expire_reason
+FROM loom.memory_versions
+WHERE org = {{org:String}} AND /*label*/ AND arrayExists(t -> startsWith(t, {{tag:String}}), tags)
+ORDER BY version DESC
+LIMIT 1 BY memory_key, content_sha256
+LIMIT {_TEXTS_MAX}
 """
 
 
@@ -109,3 +141,54 @@ async def heads(
         key=lambda r: int(r["version"]),
         reverse=True,
     )
+
+
+async def keys_held(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
+    """The keys among `keys` a memory of `namespace` has, any user's and any session's,
+    deleted ones too, current at the last commit."""
+    if pg.enabled():
+        found = await pg_memory.live_key_heads(
+            org, namespace, keys, scope=WHOLE_NAMESPACE, deleted=True
+        )
+        return {str(r["memory_key"]) for r in found}
+    params = {"org": org, "keys": list(keys)}
+    sql = label_scope.fill(_KEYS_SQL, label_scope.every_row(namespace), params)
+    with query_step_tag("private_keys"), sequential_reads():
+        rows = await query_all_sliced(get_client(), sql, params, "keys")
+    return {str(r["memory_key"]) for r in rows}
+
+
+async def newest_version(org: str, namespace: str) -> int:
+    """What stands while no memory of `namespace` changes, current at the last commit."""
+    if pg.enabled():
+        return await pg_memory.newest_version(org, namespace)
+    with sequential_reads():
+        return await namespace_version(org, namespace)
+
+
+async def texts(org: str, namespace: str) -> tuple[list[tuple[str, Any]], list[Any]]:
+    """The key and the value of every text a private note of `namespace` has or had, the
+    newest `_TEXTS_MAX` of them, less those that moved to the team; and the values of those,
+    which are the team's."""
+    # Read first: a revision that lands in between is in both reads, not in neither.
+    committed = (
+        await pg_memory.tagged_revisions(org, namespace, PRIVATE_TO, limit=_TEXTS_MAX)
+        if pg.enabled()
+        else []
+    )
+    params = {"org": org, "tag": PRIVATE_TO}
+    sql = label_scope.fill(_TEXTS_SQL, label_scope.every_row(namespace), params)
+    with query_step_tag("private_echo"), sequential_reads():
+        rows: list[dict[str, Any]] = await get_client().query_all(sql, params=params)
+    if len(rows) >= _TEXTS_MAX:  # the log names no person, so neither the namespace
+        log.warning("a person has over %d private note texts: the oldest are not read", _TEXTS_MAX)
+    rows = sorted([*rows, *committed], key=lambda r: int(r["version"]))
+    private: list[tuple[str, Any]] = []
+    moved: list[Any] = []
+    for r in {(r["memory_key"], r["content_sha256"]): r for r in rows}.values():
+        value = read_memory_value(r["value"])
+        if r["expire_reason"] == MOVED_TO_TEAM:
+            moved.append(value)
+        else:
+            private.append((str(r["memory_key"]), value))
+    return private, moved

@@ -283,7 +283,7 @@ def _judged(
         elif head is None:
             at = None
         else:
-            at = {"version": head.version, "content_sha256": head.content_sha256}
+            at = plans.row_read(head)
         why = plan_rules.stale_reason(item, at, answers)
         if why:
             stale.append(plan_rules.outcome(item["item"], plan_rules.ITEM_STALE, reason=why))

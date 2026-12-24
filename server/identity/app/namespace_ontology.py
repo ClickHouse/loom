@@ -29,7 +29,7 @@ import logging
 import shlex
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -45,6 +45,7 @@ from server.core.ch import get_client, query_step_tag, sequential_reads
 from server.core.datetimes import ago, iso_utc_ms, naive_utc_now_seconds, to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.repo_base import _CHClient
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
@@ -1461,8 +1462,9 @@ def register_audit_subject(
     input: NamespaceRegisterOntologyInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """Before and after of the entry, never its free text, a code path or a writer's name:
-    loom.audit_log outlives erasures. The description and usage notes as their sha256 and
-    length, the attributes as their shape and a digest, and the code refs as their count
+    loom.audit_log outlives erasures. The description and usage notes as their length
+    alone, since a hash of a short text confirms a guess of it, the attributes as their
+    shape and a digest, and the code refs as their count
     and a digest of the id forms the writer reads beside the count of the others. A write
     never changes the refs its writer cannot read, so an equal digest means the refs were
     kept, and none of a repository the writer may not read can be guessed from it.
@@ -1507,9 +1509,7 @@ def _audited(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "aliases": list(entry.get("aliases") or []),
         "attributes": shape,
         "attributes_sha256": sha256(canonical.encode()).hexdigest(),
-        "description_sha256": sha256(description.encode()).hexdigest(),
         "description_chars": len(description),
-        "usage_notes_sha256": sha256(notes.encode()).hexdigest(),
         "usage_notes_chars": len(notes),
         "code_refs_count": len(declared) + hidden,
         "code_refs_sha256": sha256("\n".join([*declared, f"hidden={hidden}"]).encode()).hexdigest(),
@@ -1775,6 +1775,14 @@ async def kind_namespaces(org: str, kind: str) -> tuple[str, ...]:
     if hit[1]:
         degradations.partial("identity", "entity_namespaces_capped")
     return hit[0]
+
+
+async def next_entity_namespace(
+    org: str, namespace: str, refused: Collection[str], *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """The first `(org, namespace)` after (`org`, `namespace`) holding an entity kind,
+    leaving out the orgs `refused` lists; None past the last."""
+    return await store.next_entity_namespace(org, namespace, refused, ch=ch)
 
 
 async def snapshot_or_none(org: str, namespace: str) -> OntologySnapshot | None:

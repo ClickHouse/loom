@@ -20,6 +20,7 @@
   "reads": [
     "assistant.ask",
     "curator.status",
+    "entity.suggestions",
     "erasure.export",
     "erasure.speaker_preview",
     "instance.bundle.get_part",

@@ -3684,6 +3684,7 @@ describe("a source's retention", () => {
     ["slack", "No retention: kept while Slack has them"],
     ["notion", "No retention: kept while Notion has them"],
     ["linear", "No retention: kept while Linear has them"],
+    ["github", "No retention: kept while GitHub has them"],
   ])("labels a %s source with no retention", async (kind, label) => {
     sources.listKnowledgeSources.mockResolvedValue(listed({ kind, retention_days: 0 }));
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
