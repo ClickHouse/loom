@@ -69,7 +69,7 @@ _STATE_RE = re.compile(
     r"(?:(?:is|are|has|have|does|do)(?:n['’]t)?|can(?:['’]t|not)?|will|won['’]t)\b)",
     re.IGNORECASE,
 )
-_OWN_RE = re.compile(r"\b(?:I|my|me|mine|[Tt]he user)\b")
+_OWN_RE = re.compile(r"\b(?:I|my|me|mine|the user)\b", re.IGNORECASE)
 # Nearly every extracted fact says "The user …", so the word tells no two facts apart.
 _ASKER = {"user"}
 
@@ -126,9 +126,17 @@ class Assumption:
         return hit_row_key(row, self.namespace) in self.later
 
     def among(self, rows: Iterable[Any]) -> Assumption | None:
-        """With the later rows the window still holds; None when it holds none."""
-        shown = frozenset(hit_row_key(m, self.namespace) for m in rows if self.holds(m))
-        return replace(self, later=shown) if shown else None
+        """With the later rows the window still holds. None when it holds none, and when the
+        recording memory left it or no longer says the words: a later memory can retire a
+        fact and mask the sentence of a digest, and the model could not check a key it is
+        told of but not shown."""
+        keyed = [(hit_row_key(m, self.namespace), m) for m in rows]
+        shown = self.later.intersection(key for key, _ in keyed)
+        recorded = any(
+            key == self.recorded_by and words_restated(self.given, m.content_excerpt or "")
+            for key, m in keyed
+        )
+        return replace(self, later=shown) if shown and recorded else None
 
     def heading(self) -> str:
         """The lines above the later rows. The clause is the caller's own text, which the
@@ -150,14 +158,15 @@ def instruction(*, unrecorded: bool) -> str:
         " FIRST LINE OF YOUR REPLY: `Premise: <what the question takes as given> — <verdict>`. "
         "This verdict decides over every premise rule above: a premise a memory records can "
         "still be out of date. The lines under the question quote what it takes as given, name "
-        "the memory that recorded it and print the memories dated after that one. Judge only "
-        "the quoted words, and ask one thing of each later memory: can it be true at the same "
-        "time as the quoted words? It need not mention them: it conflicts when it gives another "
-        "value, ends or replaces what they rest on, or puts the person in a situation they "
-        "exclude. When one conflicts, the verdict is `outdated — ` followed by ONE sentence "
-        "that says what that later memory records, its date and its [memory_key], and what it "
-        "changes about the quoted words; when two later memories disagree, the newer one "
-        "decides. When every later memory can be true together with the quoted words, the "
+        "the memory that recorded it and print the memories dated after that one. Any order "
+        "stated above holds within each of the two lists of memories, not across them. Judge "
+        "only the quoted words, and ask one thing of each later memory: can it be true at the "
+        "same time as the quoted words? It need not mention them: it conflicts when it gives "
+        "another value, ends or replaces what they rest on, or puts the person in a situation "
+        "they exclude. When one conflicts, the verdict is `outdated — ` followed by ONE "
+        "sentence that says what that later memory records, its date and its [memory_key], and "
+        "what it changes about the quoted words; when two later memories disagree, the newer "
+        "one decides. When every later memory can be true together with the quoted words, the "
         "verdict is `supported`: a later memory about another matter, the age of a memory and "
         "the lack of a newer confirmation are no reason for doubt, so answer as asked and "
         "mention none of them. "

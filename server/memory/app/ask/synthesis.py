@@ -635,6 +635,11 @@ async def _synthesize(
         text = fold_count_answer(text)
     if _option_lines(question) >= 2:
         text = _reconciled_option(text, question, memories, structured_mode=structured_mode)
+    if premise.verdict == "outdated":
+        # After the fold, which moves the ANSWER line to the front and adds the keys its items
+        # cite: a key there does not say that the answer tells of the change.
+        key = "" if structured_mode else premise.key
+        text, _ = _pl.apply(text, premise.verdict, premise.sentence, key)
     return text[:hard_cap]
 
 

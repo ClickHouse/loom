@@ -13,7 +13,6 @@ from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _by_keys, _keys_of
 from server.memory.domain.assumption import LATER_ROWS, Assumption
-from server.memory.domain.search_types import hit_row_key
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -133,17 +132,14 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
 
 
 def _shown_assumption(run: _AskRun) -> Assumption | None:
-    """The run's assumption with the later rows the settled window holds. None when it holds
-    none, and when a check after the comparison (the tag belt, the authority, the similarity
-    knee) took the recording memory out of the pool: its key is not named then."""
+    """The run's assumption as the settled window holds it (`Assumption.among`): the tag
+    belt, the authority, the similarity knee, the token budget and the final superseded pass
+    each run after the comparison and can take a row out."""
     assumption = run.assumption.among(run.memories) if run.assumption else None
-    if assumption is None or not any(
-        hit_row_key(m, assumption.namespace) == assumption.recorded_by for m in run.ranked
-    ):
-        return None
-    # Which rows the prompt holds, by session. Never the clause: it is the caller's text.
-    rows = sorted(f"{row.session_id}:{row.memory_key}" for row in assumption.later)
-    logger.info("%s %s", LATER_ROWS, " ".join(rows))
+    if assumption:
+        # Which rows the prompt holds, by session. Never the clause: it is the caller's text.
+        rows = sorted(f"{row.session_id}:{row.memory_key}" for row in assumption.later)
+        logger.info("%s %s", LATER_ROWS, " ".join(rows))
     return assumption
 
 

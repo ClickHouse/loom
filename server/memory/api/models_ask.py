@@ -440,8 +440,9 @@ class MemoryAskOutput(AudienceEcho):
     # question presupposes something a trusted memory contradicts, the key of
     # that memory and a one-line note ("question presupposes: ...; [key]
     # records: ..."); the synthesizer was told to hold the trusted fact and
-    # correct the premise. Under `premise_verdict` "outdated", the later memory the
-    # answer opens with. Empty when no conflict, no trusted rows, or off.
+    # correct the premise. Under `premise_verdict` "outdated", the later memory that
+    # the answer's first sentence cites, "" when it cites none. Otherwise empty when
+    # no conflict, no trusted rows, or off.
     premise_conflict: Annotated[str, CONTENT] = ""
     # One line naming the presupposition and what the trusted or later memory
     # records; empty when no conflict was found.

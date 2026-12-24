@@ -9,7 +9,7 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from itertools import chain, islice, zip_longest
 from typing import Any
 
@@ -63,6 +63,7 @@ from server.memory.app.ask.supersession import (
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
 from server.memory.domain.ask_definitions import is_definition
+from server.memory.domain.ask_timeline import question_date
 from server.memory.domain.assumption import (
     LATER_READ,
     MAX_LATER,
@@ -696,30 +697,30 @@ async def _complete_facets(run: _AskRun) -> None:
 
 def _comparable(row: Any, last_day: str) -> bool:
     """Whether a row can record an assumption or come after the one that did: a fact, chunk
-    or summary with a date up to `last_day` ("" for no bound), not the assistant's own, and
-    no definition, since no date decides between two of those."""
-    date = _recorded_date(row)
+    or summary with a date up to `last_day`, not the assistant's own, and no definition,
+    since no date decides between two of those."""
+    dated = _recorded_date(row)
     return (
         row.source in ("fact", "chunk", "summary")
-        and date != "undated"
-        and not (last_day and date[:10] > last_day)
+        and dated != "undated"
+        and dated[:10] <= last_day
         and not _is_assistant_row(row)
         and not is_definition(row)
     )
 
 
-async def _dated_after(run: _AskRun, recorded_on: str, observed: datetime | None) -> list[Any]:
+async def _dated_after(run: _AskRun, recorded_on: str, asked_on: date) -> list[Any]:
     """The hits of a search with the assumption's own words over the rows dated after
-    `recorded_on`, up to the day of the request (`observed`). It calls no model: the fast
-    budget plans no query and nothing reranks. [] when it failed, which `degraded` names."""
+    `recorded_on`, up to the day of the request. It calls no model: the fast budget plans no
+    query and nothing reranks. [] when it failed, which `degraded` names."""
     from server.memory.app.search import handle_memory_search
 
     recorded = as_aware_utc(parse_iso_dt(recorded_on))
     if recorded is None:
         return []
     since = recorded + (timedelta(minutes=1) if len(recorded_on) == 16 else timedelta(days=1))
-    until = as_aware_utc(observed + timedelta(days=1, seconds=-1)) if observed else None
-    if until is not None and until < since:
+    until = datetime.combine(asked_on, time(23, 59, 59), UTC)
+    if until < since:
         return []
     try:
         found = await handle_memory_search(
@@ -749,14 +750,14 @@ async def _dated_after(run: _AskRun, recorded_on: str, observed: datetime | None
 
 async def _compare_assumption(run: _AskRun) -> None:
     """Find the memory that recorded what the request takes as given and put the memories
-    dated after it, at most `MAX_LATER`, in the window: `run.assumption` names them for the
-    reader. A request that states nothing, whose words no memory restates, or whose memory
-    has none after it, keeps the prompt it had."""
+    dated after it, at most `MAX_LATER`, in the window with it: `run.assumption` names them
+    for the reader. A request that states nothing, whose words no memory restates, or whose
+    memory has none after it, keeps the prompt it had."""
     if not run.given:
         return
     search_input, namespace = run.search_input, str(run.search_input.namespace)
-    observed = parse_iso_dt(search_input.observation_date)
-    last_day = observed.date().isoformat() if observed else ""
+    asked_on = question_date(observation_date=search_input.observation_date)
+    last_day = asked_on.isoformat()
 
     def user_of(row: Any) -> str:
         # A digest names no user: the leg read it for the request's.
@@ -793,7 +794,7 @@ async def _compare_assumption(run: _AskRun) -> None:
         )
 
     pooled = {hit_row_key(row, namespace): row for row in reversed(run.ranked)}
-    hits = await _dated_after(run, recorded_on, observed)
+    hits = await _dated_after(run, recorded_on, asked_on)
     found = [pooled.get(hit_row_key(hit, namespace), hit) for hit in hits]
     # The search and the pool in turn: the search serves fact rows only, so a chunk or a
     # summary that holds the change is in the pool alone.
@@ -806,7 +807,8 @@ async def _compare_assumption(run: _AskRun) -> None:
     if not later:
         return
     shown = {id(row) for row in run.ranked[: run.window]}
-    added = {id(row): row for row in later.values() if id(row) not in shown}
+    # The recording memory goes in first, so that a token budget cuts the later ones before it.
+    added = {id(row): row for row in (recorder, *later.values()) if id(row) not in shown}
     rest = [row for row in run.ranked if id(row) not in added]
     run.ranked = _insert_at_window(rest, list(added.values()), run.window)
     run.window += len(added)

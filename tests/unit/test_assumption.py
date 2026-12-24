@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.domain import ask_timeline
 from server.memory.domain import assumption as asm
 from tests.unit.memory_ask_world import ask_memory, make_env
 
@@ -190,9 +191,25 @@ async def test_the_search_reads_only_memories_dated_after_the_assumption(world: 
     }
     assert second.model_dump() == {**first.model_dump(), **changed}
     world.pool = [_home()]
-    await world.ask(observation_date="")
+    await world.ask()
     assert world.searches[-1].since == datetime(2024, 1, 11, tzinfo=UTC)
-    assert world.searches[-1].until is None
+
+
+@pytest.mark.asyncio
+async def test_a_request_without_a_date_is_of_today(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return datetime(2024, 6, 1, 15, 30, tzinfo=tz)
+
+    monkeypatch.setattr(ask_timeline, "datetime", Now)
+    ahead = _row("ahead", "The user works in the office on Fridays from July", "2024-07-01")
+    world.pool, world.dated = [_home(), ahead], [_job("today", "2024-06-01")]
+    await world.ask(observation_date="")
+    assert world.later() == ["today"]
+    assert world.searches[-1].until == datetime(2024, 6, 1, 23, 59, 59, tzinfo=UTC)
 
 
 @pytest.mark.asyncio
@@ -228,6 +245,57 @@ async def test_the_recording_memory_is_the_latest_that_restates_the_most(world: 
     await world.ask()
     assert "[again], dated 2024-03-01" in world.prompt
     assert world.later() == ["half", "job"]
+
+
+@pytest.mark.asyncio
+async def test_the_recording_memory_is_in_the_prompt_from_any_rank(world: World) -> None:
+    better = [
+        _row(f"tea{n}", f"The user drinks tea number {n}", "2023-02-01", rank_score=0.9)
+        for n in range(20)
+    ]
+    world.pool, world.dated = [*better, _home()], [_job()]
+    await world.ask()
+    # The window ends before the last of them, so it ended before the recording memory.
+    assert better[-1].content_excerpt not in world.prompt
+    stored = world.prompt.partition("Stored memories:")[2]
+    assert world.later() == ["job"] and _home().content_excerpt in stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told", ["fact", "summary"])
+async def test_a_recording_memory_whose_words_left_the_prompt_is_not_named(
+    world: World, told: str
+) -> None:
+    # The later memory is another value of the same attribute, so it retires the fact, and
+    # the sentence of a digest that restates the fact.
+    france = _row("france", "Dana is a citizen of France", "2024-01-10")
+    digest = _row(
+        "digest", "Dana is a citizen of France. Dana drinks tea.", "2024-01-12", source="summary"
+    )
+    spain = _row("spain", "Dana is a citizen of Spain", "2024-05-02")
+    world.pool = [france, digest] if told == "summary" else [france]
+    world.dated = [spain]
+    await world.ask("Since Dana is a citizen of France, can you list the visa rules?")
+    assert len(world.searches) == 2 and world.later() == []
+    assert spain.content_excerpt in world.prompt and "takes this as given" not in world.prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited", ["[soup] ", "[soup] [job] "])
+async def test_the_change_opens_an_answer_written_with_a_worksheet(
+    world: World, cited: str
+) -> None:
+    changed = "On 2024-05-02 you started a job with office days all week [job]."
+    items = "".join(f"- {key} is what the memory says\n" for key in cited.split())
+    world.env.llm._text = (
+        f"Premise: {GIVEN} — outdated — {changed}\n\n"
+        f"ITEMS:\n{items}TALLY:\nwarm 1\nANSWER: A warm one [soup]"
+    )
+    soup = _row("soup", "The user likes soup", "2024-02-01")
+    world.pool, world.dated = [_home(), soup], [_job()]
+    out = await world.ask("Since I work from home on Fridays, what kind of lunch should I plan?")
+    assert out.answer == f"{changed}\n\nA warm one [soup]" + cited.removeprefix("[soup]").rstrip()
+    assert (out.premise_verdict, out.premise_conflict) == ("outdated", "job")
 
 
 @pytest.mark.asyncio
@@ -309,6 +377,8 @@ async def test_a_request_without_a_user_reads_one_persons_memories(world: World)
     office = _job("office", user_id="priya")
     world.pool, world.dated = [_home()], [office, _job()]
     await world.ask(user_id="-")
+    assert world.later() == ["job"]
+    await world.ask(HOME.replace("I work", "i work"), user_id="-")
     assert world.later() == ["job"]
     # Two users' memories restate it, so nothing says whose the asker's is.
     world.pool = [_home(), _home("home2", user_id="priya")]

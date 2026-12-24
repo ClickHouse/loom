@@ -176,10 +176,13 @@ def read_reply(
 ) -> tuple[str, PremiseLine]:
     """A reply's answer in the order the reader relies on, and the premise line it opened
     with. `later` holds the keys of the memories printed as later than the assumption. An
-    advice request is not `refusable`: an `unsupported` it was not offered is no verdict."""
+    advice request is not `refusable`: an `unsupported` it was not offered is no verdict.
+    An `outdated` sentence is not in the answer: `apply` puts it in front once the answer
+    has its final form."""
     answer, verdict, sentence = split_premise(text, later)
     if verdict is None or (verdict == "unsupported" and not refusable):
         return answer or sentence, NO_LINE
-    key = _cited(sentence, later) if verdict == "outdated" else ""
-    answer, _ = apply(answer, verdict, sentence, key)
-    return answer, PremiseLine(verdict, sentence, key)
+    if verdict == "outdated":
+        return answer, PremiseLine(verdict, sentence, _cited(sentence, later))
+    answer, _ = apply(answer, verdict, sentence)
+    return answer, PremiseLine(verdict, sentence)

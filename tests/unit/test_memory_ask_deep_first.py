@@ -316,6 +316,21 @@ async def test_a_deep_answer_that_is_dropped_takes_its_verdict_with_it(
     assert (out.premise_verdict, out.premise_conflict) == ("outdated", "m2")
 
 
+@pytest.mark.parametrize("verdict", ["outdated", "supported"])
+async def test_a_deep_answer_served_after_an_excerpt_call_keeps_its_own_verdict(
+    env, monkeypatch, verdict: str
+) -> None:
+    # Neither answer cites a memory, so the excerpt call runs and the deep answer stays.
+    _remembers_a_change(monkeypatch)
+    outdated = f"{_PREMISE} — outdated — You started an office job.\n\nPack a lunch."
+    supported = f"{_PREMISE} — supported\n\nCook a soup."
+    replies = (supported, outdated) if verdict == "outdated" else (outdated, supported)
+    env.llm = _TwoAnswers(*replies)
+    out = await _ask(query=_HOME, depth="raw", deep_first=True)
+    assert len(env.llm.synth_calls()) == 2
+    assert (out.deep_first, out.depth, out.premise_verdict) == ("deep_failed", "raw", verdict)
+
+
 async def test_the_strong_model_compares_what_the_cheap_one_did(env, monkeypatch) -> None:
     import server.llm.client as llm_client
     import server.observability.budget as budget

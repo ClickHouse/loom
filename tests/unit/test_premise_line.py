@@ -170,9 +170,8 @@ PLAN = "Pack a lunch for the office."
 def test_an_outdated_premise_opens_the_answer_with_the_later_memory(line: str) -> None:
     text = f"{line}\n\n{PLAN}"
     assert pl.split_premise(text, LATER) == (PLAN, "outdated", CHANGED)
-    answer, premise = pl.read_reply(text, LATER)
-    assert answer == f"{CHANGED}\n\n{PLAN}"
-    assert premise == pl.PremiseLine("outdated", CHANGED, "new_job")
+    assert pl.read_reply(text, LATER) == (PLAN, pl.PremiseLine("outdated", CHANGED, "new_job"))
+    assert pl.apply(PLAN, "outdated", CHANGED, "new_job")[0] == f"{CHANGED}\n\n{PLAN}"
     # A prompt that printed no later memory offered no such verdict.
     assert pl.split_premise(text) == (text, None, "")
 
@@ -200,8 +199,8 @@ def test_the_word_outdated_is_a_verdict_only_in_its_place(line: str, verdict: st
 )
 def test_the_key_is_that_of_a_later_memory_or_empty(sentence: str, key: str) -> None:
     reply = f"Premise: you work from home on Fridays — outdated — {sentence}\n\n{PLAN}"
-    answer, premise = pl.read_reply(reply, LATER)
-    assert answer == f"{sentence}\n\n{PLAN}" and premise.key == key
+    assert pl.read_reply(reply, LATER) == (PLAN, pl.PremiseLine("outdated", sentence, key))
+    assert pl.apply(PLAN, "outdated", sentence, key)[0] == f"{sentence}\n\n{PLAN}"
 
 
 def test_an_answer_that_opens_with_the_change_is_left_alone() -> None:
