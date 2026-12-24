@@ -94,8 +94,8 @@ async def test_a_found_own_document_still_waits_for_the_plan(
 async def test_under_the_postgres_authority_the_own_document_is_read_after_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """There they run one after the other, so a get takes no second connection from the
-    smaller pool (`pg_pool_max_size`)."""
+    """There the own read waits for the plan, so the two never hold connections of the
+    smaller pool (`pg_pool_max_size`) at once."""
     order: list[str] = []
 
     async def prepare(*_: Any, **__: Any) -> Any:
