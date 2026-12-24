@@ -1096,10 +1096,14 @@ their contents. Use a separate empty path for the compiler checkout, or point
 primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
 link, one that `scip_checkout_dir` links to even while it is missing, or one another entry
 names as its `scip_checkout_dir` is refused before any Git command. So is such a tier when
-`scip_checkout_dir` ends in `.` or `..`, which would put its directory in the checkout. Any
+`scip_checkout_dir` ends in `.` or `..`, which would put its directory in the checkout. When
+entries share one `scip_checkout_dir`, only the first of them that may run a tier beside it
+runs that tier, since each works under a lock of its own; give the others a checkout. Any
 tier's checkout, the entry's `scip_checkout_dir` included, is refused when it holds the
-checkout or the mirror of any entry, when it is the filesystem root and when its path goes up
-by `..` from something that is not a directory. The mirror may be the checkout's own `.git`.
+checkout or the mirror of any entry, when it is the filesystem root and when its path, or the
+target of a link on it, goes up by `..` from something that is not a directory. An entry the
+server could not use (`loom.code.repos_config_errors`) counts with the checkout and the mirror
+it names or would get. The mirror may be the checkout's own `.git`.
 The Loom checkout this host runs from may hold what is under its `var/`, except as a JVM
 checkout, which is cleaned.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
