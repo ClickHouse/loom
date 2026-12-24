@@ -191,7 +191,10 @@ class ReadService:
         self._by_org: dict[str, int] = {}
 
     @asynccontextmanager
-    async def _slot(self, org: str) -> AsyncIterator[None]:
+    async def slot(self, org: str) -> AsyncIterator[None]:
+        """Hold one of the worker's read slots and one of `org`'s, or refuse
+        `overloaded` when either is full. Every read, listing, watch and live operation
+        takes one, so the bytes they admit at once stay under the startup bound."""
         if (
             self._total >= self._limits.concurrent
             or self._by_org.get(org, 0) >= self._limits.concurrent_per_org
@@ -233,7 +236,7 @@ class ReadService:
             deadline = asyncio.get_running_loop().time() + min(
                 self._limits.timeout_seconds, expires_at - time.time()
             )
-            async with self._slot(binding.org), asyncio.timeout_at(deadline):
+            async with self.slot(binding.org), asyncio.timeout_at(deadline):
                 # The record this just fetched is current; the reader rechecks it from here.
                 reader = await self._backend.resolve(binding)
                 reader.binding.authorize(grant)
@@ -353,7 +356,7 @@ class ReadService:
             self._limits.timeout_seconds, expires_at - time.time()
         )
         try:
-            async with self._slot(binding.org):
+            async with self.slot(binding.org):
                 async with asyncio.timeout_at(deadline):
                     reader = await self._backend.resolve(binding)
                 reader.binding.authorize(grant)

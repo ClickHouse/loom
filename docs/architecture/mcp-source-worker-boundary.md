@@ -81,7 +81,12 @@ profile's [field profile](mcp-source-worker.md#field-profiles), `keep` paths and
 shows it to the administrator who approves the profile and enforces nothing with it,
 since the worker applies its own. A server one release behind refuses a routes file
 that holds the key, so it is added once every server replica runs a build that reads
-it. `person_authorization` is the operator's statement that the worker's profile
+it. `live_ops: true` marks the entry's digest as a live profile's, whose operations a
+live registration runs ([mapped live operations](#mapped-live-operations)): the entry
+then holds the modes `["live"]` alone and none of `team_access`, `person_authorization`
+and `fields`, no document source reads through it, the approval list leaves it out and
+no account enrolls on it. A server one release behind refuses a routes file that holds
+`live_ops` too, so it is added the same way. `person_authorization` is the operator's statement that the worker's profile
 carries an authorization block, so a person connects their own account
 on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
 file is refused when a worker entry holds such a profile and no
@@ -535,6 +540,76 @@ A live read writes no document, chunk or memory, and Loom keeps no copy of the t
 the answer is sent. This is not a guarantee that nothing is retained anywhere: the
 records above exist, and the worker's credential backend, the upstream server and the
 client that receives the answer each keep what they keep.
+
+## Mapped live operations
+
+A mapped live operation is one read of a live registration that the source worker runs
+from a live profile the operator mounted, as one HTTP request or one tool call
+([live operations](mcp-source-worker.md#live-operations)). The routes file marks the
+profile's digest with `live_ops`, and `WorkerRoutes.live_ops_permits` answers whether an
+organization's registration may run it on a worker.
+
+### Binding a live operation
+
+`WorkerReadChannel.live_op` sends the parameters as the request body,
+`{"params": {...}}` in canonical JSON, and signs a grant for the worker audience that
+binds the request, the organization, namespace and live registration, the live
+profile's digest, the requester, the operation's name, the digest Loom approved it by
+(`server/live/domain/mapped.py`'s `op_sha256`, the SHA-256 of the operation's object in
+canonical JSON, which the worker computes over its profile's copy), the credential mode
+and the SHA-256 of the body. A `connected` or `obo` grant also names the person's own
+account, whose owner, organization and worker are the requester's, the binding's and the
+worker's, and an `obo` grant may name the actor that acts for that person; any other
+grant names neither. The grant lives the channel's grant time less two seconds, so the
+worker's own `timeout` arrives as an answer, and carries no credential, URL or upstream
+argument. A body past 524,288 bytes, or parameters JSON cannot write, is `unsupported`
+and never sent. The call holds one of the channel's live slots, and the caller's
+`require_current` must still hold after the reply, inside the grant's life, else the
+answer is `denied`.
+
+### Live operation statuses
+
+A reply the worker answered with `200` holds one `status`, which the channel accepts
+only whole: a reason that does not fit the status, a parameter outside `param_invalid`,
+a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
+columns, a key it does not know or another request's id is `denied`.
+
+| Status         | Reason            | Meaning                                                                                                                   |
+| -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when some were left out                                         |
+| `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`                                                           |
+| `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
+| `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |
+| `rate_limited` | none              | The upstream asked for a wait: `retry_after_s` when it named one, its rate headers in `rate`                              |
+| `unavailable`  | `upstream_error`  | The upstream failed, redirected or answered what the operation cannot read                                                |
+
+The worker's own refusals keep the channel's words: `denied` for a grant, profile,
+organization, operation, mode or record it does not serve, and for the upstream's `403`
+with the `upstream_access` reason; `reconnect` for a credential that must be authorized
+again; `overloaded` for a full read slot; `timeout` for the deadline.
+
+### What a live operation leaves
+
+The worker keeps, indexes and logs nothing of it: the parameters, rows and credential
+leave only in the reply, and the live operation service writes no log record at any
+level. The channel holds the grant and the reply in memory for the call alone. The
+worker's credential backend keeps the audit trail it is configured to keep for the
+record a `service`, `connected` or `obo` operation reads, and the upstream keeps
+whatever request logs it keeps for the one request or tool call.
+
+### Live operation requirements
+
+| Requirement                                                              | Test                                                                                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| A body other than the one the grant signs reads nothing                  | `source_worker/tests/test_live_op_route.py::test_a_body_other_than_the_one_the_grant_signs_is_refused_before_anything_is_read` |
+| Only the operation's own tool is called, under the definition it pins    | `source_worker/tests/test_live_op_route.py::test_only_the_mapped_tool_is_called_whatever_another_tool_advertises`              |
+| Every request stays on the profile's origin, one encoded segment a value | `source_worker/tests/test_live_op_route.py::test_a_parameter_is_one_encoded_segment_on_the_profiles_host`                      |
+| No redirect is followed                                                  | `source_worker/tests/test_live_op_route.py::test_a_redirect_is_not_followed`                                                   |
+| A service record serves only its own worker, organization and profile    | `source_worker/tests/test_live_op_route.py::test_a_service_record_for_anything_else_is_denied`                                 |
+| A call leaves no log record and no file                                  | `source_worker/tests/test_live_op_route.py::test_a_call_leaves_no_log_record_and_no_file`                                      |
+| Loom and the worker approve an operation by one digest                   | `tests/unit/test_mcp_worker_live_op.py::test_the_digest_loom_approves_an_operation_by_is_the_workers`                          |
+| The grant signs the body's digest, the operation and its mode            | `tests/unit/test_mcp_worker_live_op.py::test_the_grant_signs_the_bodys_digest_the_operation_and_its_mode`                      |
+| A live profile serves no document source                                 | `tests/unit/test_mcp_worker_routes.py::test_a_live_profile_runs_live_operations_and_serves_no_source`                          |
 
 ## Listing and search
 
