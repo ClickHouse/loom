@@ -1635,10 +1635,10 @@ def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None
         hidden_text.HiddenSpan(p.passage_sha256, p.reason, p.place, p.start, p.end)
         for p in s.passages
     ]
-    served = row.model_copy(
+    served_row = row.model_copy(
         update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
     )
-    return served, s
+    return served_row, s
 
 
 async def _strips(rows: Sequence[DocumentRow], strip: Strip | None) -> list[list[PreviewStrip]]:

@@ -2175,16 +2175,17 @@ missing required key or a value outside its `enums`), `block_untrusted` and
 lookup that fails raises before anything is written, so the wave is tried again.
 
 A `stack_signature` facet rule hashes the first frames of a section or a fenced block,
-each normalised by one linear scan. The value's span runs from the first frame line read
-to the last, so a passage cut out between them gives no value, and one cut out elsewhere
-in the section leaves it. A `dictionary` facet rule names the codes another field holds
-through a dataset stored in the source's registration namespace: after the contributors
-return, the derive asks `facet_dictionaries.lookup_many` once a namespace for every code
-of the wave, one catalog read and one keyed read of the served snapshot's rows per
-dataset (`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the
-first name, a row whose name cell is empty passed over, its slot columns sent as
-`Identifier` parameters), both cached a minute. A dataset with no served snapshot is not
-cached, so the next apply or wave after its ingest reads it.
+each normalised by one linear scan. A line a passage was cut out of is no frame. The
+value's span runs from the first frame line read to the last, so a passage cut out
+between them gives no value, and one cut out elsewhere in the section leaves it. A
+`dictionary` facet rule names the codes another field holds through a dataset stored in
+the source's registration namespace: after the contributors return, the derive asks
+`facet_dictionaries.lookup_many` once a namespace for every code of the wave, one
+catalog read and one keyed read of the served snapshot's rows per dataset
+(`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the first
+name, a row whose name cell is empty passed over, its slot columns sent as `Identifier`
+parameters), both cached a minute. A dataset with no served snapshot is not cached, so
+the next apply or wave after its ingest reads it.
 
 A profile's `boilerplate` rules run in the sync's `write_document`, before the upsert
 input is built: the stored text holds none of it, hidden passages and the turn map are

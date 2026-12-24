@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 from urllib.parse import urlsplit
 
 import pydantic
@@ -518,6 +518,8 @@ async def _approved(
 class CompositeCards:
     """The catalogue's composite reads: a card per approved composite, and its index
     line."""
+
+    card_type: ClassVar[catalog_card.CardType] = CARD_TYPE
 
     async def cards(
         self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
