@@ -542,6 +542,85 @@ async def test_a_restricted_namespace_outside_ns_write_is_read_only(world) -> No
     assert await _reaches(child, "a", Role.WRITER)
 
 
+async def _highest(token: AuthInfo, ns: str) -> Role | None:
+    """The highest grant role the real gate admits `token` at on `ns`."""
+    held = None
+    for role in (Role.VIEWER, Role.WRITER, Role.ADMIN):
+        if await _reaches(token, ns, role):
+            held = role
+    return held
+
+
+@pytest.mark.asyncio
+async def test_a_group_consent_token_at_admin_holds_writer_at_most_on_a_restricted_namespace(
+    world,
+) -> None:
+    """Fails when a group consent's token, which carries the bot's role (here `admin`),
+    administers a restricted namespace where the member holds a direct admin grant: the
+    member's own sign-in holds `writer` there, and a token acting for a person never holds
+    more. On a standard namespace the same token keeps `admin`, and a primary token, as
+    `loom mint-token --subject alice --org o --namespace-role r-secret=admin` mints it,
+    keeps its own `admin` on the restricted one: the cap is on tokens acting for a person,
+    not on an operator's."""
+    world["grants"][(ORG, RESTRICTED, "alice")] = Role.ADMIN
+    world["grants"][(ORG, "a", "alice")] = Role.ADMIN
+    token = verify_token(
+        delegation_token(
+            "alice",
+            ORG,
+            ns_roles={RESTRICTED: "admin", "a": "admin"},
+            parents=[CONSENT, "f" * 32],
+            delegation_group="support-team",
+        )
+    )
+    assert (token.creator, token.delegation_group) == ("alice", "support-team")
+    assert not await _reaches(token, RESTRICTED, Role.ADMIN)
+    assert await _highest(token, RESTRICTED) == Role.WRITER
+    assert await _highest(token, "a") == Role.ADMIN
+    operator = verify_token(
+        mint_token(
+            subject="alice",
+            org=ORG,
+            namespaces=[RESTRICTED],
+            roles=[],
+            ns_roles={RESTRICTED: "admin"},
+            is_service_account=False,
+            jti="op-1",
+        )
+    )
+    assert not operator.creator
+    assert await _highest(operator, RESTRICTED) == Role.ADMIN
+
+
+@pytest.mark.asyncio
+async def test_a_consent_recorded_at_admin_holds_writer_once_the_namespace_is_restricted(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when restricting a namespace leaves a person's consent, recorded at `admin`
+    while the namespace was standard (`consent.offered`), administering it: a consent is
+    not narrowed when the namespace is restricted, so the gate caps the token's own role."""
+    from server.auth import consent, machines
+
+    world["grants"][(ORG, "b", "alice")] = Role.ADMIN
+
+    async def live_roles(m: Any) -> list[tuple[str, str]]:
+        return [("b", "admin")]
+
+    monkeypatch.setattr(machines, "live_roles", live_roles)
+    recorded = await consent.offered({"name": "helpdesk", "org": ORG}, _login())
+    assert recorded == [("b", "admin")]
+    token = verify_token(delegation_token("alice", ORG, ns_roles=dict(recorded)))
+    assert await _highest(token, "b") == Role.ADMIN
+
+    class _BRestricted(_Directory):
+        async def is_restricted(self, org: str, ns: str) -> bool:
+            return ns in (RESTRICTED, "b")
+
+    monkeypatch.setattr(authz, "directory", lambda: _BRestricted())
+    assert not await _reaches(token, "b", Role.ADMIN)
+    assert await _highest(token, "b") == Role.WRITER
+
+
 @pytest.mark.asyncio
 async def test_the_creators_grants_are_rechecked_on_every_request(world) -> None:
     child = await _child(_login(), {"*": None}, subject="alice", is_service_account=False)

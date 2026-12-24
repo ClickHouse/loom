@@ -1724,8 +1724,10 @@ async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) ->
 
 async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> bool:
     """`authz._check_restricted` at admin, mirrored rule for rule but the naming
-    rule; the rules and why: docs/architecture/security.md, Restricted namespaces."""
-    from server.auth.delegation import creator_account_active, write_ceiling
+    rule; the rules and why: docs/architecture/security.md, Restricted namespaces. A
+    delegated token's own role there is `writer` at most (`authz.restricted_own_role`), so
+    only a primary token administers one."""
+    from server.auth.delegation import write_ceiling
 
     if not settings.restricted_serve or auth.org != org:
         return False
@@ -1733,16 +1735,10 @@ async def _administers_restricted(auth: AuthInfo, org: str, namespace: str) -> b
     # subject's: it is held to the naming rule the subject's registration lifts.
     if auth.impersonated_by and not authz.names_namespace(auth, org, namespace):
         return False
-    own = write_ceiling(auth, org, namespace)
+    own = authz.restricted_own_role(auth, write_ceiling(auth, org, namespace))
     if own is None or own.value < Role.ADMIN.value:
         return False
-    if not await _holds_admin(org, namespace, auth.subject):
-        return False
-    if auth.creator:
-        if not await creator_account_active(org, auth.creator):
-            return False
-        return await _holds_admin(org, namespace, auth.creator)
-    return True
+    return await _holds_admin(org, namespace, auth.subject)
 
 
 async def _holds_admin(org: str, namespace: str, subject: str) -> bool:

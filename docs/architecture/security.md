@@ -1490,9 +1490,22 @@ read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
-- the token's own role reaches the op's;
+- the token's own role reaches the op's, a delegated token's (one with a `creator`)
+  counting as `writer` at most (`restricted_own_role`), so no token acting for a person
+  administers a restricted namespace;
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
+
+The cap on a delegated token's own role keeps it within what the person's sign-in holds
+there without an admin's office, `writer` at most, whatever role it was given: a bot's
+token under a group consent carries the bot's role, which an operator may have set to
+`admin`, and a person's consent keeps the role it recorded when the namespace was
+standard after the namespace is restricted. The gate applies it, so no recorded role
+or claim widens it, and the listings that report a delegated token's role on a
+namespace (`delegated_role`, and the gate itself for `grants.pending_for_me` and
+`namespace.list_mine`) apply the same cap. An admin of a restricted namespace decides
+there from a token with no creator: an org or platform admin's sign-in, or a token an
+operator mints in their name.
 
 A token that wields `platform_admin` reads every repository that
 `NamespaceDirectory.code_entry` recognizes in the current configuration or registry

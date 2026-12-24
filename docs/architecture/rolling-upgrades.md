@@ -18700,18 +18700,18 @@ in ClickHouse as before.
 
 784. **The approvals list keeps only the requests the token can decide** (no migration):
      N keeps each request `grants.pending_for_me` reads only where the gate admits the
-     token as the namespace's admin, the check `grants.approve` makes there, the
-     requests in the namespaces the token's subject administers included, and for a token
-     with a role map it reads only the namespaces the map names at admin. So N lists no
-     request on a restricted namespace to a token whose own role is below admin, such as
-     the `writer` sign-in of a person who is no org admin, and none on a namespace whose
+     token as the namespace's admin, the check `grants.approve` makes there, the requests
+     in the namespaces the token's subject administers included, and for a token with a
+     role map it reads only the namespaces the map names at admin. So N lists no request
+     on a restricted namespace to a token whose own role is below admin, such as the
+     `writer` sign-in of a person who is no org admin, and none on a namespace whose
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
-     creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name at admin; on a restricted namespace, to a token whose own role is
-     below admin; and those on a namespace with a default label. While both builds serve,
-     a poll that lands on N-1 lists those requests to the token and a poll on N leaves
-     them out, so the dashboard's bell can count them on one poll and not the next;
+     creator holds no admin grant; to a token with a role map that acts for no one, those
+     the map does not name at admin; on a restricted namespace, to a token whose own role
+     is below admin; and those on a namespace with a default label. While both builds
+     serve, a poll that lands on N-1 lists those requests to the token and a poll on N
+     leaves them out, so the dashboard's bell can count them on one poll and not the next;
      `grants.approve` refuses them on both builds, which check the same gate. They stay
      off every list once every replica runs N. Nothing is stored, so a rollback needs no
      step. The mixed-version gate does not check this rule;
@@ -18815,6 +18815,26 @@ in ClickHouse as before.
      `held_skipped` and `waiting_on_holds` until N serves the read: N leaves them out of
      both (`hold_waits.DERIVED_SCOPES`). `tests/unit/test_speaker_derived_step.py` checks
      the gate.
+
+788. **A delegated token holds `writer` at most on a restricted namespace** (no migration):
+     N counts the own role of a token with a creator (a consent's or a group consent's
+     token, a service account's or personal token, a session's child) as `writer` at most
+     on a restricted namespace (`authz.restricted_own_role`), so it refuses such a token
+     every op that needs admin there, such as deciding a join request or granting a role,
+     though the token's role map or its bot's roles say `admin` and its subject holds a
+     direct admin grant. N-1 admits those acts. N also lists no request there to such a
+     token (`grants.pending_for_me`), reports its role there as `writer` at most
+     (`namespace.list_mine`, `namespace.browse`, `code.repos`, `tracker.source.list`) and
+     refuses it a restricted tracker source's admin changes. While both builds serve, such
+     a token's admin call on a restricted namespace succeeds on an N-1 replica and is
+     refused on an N replica, and a listing can show it at `admin` on one poll and
+     `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
+     primary token (a sign-in, or a token `loom mint-token` mints) is admitted the same on
+     both builds. Nothing is stored, so a rollback needs no step: N-1 admits those acts
+     again. The mixed-version gate does not check this rule;
+     `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
+     `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
+     N's side.
 
 ## What checks them
 
