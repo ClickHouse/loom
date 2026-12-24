@@ -3050,6 +3050,235 @@ async def test_a_request_on_a_profile_built_from_a_redacted_memory_asked_since_s
     assert held() == {"on-fact": 1, "on-card": 1}, out
 
 
+def _quiet_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No restore worker ran and no process is live: the apply's checks pass."""
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+
+
+async def test_a_request_asked_since_and_asked_again_stays(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two seconds after the store's redaction an agent asked to change the memory, which
+    the backup copied, and then asked the same change again, whose row replaced the first
+    once the parts merged: the apply leaves the backup's row of it, as the store holds the
+    request."""
+    from server.cli import restore_carry
+    from server.core.datetimes import naive_utc_now
+    from server.core.hashing import sha256_text
+    from server.memory.domain.protection import RefusedChange
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from server.memory.store import change_requests
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"reask-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    fact = await o.call("memory.set", {**k, "value": f"the fact: {_HEAD_SECRET}"})
+    await o.set("u", key, "the second fact")
+    scrub = {"memory_id": fact["memory_id"], "version": str(fact["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    await asyncio.sleep(2.1)
+
+    def request() -> dict[str, Any]:
+        asked = RefusedChange(
+            o.org, o.ns, fact["memory_id"], key, int(fact["version"]), "text", "x"
+        )
+        return change_requests.ask_row(
+            asked,
+            fingerprint=sha256_text(f"{key}:later"),
+            requester="later",
+            identity={"agent": "a", "user_id": "u", "session_id": "-"},
+            reason="it should say x",
+            base_sha256="",
+            asked_by="process:bot",
+            asked_agent="bot",
+            asked_session="",
+            now=naive_utc_now().replace(microsecond=0),
+        )
+
+    await change_requests.put([request()], ch=store)
+    backup["memory_change_requests"] = _rows(ch_client, o.org, "memory_change_requests")
+    ended = datetime.now(UTC)
+    await asyncio.sleep(1.1)
+    await change_requests.put([request()], ch=store)  # the same change asked again
+    ch_client.command("OPTIMIZE TABLE loom.memory_change_requests FINAL")  # as a merge does
+    asked = (
+        "SELECT count() FROM loom.memory_change_requests WHERE org = {o:String} "
+        "AND requester = 'later'"
+    )
+    assert _count(ch_client, asked, o.org) == 1  # the store's newer row alone
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert _count(ch_client, asked, o.org) == 1  # the backup's first row
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _count(ch_client, asked, o.org) == 1, out
+
+
+async def test_a_held_version_s_set_aside_note_leaves_the_head_s_search_row(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store set a hypothesis aside with a note, restored it, the same text with no
+    note, and redacted the set-aside version, which drops its note. The backup copied the
+    search rows while the note was on and the memory tables after the restore: the apply
+    leaves the head's search row, without the note."""
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    who = {"agent": "a", "user_id": "u"}
+    claim = "The north gate opens at nine for deliveries."
+    key = (await o.call("hypothesis.record", {**who, "name": "north gate", "claim": claim}))[
+        "memory_key"
+    ]
+    note = _DELETED
+    await o.call("memory.set_aside", {**who, "memory_key": key, "reason": "other", "note": note})
+    rows = (
+        "SELECT countIf(arrayExists(t -> position(t, {n:String}) > 0, tags)), count() "
+        "FROM loom.memory_embeddings FINAL WHERE org = {o:String} AND memory_key = {k:String} "
+        "AND scope = 'private' AND tombstoned_at IS NULL"
+    )
+
+    def held() -> tuple[int, int]:
+        got = ch_client.query(
+            rows, settings=_SEQUENTIAL, parameters={"o": o.org, "k": key, "n": note}
+        )
+        return tuple(int(v) for v in got.result_rows[0])  # type: ignore[return-value]
+
+    assert held() == (1, 1)
+    backup = {"memory_embeddings": _rows(ch_client, o.org, "memory_embeddings")}
+    await o.call("memory.set_aside", {**who, "memory_key": key, "restore": True})
+    backup |= {t: _rows(ch_client, o.org, t) for t in _TABLES if t != "memory_embeddings"}
+    ended = datetime.now(UTC)
+    ((mid, version),) = ch_client.query(
+        "SELECT toString(memory_id), version FROM loom.memory_versions WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND arrayExists(t -> position(t, {n:String}) > 0, tags)",
+        settings=_SEQUENTIAL,
+        parameters={"o": o.org, "k": key, "n": note},
+    ).result_rows
+    scrub = {"memory_id": mid, "version": str(version), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    assert held()[0] == 0  # the store's
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows_of in backup.items():
+        _put_back(ch_client, o.org, t, rows_of.result_rows, rows_of.column_names)
+    assert held() == (1, 1)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert held() == (0, 1), out
+
+
+@pytest.mark.parametrize("n", [1000, 8000])
+async def test_a_purge_leaves_kept_rows_past_one_form_field(store: Any, n: int) -> None:
+    """A purge whose kept rows outgrow a form field, and the URL: the read and the delete
+    both run."""
+    from server.memory.store import change_requests
+
+    rows = [(str(uuid.uuid4()), f"{i:064x}", f"agent-{i}") for i in range(n)]
+    keys = [("a", "u", "-", "k")]
+    kept = change_requests.KeptAsks({keys[0]: rows}, datetime(2029, 1, 1))
+    bound = {"through": datetime(2030, 1, 1), "kept": kept, "ch": store}
+    org = unique_org("kept")
+    assert not await change_requests.held_on_keys(org, "n", keys, **bound)
+    await change_requests.purge_keys(org, "n", keys, **bound)
+    # A store call outside an op's governed path, which the guard counts: none is asked here.
+    from server.core import governance_journal
+
+    governance_journal._BYPASS.clear()
+
+
+async def test_a_profile_version_s_carried_row_names_its_redaction_s_actor(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redaction by `team|alice` of a fact a profile was built from also marked the
+    profile's version, which no row names: the apply's row of it names the actor the
+    fact's row names, of the same call."""
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    fact_key, card_key = f"fact-{uuid.uuid4().hex[:8]}", f"card-{uuid.uuid4().hex[:8]}"
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    fk = {"agent": "a", "user_id": "u", "memory_key": fact_key}
+    fact = await o.call("memory.set", {**fk, "value": f"the fact: {_HEAD_SECRET}"})
+    card = {"agent": "-", "user_id": "u", "memory_key": card_key, "memory_type": "profile"}
+    card |= {"value": f"the card says {_HEAD_SECRET}"}
+    await o.call("memory.set", card | {"source_trace": f"profile.fold:card:{fact['memory_id']}"})
+    await o.set("u", fact_key, "the second fact")
+    scrub = {"memory_id": fact["memory_id"], "version": str(fact["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub | {"redacted_by": "team|alice"}))["redacted"]
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    actors = ch_client.query(
+        "SELECT JSONExtractString(subject, 'redacted_by') FROM loom.audit_log "
+        "WHERE org = {o:String} AND event_type = 'memory.redact' "
+        "AND JSONExtractBool(subject, 'restore_carry')",
+        settings=_SEQUENTIAL,
+        parameters={"o": o.org},
+    ).result_rows
+    assert len(actors) == 2 and {a for (a,) in actors} == {"team|alice"}, (actors, out)
+
+
 async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(
     control_plane_url: str,
     mint_test_token: Any,

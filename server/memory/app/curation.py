@@ -12,7 +12,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -92,13 +92,13 @@ from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
-from server.memory.store.rows import Identity, IdentityKey, KeyInNamespace, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
-    from server.memory.store.change_requests import HeldRow
+    from server.memory.store.change_requests import KeptAsks
 
 _CURATED_KEY_SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -928,7 +928,7 @@ async def redact_version_with_copies(
     kept_records: Collection[str] = (),
     shared_used: set[tuple[str, int]] | None = None,
     requests_through: datetime | None = None,
-    requests_kept: Mapping[KeyInNamespace, Collection[HeldRow]] | None = None,
+    requests_kept: KeptAsks | None = None,
     shared_promoted_by: int | None = None,
     shared_kept: Collection[tuple[str, int]] | None = None,
     reason_mark: str = "",
@@ -948,16 +948,16 @@ async def redact_version_with_copies(
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
     `shared_carried` names shared copies of the key the copy may hold no row of and
     `shared_bounds` every scrubbed copy of the key the record names, with the store's bound,
-    and `shared_promoted_by` the version stamp past which a copy of the text the record
-    does not name is a later promotion, as one `shared_kept` names, which the store holds
-    unscrubbed, is (`_scrub_shared_copies`, which puts in
-    `shared_used` those it takes), and
+    `shared_kept` the copies the store holds unscrubbed, which stay, and
+    `shared_promoted_by` the version stamp past which a copy of the text the record names
+    neither way is a later promotion, which stays too (`_scrub_shared_copies`, which puts
+    in `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
     copy's history may lack the version they were written with (`_purge_kind_records`),
     `reason_mark` the store's mark, `reason|actor` as it holds it, written in place of the
     one `reason` and `redacted_by` join, and `requests_through` bounds the change requests
     deleted to those asked by then, less
-    the `requests_kept` rows the store holds on each key the call purges (`HeldRow`).
+    the rows the store holds on each key the call purges (`requests_kept`).
     Returns the answer and the later versions of the key scrubbed with the named one,
     which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
@@ -1048,7 +1048,7 @@ async def _scrub_version(
     kept_records: Collection[str],
     shared_used: set[tuple[str, int]] | None,
     requests_through: datetime | None,
-    requests_kept: Mapping[KeyInNamespace, Collection[HeldRow]] | None,
+    requests_kept: KeptAsks | None,
     shared_promoted_by: int | None,
     shared_kept: Collection[tuple[str, int]] | None,
     reason_mark: str,
@@ -1143,9 +1143,8 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
-    kept = [r for k in asked_about for r in (requests_kept or {}).get(k, ())]
     await change_requests.purge_keys(
-        org, target.namespace, asked_about, through=requests_through, kept=kept
+        org, target.namespace, asked_about, through=requests_through, kept=requests_kept
     )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
@@ -1580,7 +1579,7 @@ async def purge_change_requests(
     *,
     apply: bool,
     through: datetime,
-    kept: Mapping[KeyInNamespace, Collection[HeldRow]] | None = None,
+    kept: KeptAsks | None = None,
     ch: Any = None,
 ) -> bool:
     """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
@@ -1593,7 +1592,7 @@ async def purge_change_requests(
 
     org, namespace, agent, user_id, session_id, memory_key = key
     asked = [(agent, user_id, session_id, memory_key)]
-    bound = {"through": through, "kept": list((kept or {}).get(asked[0], ())), "ch": ch}
+    bound = {"through": through, "kept": kept, "ch": ch}
     held = await change_requests.held_on_keys(org, namespace, asked, **bound)
     if held and apply:
         await change_requests.purge_keys(org, namespace, asked, **bound)

@@ -1398,6 +1398,10 @@ async def retire_headless(
         chunks += await retire_unheaded_chunks(
             key, before=whole_by, checked=False, apply=apply, head=head
         )
+        if not apply:  # counted once: what both select, no live head's by the earlier time
+            chunks -= await retire_unheaded_chunks(
+                key, before=min(before, whole_by), checked=True, apply=False, head=head
+            )
     for schema, below in sorted(_schema_bounds(memory_types).items()):
         held += await memory_repo.close_writer_records(
             org,

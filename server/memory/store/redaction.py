@@ -679,20 +679,22 @@ async def reemit_head_terms(
     key: IdentityKey, head: Any, *, apply: bool, ch: _CHClient | None = None
 ) -> bool:
     """For `loom restore-carry` in a restored copy: the key's live private search rows of
-    the text of `head`, its live head, that name an entity or concept the head does not, a
-    later version's of the same text, which a backup that copied the search rows after the
-    memory tables holds with what that version named, and a redaction of it removed. Each
-    is re-emitted with the head's entities and concepts, as `heal_divergent_entities`
-    re-emits a row whose entities left its head's: the head stays searchable. Tags and
-    files are the caller's labels, not text a redaction removes. Returns whether any is
-    held; without `apply`, counted and left."""
+    the text of `head`, its live head, that name an entity or concept the head does not, or
+    carry a set-aside note it does not, a later version's of the same text, which a backup
+    that copied the search rows after the memory tables holds with what that version named,
+    and a redaction of it removed. Each is re-emitted with the head's entities and concepts
+    and without those notes, as `heal_divergent_entities` re-emits a row whose entities
+    left its head's and `_reemit_beside` one whose note was cleared: the head stays
+    searchable. A tag but a note is the caller's label, which a redaction leaves. Returns
+    whether any is held; without `apply`, counted and left."""
     from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
 
     if head is None or not is_content_hash(str(head.content_sha256 or "")):
         return False
     org, namespace, agent, user_id, session_id, memory_key = key
+    ch = ch or _default_client()
     rows = await live_embedding_rows_for_key(
-        ch or _default_client(),
+        ch,
         org=org,
         namespace=namespace,
         agent=agent,
@@ -703,19 +705,27 @@ async def reemit_head_terms(
     # A search row stores its entities lowercased.
     entities = {str(e).lower() for e in head.entities or ()}
     concepts = {str(c) for c in head.concepts or ()}
+    notes = {str(t) for t in head.tags or () if str(t).startswith(SET_ASIDE_NOTE)}
+
+    def foreign_notes(r: dict[str, Any]) -> list[str]:
+        return [t for t in r.get("tags") or () if t.startswith(SET_ASIDE_NOTE) and t not in notes]
+
     stale = [
         r
         for r in rows
         if r.get("scope") == "private"
         and str(r.get("content_sha256") or "") == head.content_sha256
-        and not (
-            {str(e).lower() for e in r.get("entities") or ()} <= entities
-            and {str(c) for c in r.get("concepts") or ()} <= concepts
+        and (
+            not {str(e).lower() for e in r.get("entities") or ()} <= entities
+            or not {str(c) for c in r.get("concepts") or ()} <= concepts
+            or foreign_notes(r)
         )
     ]
-    if stale and apply:
+    if apply:
         terms = {"entities": list(head.entities or ()), "concepts": list(head.concepts or ())}
-        await reemit_rows(stale, terms, ch=ch or _default_client())
+        for r in stale:
+            tags = [t for t in r.get("tags") or () if t not in foreign_notes(r)]
+            await reemit_rows([r], terms | {"tags": tags}, ch=ch)
     return bool(stale)
 
 

@@ -26,6 +26,7 @@ from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
 from server.memory.domain.delete_marks import Removed
 from server.memory.domain.provenance import cli_actor, pipeline_actor
+from server.memory.store.change_requests import KeptAsks
 from server.storage.audit_retention import LANDED, SEEN
 from tests.unit.ch_fake import Answer, RecordingCH
 
@@ -246,7 +247,7 @@ def _store(
     }
     # The change request rows the store holds on a redacted key, and the shared copies of
     # one it holds unscrubbed: none.
-    ch.on("toUnixTimestamp64Milli(asked_at) AS asked", [])
+    ch.on("toString(fingerprint) AS fp, requester", [])
     ch.on("HAVING NOT max(value = {redacted:String})", [])
     # The history rows an apply wrote of versions its copy lacked, by default none.
     ch.on("AND startsWith(source_trace, {carried:String})", applied or [])
@@ -3624,7 +3625,9 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
             # The change requests it deletes: asked by its end, within the clocks' bound,
             # but those the store holds, of which the record names none.
             "requests_through": AFTER.replace(tzinfo=None) + _ASKED_MARGIN,
-            "requests_kept": {("a", "u1", "-", "k"): set()},
+            "requests_kept": KeptAsks(
+                {("a", "u1", "-", "k"): set()}, AFTER.replace(tzinfo=None) - _ASKED_MARGIN
+            ),
             # A copy of its text promoted past its second and the clocks' bound is later.
             "shared_promoted_by": restore_carry._second_end_ns(AFTER + restore_carry.clock_skew()),
             "shared_kept": None,  # the record names none
@@ -8415,18 +8418,79 @@ def test_a_later_head_s_bound_of_an_applied_copy_s_tombstone_takes_its_chunk_rul
 
 def test_the_kept_change_request_rows_are_cut_to_fit_the_form_fields() -> None:
     """The rows the store holds on the purged keys may outgrow one form field: they are
-    bound as several parameters, each within it."""
+    bound as several parameters, each within it, and only those of the keys it covers,
+    each kept when asked past the time the kept asks name."""
     from server.core.ch_params import FIELD_BYTES, fits
     from server.memory.store import change_requests
 
-    kept = [
-        (str(uuid.UUID(int=i)), f"{i:064x}", f"agent-{i}", 1766500000000 + i) for i in range(1000)
-    ]
+    kept = [(str(uuid.UUID(int=i)), f"{i:064x}", f"agent-{i}") for i in range(1000)]
     assert not fits(kept)
-    where, params = change_requests._keys_where(
-        "o", "n", [("a", "u", "-", "k")], datetime(2026, 1, 1), kept
-    )
-    parts = [v for name, v in params.items() if name.startswith("kept")]
-    assert len(parts) > 1 and "{kept_1:Array(Tuple(String, String, String, Int64))}" in where
+    keys = [("a", "u", "-", "k")]
+    other = {("b", "u", "-", "k"): [("x", "y", "z")]}
+    asks = change_requests.KeptAsks({keys[0]: kept, **other}, NOW.replace(tzinfo=None))
+    where, params = change_requests._keys_where("o", "n", keys, datetime(2026, 1, 1), asks)
+    parts = [v for name, v in params.items() if name.startswith("kept") and name != "kept_after"]
+    assert len(parts) > 1 and "{kept_1:Array(Tuple(String, String, String))}" in where
     assert all(fits(p, limit=FIELD_BYTES) for p in parts)
     assert sorted(r for p in parts for r in p) == sorted(kept)
+    assert "asked_at <= {kept_after:DateTime64(3)}" in where
+
+
+def _counted_chunks(monkeypatch: pytest.MonkeyPatch, made: list[datetime]) -> None:
+    """The copy holds chunks made at `made`, none a live head writes: a count of those a
+    bound takes is the number made by its time."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    async def retire(key: Any, *, before: datetime, apply: bool, **_: Any) -> int:
+        assert not apply
+        return sum(at <= before for at in made)
+
+    async def none_live(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(handlers, "retire_unheaded_chunks", retire)
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(memory_repo, "live_rows_for_keys", none_live)
+
+
+def test_a_dry_run_counts_a_chunk_both_parts_of_a_bound_take_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory.delete at T1 and a memory.delete_version at T3 take every chunk made by T1
+    and those no live head writes by T3: of chunks made at T0 and T2, the dry run counts
+    two, not the earlier one twice. An unproven delete at T4 then counts the chunk made at
+    T35 as the one only it takes, as `_unproven_rows` subtracts the floor's count."""
+    from server.memory.app import handlers
+    from server.memory.domain.delete_marks import ChunkRule
+
+    t0 = AFTER.replace(tzinfo=None, microsecond=0)
+    t1, t2, t3, t35, t4 = (t0 + timedelta(seconds=s) for s in (10, 20, 30, 35, 40))
+    _counted_chunks(monkeypatch, [t0, t2, t35])
+    key = ("o", "n", "a", "u", "-", "k")
+
+    async def counted(before: datetime, checked: bool, whole_by: datetime | None) -> int:
+        return await handlers.retire_headless(
+            key,
+            {},
+            version=5,
+            before=before,
+            checked=checked,
+            apply=False,
+            summaries=False,
+            whole_by=whole_by,
+        )
+
+    assert asyncio.run(counted(t3, True, t1)) == 2
+    run = SimpleNamespace(
+        newest={key: (31, 30)},
+        deleted={key: (t3, {"semantic": Removed(31, t3)})},
+        chunk_rules={key: ChunkRule(30, t1)},
+    )
+    names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    e = dict(zip(names, key, strict=True))
+    own = restore_carry._Bound(41, False, t4, {"semantic": Removed(41, t4)}, False, t4)
+    floor = restore_carry._floor(run, e, own)  # type: ignore[arg-type]
+    assert floor is not None and (floor.checked, floor.before, floor.whole_by) == (True, t3, t1)
+    unproven = asyncio.run(counted(t4, False, t4))
+    assert unproven - asyncio.run(counted(floor.before, floor.checked, floor.whole_by)) == 1
