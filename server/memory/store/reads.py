@@ -2228,7 +2228,7 @@ async def find_related_by_entities(
         """,
         params=related_params,
     )
-    if not rows or all("content_excerpt" in r for r in rows):
+    if not rows:
         return (source_entities, rows)
     # The scanned versions passed the whole condition; their excerpts need the names alone.
     excerpt_params: dict[str, Any] = {

@@ -115,32 +115,6 @@ async def test_related_with_no_candidates_issues_no_fetch() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_client_answering_excerpts_in_the_scan_short_circuits() -> None:
-    """Older fakes answer the scan with excerpts already in place."""
-
-    class _Old(_CH):
-        async def query_all(
-            self, sql: str, params: dict[str, Any] | None = None
-        ) -> list[dict[str, Any]]:
-            self.sqls.append(sql)
-            return [
-                {
-                    "memory_key": "k1",
-                    "memory_type": "semantic",
-                    "content_excerpt": "x",
-                    "shared_entities": ["lane-1"],
-                    "overlap_count": 1,
-                }
-            ]
-
-    ch = _Old()
-    _, rows = await memory_repo.find_related_by_entities(
-        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
-    )
-    assert rows[0]["content_excerpt"] == "x" and len(ch.sqls) == 2
-
-
-@pytest.mark.asyncio
 async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excerpt() -> None:
     """The entity pass stamps one version on every row of its batch, the same
     key under two agents included; the excerpts are keyed on memory_id."""
