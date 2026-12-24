@@ -251,7 +251,7 @@ def test_a_refusal_lists_errors_while_their_paths_fit_their_bytes(
     for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
         assert data["errors"] == listed
         assert data["errors_more"] == ERRORS_LISTED - fit
-    assert sum(len(json.dumps(e["loc"])) for e in listed) <= LOC_BYTES
+    assert fit == 7
     assert f"(+{ERRORS_LISTED - 4} more errors)" in over_mcp["content"][0]["text"]
     # 14,985 bytes over HTTP. Over MCP 23,624: the text's lines name the first four
     # errors' keys again.
@@ -278,6 +278,48 @@ def test_an_error_past_the_paths_bytes_is_left_out_not_placed_at_the_call(
     over_http, over_mcp = _refused(wire(monkeypatch, [op]), op, body)
     listed = [{"type": "extra_forbidden", "loc": ["parts", 0, key], "msg": _EXTRA} for key in keys]
     assert sum(len(json.dumps(e["loc"])) for e in listed) == LOC_BYTES
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == 1
+
+
+def _dicts_of(depth: int) -> Any:
+    kind: Any = str
+    for _ in range(depth):
+        kind = dict[str, kind]
+    return kind
+
+
+# A field eight objects deep around a string, beside a string field validated after it.
+_Nested = create_model(
+    "_Nested",
+    org=(str, ...),
+    namespace=(str, ...),
+    agent=(str, "-"),
+    nest=(_dicts_of(8), ...),
+    tail=(str, ...),
+)
+
+
+def test_a_first_error_whose_path_alone_passes_the_bytes_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the first error is left out because its `loc` alone passes `LOC_BYTES`:
+    the refusal would then list no error and name none of its fields. The `loc` of eight
+    keys at the bound of a listed name under `nest` takes 16,392 bytes; the error after
+    it, `tail`'s, is left out and counted."""
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    op = probe("test.bound_nested", _Nested, _Ran, _run, writes=False)
+    keys = [f"{i}" + "k" * 2043 for i in range(8)]
+    nest: Any = 1
+    for key in reversed(keys):
+        nest = {key: nest}
+    over_http, over_mcp = _refused(wire(monkeypatch, [op]), op, {**IDENT, "nest": nest, "tail": 1})
+    listed = [{"type": "string_type", "loc": ["nest", *keys], "msg": _NOT_A_STRING}]
+    assert len(json.dumps(listed[0]["loc"])) > LOC_BYTES
     for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
         assert data["errors"] == listed
         assert data["errors_more"] == 1

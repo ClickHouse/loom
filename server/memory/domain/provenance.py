@@ -48,8 +48,10 @@ def is_declarable(source_class: str) -> TypeGuard[DeclaredSourceClass]:
     return source_class in CALLER_DECLARABLE
 
 
-# What starts the `source_trace` of every row an OKF import writes (`loom import`):
-# `okf:<the concept's path in the bundle>`.
+# The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
+# the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
+# every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,
+# such as `okf:type:<type>` and `okf:verified_by:<actor>`.
 OKF_TRACE_PREFIX: Final = "okf:"
 
 # source_trace conventions already in the data → class.
@@ -248,8 +250,11 @@ def cli_actor(command: str) -> str:
 # pipeline, never a principal. A model call for such a row is made for the row's namespace
 # (server/llm/identity.py), not for the pipeline. Every `process:<name>` literal under
 # server/ is one of these, or a `loom` command's (tests/unit/test_model_call_writers.py).
+# A source's identity stream, which records the source's users as entity records.
+IDENTITY_STREAM_ACTOR: Final = "process:identity-stream"
 PIPELINE_ACTORS: Final = frozenset(
     {
+        IDENTITY_STREAM_ACTOR,
         "process:memory_refusal",
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.

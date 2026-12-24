@@ -109,10 +109,15 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
-    with_discovery,
+    with_options,
     with_reads_as,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import (
+    DEFAULT_IDENTITY_KIND,
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    KnowledgeSource,
+)
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
@@ -279,6 +284,8 @@ def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
         ),
         items=request.items,
         discover_org_wide=sent.discover_org_wide,
+        identity_stream=sent.identity_stream,
+        identity_kind=sent.identity_kind,
     )
 
 
@@ -307,7 +314,7 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
         getattr(was, field) != getattr(now, field) for field in _FIXED
     ):
         raise replaced
-    same = (was, was_items, held.discover_org_wide) == (now, now_items, row.discover_org_wide)
+    same = (was, was_items, _options(held)) == (now, now_items, _options(row))
     if held.access == row.access and same:
         return None
     # The same registration: its id and creation carry on, so its copies stay its own.
@@ -316,12 +323,17 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     )
 
 
+def _options(row: KnowledgeSource) -> tuple[bool, bool, str]:
+    """The options an assignment sets beside its registration."""
+    return (row.discover_org_wide, row.identity_stream, row.identity_kind)
+
+
 @dataclasses.dataclass(frozen=True)
 class _Request:
     """An assignment as sent, checked before any read: the worker subject's trust, the
     source's name, the configuration, its items and the row it encodes to, and whether
-    the call sent `access` and `discover_org_wide` (a row of a call that did not reads
-    `namespace` and off until `_planned` reads the held source)."""
+    the call sent `access`, `discover_org_wide`, `identity_stream` and `identity_kind` (a
+    row of a call that did not reads the default until `_planned` reads the held source)."""
 
     trust: str
     name: str
@@ -330,6 +342,8 @@ class _Request:
     row: KnowledgeSource
     access_sent: bool
     discovery_sent: bool
+    identity_stream_sent: bool
+    identity_kind_sent: bool
     contract: Mapping[str, Any]  # the contract fields sent, by name
 
 
@@ -395,6 +409,8 @@ def _request(input: WorkerAssignFields) -> _Request:
             config=config,
             items=items,
             discover_org_wide=bool(input.discover_org_wide),
+            identity_stream=bool(input.identity_stream),
+            identity_kind=input.identity_kind or DEFAULT_IDENTITY_KIND,
         )
     except AssignedSourceRefused:
         raise BadConfigError(
@@ -408,6 +424,8 @@ def _request(input: WorkerAssignFields) -> _Request:
         row=row,
         access_sent=input.access is not None,
         discovery_sent=input.discover_org_wide is not None,
+        identity_stream_sent=input.identity_stream is not None,
+        identity_kind_sent=input.identity_kind is not None,
         contract=catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS),
     )
 
@@ -423,9 +441,14 @@ async def _planned(request: _Request) -> _Plan:
     assigned = held if held is not None and domain.is_assigned(held) else None
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
-    if assigned is not None and not request.discovery_sent:
-        row = with_discovery(row, assigned.discover_org_wide)
     if assigned is not None:
+        # An option the call left out keeps the held source's value.
+        row = with_options(
+            row,
+            discover_org_wide=None if request.discovery_sent else assigned.discover_org_wide,
+            identity_stream=None if request.identity_stream_sent else assigned.identity_stream,
+            identity_kind=None if request.identity_kind_sent else assigned.identity_kind,
+        )
         # The assign op sends no mapping: a re-sent assignment keeps the held one, and a
         # switch to namespace access drops it, since only a mirrored source holds one.
         row = with_reads_as(row, assigned.reads_as if row.access == MIRRORED_ACCESS else {})
@@ -749,6 +772,8 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             items=items,
             discover_org_wide=held.discover_org_wide,
             reads_as=held.reads_as,
+            identity_stream=held.identity_stream,
+            identity_kind=held.identity_kind,
         )
         changed = _change(held, row, registrant)
         if not paused:
@@ -794,7 +819,8 @@ async def set_discovery(src: KnowledgeSource, on: bool) -> None:
             # A worker row this build does not read as an assignment is not changed.
             source_ops._require_native(held)
             raise
-        if (changed := _change(held, with_discovery(held, on), registrant)) is not None:
+        changed = _change(held, with_options(held, discover_org_wide=on), registrant)
+        if changed is not None:
             await store.insert_assigned_source(changed)
 
 
@@ -824,13 +850,20 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry. `access`, `permission_lag_bound_s` and
-    `discover_org_wide` are named only when the call sent them: a call that leaves one out
-    keeps the held source's value, which the registry holds. A switch of the source's
-    access is named, and whether a `preview_sha256` was sent, never its value."""
+    the connection stay in the registry. `access`, `permission_lag_bound_s`,
+    `discover_org_wide`, `identity_stream` and `identity_kind` are named only when the
+    call sent them: a call that leaves one out keeps the held source's value, which the
+    registry holds. A switch of the source's access is named, and whether a
+    `preview_sha256` was sent, never its value."""
     sent = {
         field: value
-        for field in ("access", "permission_lag_bound_s", "discover_org_wide")
+        for field in (
+            "access",
+            "permission_lag_bound_s",
+            "discover_org_wide",
+            "identity_stream",
+            "identity_kind",
+        )
         if (value := getattr(input, field)) is not None
     }
     # The contract values an admin set; of the terms' note, only whether one was sent.

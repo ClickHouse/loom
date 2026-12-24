@@ -177,7 +177,7 @@ module ClickHouse
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze, false),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
-        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace].freeze, %w[org namespace subject role].freeze),
+        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace field_classes].freeze, %w[org namespace subject role].freeze),
         "grants.invite" => OpSpec.new("grants.invite", "grants", "invite", false, false, "admin", "experimental", %w[org namespace to role].freeze, %w[org namespace to role].freeze, false),
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace limit cursor fields].freeze, %w[org namespace].freeze),
         "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace limit cursor].freeze, %w[org namespace].freeze),
@@ -285,15 +285,16 @@ module ClickHouse
         "knowledge.source.set_rules" => OpSpec.new("knowledge.source.set_rules", "knowledge", "source_set_rules", false, false, "admin", "experimental", %w[audience org namespace name add remove dry_run confirm preview_sha256 cancel_pending include_per_item].freeze, %w[org namespace name].freeze),
         "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full accept_absent retry qualify profile_digest].freeze, %w[org namespace name].freeze),
         "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[audience org namespace name add_items add_links remove_items remove_links crawl_options include config mine_decisions paused repo kind_options members_notified backfill_days read_again confirm_channels expected_notice_sha256 optout_reaction recording_links confirm description tags item_descriptions item_tags authority examples archived_on preferred_sources modes lag_bounds terms deletion_lag_action rate_budget secret_policy secret_allow_patterns exclude_authors discover_org_wide profile reads_as dry_run preview_sha256 recheck_after_s derivation include_per_item].freeze, %w[org namespace name].freeze),
-        "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests budget_want_rps features].freeze, %w[org readers profile_digests].freeze, false),
+        "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests budget_want_rps features kinds].freeze, %w[org readers profile_digests].freeze, false),
         "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error disabled_action observations absence_cut absence_checked fields_digest reader_options reader_stats qualification contract canary_put link_pattern link_pattern_check revision_contract budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze),
         "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at created_at source_author tags payload payload_encoding access budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
+        "knowledge.source.worker.put_identities" => OpSpec.new("knowledge.source.worker.put_identities", "knowledge", "source_worker_put_identities", false, false, "writer", "experimental", %w[org namespace name claim seq users groups done complete error budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim seq].freeze, false),
         "knowledge.source.worker.renew" => OpSpec.new("knowledge.source.worker.renew", "knowledge", "source_worker_renew", false, false, "writer", "experimental", %w[org namespace name claim budget_want_rps rate_limit_answers].freeze, %w[org namespace name claim budget_want_rps].freeze, false),
         "knowledge.source.worker.stored" => OpSpec.new("knowledge.source.worker.stored", "knowledge", "source_worker_stored", true, false, "writer", "experimental", %w[org namespace name claim after limit document_ids budget_want_rps].freeze, %w[org namespace name claim].freeze),
         "knowledge.source.worker_accounts" => OpSpec.new("knowledge.source.worker_accounts", "knowledge", "source_worker_accounts", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_approve" => OpSpec.new("knowledge.source.worker_approve", "knowledge", "source_worker_approve", false, false, "admin", "experimental", %w[org namespace worker_id profile_digest modes team_access expected_generation].freeze, %w[org namespace worker_id profile_digest modes expected_generation].freeze),
-        "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[audience org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused access permission_lag_bound_s discover_org_wide preview_sha256 modes lag_bounds terms deletion_lag_action include_per_item].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
-        "knowledge.source.worker_assign_preview" => OpSpec.new("knowledge.source.worker_assign_preview", "knowledge", "source_worker_assign_preview", true, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused access permission_lag_bound_s discover_org_wide preview_sha256 modes lag_bounds terms deletion_lag_action].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze, false),
+        "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[audience org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused access permission_lag_bound_s discover_org_wide identity_stream identity_kind preview_sha256 modes lag_bounds terms deletion_lag_action include_per_item].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
+        "knowledge.source.worker_assign_preview" => OpSpec.new("knowledge.source.worker_assign_preview", "knowledge", "source_worker_assign_preview", true, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused access permission_lag_bound_s discover_org_wide identity_stream identity_kind preview_sha256 modes lag_bounds terms deletion_lag_action].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze, false),
         "knowledge.source.worker_capabilities" => OpSpec.new("knowledge.source.worker_capabilities", "knowledge", "source_worker_capabilities", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace worker_id profile_digest connection_id].freeze, %w[org namespace worker_id profile_digest connection_id].freeze),
         "knowledge.source.worker_disconnect" => OpSpec.new("knowledge.source.worker_disconnect", "knowledge", "source_worker_disconnect", true, false, "viewer", "experimental", %w[org namespace worker_id profile_digest].freeze, %w[org namespace worker_id profile_digest].freeze),
         "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, false),
@@ -554,8 +555,9 @@ module ClickHouse
         "skill.decide" => OpSpec.new("skill.decide", "skill", "decide", true, false, "admin", "experimental", %w[audience org namespace name decision revision approved_sha256 note dry_run include_per_item].freeze, %w[org namespace name decision].freeze),
         "skill.delete" => OpSpec.new("skill.delete", "skill", "delete", true, false, "admin", "experimental", %w[org namespace name revision].freeze, %w[org namespace name].freeze),
         "skill.fork" => OpSpec.new("skill.fork", "skill", "fork", true, false, "writer", "experimental", %w[audience org namespace from_namespace name expected_revision note include_per_item].freeze, %w[org namespace from_namespace name].freeze),
-        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
+        "skill.get" => OpSpec.new("skill.get", "skill", "get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace name kind include_files path revision history include_reviews known_as_of include_evidence include_per_item].freeze, %w[org namespace name].freeze),
         "skill.list" => OpSpec.new("skill.list", "skill", "list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace namespace_scope kind state open_draft_only query limit cursor count_only include_per_item].freeze, %w[org namespace].freeze),
+        "skill.review" => OpSpec.new("skill.review", "skill", "review", true, false, "writer", "experimental", %w[audience org namespace name revision approved_sha256 action include_per_item].freeze, %w[org namespace name revision approved_sha256 action].freeze),
         "skill.save" => OpSpec.new("skill.save", "skill", "save", true, false, "writer", "experimental", %w[audience org namespace files expected_revision note source source_class evidence include_per_item].freeze, %w[org namespace files].freeze),
         "skill.usage" => OpSpec.new("skill.usage", "skill", "usage", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace name days by_subject].freeze, %w[org namespace].freeze),
         "stewardship.assign" => OpSpec.new("stewardship.assign", "stewardship", "assign", true, false, "admin", "experimental", %w[audience org namespace target_kind target_key agent steward review_every_days dry_run include_per_item].freeze, %w[org namespace target_kind].freeze),
@@ -660,6 +662,7 @@ module ClickHouse
         "delegation.consent_link" => { "audiences" => "audiences" }.freeze,
         "erasure.list" => { "person_email" => "", "reply_offset" => "" }.freeze,
         "facts.traverse" => { "closure" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
+        "grants.create" => { "field_classes" => "" }.freeze,
         "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience" }.freeze,
         "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "clean_up_auto" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "facet_person_grouping" => "", "link_suggestions" => "", "memory_protection" => "memory_protection", "preferred_namespaces" => "", "protected_prefixes" => "document_rules" }.freeze,
         "namespace.list_mine" => { "include_review_counts" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -1055,6 +1058,15 @@ module ClickHouse
         "ui.vitals",
         "working_memory.append",
         "working_memory.set",
+      ].freeze
+
+      # The writes that store content under a label the server computes: a client
+      # built with require_write_labels sends one only once the server reports
+      # labels enforced.
+      STORES_CONTENT = [
+        "knowledge.upsert",
+        "memory.pin",
+        "memory.set",
       ].freeze
 
       # The reads whose agent defaults to every agent's rows: Client#call sends "*"
@@ -2971,6 +2983,13 @@ module ClickHouse
           call_op("knowledge.source.worker.put", body, fields, request_options)
         end
 
+        # `knowledge.source.worker.put_identities` (writer, no replay, experimental).
+        # Send one page of a claimed identity turn: the source's users become entity records
+        # Required: org, namespace, name, claim, seq.
+        def source_worker_put_identities(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker.put_identities", body, fields, request_options)
+        end
+
         # `knowledge.source.worker.renew` (writer, no replay, experimental).
         # Renew a claimed turn's share of its source's upstream budget, and report the
         # Required: org, namespace, name, claim, budget_want_rps.
@@ -4806,6 +4825,13 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("skill.list", body, fields, request_options)
+        end
+
+        # `skill.review` (writer, Idempotency-Key, experimental).
+        # Approve another person's draft or publish your draft after an administrator approved it.
+        # Required: org, namespace, name, revision, approved_sha256, action.
+        def review(body = nil, request_options: nil, **fields)
+          call_op("skill.review", body, fields, request_options)
         end
 
         # `skill.save` (writer, Idempotency-Key, experimental).

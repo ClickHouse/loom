@@ -705,7 +705,7 @@ def test_a_delegated_token_below_the_role_names_the_scope_quoted(
     async def _viewer(*_a: Any) -> Role:
         return Role.VIEWER
 
-    monkeypatch.setattr(authz, "_creator_grant", _viewer)
+    monkeypatch.setattr(authz, "creator_grant", _viewer)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     token = AuthInfo(
         subject="sa:bot",

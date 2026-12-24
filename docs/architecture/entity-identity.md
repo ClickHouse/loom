@@ -240,6 +240,81 @@ never changes the key. A leaked key exposes only what an unkeyed hash would: eac
 becomes as strong as an org-salted hash of its value, the strength of the person keep-out entries,
 so a reader of the tables can test a guessed value but still reads none.
 
+## Person identities
+
+A turn map's participant can hold a person identity: the sorted person keys of its own
+verified identifiers (`Participant.person_keys`), never one found by a name. The map's
+participant list holds each participant's keys, and the row's `person_keys` column, with
+its index `idx_person_keys`, their union, which only a speaker preview reads. A key is
+drawn from an email's person hash, as a record's contact key is
+(`server/memory/domain/person_identity.py`, `email_keys`), so a participant and a person
+record that hold one verified email share its key, and the email hashes a stored speaker
+scope holds give the keys of the clear emails (`saga_steps.scope_entity_keys`).
+
+A sync write identifies each participant by its own identifiers alone
+(`server/memory/app/person_identity.py`, `identify`):
+
+- Its email, when the composer marks it verified (`Participant.email_verified`): a chat
+  member's email that the workspace's member directory says the member confirmed, or the
+  email of a meeting store's participant row that carries the store's user id. An
+  unconfirmed directory email is only what a profile shows, an uploaded transcript's email
+  is its uploader's claim, a meeting export names no account, and a mail header's address
+  is unattested, so none of them is verified.
+- Its upstream account id, for a participant the speaker erasure matches by that id (an
+  upstream author id, such as a chat member id): the contact keys of the person record the
+  writing source's own identity stream keyed by it, under origin `stream:<source>` in the
+  source's registration namespace (a mirrored source's too), live or retired within
+  `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
+  store, so no other origin's record is read, and a record with names and no contact key
+  links nothing: a display name never identifies anyone. A sync turn does not read again
+  a store id's record it has read, however many of its items the member is in. A link
+  needs a source that both syncs through `write_item` and has records written under its
+  own name by an identity stream, and no source kind does both yet: only a source
+  assigned to a worker runs an identity stream, and its maps arrive through
+  `record_turn_map`, which stamps nothing. Until one does, the read finds no record and
+  `upstream_id` counts no participant.
+
+A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
+turn label, an unverified email and a directory alias are never read, so a participant
+with no verified email and no linked record keeps its quoted name and no key.
+
+Only the writes that hold their source stamp identities, after the speaker suppression
+and the attribution opt-out: `discussion_writes.write_item`, before the document write,
+and the turn backfill, before its insert. The backfill never changes a stored text, so a
+map whose text the opt-out list would change keeps its listed participants for the
+stored-map rewrite to relabel, and stamps none of them. A move's copy, a carried rewrite
+of the same text and an upload store the keys their map holds, so a moved copy never
+links through its new namespace's identity streams. Nothing is stamped until
+every live replica runs migration 395 (`person_identity.identities_open`), so every
+replica that may answer a speaker preview finds the keys. A map written before then holds
+no keys until its item is written again: nothing stamps stored maps afresh. A map is never
+refused or deferred for its identities: when the entity hash key cannot load, it is stored
+without keys, and when the record read fails, its participants keep their emails' keys
+(`loom.person.identified` counts each case).
+
+An account's keys come from the directory (`identify_principal`): the keys of every
+email-shaped spelling and verified alias `aliases.verified_tie` ties to it, or none when
+no account holds the subject verified, so a sent email alone is only a claim. A
+deactivated account is read only when the caller asks for it. A verified alias keys an
+account and never a participant: a participant holds only its own identifiers' keys,
+which the speaker erasure, its keep-out entries and a hold's release match it by.
+
+A person's erasure removes a participant with its keys. The speaker preview finds every
+participant whose stored identity holds one of the person's keys by its own upstream id:
+a Slack thread's or channel-day's member id, or the store id of a code-host, tracker or
+wiki author (`discussion.UID_KINDS`). The confirmation adds each id it found to its stored
+scope, the member ids beside the request's member ids and the others beside its upstream
+ids ([speaker erasure](speaker-erasure.md#upstream-ids-and-how-they-were-found)), so the
+keep-out entries and a hold's release match that participant as they match any other, and
+no later sync stores it again.
+
+A participant with neither, such as a meeting store's attendee, is not found by its keys.
+Its keys must come from its own email, which it also stores: an erasure by that email
+matches it and removes its keys with it. So a writer stamps such a participant's keys
+only from its own email; keys linked through an upstream id go only on a participant the
+preview finds by that id, else no erasure path would find it and its turns would outlive
+the person's erasure.
+
 ## Resolving a mention
 
 `server/memory/app/entity_read.py` is the read API other planes call. A link to an entity address
@@ -594,12 +669,15 @@ answers links without `entity` and never reads `loom.entity_pairs`; no suggestio
 entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
 leaves a person's entity rows behind; no person kind's record is written until every live replica
-runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build without the entity
-suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as the
-rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
-`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and
-writes nothing; the call succeeds on a replica of this build. What an older build does with
-decisions, and what an erasure it runs leaves, while it serves beside this one is in
+runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates person
+identities ignores a participant's `person_keys` and `email_verified`; no participant's keys are
+written until every live replica runs migration 395, and a map such a build writes again loses them
+until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A build without the
+entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
+the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
+`entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
+nothing; the call succeeds on a replica of this build. What an older build does with decisions, and
+what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 
 ## Related

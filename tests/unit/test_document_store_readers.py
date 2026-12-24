@@ -280,7 +280,7 @@ APPLIES = frozenset(
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
         "knowledge.app.covering.hook_documents",
-        "knowledge.app.datasets.handle_knowledge_dataset_approve",
+        "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.deleted_documents.list_deleted",
@@ -515,6 +515,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
+    "knowledge.app.recording_summaries._lost_turns": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
     "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
@@ -537,7 +538,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
     "knowledge.app.source_sync._queue_heads": "retirement and sync",
-    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
+    "knowledge.app.source_sync.retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear_teams._read_copies": "retirement and sync",
@@ -559,10 +560,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
-    # namespace's speaker suppression to the maps: a recording or Drive source's copies are
-    # never withheld.
+    # namespace's speaker suppression and attribution opt-out list to the maps: a
+    # recording or Drive source's copies are never withheld.
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
-    "knowledge.app.turn_backfill._suppressed_maps": "retirement and sync",
+    "knowledge.app.turn_backfill._kept_out_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -573,6 +574,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
@@ -583,8 +585,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes._unpublished_head": "writer",
+    "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
-    "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.app.writes.prepare_text": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",

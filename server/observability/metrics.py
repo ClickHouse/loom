@@ -116,6 +116,8 @@ _governance_deferred: Any = None
 _store_check_checked: Any = None
 _access_withheld: Any = None
 _access_stale_sources: Any = None
+_access_group_cap: Any = None
+_identity_turns: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_qualification: Any = None
@@ -128,6 +130,7 @@ _revalidation: Any = None
 _change_requests_written: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
+_person_identified: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -145,6 +148,7 @@ _question_events: Any = None
 _run_label_refusals: Any = None
 _run_reads_incomplete: Any = None
 _run_reads_recorded: Any = None
+_run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
 _op_cost: Any = None
@@ -180,6 +184,7 @@ _security_events: Any = None
 _read_audience: Any = None
 _members_in: Any = None
 _code_audience_config: Any = None
+_masked_values: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -306,6 +311,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_rerank_instruments(meter)
         _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
+        _init_field_class_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
@@ -738,7 +744,7 @@ def _init_governance_instruments(meter: Any) -> None:
 def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
-    global _access_withheld, _access_stale_sources
+    global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -752,6 +758,23 @@ def _init_access_instruments(meter: Any) -> None:
         "age scan found holding a copy whose access list is past the source's bound, so no "
         "reader is shown it; each pass adds the sources of the page it read",
         unit="{source}",
+    )
+    _access_group_cap = meter.create_counter(
+        name="loom.knowledge.access.group_cap",
+        description="Over-cap rows an identity turn of a mirrored source wrote, by outcome: "
+        "the row names readers in more of the source's groups than the cap, whom its group "
+        "entries no longer admit (exceeded); the count could not be read, so the source's "
+        "group entries admit nobody until a later turn counts it (unreadable)",
+        unit="{source}",
+    )
+    _identity_turns = meter.create_counter(
+        name="loom.knowledge.identity.turns",
+        description="Identity turns of worker sources, which read a source's users and "
+        "groups, by how they ended: ok, partial, failed (also a turn whose lease lapsed "
+        "before its last page landed, counted when the source's next identity turn is "
+        "claimed), rate_limited (the turn ran out of its upstream budget, or the budget "
+        "granted none at the claim) or no_identity_reader",
+        unit="{turn}",
     )
 
 
@@ -1013,11 +1036,20 @@ def _init_hidden_text_instruments(meter: Any) -> None:
 
 def _init_discussion_instruments(meter: Any) -> None:
     """The instruments of meeting and chat documents."""
-    global _turn_map_writes
+    global _turn_map_writes, _person_identified
     _turn_map_writes = meter.create_counter(
         name="loom.knowledge.turn_map.writes",
         description="Turn maps written beside a stored meeting or chat document, by outcome: "
         "written, or deferred when the map insert failed after the document's row",
+        unit="1",
+    )
+    _person_identified = meter.create_counter(
+        name="loom.person.identified",
+        description="Turn-map participants identified at a sync write or the turn backfill, "
+        "by basis: email or upstream_id (each once per participant), none, fleet_wait (a "
+        "replica runs an older build, or the replica heartbeats cannot be read) or "
+        "unavailable (the entity key or the record read failed, beside email when the "
+        "participant's own email gave a key)",
         unit="1",
     )
 
@@ -1074,7 +1106,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_progress_parts, _run_active_rows, _run_intent_overlaps, _run_links_resolved
     global _code_why_verdicts, _question_events
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
-    global _write_derivation_missing, _write_label_declared_empty
+    global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1154,6 +1186,18 @@ def _init_run_instruments(meter: Any) -> None:
     _run_reads_recorded = meter.create_counter(
         name="loom.run.reads_recorded",
         description="Rows written to runs' records of the namespaces they read",
+        unit="1",
+    )
+    # Namespaces a reply's record took without their served rows' label columns, one per
+    # namespace and reply, which it records from what any row of the namespace could
+    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
+    # shows here.
+    _run_reads_label_fallback = meter.create_counter(
+        name="loom.run.reads_label_fallback",
+        description=(
+            "Namespaces a reply's record took from their labels for want of their rows' "
+            "label columns, by kind"
+        ),
         unit="1",
     )
     # Bots' writes stored without a label because they declared no derivation and their
@@ -1636,6 +1680,21 @@ def _init_upstream_budget_instruments(meter: Any) -> None:
     )
 
 
+def _init_field_class_instruments(meter: Any) -> None:
+    """The field-class masking instrument (docs/architecture/sharing.md, Field classes)."""
+    global _masked_values
+    # Its `class` values are the built-in classes and at most 64 custom ones.
+    _masked_values = meter.create_counter(
+        name="loom.read.masked_values",
+        description=(
+            "Values a read served as masked because the caller's access does not include"
+            " their field class, by class and surface: one per hidden cell and one per"
+            " text field whose spellings of a hidden value were replaced"
+        ),
+        unit="1",
+    )
+
+
 def _init_live_instruments(meter: Any) -> None:
     """The live broker's instruments. `kind` is the engine (or a re-read leg's source
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
@@ -2104,6 +2163,20 @@ def record_security_event(*, outcome: str) -> None:
         return
     try:
         _security_events.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_masked_values(*, cls: str, surface: str, n: int) -> None:
+    """`n` on `loom.read.masked_values`; `surface` is `search`, `fetch`, `list`, `grep`,
+    `outline`, `synthesize`, `download`, `live`, `ingest_status`, `dataset`, `covering`,
+    `for_file`, `citations`, `corrections`, `metadata`, `draft` or `aggregate`. Never
+    raises."""
+    if _masked_values is None or n <= 0:
+        return
+    try:
+        _masked_values.add(n, attributes={"class": cls, "surface": surface})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3217,6 +3290,29 @@ def record_governance_removals(
 
 
 @public_only
+def record_group_cap(outcome: str) -> None:
+    """Count one over-cap row an identity turn wrote: one that names a reader past the
+    per-reader cap (`exceeded`), or one written for a count that could not be read
+    (`unreadable`). No org, namespace, source or reader. Never raises."""
+    try:
+        if _access_group_cap is not None:
+            _access_group_cap.add(1, attributes={"outcome": outcome[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_identity_turn(outcome: str) -> None:
+    """Count one identity turn by how it ended. No org, namespace or source. Never
+    raises."""
+    try:
+        if _identity_turns is not None:
+            _identity_turns.add(1, attributes={"outcome": outcome[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_access_withheld(reason: str, n: int) -> None:
     """Add `n` uploads to a mirrored source an access list kept from its readers.
     `reason`: absent, too_many_entries or checked_at for one not stored; acl_stale for
@@ -3485,6 +3581,18 @@ def record_turn_map_write(*, outcome: str, n: int = 1) -> None:
         pass
 
 
+@public_only
+def record_person_identified(*, basis: str, n: int = 1) -> None:
+    """`n` ticks of `loom.person.identified`; `basis` is email, upstream_id, none,
+    fleet_wait or unavailable. Never raises."""
+    if _person_identified is None:
+        return
+    try:
+        _person_identified.add(n, attributes={"basis": str(basis)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_person_only_refusal(*, act: str, why: str) -> None:
     """One person-only act refused (`why`: agent, or mcp for a call not over HTTP)."""
     if _person_only_refusals is None:
@@ -3688,6 +3796,18 @@ def count_run_reads_recorded(rows: int) -> None:
         return
     try:
         _run_reads_recorded.add(rows)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_run_reads_label_fallback(kind: str) -> None:
+    """Count one namespace a reply's record took without its rows' label columns, by kind
+    (`shadow`, `target`)."""
+    if _run_reads_label_fallback is None:
+        return
+    try:
+        _run_reads_label_fallback.add(1, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

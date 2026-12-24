@@ -1361,6 +1361,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A label removal whose namespace's grant cannot be read hides the rows that carry
         # it, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_scope", cond),
+        # A label set that names a namespace whose grant cannot be read hides the derived
+        # shadow rows that carry the set, and marks the request the server's.
+        ("server/auth/namespace_labels.py", "_admission", cond),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
         ("server/code/app/answers.py", "_inject_memory_context", never),
         ("server/memory/app/code_grounding.py", "_authorized_code_target", never),
@@ -1437,6 +1440,11 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A meeting or chat document is served either way; this picks whether its
         # participants' emails are shown.
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),
+        # A read's items are served either way; this picks whether the caller reads every
+        # field class unmasked as the namespace's admin. An admin check that cannot be
+        # verified reads the classes the caller's grants list, which masks more and never
+        # less; a grant that cannot be read refuses 503 `field_classes_unavailable`.
+        ("server/auth/field_access.py", "held", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
         # Each extra namespace a catalogue call names: an unverified verdict marks.

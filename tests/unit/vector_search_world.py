@@ -212,6 +212,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(index_state, "build_state", build_state)
     monkeypatch.setattr(index_state, "slot_values", slot_values)
+    monkeypatch.setattr(index_state, "fresh_slot_values", slot_values)
     monkeypatch.setattr(index_state, "namespace_slots", namespace_slots)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_method", write_method)

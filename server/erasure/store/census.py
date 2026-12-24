@@ -887,6 +887,7 @@ _CENSUS: tuple[Substrate, ...] = (
     # A namespace's skills: the text of every revision its writers saved. No user
     # axis: `user_id` is '-' on every row.
     Substrate("loom.skills", None, "skills.delete", None),
+    Substrate("loom.skill_reviews", None, "skills.delete", None),
     # A namespace's regression suites: cases its administrators wrote, which quote the
     # expected answers. No user axis: a user's erasure does not reach a case.
     Substrate("loom.knowledge_suites", None, "knowledge_suites.delete", None),
@@ -1777,6 +1778,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
+    "loom.memory_change_requests": (
+        "none: who asked for a change, a Loom principal and its session, run or request, "
+        "hashed; a user erasure deletes the requests the user made "
+        "(`change_requests.delete`), and a person erasure never names a Loom user"
+    ),
     "loom.memory_user_corrections": _PRINCIPALS,
     "loom.namespace_invites": _PRINCIPALS,
     "loom.namespaces": _PRINCIPALS,

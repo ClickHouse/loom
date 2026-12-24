@@ -913,7 +913,9 @@ sequenceDiagram
    published watermark: the last revision number below which every revision's memory
    row and search document are in ClickHouse, a parked revision's left out and a stub's
    document counted as in (`pg_memory.capture`), read from the index of the deliveries
-   still owed ([search](#search)). Nothing waits here.
+   still owed ([search](#search)). A labelled `memory.set` captures its derived shadow's
+   watermark too, since its verdict reads the shadow rows of its own label set
+   ([labels](labels.md#storing-a-labelled-write)). Nothing waits here.
 3. **Verdict.** The embedding and the conflict check run outside any transaction.
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
@@ -986,18 +988,23 @@ sequenceDiagram
      authority. An erasure's Postgres step and a forget take the refusal locks
      exclusively before they write what these reads see, so those locks order the reads
      and need no generation row;
-   - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
-     generation at the statement's snapshot, with no row lock, and locks the head of each
-     checked key in key order: each written key, and each guard key, whose head the
-     admission read only to authorize another row's write (`Admission.head_keys`). A head
-     lock that waited for another commit returns the head that commit wrote, whose seq is
-     past the generation read. When every checked key has a head, the commit then reads the
-     generations again in a statement of its own, the heads held, so a write that waited for
-     a head does not miss for it. When a key has none, nothing holds it, and a newer
-     generation could hide a head created since: the write misses and the commit judges
-     again. When a generation had moved past the captured one, the rows committed in the gap
-     are read in this transaction and the admission's gap check runs on them
-     ([admission](#admission-under-concurrency));
+   - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
+     each namespace it judges at the statement's snapshot, with no row lock, and locks the
+     head of each checked key in key order: each written key, and each guard key, whose
+     head the admission read only to authorize another row's write
+     (`Admission.head_keys`). It judges each namespace it writes rows of and, though it
+     writes none there, each whose rows the admission's verdict read (a labelled
+     `memory.set` reads its target's and its shadow's) and that of each guard key read
+     with no head (`Admission.absent_keys`), so a head created there since makes it miss
+     too; a guard key read with a head is held by its row lock alone
+     (`pg_memory._judged_scopes`). A head lock that waited for another commit returns the
+     head that commit wrote, whose seq is past the generation read. When every checked key
+     has a head, the commit then reads the generations again in a statement of its own,
+     the heads held, so a write that waited for a head does not miss for it. When a key
+     has none, nothing holds it, and a newer generation could hide a head created since:
+     the write misses and the commit judges again. When a generation had moved past the
+     captured one, the rows committed in the gap are read in this transaction and the
+     admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
      write read: never a delete, a pin, a lock, a status or a redaction the write did not
      see. A `memory.set` or `memory.bulk_set` that found no live row is held to the
@@ -1041,21 +1048,21 @@ sequenceDiagram
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
-     still holds the judged generation and, only when every one does, advances them by
-     the number of rows, upserts the heads, inserts the revisions and their deliveries,
-     marks the idempotency key, if any, `committed` with the revisions under its lease
-     token, and adds each org's change in live heads to `loom.org_usage_counts`
+     still holds the judged generation and, only when every one does, advances each by the
+     number of rows it writes there, upserts the heads, inserts the revisions and their
+     deliveries, marks the idempotency key, if any, `committed` with the revisions under
+     its lease token, and adds each org's change in live heads to `loom.org_usage_counts`
      ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since
-     the judgement, the statement writes nothing but keeps the generation rows it
-     locked: Postgres keeps the lock on a row that fails its recheck after a wait. A
-     commit of one namespace then judges again in the same transaction holding its row
-     and heads, taking each head with `NOWAIT`: no other commit moves a row it holds, so
-     its next write lands, and it never waits for a head while holding the row. When
-     another transaction holds a head, and for a commit of several namespaces, which
-     could deadlock holding one row while it waits for another, the commit rolls back to
-     a savepoint taken before its judgement, letting go of the heads and generation
-     rows, and judges again, so a try that waits takes heads before generation rows. A
-     commit still missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503
+     the judgement, the statement writes nothing but keeps the generation rows it locked:
+     Postgres keeps the lock on a row that fails its recheck after a wait. A commit that
+     judges one namespace then judges again in the same transaction holding its row and
+     heads, taking each head with `NOWAIT`: no other commit moves a row it holds, so its
+     next write lands, and it never waits for a head while holding the row. When another
+     transaction holds a head, and for a commit that judges several namespaces, which
+     could deadlock holding one row while it waits for another, the commit rolls back to a
+     savepoint taken before its judgement, letting go of the heads and generation rows,
+     and judges again, so a try that waits takes heads before generation rows. A commit
+     still missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503
      `ADMISSION_CONTENDED`.
 
    Four writers of what those reads see take no refusal lock: registering an erasure, its

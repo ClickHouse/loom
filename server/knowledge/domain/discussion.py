@@ -79,6 +79,13 @@ class Participant:
     # that author, and a speaker preview counts it only for a person with no passage of
     # their own there.
     edits_unattributed: bool = False
+    # The participant's person identity: the sorted person keys (`keyed_hash.person_key`)
+    # of its own verified identifiers; () when none is known.
+    person_keys: tuple[str, ...] = ()
+    # The composer's word that the upstream attests `email` (an email a workspace's member
+    # directory says its member confirmed, an account the store authenticated), never what
+    # a profile, a file or a header claims: only such an email keys the participant.
+    email_verified: bool = False
 
     @property
     def upstream_id(self) -> str:
@@ -150,6 +157,11 @@ class TurnMap:
                 keys.add(speaker_key("slack_id", p.store_id))
         keys.discard("")
         return tuple(sorted(keys))
+
+    def person_keys(self) -> tuple[str, ...]:
+        """The distinct person keys of every participant, sorted: the row's `person_keys`
+        column, which a speaker preview's identity lookup reads."""
+        return tuple(sorted({k for p in self.participants for k in p.person_keys}))
 
     def overlapping(self, char_start: int, char_end: int) -> tuple[Turn, ...]:
         """The turns that share at least one char with `[char_start, char_end)`."""

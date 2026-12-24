@@ -49,7 +49,6 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Final, Literal, TypeGuard, get_args
 
-from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
@@ -110,9 +109,6 @@ _BARE: Final = frozenset({"documents", "memory"})
 _CLASS_KINDS: Final = frozenset({"table", "copy"})
 # The slot kinds a scope of its own holds rows of.
 _SCOPE_KINDS: Final[tuple[SlotKind, ...]] = ("method", "build")
-STATE_UNREAD: Final = (
-    "The vector search method could not be read, so it was not changed. Try again in a minute."
-)
 
 Scan = Literal["exact", "codes_first"]
 Reason = Literal[
@@ -420,10 +416,9 @@ async def plan(
     clearing its override: the `method` row then holds the word `default`, which
     `method_for` reads as the class default (`method`), a later change of it included.
     The state is read now, with sequential consistency, so a row another replica wrote
-    a moment ago, a set's own included, is in it; one that cannot be read raises."""
-    values = await state.slot_values(spec, org, fresh=True)
-    if values is None:
-        raise BackendUnavailableError(STATE_UNREAD, operation="vector_search.switch")
+    a moment ago, a set's own included, is in it; one that cannot be read raises the
+    store's error (`state.fresh_slot_values`)."""
+    values = await state.fresh_slot_values(spec, org)
     current = _resolve(values, ns, cls, scope)
     effective: Method = (
         "exact" if method == "codes_first" and class_scan(cls) == "exact" else method

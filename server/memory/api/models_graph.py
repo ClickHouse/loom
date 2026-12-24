@@ -90,7 +90,7 @@ class MemoryLineageOutput(AudienceEcho):
     rationale: Annotated[str, CONTENT] = ""
     # Direct source pointers when the row came from a conversation/document/import
     # resource rather than a shared-memory promotion.
-    source_trace: str = ""
+    source_trace: Annotated[str, CONTENT] = ""
     # The source resource id stored on the memory row; empty for a shared-row walk.
     source_resource_id: str = ""
     # auto = auto-promote worker; review = learnings.review; unknown = unmatched.

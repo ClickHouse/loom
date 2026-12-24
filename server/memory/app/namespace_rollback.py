@@ -165,8 +165,9 @@ async def _refuse_before_writes(
 ) -> dict[tuple[str, str], int]:
     """Check every slice of the reinstated rows before any write, retaining only one
     slice's full rows and the identities of the refused ones, and refuse the rollback when a
-    blacklist entry or a forget refuses one. Returns the one captured blacklist policy the
-    apply pass holds while it reads current heads afresh."""
+    blacklist entry or a forget refuses one. Returns the policy it captured
+    (`blacklist_guard.capture_policy`), which the apply pass commits under while it reads
+    current heads afresh."""
     from server.memory.app import blacklist_guard
 
     policy = await blacklist_guard.capture_policy(org) if plan.reinstate else {}

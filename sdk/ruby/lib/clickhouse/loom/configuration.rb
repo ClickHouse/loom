@@ -28,6 +28,9 @@ module ClickHouse
       # :debug, :info, :warn, :error or :off (or a Python level name); nil reads
       # LOOM_LOG_LEVEL, else :warn.
       attr_accessor :log_level
+      # true: a client sends an op that stores content only once the server labels every
+      # write (see Client.new). nil, the default, is false.
+      attr_accessor :require_write_labels
 
       def initialize
         @open_timeout = 10

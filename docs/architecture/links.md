@@ -589,12 +589,15 @@ decision of another scope. It replaces the decision's whole set of lineage links
 writer replaces its class, each row `declared` and settled strong by the class (rule
 `relation:<name>`), asserted by `lineage:decision` and owned by the decision address. A
 set that does not fit its decision (`check_lineage`) raises ValueError, a caller's bug.
-With `erase`, every version of each lineage key the decision holds outside the set,
-whether this call or an earlier one tombstoned it, is deleted with lightweight deletes,
-the end rows first, and the reads that choose those keys are decision reads; `[]` with
-`erase` leaves no row the decision owns. No Loom path calls the writer: a test holds the
-list of modules that may call it, which is empty, and checks that only the link writer
-passes `lineage` to `normalise` or `plan`.
+With `erase`, every version of each lineage key the decision holds that the write does not
+keep (outside the set, or dropped from it by the checks or the item cap), whether this
+call or an earlier one tombstoned it, is deleted with lightweight deletes, the end rows
+first. The deletes run inside the governance path `store.derived` ([governance
+journal](../reference/governance-journal.md)), since they finish replacing the decision's
+set; the reads that choose those keys are decision reads, and `[]` with `erase` leaves no
+row the decision owns. No Loom path calls the writer: a test holds the list of modules
+that may call it, which is empty, and checks that only the link writer passes `lineage` to
+`normalise` or `plan`.
 
 An entity key holding a contact, such as an email address, is refused
 (`contact_in_clear`): no entity address holds a contact in clear. The contact rule is
