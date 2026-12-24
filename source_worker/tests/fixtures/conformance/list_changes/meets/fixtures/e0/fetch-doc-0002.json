@@ -1,0 +1,15 @@
+{
+  "name": "fetch-page",
+  "arguments": {
+    "id": "doc-0002"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "<page id=\"doc-0002\">\n<title>Paging policy</title>\n<content>\n# Paging policy\n\nPage the on-call engineer for an alert that holds five minutes.\n</content>\n</page>"
+      }
+    ],
+    "isError": false
+  }
+}

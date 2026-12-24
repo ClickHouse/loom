@@ -62,11 +62,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     return env
 
 
-async def _search(*, private: bool = True, **more: Any) -> Any:
+async def _search(*, private: bool = True, line: ServeLine | None = None, **more: Any) -> Any:
     asked = MemorySearchInput(
-        org="o", namespace=TEAM, agent="a", query="what is the rule", auto_touch=False, **more
+        **{"namespace": TEAM, **more},
+        org="o",
+        agent="a",
+        query="what is the rule",
+        auto_touch=False,
     )
-    asked._private_notes = private
+    asked._private_notes, asked._serve_line = private, line
     degradations.begin()
     return await handle_memory_search(asked)
 
@@ -205,6 +209,40 @@ async def test_a_note_that_answers_alone_is_an_empty_answer_to_the_team(
     part = handler._without_notes(noted, TEAM, where.team)
     assert part is not None and (part.results, part.private_results) == ([], [])
     assert part.searched == nothing.team
+
+
+@pytest.mark.parametrize(
+    ("line", "namespace", "reads"),
+    [
+        pytest.param(None, TEAM, {TEAM: None, HOME: None}, id="a search"),
+        pytest.param(ServeLine(), TEAM, {TEAM: None, HOME: "", "wiki": ""}, id="a pack"),
+        pytest.param(ServeLine(), HOME, {HOME: None, TEAM: ""}, id="a pack of the home"),
+    ],
+)
+async def test_a_packs_legs_read_no_private_note_of_another_namespace(
+    world: Any,
+    all_mine: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    line: ServeLine | None,
+    namespace: str,
+    reads: dict[str, str | None],
+) -> None:
+    """A note this close to the query ends an `all_mine` search before the public namespace.
+    It ends no pack's, whose other rows are those of a person who wrote none; the notes of
+    the pack's own namespace are its memories."""
+    import server.memory.app.retrieval as retrieval
+
+    faked = retrieval.vector_search
+
+    async def leg(q: Any, **_: Any) -> list[SearchHit]:
+        return [h for h in await faked(q) if q.private_tag is None or not h.tags]
+
+    monkeypatch.setattr(retrieval, "vector_search", leg)
+    world.hits_by_ns[TEAM] = [_hit("rule", 0.2)]
+    out = await _search(**all_mine, line=line, namespace=namespace)
+    assert {q.namespace: q.private_tag for q in world.search_queries} == reads
+    noted = any(h.memory_key.startswith("note-") for h in out.results)
+    assert noted == (reads[HOME] is None)
 
 
 async def test_the_teams_count_leaves_out_a_note_the_floor_took_off_the_page(
