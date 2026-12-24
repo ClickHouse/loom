@@ -480,7 +480,7 @@ class ReplicatedDeployment(Deployment):
     on it answers its own store reads."""
 
     # Server -> the replica it reaches.
-    REPLICA_OF: dict[str, int] = {}
+    REPLICA_OF: dict[str, int]
 
     def __init__(self, run_id: str, out: Path) -> None:
         super().__init__(run_id, out)

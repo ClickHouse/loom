@@ -51,7 +51,6 @@ SEALED_PLANT = "planted-sealed"
 # The tables of the heads R compares, and the seconds a replica may take to sync each.
 _HEAD_TABLES = ("loom.memory", "loom.memory_embeddings", "loom.documents")
 _SYNC_S = 60
-_TIMEOUT_EXCEEDED = 159  # the server's error code for a SYNC REPLICA past receive_timeout
 
 
 def facts(_: Mapping[str, Any]) -> dict[str, Any]:
@@ -365,7 +364,7 @@ def _sync(port: int) -> None:
     """The replica at `port` synced: each table `_heads` reads holds every entry of its
     log. A table not synced within _SYNC_S, such as one whose queue the self-check's plant
     stopped, is read as it is, and the comparison names what it lacks."""
-    from server.core.ch_errors import error_code
+    from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 
     client = _ch(port)
     try:
@@ -375,7 +374,7 @@ def _sync(port: int) -> None:
                     f"SYSTEM SYNC REPLICA {table}", settings={"receive_timeout": _SYNC_S}
                 )
             except DatabaseError as e:
-                if error_code(e) != _TIMEOUT_EXCEEDED:
+                if error_code(e) != TIMEOUT_EXCEEDED_CODE:
                     raise
     finally:
         client.close()
@@ -507,13 +506,12 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         finally:
             await conn.close()
     # Each replica's heads, for R: against Postgres's under its authority, against each
-    # other's on two replicas with one store, where they are read again once synced.
+    # other's on two replicas with one store, read again while they differ.
     if len(ports) > 1:
-        _read_heads(scan.snap, ports, scan.orgs)
-        if not two_stores:
-            again = oracle.Snapshot()
-            _read_heads(again, ports, scan.orgs, sync=True)
-            oracle.settle(scan.snap, again)
+        if two_stores:
+            _read_heads(scan.snap, ports, scan.orgs)
+        else:
+            oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
     for replica, port in enumerate(ports, start=1):
         _ch_scan(port, replica, scan)
     await _residue(scan)

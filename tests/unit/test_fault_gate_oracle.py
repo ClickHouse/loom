@@ -6,6 +6,7 @@ in place of the two stores' reconciliation, the replicas against each other."""
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -647,22 +648,72 @@ def test_a_search_document_or_document_replica_2_lacks_fails() -> None:
     _passes(world)
 
 
-def test_a_row_written_between_the_replicas_reads_settles_and_a_lost_head_does_not() -> None:
-    """Workers still run while the gate reads, so replica 2 can hold a search document that
-    replica 1 lacked at its read. The read taken once replica 2 synced settles it, a head
-    replica 2 lost stays different, and a key both held alike keeps its first read."""
-    world = _clickhouse_only()
+def _stub_then_fill(world: World) -> list[Snapshot]:
+    """The reads `settle` takes of `world`'s replicas, k-1's search document written twice
+    while the gate reads: its stub lands between replica 1's read and replica 2's, its fill
+    between them in the next read. Replica 2 lost k-2's head; from the second read on, both
+    hold k-1's head at a later version."""
     fill, lost = _ident("k-1"), _ident("k-2")
-    del world.snapshot.ch_embeddings[0][fill]
     del world.snapshot.ch_heads[1][lost]
-    _fails(world, "R", "/".join(fill))
-    again = deepcopy(world.snapshot)
-    again.ch_embeddings[0][fill] = (100, 1024)
-    again.ch_heads[1][fill] = ("m-1", 900, False)
-    settle(world.snapshot, again)
+    reads: list[Snapshot] = []
+    stages: list[tuple[tuple[int, int] | None, tuple[int, int]]] = [
+        (None, (100, 0)),
+        ((100, 0), (100, 1024)),
+        ((100, 1024), (100, 1024)),
+    ]
+    for n, docs in enumerate(stages):
+        snap = deepcopy(world.snapshot)
+        for rows, doc in zip(snap.ch_embeddings, docs, strict=True):
+            if doc is None:
+                del rows[fill]
+            else:
+                rows[fill] = doc
+        if n:
+            for heads in snap.ch_heads:
+                heads[fill] = ("m-1", 900, False)
+        reads.append(snap)
+    return reads
+
+
+def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Snapshot]]:
+    """A `read` for `settle` that serves `reads` in turn, and the list of those it served."""
+    served: list[Snapshot] = []
+
+    def read(snap: Snapshot) -> None:
+        later = reads[len(served)]
+        snap.ch_heads[:] = deepcopy(later.ch_heads)
+        snap.ch_embeddings[:] = deepcopy(later.ch_embeddings)
+        snap.ch_docs[:] = deepcopy(later.ch_docs)
+        served.append(later)
+
+    return read, served
+
+
+def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
+    """Workers still run while the gate reads, so a key's search document can differ
+    between the replicas in two reads in a row. The third read settles it; a head replica
+    2 lost differs in every read, and a key both held alike keeps its first read."""
+    world = _clickhouse_only()
+    read, served = _reader(_stub_then_fill(world))
+    settle(world.snapshot, read)
+    assert len(served) == 3
     report = world.judge()
-    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(lost))]
-    assert world.snapshot.ch_heads[1][fill] == ("m-1", 100, False)
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-2")))]
+    assert world.snapshot.ch_heads[1][_ident("k-1")] == ("m-1", 100, False)
+    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024)
+    # Two reads leave the second write between the replicas' reads.
+    world = _clickhouse_only()
+    read, served = _reader(_stub_then_fill(world))
+    settle(world.snapshot, read, passes=2)
+    _fails(world, "R", "/".join(_ident("k-1")))
+
+
+def test_replicas_that_agree_are_read_once() -> None:
+    world = _clickhouse_only()
+    read, served = _reader([deepcopy(world.snapshot)] * 3)
+    settle(world.snapshot, read)
+    assert len(served) == 1
+    _passes(world)
 
 
 def test_rows_the_workload_did_not_write_are_not_compared() -> None:

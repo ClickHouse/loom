@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -726,30 +726,46 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
-def settle(snapshot: Snapshot, again: Snapshot) -> None:
-    """The replicas' heads in `snapshot`, read back to back, settled with `again`, read
-    after them with each replica past the first synced before its read (child.py): a key
-    some replica held otherwise than replica 1 takes its rows in `again` on every replica.
-    Workers still run while the gate reads, so a row one wrote between two replicas' reads
-    converges, and a row lost or diverged on a replica stays different."""
-    tables: list[tuple[list[dict[Any, Any]], list[dict[Any, Any]]]] = [
-        (snapshot.ch_heads, again.ch_heads),
-        (snapshot.ch_embeddings, again.ch_embeddings),
-        (snapshot.ch_docs, again.ch_docs),
-    ]
-    for first, later in tables:
-        moved = {
-            key
-            for rows in first[1:]
-            for key in rows.keys() | first[0].keys()
-            if rows.get(key) != first[0].get(key)
-        }
-        for rows, rows_again in zip(first, later, strict=True):
-            for key in moved:
-                if key in rows_again:
-                    rows[key] = rows_again[key]
-                else:
-                    rows.pop(key, None)
+def settle(snapshot: Snapshot, read: Callable[[Snapshot], None], passes: int = 3) -> None:
+    """The replicas' heads read into `snapshot` by `read` (replica 1, then each other one
+    once synced, child.py), and read again while some key differs between replicas,
+    `passes` reads at most; a key that differed takes its rows from the latest read.
+    Workers still run while the gate reads, and one may write a key's rows during one read
+    and again during the next, such as an orphan's search document stub and then its fill:
+    such a key agrees by the third read. A row lost or diverged on a replica differs in
+    every read."""
+    read(snapshot)
+    for _ in range(passes - 1):
+        tables = _replica_tables(snapshot)
+        moved = [_differing(replicas) for replicas in tables]
+        if not any(moved):
+            return
+        again = Snapshot()
+        read(again)
+        for replicas, replicas_again, keys in zip(
+            tables, _replica_tables(again), moved, strict=True
+        ):
+            for rows, rows_again in zip(replicas, replicas_again, strict=True):
+                for key in keys:
+                    if key in rows_again:
+                        rows[key] = rows_again[key]
+                    else:
+                        rows.pop(key, None)
+
+
+def _replica_tables(snapshot: Snapshot) -> list[list[dict[Any, Any]]]:
+    return [snapshot.ch_heads, snapshot.ch_embeddings, snapshot.ch_docs]
+
+
+def _differing(replicas: list[dict[Any, Any]]) -> set[Any]:
+    """The keys some replica holds otherwise than replica 1."""
+    first = replicas[0]
+    return {
+        key
+        for rows in replicas[1:]
+        for key in rows.keys() | first.keys()
+        if rows.get(key) != first.get(key)
+    }
 
 
 def replicas_agree(
