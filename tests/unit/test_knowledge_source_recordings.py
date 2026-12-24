@@ -1728,13 +1728,15 @@ def test_a_settled_meeting_with_no_transcript_is_handed_to_transcription(
     is queued as a job naming the instance, its audio file and its start, and the turn
     fetches no media; with no transcriber for the format it counts no_extractor."""
     queued: list[Any] = []
+    route = object()
 
     async def media_route(fmt: str, media_type: str = "") -> object | None:
         assert (fmt, media_type) == ("audio", "audio/mp4")
-        return object() if routed else None
+        return route if routed else None
 
     async def queue_item(src: KnowledgeSource, ref: Any, **kw: Any) -> str:
         queued.append(ref)
+        assert kw["route"] is route  # the route the turn read: none is read again
         return "queued"
 
     async def open_items(org: str, namespace: str, source_id: str) -> int:

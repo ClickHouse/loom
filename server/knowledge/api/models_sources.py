@@ -2911,7 +2911,7 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "all: a meeting with no cloud transcript is read from its meeting transcript), "
         "summaries: true to copy the store's summary of each meeting as a machine-authored "
         "document derived from its transcript (default false), transcribe: true to "
-        "transcribe a meeting that still has no transcript once it settled from its audio, "
+        "transcribe from its audio a meeting that still has no transcript once it settled, "
         "by the deployment's speech-to-text service (default false)}; every recording option "
         "goes in config, none in kind_options.",
     )

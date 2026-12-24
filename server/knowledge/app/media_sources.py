@@ -37,16 +37,16 @@ from server.core.ch import sequential_reads
 from server.core.errors import HoldsUnreadableError, QuotaExceededError, ValidationError
 from server.core.leases import LeaseBusy
 from server.core.naming import is_mirror_name
-from server.knowledge.app import extractors, ingest_jobs, mirrors, source_draw
+from server.knowledge.app import ingest_jobs, mirrors, source_draw
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, media, recording_scope
+from server.knowledge.domain import access_list, failures, media, recording_scope
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.extract.artifact import Coverage
 from server.knowledge.domain.ingest_states import OPEN_STATES, JobFailed
 from server.knowledge.domain.legal_holds import HoldsUnreadable
-from server.knowledge.domain.media import MediaSourceRef, TranscribedBy
+from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef, TranscribedBy
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import RulesUnreadable
@@ -636,29 +636,31 @@ async def queue_item(
     *,
     fmt: str,
     media_type: str,
+    route: MediaCapabilities,
     f: dict[str, Any],
     turn: TurnResult,
 ) -> str:
-    """A sync turn's outcome for a listed media item it would fetch: `queued`, `given_up`,
-    `held`, `unchanged` or `skipped`, by the item's latest job (`_jobs`, read in pages
-    once a turn). A job of this revision still open is the item's: nothing is submitted.
-    One that ended `superseded` at this revision settles it: the store's own copy was
-    written first. One whose copy a required regression suite held at this revision is
-    recorded as a turn's held write is (`source_sync.hold_entry`), where the source's
-    status serves it, until the suite releases it (`checks_released`), which submits it
-    again. A job that ended failed or cancelled at this revision is submitted again only
-    when `media.resubmits` says so, else the item is given up with
-    `transcription_failed:<code>` until a full listing grants it a retry. Anything else
-    (no job, one that ended ready, one of another revision, open or not) is submitted.
-    An item that would be resubmitted or submitted is `skipped` instead when no route
-    takes it, counted `no_extractor`, or when the fleet gate refuses it, counted in
+    """A sync turn's outcome for a listed media item it would fetch, which `route` takes
+    (the transcriber's route the caller read for `fmt` and `media_type`): `queued`,
+    `given_up`, `held`, `unchanged` or `skipped`, by the item's latest job (`_jobs`, read
+    in pages once a turn). A job of this revision still open is the item's: nothing is
+    submitted. One that ended `superseded` at this revision settles it: the store's own
+    copy was written first. One whose copy a required regression suite held at this
+    revision is recorded as a turn's held write is (`source_sync.hold_entry`), where the
+    source's status serves it, until the suite releases it (`checks_released`), which
+    submits it again. A job that ended failed or cancelled at this revision is submitted
+    again only when `media.resubmits` says so, else the item is given up with
+    `transcription_failed:<code>` until a full listing grants it a retry. With no job of
+    this revision read, an item given up at its revision with a code never submitted again
+    is given up again (`_given_up_for_good`): its wait entry outlives the job, which
+    expires. Anything else (no job, one that ended ready, one of another revision, open
+    or not) is submitted, or `skipped` when the fleet gate refuses it, counted in
     `turn.skipped`."""
     from server.knowledge.app import source_sync  # it imports this module
 
     uri = media.job_uri(src.source_id, ref.address)
     jobs = await _jobs(src, turn, home(src)[0], uri)
     latest = jobs.get(uri)
-    ended: dict[str, Any] | None = None  # failed or cancelled at this revision
     if latest is not None and (record := _at(latest, ref)) is not None:
         if latest["state"] in OPEN_STATES:
             return "queued"  # its job writes the copy
@@ -668,22 +670,18 @@ async def queue_item(
             if str(f["id"]) not in turn.checks_released:
                 return source_sync.hold_entry(f, turn, record.held)
         elif latest["state"] in ("failed", "cancelled"):
-            ended = latest
-    route = await extractors.media_route(fmt, media_type)
-    if route is None:
-        turn.unconverted_for("no_extractor")
-        return "skipped"
-    if ended is not None:
-        max_s = media.effective_max_seconds(settings.knowledge_stt_max_media_seconds, route)
-        if not media.resubmits(
-            ended,
-            full=turn.full,
-            now=datetime.now(UTC).replace(tzinfo=None),
-            max_seconds=max_s,
-            max_bytes=settings.knowledge_stt_max_media_bytes,
-        ):
-            code = str(ended["error_code"] or "failed")
-            return source_sync.give_up(f, turn, media.transcription_failed(code))
+            max_s = media.effective_max_seconds(settings.knowledge_stt_max_media_seconds, route)
+            if not media.resubmits(
+                latest,
+                full=turn.full,
+                now=datetime.now(UTC).replace(tzinfo=None),
+                max_seconds=max_s,
+                max_bytes=settings.knowledge_stt_max_media_bytes,
+            ):
+                code = str(latest["error_code"] or "failed")
+                return source_sync.give_up(f, turn, media.transcription_failed(code))
+    elif reason := _given_up_for_good(f, turn):
+        return source_sync.give_up(f, turn, reason)
     job_id = await submit(src, ref, fmt=fmt, media_type=media_type)
     if job_id is None:
         turn.skipped += 1
@@ -734,12 +732,10 @@ def transcribes(src: KnowledgeSource, kind: str = "") -> bool:
     if src.kind == "recording":
         scope = recording_scope.stored_or_none(src.config)
         return scope is not None and scope.transcribe
+    if src.kind != "gdrive" or src.credential_mode not in DRIVE_MODES:
+        return False
     prefixes = include_media_prefixes(include_in(src.config))
-    return (
-        src.kind == "gdrive"
-        and src.credential_mode in DRIVE_MODES
-        and (GDRIVE_MEDIA_KINDS.get(kind) in prefixes if kind else bool(prefixes))
-    )
+    return GDRIVE_MEDIA_KINDS.get(kind) in prefixes if kind else bool(prefixes)
 
 
 async def count_pending(src: KnowledgeSource, turn: TurnResult) -> None:
@@ -756,6 +752,20 @@ async def count_pending(src: KnowledgeSource, turn: TurnResult) -> None:
         turn.pending_transcription = await ingest_jobs.open_media_items(
             src.org, where, src.source_id
         )
+
+
+def _given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
+    """The reason the item's wait entry gave it up with at its listed revision, when its
+    job failed with a code never submitted again there (`media.terminal_reason`); '' for
+    any other item. The source's state keeps the entry, so it still names the code once
+    the job expired. An item whose job failed past a bound is submitted again then, as
+    `media.resubmits` submits one whose bound it cannot read."""
+    entry = turn.waits.get(str(f["id"]))
+    if entry is None or failures.wait_passes(entry) is None:
+        return ""
+    reason = str(entry[2])
+    same = entry[0] == str(f.get("modifiedTime") or "")
+    return reason if same and media.terminal_reason(reason) else ""
 
 
 def _at(latest: Mapping[str, Any], ref: MediaSourceRef) -> media.MediaJob | None:

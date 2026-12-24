@@ -23,7 +23,6 @@ from server.clients._vendor import CredentialRefused
 from server.core import gcra
 from server.core.errors import ValidationError
 from server.knowledge.app import (
-    extractors,
     ingest_jobs,
     media_sources,
     private_sync,
@@ -39,10 +38,12 @@ from server.knowledge.domain.media import MediaSourceRef
 from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.transcript_upload import TranscriptUpload
 from server.knowledge.store.documents import DocumentRow
+from server.settings import settings
 
 ORG, NS, SOURCE_ID = "acme", "eng", "src-1"
 ADDRESS = "https://files.example.com/file/abc"
-ROUTE = object()  # what `media_route` answers when a transcriber takes the format
+# The transcriber's route a turn read for the item's format, which `queue_item` takes.
+ROUTE = cast(media.MediaCapabilities, object())
 
 
 def _src(**kw: Any) -> KnowledgeSource:
@@ -61,10 +62,11 @@ def _src(**kw: Any) -> KnowledgeSource:
 
 
 def _ref(revision: str = "r1", address: str = ADDRESS) -> MediaSourceRef:
+    """The item at `address`, whose id is `abc` at ADDRESS and the last part of any other."""
     return MediaSourceRef(
         kind="gdrive",
         source_id=SOURCE_ID,
-        item_id="abc",
+        item_id="abc" if address == ADDRESS else address.rsplit("/", 1)[-1],
         file_id="",
         revision=revision,
         size_bytes=1000,
@@ -83,9 +85,8 @@ def _job(state: str, revision: str = "r1", code: str = "", **media_kw: Any) -> d
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The source's latest jobs, the jobs submitted, and the fleet gate and route. The
-    store's count of open items counts the open latest jobs and the submitted ones, and
-    reads no job."""
+    """The source's latest jobs, the jobs submitted, and the fleet gate. The store's count
+    of open items counts the open latest jobs and the submitted ones, and reads no job."""
     state: dict[str, Any] = {
         "jobs": {},
         "whole": True,
@@ -95,7 +96,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "counts": 0,
         "submitted": [],
         "gate": True,
-        "route": ROUTE,
     }
 
     async def latest(
@@ -123,14 +123,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert n == media.SOURCE_MEDIA_MIGRATION
         return state["gate"]
 
-    async def media_route(fmt: str, media_type: str = "") -> object | None:
-        return state["route"]
-
     monkeypatch.setattr(ingest_jobs, "latest_media_jobs", latest)
     monkeypatch.setattr(ingest_jobs, "open_media_items", open_items)
     monkeypatch.setattr(ingest_jobs, "submit", submit)
     monkeypatch.setattr(machines, "fleet_at_cached", fleet_at)
-    monkeypatch.setattr(extractors, "media_route", media_route)
     monkeypatch.setattr(media, "effective_max_seconds", lambda bound, route: bound)
     return state
 
@@ -140,10 +136,12 @@ def _queue(
     ref: MediaSourceRef | None = None,
     src: KnowledgeSource | None = None,
 ) -> str:
-    f = {"id": "abc", "modifiedTime": "r1"}
+    """The turn's outcome for the item `ref` names, listed at its revision."""
+    ref = ref or _ref()
+    f = {"id": ref.item_id, "modifiedTime": ref.revision}
     return asyncio.run(
         media_sources.queue_item(
-            src or _src(), ref or _ref(), fmt="audio", media_type="audio/mpeg", f=f, turn=turn
+            src or _src(), ref, fmt="audio", media_type="audio/mpeg", route=ROUTE, f=f, turn=turn
         )
     )
 
@@ -345,21 +343,50 @@ def test_a_job_failed_at_another_revision_is_submitted_again(world: dict[str, An
     assert len(world["submitted"]) == 1
 
 
-def test_a_failed_job_with_no_transcriber_now_counts_no_extractor(world: dict[str, Any]) -> None:
-    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("failed", code="corrupt")}
-    world["route"] = None
-    turn = source_sync.TurnResult()
-    assert _queue(turn) == "skipped"
-    assert turn.reasons == {"no_extractor": 1}
+def _expired_and_granted(turn: source_sync.TurnResult) -> source_sync.TurnResult:
+    """The source's next full listing once the item's ended job expired, so the store
+    reads it no more: its waits are the turn's, each given-up item granted one more try."""
+    later = source_sync.TurnResult()
+    later.full, later.waits = True, dict(turn.waits)
+    assert source_sync.grant_retries(later, lambda _file_id, _reason: True) == 1
+    return later
 
 
-# Fails when an item no transcriber takes is counted as the fleet gate's skip, so the
-# source never says no_extractor for it.
-def test_a_new_item_with_no_transcriber_counts_no_extractor(world: dict[str, Any]) -> None:
-    world["route"] = None
+# Fails when a terminal failure is transcribed again, and paid for again, once its job
+# expired: the item's wait entry is then all that names its code.
+def test_an_item_given_up_for_good_stays_given_up_once_its_job_expired(
+    world: dict[str, Any],
+) -> None:
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("failed", code="no_speech")}
     turn = source_sync.TurnResult()
-    assert _queue(turn) == "skipped"
-    assert (turn.reasons, turn.skipped, world["submitted"]) == ({"no_extractor": 1}, 0, [])
+    assert _queue(turn) == "given_up"
+    world["jobs"] = {}
+    later = _expired_and_granted(turn)
+    assert _queue(later) == "given_up"
+    assert later.reasons == {"transcription_failed:no_speech": 1}
+    assert later.waits == turn.waits
+    assert world["submitted"] == []
+
+
+@pytest.mark.parametrize(
+    ("code", "listed"),
+    [
+        ("no_speech", "r2"),  # a new revision is transcribed as any is
+        ("too_long", "r1"),  # its bound is not read: tried again, as a job with none is
+        ("source_changed", "r1"),  # tried again a day after it ended
+    ],
+)
+def test_an_item_whose_job_expired_is_submitted_unless_its_code_is_terminal_there(
+    world: dict[str, Any], code: str, listed: str
+) -> None:
+    bound = settings.knowledge_stt_max_media_seconds if code == "too_long" else None
+    world["jobs"] = {media.job_uri(SOURCE_ID, ADDRESS): _job("failed", code=code, bound=bound)}
+    turn = source_sync.TurnResult()
+    assert _queue(turn) == "given_up"
+    world["jobs"] = {}
+    assert _queue(_expired_and_granted(turn), _ref(listed)) == "queued"
+    [row] = world["submitted"]
+    assert media.MediaJob.of(row["media"]).source == _ref(listed)
 
 
 def test_below_the_fleet_gate_nothing_is_queued(world: dict[str, Any]) -> None:

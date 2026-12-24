@@ -1184,7 +1184,7 @@ async def _without_transcript(
         host_key=str(f.get("host_key") or ""),
     )
     return await media_sources.queue_item(
-        src, ref, fmt=fmt, media_type=media_type, f=f, turn=result
+        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=result
     )
 
 

@@ -226,7 +226,7 @@ from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_
 from server.knowledge.domain.item_links import LinkTally
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
-from server.knowledge.domain.media import MediaSourceRef
+from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.removals import Decided, Mechanism
 from server.knowledge.domain.source_controls import (
@@ -860,6 +860,10 @@ class Pass:
     # Keyed by (format, service URL): a route of a media type sends one format's files to
     # more than one service, or to none (`extractors.endpoint_for`).
     formats: dict[tuple[str, str], bool | None] = field(default_factory=dict)
+    # The transcriber's route of each audio or video format and service that serves it,
+    # under the same key: what `_servable` read, which a file's job is queued under, so
+    # the pass reads it once (`media_sources.queue_item`).
+    routes: dict[tuple[str, str], MediaCapabilities] = field(default_factory=dict)
     # Names the removal records the pass's retirements a legal hold keeps back write.
     pass_id: str = field(default_factory=lambda: "p_" + uuid.uuid4().hex[:12])
     # The source workers that gave a watch call no answer in this pass, by the channel's
@@ -3329,7 +3333,7 @@ async def sync_file(
     async def fetch_and_write() -> str:
         if fmt := media_kind_of(str(f.get("mimeType") or "")):
             # Transcribed, never fetched here: the job reads the file and its access again.
-            return await _queue_media(src, f, uri, fmt, turn)
+            return await _queue_media(src, f, uri, fmt, run, turn)
         # Read last, once the pass bound let the fetch go ahead.
         permissions = await read_access() if read_access else access_list.UNREAD
         outcome = await _fetch_and_write(
@@ -3361,12 +3365,12 @@ async def sync_file(
 
 
 async def _queue_media(
-    src: KnowledgeSource, f: dict[str, Any], uri: str, fmt: str, turn: TurnResult
+    src: KnowledgeSource, f: dict[str, Any], uri: str, fmt: str, run: Pass, turn: TurnResult
 ) -> str:
-    """A listed audio or video file handed to transcription (`media_sources.queue_item`):
-    its job streams the file at its listed revision and writes the transcript at `uri`,
-    the copy keeping the file's revision. A source whose credential a job does not open
-    (a crawl's) gives the file up."""
+    """A listed audio or video file handed to transcription (`media_sources.queue_item`)
+    under the route `_servable` found for it: its job streams the file at its listed
+    revision and writes the transcript at `uri`, the copy keeping the file's revision. A
+    source whose credential a job does not open (a crawl's) gives the file up."""
     if src.credential_mode not in media_sources.DRIVE_MODES:
         return give_up(f, turn, media.transcription_failed("unsupported_source"))
     ref = MediaSourceRef(
@@ -3379,7 +3383,11 @@ async def _queue_media(
         address=uri,
     )
     media_type = str(f.get("mimeType") or "")
-    return await media_sources.queue_item(src, ref, fmt=fmt, media_type=media_type, f=f, turn=turn)
+    # `sync_item` runs `_servable` before the fetch, which stored the route it found.
+    route = run.routes[(fmt, extractors.endpoint_for(fmt, media_type))]
+    return await media_sources.queue_item(
+        src, ref, fmt=fmt, media_type=media_type, route=route, f=f, turn=turn
+    )
 
 
 def _listed_size(f: dict[str, Any]) -> int | None:
@@ -3787,7 +3795,9 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
     if key not in run.formats:
         try:
             if fmt in MEDIA_FORMATS:  # a transcriber's media route, as the job reads it
-                run.formats[key] = await extractors.media_route(fmt, media_type) is not None
+                if (route := await extractors.media_route(fmt, media_type)) is not None:
+                    run.routes[key] = route
+                run.formats[key] = route is not None
             else:
                 run.formats[key] = fmt in (await extractors.capabilities(url)).formats
         except extractors.ExtractorUnavailable:

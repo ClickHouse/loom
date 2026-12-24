@@ -518,6 +518,9 @@ def test_a_copy_a_required_suite_holds_ends_the_job_and_reaches_the_sources_stat
     record = media.MediaJob.of(job["media"])
     assert record.held == held and record.source is not None
 
+    route = asyncio.run(extractors.media_route("audio", "audio/mpeg"))
+    assert route is not None
+
     def listed(turn: source_sync.TurnResult) -> str:
         """The item at its job's revision, in a listing that read the ended job."""
         turn.media_jobs = {job["source_uri"]: job}
@@ -525,7 +528,13 @@ def test_a_copy_a_required_suite_holds_ends_the_job_and_reaches_the_sources_stat
         assert record.source is not None
         return asyncio.run(
             media_sources.queue_item(
-                _source(), record.source, fmt="audio", media_type="audio/mpeg", f=f, turn=turn
+                _source(),
+                record.source,
+                fmt="audio",
+                media_type="audio/mpeg",
+                route=route,
+                f=f,
+                turn=turn,
             )
         )
 

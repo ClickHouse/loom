@@ -516,6 +516,13 @@ def resubmits(
     return full and now - latest["updated_at"] >= RESUBMIT_AFTER
 
 
+def terminal_reason(reason: str) -> bool:
+    """Whether a source item given up with `reason` (`transcription_failed`) failed with a
+    code never submitted again at its revision (TERMINAL_CODES)."""
+    code = reason.removeprefix(TRANSCRIPTION_FAILED_PREFIX)
+    return code != reason and code in TERMINAL_CODES
+
+
 @dataclass(frozen=True, slots=True)
 class MediaOptions:
     """The transcription options of one media job, checked."""

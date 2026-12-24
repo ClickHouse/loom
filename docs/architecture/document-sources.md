@@ -633,7 +633,10 @@ item is judged by its own job. Then for each media item whose transcript is not 
   24 hours after it ended. A Drive file that changed during its job (`source_changed`)
   is listed at its new revision, so the next listing queues it at once; a meeting's
   revision is its start, which a change at the store does not move, so a meeting whose
-  job ended `source_changed` waits for that full listing.
+  job ended `source_changed` waits for that full listing. Ended jobs expire, while the
+  source's sync state keeps the reason the item was given up with: a terminal code there
+  keeps the item given up with no job, and any other code whose job expired is queued
+  again at the next full listing.
 - **Records it held** when its job at the listed revision ended `checks_required`: a
   required regression suite held the copy's text. The job keeps the suite's entry in its
   media record (`media.held`), and the listing records it as a turn records a held
