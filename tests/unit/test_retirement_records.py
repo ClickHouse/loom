@@ -445,8 +445,8 @@ def test_retire_absent_answers_false_when_it_left_a_document_undecided(
     end: str,
 ) -> None:
     """Fails when a caller that keeps its own candidates between turns is told each was
-    decided while a stop `gone` answered, the pass bound or unread holds left one: it
-    would drop that candidate for good."""
+    decided while a stop `gone` answered, the pass bound or unread holds left one, or is
+    not told which: it would drop that candidate for good."""
     if end == "holds_unread":
         sync["held"] = None
 
@@ -462,6 +462,15 @@ def test_retire_absent_answers_false_when_it_left_a_document_undecided(
     retired = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
     assert retired.whole is False
     assert deletes.deleted == ([GONE] if end == "pass_bound" else [])
+    # From where the lookups ended; every one when the holds were unread.
+    assert (
+        retired.undecided
+        == {
+            "stop": {"f-gone", "f-moved"},
+            "pass_bound": {"f-moved"},
+            "holds_unread": {"f-gone", "f-moved", "f-kept"},
+        }[end]
+    )
 
 
 def test_a_lookup_that_fails_retires_nothing_and_writes_no_record(

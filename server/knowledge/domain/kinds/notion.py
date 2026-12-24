@@ -436,10 +436,10 @@ class UnsharePass:
     # Stored pages the search missed past the lookups of the pass that listed last, left to
     # a later pass, those in `failing` apart.
     deferred: int = 0
-    # Stored pages whose lookups kept failing until the next pass was due, which the pass
-    # ended without deciding and left to a later one. Each maps to what the bound was
-    # counted from when it was left (`decided_since`), from which the bound counts for it
-    # until a lookup or a listing decides it.
+    # Stored pages whose lookup failed, until a lookup or a listing decides them: a pass
+    # asks them again after its other pages until the next pass is due, then leaves them to
+    # a later one. Each maps to what the bound counted from when its lookup first failed
+    # (`decided_since`), from which the bound counts for it.
     failing: dict[str, str] = field(default_factory=dict)
     # While pages wait, the passes look them up in rounds: a round starts after the page
     # `round_from` and ends in the pass whose lookups reach it again, which starts the next
@@ -474,7 +474,7 @@ class UnsharePass:
 
     def since(self) -> datetime | None:
         """What the bound is counted from: the earliest of `decided_since` and the times of
-        the pages a pass left undecided (`failing`)."""
+        the pages whose lookup failed (`failing`)."""
         left = (parse_iso_aware(at) for at in self.failing.values())
         return min((at for at in (self.decided_since(), *left) if at is not None), default=None)
 
@@ -517,8 +517,8 @@ def unshare_shown(state: Mapping[str, Any], bound_s: int, now: datetime) -> dict
     """What a reader sees of a source's id pass: the bound, when the last pass ended and how
     long ago (None before one did), the page ids its listing returned, the stored pages, the
     smallest bound the source holds for them and what sets it, the pages left to a later
-    pass (whether past a pass's lookups or because they kept failing) and the retirements
-    counted past the bound; None for a source with none."""
+    pass (past a pass's lookups, or after a failed lookup) and the retirements counted past
+    the bound; None for a source with none."""
     raw = state.get(UNSHARE)
     if not isinstance(raw, Mapping):
         return None

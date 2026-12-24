@@ -16,6 +16,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_errors import error_code
+from server.core.datetimes import parse_iso_aware
 from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
@@ -507,7 +508,8 @@ def _probe_slack_follow(now: Any = None) -> _Series:
 
 # How far past its unshare bound a page store source is: the time its sync state's id pass
 # says it passes the bound (`unshare.due_by`, written by every turn of a source that holds
-# its own token). Only active rows count; a page store row's `source_kind` names it.
+# its own token). Only active rows count, a paused one among them, since a paused source
+# still serves its copies; a page store row's `source_kind` names it.
 # ClickHouse-only: under the Postgres authority the source sync worker reads the states
 # after each pass (`hold_unshare`).
 # not a setting: a bound on one gauge's read, far above any deployment's page store sources.
@@ -527,15 +529,9 @@ _UNSHARE_SQL = f"""
 def _unshare_series(dues: list[str], now: Any) -> list[tuple[float, dict[str, str]]]:
     """The most seconds a source is past its unshare bound at `now`, 0 when every one is
     inside it; no point when no source holds a readable time."""
-    import datetime as _dt
-
     over: list[float] = []
     for due in dues:
-        try:
-            at = _dt.datetime.fromisoformat(str(due or ""))
-        except ValueError:
-            continue
-        if at.tzinfo is not None:
+        if (at := parse_iso_aware(due)) is not None:
             over.append(max(0.0, (now - at).total_seconds()))
     return [(max(over), {})] if over else []
 

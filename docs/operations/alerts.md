@@ -575,12 +575,12 @@ Causes and remedies:
 
 A `notion` source that holds its own token is past its unshare bound
 (`kind_options.unshare_bound_s`), for 15 minutes: its last id pass started more than the
-bound ago, or pages a pass left to a later one have waited past it, those whose lookups
-kept failing among them (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds
-past it of the furthest source), or a pass retired pages more than the bound after that time (counter
-`loom.knowledge.unshare_bound_missed`, any increase within an hour). A page unshared from
-the integration in that time may have been served past the bound
-([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
+bound ago, or pages a pass left to a later one have waited past it, those whose lookup
+failed among them (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it
+of the furthest source, a paused one included), or a pass retired pages more than the
+bound after that time (counter `loom.knowledge.unshare_bound_missed`, any increase within
+an hour). A page unshared from the integration in that time may have been served past the
+bound ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
 
 First step: the workers' WARNING line names the source, as `unshare pass of
 <org>/<namespace>/<source>`; it never names a page. Only a turn of the source logs it:
@@ -618,20 +618,23 @@ Causes and remedies:
    last pass's age grows. For either, raise `knowledge_source_sync_max_pass_seconds`,
    which also raises the smallest bound the sync turns hold.
 5. The source's turns are not running: a sync pass held by an embedder or store outage,
-   an upstream hold, or an upstream turned off. Nothing measures the source then, so no
-   line names it, and the gauge goes on from the time its last turn stored. Health →
-   Sources, or `loom knowledge source list` within one namespace, shows its `status`,
-   `last_synced_at` and any `dependency_hold`; the remedies are those of
-   [LoomSourceSyncBehind](#loomsourcesyncbehind).
-6. A lookup that fails on every turn: a pass asks a failed lookup again each turn until
-   the next pass is due, then leaves the page to a later pass, which counts in the
-   `deferred` pages of `inspect`. The bound counts for that page from what it counted
-   from when the pass left it, so the source falls past its bound while the store keeps
-   failing it; the other pages are still looked up and retired within the bound. The
-   workers' INFO line of the pass's lookups (`id pass lookups: failed=<n>`, with the
-   source's id) counts the failures each turn. The source is back inside its bound once
-   the store answers that page: not found, in the trash or archived retires it (counted
-   past the bound), and found or refused keeps it.
+   an upstream hold, an upstream turned off, or a pause by its admin. Nothing measures
+   the source then, so no line names it, and the gauge goes on from the time its last
+   turn stored. Health → Sources, or `loom knowledge source list` within one namespace,
+   shows its `status`, `last_synced_at`, any `dependency_hold` and `paused`; the remedies
+   are those of [LoomSourceSyncBehind](#loomsourcesyncbehind). A paused source still
+   serves its copies, so it stays counted, unlike in that alert: resume it, or expect the
+   alert while it is paused, since a page unshared then is served past the bound.
+6. A lookup that fails on every turn: a pass asks a failed lookup again each turn, after
+   the pages not yet asked, until the next pass is due, then leaves the page to a later
+   pass; it counts in the `deferred` pages of `inspect`. The bound counts for that page
+   from what it counted from when its lookup first failed, so the source falls past its
+   bound while the store keeps failing it; the other pages are still looked up and
+   retired within the bound. The workers' INFO line of the pass's lookups
+   (`id pass lookups: failed=<n>`, with the source's id) counts the failures each turn.
+   The source is back inside its bound once the store answers that page: not found, in
+   the trash or archived retires it (counted past the bound), and found or refused keeps
+   it.
 
 ## LoomRecordingDiscoveryStalled
 

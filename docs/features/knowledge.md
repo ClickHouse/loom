@@ -3608,17 +3608,18 @@ pass lists the page ids the store's search returns, fetching no page, then looks
 stored page the search did not return. A page the store answers not found, in the trash
 or archived is retired, its removal record decided by `lookup`; any other is kept, since
 the store documents its search as incomplete and a page's absence from it retires
-nothing. A page whose retirement already waits on a legal hold is decided, and no pass
-looks it up again. A lookup that fails decides nothing and is asked again by the pass's
-next turns until the next pass is due; the pass then ends and leaves the page to a later
-one, so a page the store keeps failing holds back no other, and the bound counts for that
-page from what it counted from when the pass left it until a lookup decides it. A page
-unshared after a pass listed it is left to the next pass, so the bound counts from the
-start of the last pass to end. A pass looks up at most 4% of the source's pages; the rest
-wait for a later pass. The passes
-look up the waiting pages in rounds, in id order, each starting after the page the last
-one reached: a round ends in the pass whose lookups reach the page it started after, and
-that pass starts the next. While pages wait, the bound counts from the start of the first
+nothing. A page stored at more than one address is decided once each of its copies is. A
+page whose retirement already waits on a legal hold is decided, and no pass looks it up
+again. A lookup that fails decides nothing, and the pass's next turns ask it again after
+the pages not yet asked, until the next pass is due; once only such pages are left then,
+the pass ends and leaves them to a later one, so pages the store keeps failing hold back
+no other, and the bound counts for each from what it counted from when its lookup first
+failed until a lookup decides it. A page unshared after a pass listed it is left to the
+next pass, so the bound counts from the start of the last pass to end. A pass looks up at
+most 4% of the source's pages; the rest wait for a later pass. The passes look up the
+waiting pages in rounds, in id order, each starting after the page the last one reached:
+a round ends in the pass whose lookups reach the page it started after, and that pass
+starts the next. While pages wait, the bound counts from the start of the first
 pass of the last round to end, or before one has, from the start of the pass before the
 first that left pages. A rate limit, a refused token or the end of the pass's time stops
 the pass; the next turn resumes it from the search's cursor. A rate limit or the end of
@@ -3652,12 +3653,14 @@ or update that sends the option answers 503 `OVERLOADED` (`reason: "rollout_inco
 when the last pass ended (`last_pass_at`) and its age (`pass_age_s`), the page ids its
 search returned (`listed`), the `pages` the source stores, the `smallest_bound_s` it
 holds for them and what sets it (`binds`), the pages left to a later pass, those whose
-lookups kept failing among them (`deferred`), and the pages retired past the bound
+lookup failed among them (`deferred`), and the pages retired past the bound
 (`missed`). `loom knowledge source inspect` prints
 it in hours and minutes, and the dashboard's source details show it as **Unshare bound**,
 with a warning that names what sets the smallest bound once it passes the source's own. A
 source past its bound logs a WARNING naming it, never a page, and raises
-[`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed).
+[`LoomUnshareBoundMissed`](../operations/alerts.md#loomunshareboundmissed). A paused
+source runs no pass but still serves its copies, so it falls past its bound and raises
+the alert until it is resumed.
 
 #### How a retirement is recorded
 

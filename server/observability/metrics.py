@@ -829,8 +829,10 @@ def _init_unshare_instruments(meter: Any) -> None:
         name="loom.knowledge.unshare_bound_missed",
         description="Pages a page store source's id pass retired more than the source's "
         "unshare bound after its last pass started (or, while pages a pass left wait, after "
-        "the start of the first pass of the last round of lookups to end), so each may have "
-        "been served past the bound; the sync worker's WARNING line names the source",
+        "the start of the first pass of the last round of lookups to end, or for a page "
+        "whose lookup failed, after what the bound then counted from), each counted once, "
+        "so each may have been served past the bound; the sync worker's WARNING line names "
+        "the source",
         unit="1",
     )
 

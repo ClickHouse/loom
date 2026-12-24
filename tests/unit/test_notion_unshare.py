@@ -381,6 +381,117 @@ def test_a_page_the_store_keeps_failing_holds_back_no_other_page(
     assert kind.unshare_overdue_s(UnsharePass.of(_pass(world)), BOUND, world.now) == 0
 
 
+def test_pages_the_store_keeps_failing_leave_the_turn_s_lookups_to_the_pages_not_yet_asked(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _add_pages(world, range(10, 60))
+    assert kind.lookup_cap(len(world.written())) == 3
+    stuck, gone = [oid(10), oid(11)], oid(12)
+    for i in stuck:
+        world.unshared.add(i)
+        world.answers[f"/pages/{i}"] = httpx.Response(503)
+    world.unshared.add(gone)
+    # A turn's documents take one lookup: fewer than the pages the store keeps failing.
+    monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    before = _pass(world)["started_at"]
+    began = world.now + timedelta(seconds=BOUND // 2)
+    while _pass(world).get("started_at") != began.isoformat():
+        _turns(world, 1)
+    # Each failed page goes behind the pages not yet asked.
+    assert _pass(world)["missing"] == [stuck[1], gone, stuck[0]]
+    _turns(world, 1)
+    assert _pass(world)["missing"] == [gone, *stuck]
+    _turns(world, 1)
+    # The gone page had the third turn's lookup. Only failed pages are left once the next
+    # pass is due: the pass leaves them, the bound counting for them from the pass before.
+    assert world.now == began + timedelta(seconds=BOUND // 2)
+    assert gone not in world.written() and set(stuck) <= world.written()
+    left = _pass(world)
+    assert left["step"] == "done" and "missing" not in left
+    assert left["failing"] == dict.fromkeys(stuck, before)
+
+
+def _old_copy(w: Workspace, page: str) -> str:
+    """A second copy of `page`, at an address after its own: a moved page's old address
+    stays stored until a full listing retires it."""
+    uri = f"{w.uri(page)}-old"
+    w.docs[uri] = {**w.docs[w.uri(page)]}
+    return uri
+
+
+def test_a_page_whose_lookup_fails_beside_a_copy_waiting_on_a_hold_is_left_failing(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    t0 = world.now
+    page = oid(4)
+    old = _old_copy(world, page)
+
+    async def holds(org: str, ns: str, addresses: Any, **_: Any) -> dict[str, tuple[int, ...]]:
+        return {uri: (1,) for uri in addresses if uri == old}
+
+    async def waiting(org: str, ns: str, **_: Any) -> set[str]:
+        return {old}
+
+    # The old copy's retirement waits on a hold; the live copy's lookup fails.
+    monkeypatch.setattr(source_sync.legal_holds, "held_documents", holds)
+    monkeypatch.setattr(source_sync.document_removals, "deferred_uris", waiting)
+    world.unshared.add(page)
+    world.answers[f"/pages/{page}"] = httpx.Response(503)
+    _turns(world, 3)
+    assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [page])
+    _turns(world, 1)
+    left = _pass(world)
+    assert left["step"] == "done" and left["failing"] == {page: t0.isoformat()}
+    assert world.uri(page) in world.docs and world.removals == []
+
+
+@pytest.mark.parametrize("split", ["documents", "time"])
+def test_a_page_whose_copies_a_turn_splits_waits_for_its_last(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch, split: str
+) -> None:
+    page = oid(4)
+    old = _old_copy(world, page)
+    world.unshared.add(page)
+    spent: list[str] = []
+    if split == "documents":
+        monkeypatch.setattr(settings, "knowledge_source_sync_documents_per_turn", 1)
+    else:
+        real = PassBudget.exhausted
+        monkeypatch.setattr(PassBudget, "exhausted", lambda self: bool(spent) or real(self))
+
+        def last_in_time(request: httpx.Request) -> httpx.Response:
+            spent.append(page)
+            return world._found(world.pages, page)
+
+        world.answers[f"/pages/{page}"] = last_in_time
+    world.ledger.clear()
+    _turns(world, 2)
+    # The turn's documents or its time ran out after the page's first copy: the page is
+    # not decided.
+    assert world.uri(page) not in world.docs and old in world.docs
+    assert (_pass(world)["step"], _pass(world)["missing"]) == ("lookup", [page])
+    spent.clear()
+    world.answers.pop(f"/pages/{page}", None)
+    _turns(world, 1)
+    # The next turn of the same pass retires the other copy.
+    assert old not in world.docs and _pass(world)["step"] == "done"
+    assert _lookups(world) == [page, page]
+
+
+def test_a_page_retired_late_from_two_addresses_counts_once(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missed: list[int] = []
+    monkeypatch.setattr(metrics, "record_unshare_bound_missed", missed.append)
+    page = oid(4)
+    old = _old_copy(world, page)
+    world.unshared.add(page)
+    world.now += timedelta(seconds=2 * BOUND)
+    _run()
+    assert page not in world.written() and old not in world.docs
+    assert missed == [1] and _pass(world)["missed"] == 1
+
+
 def test_a_rate_limit_mid_search_resumes_from_its_cursor_with_the_ids_kept(
     world: Workspace,
 ) -> None:

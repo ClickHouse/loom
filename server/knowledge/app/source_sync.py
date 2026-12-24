@@ -2550,13 +2550,15 @@ async def _items_visible(
 class Retired(NamedTuple):
     """What `retire_absent` decided of the documents it judged."""
 
-    # Every one was decided: False when unread holds decided none, or when the pass bound
-    # or a stop `gone` answered ended the lookups early.
-    whole: bool
-    # The file ids of those it decided without asking `gone`: listed at their address, at
-    # an address the turn wrote or retired, or deferred under a hold already; none when
-    # unread holds or document heads retired nothing.
-    decided_unasked: set[str]
+    # The file ids of those it left undecided: every one when unread holds decided none,
+    # else each from the one where the pass bound or a stop `gone` answered ended the
+    # lookups. One already deferred under a hold that still keeps it is decided, unasked.
+    undecided: set[str]
+
+    @property
+    def whole(self) -> bool:
+        """Whether it decided every document it judged."""
+        return not self.undecided
 
 
 async def retire_absent(
@@ -2602,7 +2604,7 @@ async def retire_absent(
         raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await turn_holds(src, turn)
     if held is None:
-        return Retired(False, set())
+        return Retired({doc["file_id"] for doc in docs})
     namespace = home(src)[0]
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
@@ -2624,29 +2626,28 @@ async def retire_absent(
         )
     except HoldsUnreadable as e:
         log.warning("source %s: document heads unread, nothing retired: %s", src.source_id, e)
-        return Retired(False, set())
-    settled = {doc["file_id"] for doc in docs} - {doc["file_id"] for doc in absent}
+        return Retired({doc["file_id"] for doc in docs})
+    # One whose retirement waits on a hold that still keeps it is decided, unasked.
+    waits = kept.keys() & waiting
+    pending = [doc for doc in absent if doc["source_uri"] not in waits]
     decisions: dict[Mechanism, Decided] = {}  # one per mechanism, the listing's digest once
     moved = document_removals.decided_for(src, "lookup")
     doomed: dict[Decided, list[str]] = {}
-    whole = True  # no bound or stop ended the lookups before the last document
-    for doc in absent:
+    stop = len(pending)  # where a bound or a stop ended the lookups
+    for n, doc in enumerate(pending):
         uri = doc["source_uri"]
-        if uri in kept and uri in waiting:
-            settled.add(doc["file_id"])
-            continue  # its retirement waits on the hold already
         address = listed.get(doc["file_id"])
         if bound := run.cut_by():
             if mark_cut:
                 turn.mark(TurnMark.PASS_BOUND, bound=bound)
-            whole = False
+            stop = n
             break
         run.left -= 1
         decided = moved
         if address is None:
             found_gone = await gone(doc["file_id"])
             if found_gone is None:
-                whole = False
+                stop = n
                 break
             if not found_gone:
                 continue
@@ -2661,7 +2662,7 @@ async def retire_absent(
             continue
         doomed.setdefault(decided, []).append(uri)
     await _retire_doomed(src, doomed, run, turn)
-    return Retired(whole, settled)
+    return Retired({doc["file_id"] for doc in pending[stop:]})
 
 
 async def _retire_doomed(

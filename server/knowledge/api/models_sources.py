@@ -1078,16 +1078,16 @@ class KnowledgeSourceUnshare(BaseModel):
     # its rate budget (`rate`), for the pages its id passes list.
     binds: Literal["turns", "rate"] = "turns"
     # Stored pages left to a later pass: those the search missed past the lookups of the
-    # pass that listed last, and those whose lookups kept failing until the next pass was
-    # due. The passes look the first up in rounds, and while any wait the bound counts from
-    # the start of the first pass of the last round to end; for one whose lookups kept
-    # failing, it counts from what it counted from when a pass left it. So the source may
-    # be past it however recent the last pass.
+    # pass that listed last, and those whose lookup failed, which a pass asks again until
+    # the next pass is due. The passes look the first up in rounds, and while any wait the
+    # bound counts from the start of the first pass of the last round to end; for one whose
+    # lookup failed, it counts from what it counted from when the lookup first failed. So
+    # the source may be past it however recent the last pass.
     deferred: int = 0
     # Pages retired more than the bound after the start of the pass before, or while pages
     # wait, after the start of the first pass of the last round to end, or for a page whose
-    # lookups kept failing, after what the bound counted from when a pass left it, every
-    # pass counted.
+    # lookup failed, after what the bound counted from when it first failed, every pass
+    # counted.
     missed: int = 0
 
 

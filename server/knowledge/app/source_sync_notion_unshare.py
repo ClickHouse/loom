@@ -8,17 +8,18 @@ fetching no page, then looks up each stored page the search did not return, at m
 `kinds.notion.lookup_cap` of them a pass, the rest left to a later pass. A page the store
 answers not found, in the trash or archived is retired, recorded as decided by `lookup`;
 one it answers otherwise is kept, since the store documents its search as incomplete:
-absence alone retires nothing. A page whose retirement already waits on a legal hold is
-decided, and no pass looks it up again. A lookup that fails decides nothing and is asked
-again by the pass's next turns until the next pass is due; the pass then ends and leaves
-the page to a later one (`UnsharePass.failing`), so a page the store keeps failing holds
-back no other. The search cursor, the stored pages listed so far
-(`kinds.notion.UNSHARE_SEEN`) and the pages left to look up live in the sync state, so a
-rate limit, a refused token or the end of the pass's time stops the pass and the next turn
-resumes it. A rate limit or the end of the time stops the pass alone: the turn keeps what
-its own reading completed (its stamp, a full listing's retirement), and a leg after the
-pass waits out the budget's pause or meets the time's end itself. A refused token ends the
-turn.
+absence alone retires nothing. A page stored at more than one address is decided once
+each of its copies is. A page whose retirement already waits on a legal hold is decided,
+and no pass looks it up again. A lookup that fails decides nothing: its page joins
+`UnsharePass.failing` and is asked again by the pass's next turns, after the pages not yet
+asked, until the next pass is due; once only such pages are left then, the pass ends and
+leaves them to a later one, so pages the store keeps failing hold back no other. The
+search cursor, the stored pages listed so far (`kinds.notion.UNSHARE_SEEN`) and the pages
+left to look up live in the sync state, so a rate limit, a refused token or the end of the
+pass's time stops the pass and the next turn resumes it. A rate limit or the end of the
+time stops the pass alone: the turn keeps what its own reading completed (its stamp, a
+full listing's retirement), and a leg after the pass waits out the budget's pause or meets
+the time's end itself. A refused token ends the turn.
 
 Pages a pass leaves to a later one are looked up in rounds, each pass starting after the
 page the last one reached: a round ends in the pass whose lookups reach the page it
@@ -27,11 +28,10 @@ bound, whether or not the pass ran: a page unshared after a pass listed it is le
 next pass, so a source is overdue once more than the bound has passed since its last pass
 started, or, while pages wait, since the start of the first pass of the last round to end
 (before one has, of the pass before the first that left pages), or for a page whose
-lookups kept failing, since what the bound counted from when a pass left it. A page
-retired more than the bound after that time may have been served past it. Each logs a
-WARNING naming the source, never a page, which
-`loom.knowledge.unshare_pass_overdue_seconds` and `loom.knowledge.unshare_bound_missed`
-cannot name.
+lookup failed, since what the bound counted from when it first failed. A page retired more
+than the bound after that time may have been served past it. Each logs a WARNING naming
+the source, never a page, which `loom.knowledge.unshare_pass_overdue_seconds` and
+`loom.knowledge.unshare_bound_missed` cannot name.
 """
 
 from __future__ import annotations
@@ -265,11 +265,13 @@ def _reaches(mark: str, after: str, left: str) -> bool:
 
 async def _look_up(t: _PassTurn, now: datetime) -> bool:
     """Look up the pass's missing pages in order and retire the gone ones
-    (`sync.retire_absent`, each recorded as decided by `lookup`), as many as the turn's
-    document budget takes; True once each is decided or left to a later pass. A page whose
-    lookup failed is asked again by the pass's next turns until the next pass is due, half
-    a bound after this one started; then the pass leaves it (`UnsharePass.failing`) and
-    ends. A page not reached, and every one when unread holds retired nothing, stay. The
+    (`sync.retire_absent`, each recorded as decided by `lookup`), as many copies as the
+    turn's document budget takes; True once each page is decided or left to a later pass.
+    A page is decided once each of its copies is: one with a copy the turn did not reach,
+    and every one when unread holds retired nothing, stays. A page whose lookup failed
+    joins `UnsharePass.failing` and is asked again by the pass's next turns, after the
+    pages not yet asked, until the next pass is due, half a bound after this one started;
+    once only such pages are left then, the pass leaves them to a later one and ends. The
     end of the pass's time stops the lookups and leaves the turn uncut, as it leaves the
     listing: the pass keeps its place, and the turn what its own reading completed."""
     p, result = t.p, t.result
@@ -280,12 +282,13 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
         (d for d in result.copies or () if d["file_id"] in rank), key=lambda d: rank[d["file_id"]]
     )
     still_stored = {d["file_id"] for d in copies}
-    # No more than the turn's remaining documents. The time budget can still stop the
-    # lookups, and when they spend the documents left, a retirement later in the turn is cut.
+    # No more than the turn's remaining documents; a page with a copy past them waits for
+    # a later turn. The time budget can still stop the lookups, and when they spend the
+    # documents left, a retirement later in the turn is cut.
     judged = [] if t.run.budget.exhausted() else copies[: max(t.run.left, 0)]
+    undecided = {d["file_id"] for d in copies[len(judged) :]}
     # A judged address the turn has not touched joins its addresses once retired.
     untouched = {d["source_uri"] for d in judged} - result.addresses_touched
-    settled: set[str] = set()
     if judged:
         retired = await sync.retire_absent(
             t.src,
@@ -297,37 +300,38 @@ async def _look_up(t: _PassTurn, now: datetime) -> bool:
             mechanism_of=lambda _file_id: "lookup",
             mark_cut=False,
         )
-        settled = retired.decided_unasked
-    gone = [d for d in judged if t.answers.get(d["file_id"]) == "gone"]
-    _count_missed(
-        t,
-        [
-            d["file_id"]
-            for d in gone
-            if d["source_uri"] in untouched and d["source_uri"] in result.addresses_touched
-        ],
-    )
-    # The turn's own retirement leaves them, those a hold keeps too: they are decided.
-    result.addresses_touched.update(d["source_uri"] for d in gone)
+        undecided |= retired.undecided
     decided = {
         i
         for i in p.missing
-        if i not in still_stored or i in settled or t.answers.get(i) in ("gone", "kept")
+        if i not in still_stored or (i not in undecided and t.answers.get(i) != "failed")
     }
+    gone = [d for d in judged if t.answers.get(d["file_id"]) == "gone"]
+    # A page this turn retired counts once, in the turn that decides it.
+    _count_missed(
+        t,
+        {
+            d["file_id"]
+            for d in gone
+            if d["file_id"] in decided
+            and d["source_uri"] in untouched
+            and d["source_uri"] in result.addresses_touched
+        },
+    )
+    # The turn's own retirement leaves the gone pages' copies, those a hold keeps too.
+    result.addresses_touched.update(d["source_uri"] for d in gone)
     for i in decided:
         p.failing.pop(i, None)
     p.missing = [i for i in p.missing if i not in decided]
-    if (
-        p.missing
-        and all(t.answers.get(i) == "failed" for i in p.missing)
-        and _next_due(p, t.bound, now)
-    ):
-        # Each was shared at what the bound counts from until this pass ends, so the bound
-        # counts from there for it until a lookup or a listing decides it.
-        left_at = _iso(p.decided_since() or now)
-        for i in p.missing:
-            p.failing.setdefault(i, left_at)
-        p.missing = []
+    # The bound counts for a page whose lookup failed from what it counts from now, which
+    # no turn of this pass moves, until a lookup or a listing decides it; an earlier
+    # failure keeps its time.
+    left_at = _iso(p.decided_since() or now)
+    p.failing = {i: left_at for i in p.missing if t.answers.get(i) == "failed"} | p.failing
+    # The pages not yet asked first, then those a lookup failed on, this turn's last.
+    p.missing.sort(key=lambda i: (i in p.failing, t.answers.get(i) == "failed"))
+    if p.missing and all(i in p.failing for i in p.missing) and _next_due(p, t.bound, now):
+        p.missing = []  # left to a later pass
     if t.answers:
         log.info(
             "knowledge_source_sync: notion source %s id pass lookups: %s",
@@ -380,13 +384,13 @@ def _stop(t: _PassTurn, e: notion.VendorError) -> None:
         t.result.note = t.result.note or f"unshare id pass: {sync.client_error(e)}"
 
 
-def _count_missed(t: _PassTurn, retired: list[str]) -> None:
-    """The documents this turn retired, by page id, more than the bound after what it
-    counts from for their page, which may have been served past it: counted, and logged
-    naming the source. A page a pass left undecided counts from its own time
-    (`UnsharePass.failing`), any other from `UnsharePass.decided_since` (the start of the
-    last pass to end, or while pages wait, the start of the first pass of the last round
-    to end). A source's first pass counts none."""
+def _count_missed(t: _PassTurn, retired: set[str]) -> None:
+    """The pages this turn retired, each once, more than the bound after what it counts
+    from for them, which may have been served past it: counted, and logged naming the
+    source. A page whose lookup failed counts from its own time (`UnsharePass.failing`),
+    any other from `UnsharePass.decided_since` (the start of the last pass to end, or
+    while pages wait, the start of the first pass of the last round to end). A source's
+    first pass counts none."""
     p = t.p
     since = p.decided_since()
     if not retired or since is None or not p.covered_from:
