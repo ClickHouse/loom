@@ -255,8 +255,9 @@ A sync write identifies each participant by its own identifiers alone
 (`server/memory/app/person_identity.py`, `identify`):
 
 - Its email, when the composer marks it verified (`Participant.email_verified`): a chat
-  member's email read from the workspace's member directory, or the email of a meeting
-  store's participant row that carries the store's user id. An uploaded transcript's email
+  member's email that the workspace's member directory says the member confirmed, or the
+  email of a meeting store's participant row that carries the store's user id. An
+  unconfirmed directory email is only what a profile shows, an uploaded transcript's email
   is its uploader's claim, a meeting export names no account, and a mail header's address
   is unattested, so none of them is verified.
 - Its upstream account id, for a participant the speaker erasure matches by that id (an

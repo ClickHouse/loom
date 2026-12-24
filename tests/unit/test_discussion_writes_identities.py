@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import discussion_writes, source_gate, source_sync
+from server.knowledge.app import discussion_writes, identity_stream, source_gate, source_sync
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, Participant, TurnMap
 from server.memory.app import person_identity
 from server.memory.domain.person_identity import (
@@ -91,7 +91,7 @@ async def test_a_write_stamps_after_the_suppression_in_the_sources_scope(
     ident.capture(monkeypatch)
     await discussion_writes.write_item(SPEAKER_SRC, F, _item(ANA, BEN), ingested_format="t")
     [(refs, scope)] = ident.calls
-    assert scope == IdentityScope("eng", "calls")
+    assert scope == IdentityScope("eng", identity_stream.origin(SPEAKER_SRC))
     assert refs == [ParticipantRef("ben@acme.com", email_verified=True)]
     [tm] = ident.written
     assert [(p.name, p.person_keys) for p in tm.participants] == [
@@ -129,7 +129,7 @@ async def test_a_mirrored_sources_scope_is_its_registrations_namespace(
     ident = Identified(monkeypatch)
     await discussion_writes.write_item(MIRRORED_SRC, F, _item(ANA, BEN), ingested_format="t")
     [(_, scope)] = ident.calls
-    assert scope == IdentityScope("eng", "calls")
+    assert scope == IdentityScope("eng", identity_stream.origin(MIRRORED_SRC))
 
 
 async def test_a_held_items_participants_are_stamped_like_any_other(
@@ -191,17 +191,26 @@ async def test_an_unkeyed_participant_is_handed_no_identifier_and_gets_no_key(
 
 
 async def test_only_an_upstream_author_id_may_link(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chat member's id may link its record; a meeting store's user id never does, as
+    """A chat member's id and a code-host or tracker author's id may link their records;
+    a meeting store's user id and an id of a kind that keys no author never do, as
     `Participant.upstream_id` says."""
     ident = Identified(monkeypatch)
-    member = Participant("Ada", "", "U01ADA", store_kind="slack")
-    attendee = Participant("Ana Ruiz", "", "u1")
-    tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=(member, attendee))
+    people = (
+        Participant("Ada", "", "U01ADA", store_kind="slack"),
+        Participant("Ada Ruiz", "", "1001", store_kind="github"),
+        Participant("Ada Ruiz", "", "5d3c2b1a-0001", store_kind="linear"),
+        Participant("Ana Ruiz", "", "u1"),
+        Participant("Ana Ruiz", "", "u2", store_kind="recording"),
+    )
+    tm = replace(sw.meeting("zoom://m/1", []).turn_map, participants=people)
     await discussion_writes.stamp(SPEAKER_SRC, [tm])
     [(refs, _)] = ident.calls
     assert refs == [
         ParticipantRef(store_id="U01ADA", linkable=True),
+        ParticipantRef(store_id="1001", linkable=True),
+        ParticipantRef(store_id="5d3c2b1a-0001", linkable=True),
         ParticipantRef(store_id="u1", linkable=False),
+        ParticipantRef(store_id="u2", linkable=False),
     ]
 
 

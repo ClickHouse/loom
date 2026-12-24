@@ -260,9 +260,10 @@ class _Users:
     """Members' names and emails for the items a turn writes, from the process's cache or
     one paced `users.info` each. Without users:read nothing is asked and a member is
     their id; without users:read.email no email is answered, even from the cache. An
-    archive import seeds the names its export lists (`seed`), which stand in for a
-    lookup in this turn only, and only for a token without users:read.email (whose
-    lookup also reads the email)."""
+    email is verified only when Slack says the member confirmed it. An archive import
+    seeds the names its export lists (`seed`), which stand in for a lookup in this turn
+    only, and only for a token without users:read.email (whose lookup also reads the
+    email)."""
 
     def __init__(self, team_id: str, scopes: frozenset[str], token: str) -> None:
         self.team_id = team_id
@@ -294,7 +295,13 @@ class _Users:
         try:
             user = await slack.user_info(self._token, member)
             email = user.email if self.with_email else ""
-            person = Person(member, user.name or member, email, non_human=user.is_bot)
+            person = Person(
+                member,
+                user.name or member,
+                email,
+                non_human=user.is_bot,
+                email_verified=bool(email) and user.email_confirmed,
+            )
         except (slack.Throttled, slack.CredentialRefused):
             raise
         except slack.NotFound:

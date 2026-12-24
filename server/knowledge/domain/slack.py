@@ -704,6 +704,9 @@ class Person:
     email: str = ""
     # A bot, app, integration or webhook account, never a person.
     non_human: bool = False
+    # Slack says the member confirmed `email`; an unconfirmed address is only what the
+    # profile shows, and may be someone else's.
+    email_verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -911,7 +914,7 @@ def people_label(message: Mapping[str, Any], people: Mapping[str, Person]) -> Pe
     if user in people:
         known = people[user]
         label = _clean_label(known.name) or user
-        return Person(store_id, label, known.email, known.non_human)
+        return Person(store_id, label, known.email, known.non_human, known.email_verified)
     if bot := _bot_label(message):
         return Person(store_id, bot, non_human=True)
     if user:
@@ -1197,8 +1200,7 @@ def render(
                     who.store_id,
                     non_human=who.non_human,
                     store_kind="slack" if who.store_id else "",
-                    # The workspace's member directory gives the email (`people`).
-                    email_verified=bool(who.email),
+                    email_verified=who.email_verified,
                 )
             )
         parts = _parts(m, people)

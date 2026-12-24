@@ -232,7 +232,12 @@ def relabel(item: DiscussionItem, optout: OptOut) -> tuple[DiscussionItem, int]:
     """`item` with the listed people's turns read as `Participant` and their
     participant entries removed (`match_listed`), and how many turns now read it. A chat,
     an empty list and a map that names none of them come back as the same object."""
-    m = match_listed(item, optout)
+    return relabel_matched(item, match_listed(item, optout))
+
+
+def relabel_matched(item: DiscussionItem, m: DocMatch) -> tuple[DiscussionItem, int]:
+    """`relabel` with the match `match_listed` gave for `item`, for a caller that also
+    reads the match."""
     if not m.turn_ids and not m.participants:
         return item, 0
     r = speaker_text.relabel_turns(
@@ -261,4 +266,5 @@ __all__ = [
     "match_listed",
     "parse_person",
     "relabel",
+    "relabel_matched",
 ]

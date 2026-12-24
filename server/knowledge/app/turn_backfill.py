@@ -56,7 +56,7 @@ from server.knowledge.app import source_sync_recording as zoom
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_sync import SourceTally
 from server.knowledge.domain import recording_scope
-from server.knowledge.domain.attribution_optout import match_listed, relabel
+from server.knowledge.domain.attribution_optout import match_listed, relabel_matched
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.sources import (
@@ -413,14 +413,15 @@ async def _kept_out_maps(
                     out.maps.append((row, _section(row)))
                     continue
                 item = result.item
-            relabelled, _ = relabel(item, optout)
+            listed = match_listed(item, optout)
+            relabelled, _ = relabel_matched(item, listed)
             if relabelled.text == doc.content:
                 out.maps.append((row, relabelled.turn_map))
                 continue
             # The stored-map rewrite relabels the text and the map; until then the people
             # `relabel` reads as `Participant` get no keys.
             out.maps.append((row, item.turn_map))
-            out.listed[row.source_uri] = match_listed(item, optout).participants
+            out.listed[row.source_uri] = listed.participants
     return out
 
 

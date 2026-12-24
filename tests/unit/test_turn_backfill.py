@@ -715,6 +715,7 @@ def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_in
     attendee a speaker erasure keeps out, is gone from the stored map and never reaches
     identification."""
     from server.erasure.app import speaker_entries
+    from server.knowledge.app import identity_stream
     from server.memory.app import person_identity
     from server.memory.domain.person_identity import IdentityScope, PersonIdentity
     from tests.unit import speaker_world as sw
@@ -752,7 +753,8 @@ def test_a_maps_participants_are_stamped_after_the_suppression_and_before_the_in
         ]
     ]
     _run()
-    assert asked == [(["ana@example.com", "guest@example.org"], IdentityScope(NS, "calls"))]
+    origin = identity_stream.origin(_zoom_src())
+    assert asked == [(["ana@example.com", "guest@example.org"], IdentityScope(NS, origin))]
     tm = world.maps[(NS, doc.source_uri, 1)]
     assert [(p.email, p.email_verified, p.person_keys) for p in tm.participants] == [
         ("ana@example.com", True, ("key-ana@example.com",)),

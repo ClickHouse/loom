@@ -40,8 +40,9 @@ class ParticipantRef:
     """One participant as identification reads it: its own identifiers, never its name."""
 
     email: str = ""  # lower-cased; '' when none
-    # The composer's word that the upstream attests the address (a member directory, an
-    # account the store authenticated), never what a file or a header claims.
+    # The composer's word that the upstream attests the address (a confirmed member
+    # directory email, an account the store authenticated), never what a profile, a file
+    # or a header claims.
     email_verified: bool = False
     store_id: str = ""  # the upstream account id; '' when none
     # Whether `store_id` may link the participant to a person record: an upstream author
@@ -57,12 +58,8 @@ class IdentityScope:
     source's too."""
 
     namespace: str
-    source_name: str
-
-    @property
-    def origin(self) -> str:
-        """The origin the source's identity stream writes its records under."""
-        return f"stream:{self.source_name}"
+    # The origin the stream writes its records as (`identity_stream.origin`).
+    origin: str
 
 
 @dataclass(frozen=True, slots=True)

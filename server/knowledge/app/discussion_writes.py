@@ -27,7 +27,7 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.knowledge.app import attribution_optout, legal_holds, suppression
+from server.knowledge.app import attribution_optout, identity_stream, legal_holds, suppression
 from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.discussion import (
@@ -188,7 +188,7 @@ async def stamp(
         for tm, skip in zip(maps, skips, strict=True)
         for i, p in enumerate(tm.participants)
     ]
-    scope = IdentityScope(src.namespace, src.name)
+    scope = IdentityScope(src.namespace, identity_stream.origin(src))
     turn = _TURN_READS.get()
     linked = turn.linked if turn is not None else {}
     found: list[PersonIdentity] = []

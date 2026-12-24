@@ -32,7 +32,7 @@ from server.observability import metrics
 from server.settings import settings
 
 ORG = "acme"
-SCOPE = IdentityScope("people", "chat")
+SCOPE = IdentityScope("people", "stream:chat")
 PERSON = EntitySpec(
     key_pattern="[A-Za-z0-9]{1,32}",
     names=["name"],
