@@ -1941,19 +1941,29 @@ text says, and no model reads it.
   span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
   hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
   it was not computed for.
-- **No section from hidden text.** The parse record reads the frontmatter, headings, markers, declarations and names
-  with the spans blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no
-  section and names nothing, and a hidden frontmatter line declares no property, link, decision or repository: section
-  paths, outline entries and anchors come from visible text, and the parse record's paths equal the chunks'. What reads
-  a row's sections or names again outside the parse (a confirm, the outline's automatic anchors, a plan's earlier
-  switched-off sections, the names a container anchor's section cites) reads the same blanked text
-  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans are a parse
-  input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from before parse
-  version 3, which was parsed with the passages in. Until it does, such a record is trusted ([one section, not the
-  document](#the-file-hooks-documents)). A record whose frontmatter was read with the passages in keeps the properties,
-  links and decisions a hidden line declared until it is parsed again for another reason (other text, spans, tags or
-  rules): no parse version names that reading, so nothing parses it again for it, and `knowledge.get` serves none of
-  them while the text it serves leaves part of the frontmatter out.
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with every span
+  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
+  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic anchors,
+  a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same blanked text
+  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. The frontmatter is read with the
+  spans a default read cuts blanked (`hidden_text.cut_ranges`): every span but a hidden slide or sheet, which every read
+  serves, whatever a person shows. The record has no reader, so it takes the most any read cuts, and a hidden
+  frontmatter line declares no property, link, decision, anchor, switch or repository. `knowledge.get` reads
+  `properties`, and the decisions and frontmatter `replaces` it serves, from the stored text with exactly its own cuts
+  blanked, so it and the record agree while no passage is shown; a passage a person shows to agents is served by
+  `knowledge.get`, its properties with it, and declares nothing in the record. The spans are verified once per parse
+  (`anchoring._Setting`). A document's spans are a parse input (`row_inputs`, only when it holds some), and the
+  reconcile leg parses again every record from before parse version 3, which was parsed with the passages in. Until it
+  does, such a record is trusted ([one section, not the document](#the-file-hooks-documents)). A record whose
+  frontmatter was read with the passages in keeps what a hidden line declared until it is parsed again: its properties,
+  its `replaces` and `decisions:` links, its anchors (`paths`, `globs`, `applyTo`, `fileMatchPattern`, `covers`), its
+  `loom-repo` scope and its `loom-auto-anchors` and `loom-check` switches. Those anchors keep marking the document, and
+  a mark in `stale_sections` can quote the hidden entry. No parse version names that reading, so nothing parses such a
+  record again for it: a write parses it again when its text, its spans, its `repo:` tags, its automatic-anchors switch,
+  its repository scope or its anchor rules change (`anchoring._current`), and the reconcile leg when the inputs or the
+  rules do. Until then `knowledge.get` serves none of the properties, decisions or frontmatter `replaces` a hidden line
+  declared, while a `knowledge.list` row and `property_equals` read them from the record.
 
 ### Exclusion
 

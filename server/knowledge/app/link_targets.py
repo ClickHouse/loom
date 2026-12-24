@@ -515,7 +515,13 @@ async def frontmatter_targets(
 
 
 async def declared_of(key: Address, tags: Sequence[str], text: str) -> Declared:
-    """The frontmatter replaces of `text`, written at `key` with `tags`."""
+    """The frontmatter replaces of `text`, written at `key` with `tags`, for a review
+    (`document_rules.judge`, a batch's `writes._judged`) or a draft's publish. No passage
+    is blanked: a draft holds no hidden spans, and a review judges the text a write sends
+    before `writes._marks` settles which passages its row hides (its extraction's, the
+    screen's, its head's for the same text). An entry in such a passage only makes the
+    verdict stricter; the parse of the stored row links nothing from it
+    (`anchoring._Setting`)."""
     return Declared(key, tags, (await frontmatter_reads.read(text)).links)
 
 

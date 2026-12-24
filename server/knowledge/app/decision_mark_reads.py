@@ -33,7 +33,12 @@ from server.knowledge.domain.decision_links import (
     parse_ref,
     split_address,
 )
-from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning, decode_link_warnings
+from server.knowledge.domain.document_links import (
+    UNVERIFIED,
+    LinkWarning,
+    declared_refs,
+    decode_link_warnings,
+)
 from server.knowledge.domain.mark_notes import (
     UNREAD_DECISION,
     UNREADABLE_DECISION,
@@ -249,6 +254,29 @@ class RestsOnRead:
             if w.code in _NAMING and ref is not None:
                 named.setdefault(join_address(*ref), w)
         return {a: named.get(a) for a in [*self.addresses, *named]}
+
+    def served(self, entries: Sequence[str], doc_namespace: str) -> RestsOnRead:
+        """The list as far as `entries` declare it: the `decisions:` of the frontmatter an
+        answer serves, read with the text it leaves out blanked. The addresses and edges
+        they name and the warnings a parse of them gives (`declared_refs`) are kept; what
+        the record took from text the answer leaves out is not served."""
+        refs = declared_refs(entries, doc_namespace)
+        named = {ref.address for _, ref in refs.refs}
+        given = {(w.code, w.declared) for _, w in refs.warnings}
+
+        def kept(w: LinkWarning) -> bool:
+            ref = parse_ref(w.declared, doc_namespace)
+            return (w.code, w.declared) in given or (ref is not None and ref.address in named)
+
+        return RestsOnRead(
+            [
+                e
+                for e in self.edges
+                if join_address(e["target_namespace"], e["target_uri"]) in named
+            ],
+            [a for a in self.addresses if a in named],
+            [w for w in self.warnings if kept(w)],
+        )
 
     def departed(self, mark: Mark | None, doc_namespace: str) -> list[Ref]:
         """The decisions whose state the list words: those a `not_live` warning names,

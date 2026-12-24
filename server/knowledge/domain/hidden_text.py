@@ -317,6 +317,13 @@ def excluded(span: HiddenSpan, visible: Collection[str] = ()) -> bool:
     return span.reason not in LABELLED_ONLY and span.passage_sha256 not in visible
 
 
+def cut_ranges(spans: Sequence[HiddenSpan]) -> list[tuple[int, int]]:
+    """The ranges of `spans` a default read leaves out while no person shows a passage
+    (`excluded`): the most any read cuts. A parse, which has no reader, reads a
+    frontmatter with them blanked, so its record holds nothing a read leaves out."""
+    return [(s.start, s.end) for s in spans if excluded(s)]
+
+
 def holds_hidden_text(hidden_json: str, visible: Collection[str] = ()) -> bool:
     """Whether a row's original holds a passage default reads leave out, so only a person
     downloads its bytes. Unverified: those bytes do not change with the text. Spans that
