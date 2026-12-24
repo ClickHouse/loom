@@ -445,12 +445,10 @@ async def canonical_rows_by_ids(
     is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by id
     scopes its row.
 
-    memory_id is outside the sort key, so `FINAL` by it alone widens each granule its bloom
-    filter keeps to the overlapping granules of every part, all columns read
-    (`final_reads.keyed_by_index`). The PREWHERE narrows the merge to the keys that hold one
-    of the ids in any version (`final_reads.keys_holding`), which include every key whose
-    head does, and the other columns are read only in their granules. It holds sort-key
-    columns alone, as it runs before the merge: a test of memory_id, state or label there
+    The PREWHERE keeps only the keys that hold one of the ids in some version
+    (`final_reads.keys_holding`), so `FINAL` merges those keys and not every granule the
+    memory_id bloom filter overlaps (`final_reads.keyed_by_index`). It tests sort-key
+    columns only: it runs before the merge, and a memory_id, state or label test there
     would drop a key's newer version and serve an older one."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
