@@ -6636,6 +6636,11 @@ fn knowledge_source_list() {
         "knowledge.source.list:slack_private_channels"
     );
     assert_eq!(
+        encoded["linear_private_team_members"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.source.list:linear_private_team_members"
+    );
+    assert_eq!(
         encoded["revoked_sources"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.list:revoked_sources"

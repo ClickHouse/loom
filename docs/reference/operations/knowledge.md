@@ -2089,6 +2089,7 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
+| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 | `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
 | `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |

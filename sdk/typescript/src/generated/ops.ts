@@ -14064,6 +14064,7 @@ export interface KnowledgeSourceListOutput {
   accepts_sources?: boolean;
   self_service?: boolean;
   slack_private_channels?: boolean;
+  linear_private_team_members?: boolean;
   /** The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconn */
   revoked_sources?: KnowledgeSourceRevoked[];
   /** The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. */

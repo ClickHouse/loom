@@ -28223,6 +28223,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    linear_private_team_members: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
     facet_fields: NotRequired[Optional[list["FacetFieldDeclared"]]]

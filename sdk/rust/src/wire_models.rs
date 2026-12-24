@@ -74672,6 +74672,8 @@ pub struct KnowledgeSourceListOutput {
     pub self_service: bool,
     #[serde(default = "default_knowledge_source_list_output_slack_private_channels")]
     pub slack_private_channels: bool,
+    #[serde(default = "default_knowledge_source_list_output_linear_private_team_members")]
+    pub linear_private_team_members: bool,
     #[serde(default = "default_knowledge_source_list_output_revoked_sources")]
     pub revoked_sources: Vec<KnowledgeSourceRevoked>,
     #[serde(default = "default_knowledge_source_list_output_extractor_defaults")]
@@ -162494,6 +162496,9 @@ fn default_knowledge_source_list_output_self_service() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_knowledge_source_list_output_slack_private_channels() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_list_output_linear_private_team_members() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_list_output_revoked_sources() -> Vec<KnowledgeSourceRevoked> {

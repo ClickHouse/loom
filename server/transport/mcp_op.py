@@ -769,8 +769,8 @@ _PERSON_FIELD_INSTEAD = {
     ),
     "private_teams_attested": (
         "A person attests that every reader of the namespace may read the tracker's private "
-        "teams, with `loom knowledge source add --namespace <ns> --name <source> "
-        f"--private-teams-attested`. {_NO_WORKAROUND}"
+        "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
+        f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
     ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "

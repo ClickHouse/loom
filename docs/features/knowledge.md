@@ -377,8 +377,10 @@ operation.
   allows them and the namespace is restricted, or with
   `loom knowledge source add --private-channels members|namespace [--audience-attested]`
   ([private channels](../guides/slack-channels.md#private-channels)). A tracker source's
-  private teams are chosen with the `private_teams` kind option, and the attestation
-  that namespace access needs with `loom knowledge source add --private-teams-attested`
+  private teams are chosen in the dashboard's **Private teams** choice, whose members
+  option is shown where the deployment offers it, or with the `private_teams` kind
+  option, and the attestation that namespace access needs with
+  `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
   in the dashboard, the Document sources page, where a source's **Held (N)** link (or
@@ -5103,7 +5105,10 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   customer requests no public team of the source reaches. A team that drops out of what
   the key's account sees, and none of whose issues the key can open any more, is taken
   as private too: that is how a team made private to accounts the key's is not among
-  looks. To read private teams, choose at add who reads their issues:
+  looks. To read private teams, choose at add who reads their issues: in the dashboard,
+  Add a source's **Private teams** choice (**Members of each private team**, shown where
+  the deployment runs sign-in and mirrored sources, or **Every reader of the namespace**,
+  with the attestation to tick), or with the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -5120,12 +5125,15 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   and a team with more members than `knowledge_source_acl_max_entries`, or whose members
   could not be read, admits nobody (`acl_state`). The choice is fixed: to withdraw an
   attestation or change who reads private teams, remove the source and add a new one.
-  The source's details list each team with its status: a private team in full to its
-  members and to a platform admin, by its name and state to a namespace admin.
+  Edit items shows the choice without a control to change it. The source's details list
+  each team with its status, a private team with a lock: in full, with how its members
+  were read, to its members and to a platform admin, by its name and state to a
+  namespace admin.
 
 - **Archived and trashed issues.** A trashed issue is removed at the next sync, and comes
   back if it is restored. An archived issue stays by default; `"archived": "retire"`
-  removes archived issues too, and can be set on update:
+  removes archived issues too, and can be set on update: in the dashboard, the
+  **Archived issues** choice of Add a source and Edit items, or
   `loom knowledge source update --namespace eng --name tracker --kind-option archived=retire`.
 - **Deleted comments.** A deleted comment leaves its issue's copy at the next comment
   reconcile, every `knowledge_source_linear_comment_reconcile_days` (7) per team; a team
