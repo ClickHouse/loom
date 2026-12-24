@@ -271,9 +271,9 @@ logs its type name and none of its text. So is a `list_tools` that raises `too_l
 `protocol`, `denied`, `not_found` or `profile_refused`: the engine counts those codes on
 one document, and a tool listing reads none. The host's channel calls tools only, so the
 worker leaves out a mapping with an HTTP request
-([transports and deadlines](source-mapping.md#transports-and-deadlines)). `HostLimits.request_bytes` is the
-channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
-is counted `too_large` and not sent.
+([transports and deadlines](source-mapping.md#transports-and-deadlines)).
+`HostLimits.request_bytes` is the channel's request cap: a `put` whose arguments are
+longer than the cap less 4,096 bytes is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
 is the turn's last commit. A claim across the org offers a source only in a namespace the
@@ -381,9 +381,8 @@ connection's upstream budget, which Loom answers with the turn's exchanges
 before each call of a step after its first, a listing level's page or a follow-up, so
 the share counts every call it sends. Any other step counts once: a sitemap fetch that
 reads a page's Markdown source and then the page sends the rest at the reader's own
-pace. A
-rate limit of the upstream ends the turn, and its last commit carries the upstream's
-answer to Loom as a status and its rate-limit headers alone.
+pace. A rate limit of the upstream ends the turn, and its last commit carries the
+upstream's answer to Loom as a status and its rate-limit headers alone.
 
 **Qualification.** A profile may hold a `conformance` block: the capability words its
 reader claims, of the thirteen the

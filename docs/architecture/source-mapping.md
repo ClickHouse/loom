@@ -568,17 +568,22 @@ an expired cursor, and the follow-ups of a fetch. The turn's share of the upstre
 budget allows the step's first call, and the reader awaits the share before each call
 after it (`sync_types.CallsPerStep`), so every call is one step of the share. The
 mapping's `pacing` spaces the calls at the upstream's own rate as well, one call at a
-time, and a call it would place past the deadline is `timeout`.
+time, and a call it would place past the deadline is `timeout`. A service's protocol
+session spaces each of its requests by it too: the requests that open the session and
+list its tools, inside the turn's first call and under its deadline, keep that rate.
 
 **Listing.** A listing with `levels` lists the scope's items, then each item's items
-under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds the
-page and index of each level and the documents' next page, so a walk cut by the calls
-one turn may make goes on at the next turn, which reads the levels above again without
-counting them. A level pages as its `pagination` says: by cursor, by `offset` from 0 or
-`page` from 1 (an empty page ends the level, and so does a short one when the call names
-`page_size`), or by the next page a `Link` header or `next_url_path` names, which only
-an HTTP listing has: `load` refuses a listing or a level that calls a tool and pages by
-either.
+under the `parent` placeholder, down to the documents. Its checkpoint's cursor holds,
+for each level, the page, the index of the item listed now and a short digest of that
+item's id, then the documents' next page, so a walk cut by the calls one turn may make
+goes on at the next turn, which reads the levels above again without counting them. An
+item is found where its page lists it now, so an item added or removed before it moves
+the walk with it. When the page no longer lists the item, the walk goes on with the item
+at its index, from that item's first page. A level pages as its `pagination` says: by
+cursor, by `offset` from 0 or `page` from 1 (an empty page ends the level, and so does a
+short one when the call names `page_size`), or by the next page a `Link` header or
+`next_url_path` names, which only an HTTP listing has: `load` refuses a listing or a
+level that calls a tool and pages by either.
 
 ## Failure codes
 
@@ -1027,14 +1032,14 @@ python source_worker/qualification/record_mapped.py \
 ```
 
 `factory()` returns the `ToolCaller`. The mapping is one the mapped reader runs: the
-recorder records tool calls, so a mapping with an HTTP request is refused. The scope must list in exactly two pages, and the
-listing of what changed since must fit one page: the recorder stops otherwise, because
-a recording holds one call of that listing. The recorder writes the mapped tools'
-definitions (`tools.json`), one file a call (`list_first`, `list_second`,
-`list_changed`, `list_empty`, `fetch`, `fetch_missing`, `fetch_truncated`,
-`fetch_denied`), each with the call's name, arguments and result, and `expected.json`:
-per document its id, title, link, revision, modified time and, for the fetched one, the
-SHA-256 of its text.
+recorder records tool calls, so a mapping with an HTTP request is refused. The scope
+must list in exactly two pages, and the listing of what changed since must fit one page:
+the recorder stops otherwise, because a recording holds one call of that listing. The
+recorder writes the mapped tools' definitions (`tools.json`), one file a call
+(`list_first`, `list_second`, `list_changed`, `list_empty`, `fetch`, `fetch_missing`,
+`fetch_truncated`, `fetch_denied`), each with the call's name, arguments and result, and
+`expected.json`: per document its id, title, link, revision, modified time and, for the
+fetched one, the SHA-256 of its text.
 
 Before anything is written, every upstream id, every cursor and every name given with
 `--name` is replaced by a neutral value such as `doc-0001`, the same wherever it recurs.

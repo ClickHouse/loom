@@ -15,7 +15,9 @@ make more than one call: the pages of a listing level, and the follow-ups of a f
 The turn's share of its upstream budget allows a step's first call, and the reader
 awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, one call at a
-time, so the slower of the two holds.
+time, so the slower of the two holds. A service's protocol session spaces each of its
+requests by it too, so the requests that open the session and list its tools inside
+the turn's first call keep that rate (`upstream_mcp`).
 
 An answer is read in one order: the mapping's error states first, which end the turn;
 then a listing's expired cursor, the mapped denial and the transport's own class of an
@@ -38,6 +40,7 @@ import asyncio
 import hashlib
 import json
 import re
+from abc import ABC, abstractmethod
 from collections import abc
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -370,6 +373,17 @@ class _Lister:
         return "cursor" if self.next_cursor_path is not None else None
 
 
+def _key(item: str) -> str:
+    """The short digest a walk's position names an item by: an id may be too long to
+    hold whole within the checkpoint's bound."""
+    return hashlib.sha256(item.encode()).hexdigest()[:16]
+
+
+# Where a frame of a walk stands: its page, the index of its item and that item's key,
+# None past the page's items.
+_Spot = tuple[str | None, int, str | None]
+
+
 @dataclass(slots=True)
 class _Frame:
     """A page of a level above the documents' one: where it was read, the ids it
@@ -385,20 +399,34 @@ class _Frame:
     def parent(self) -> str:
         return self.ids[self.index]
 
+    @property
+    def spot(self) -> _Spot:
+        key = _key(self.parent) if self.index < len(self.ids) else None
+        return self.position, self.index, key
 
-def _spots(stack: list[_Frame]) -> list[tuple[str | None, int]]:
-    """Where each frame of a walk stands: its page and the index of its item."""
-    return [(frame.position, frame.index) for frame in stack]
+    def find(self, index: int, key: str | None) -> int | None:
+        """The index of the item a spot names on this page, read again: `index` while it
+        lists that item there, else where it lists it now; None when it no longer lists
+        it, or the spot was past the page's items."""
+        if key is None:
+            return None
+        if index < len(self.ids) and _key(self.ids[index]) == key:
+            return index
+        return next((n for n, item in enumerate(self.ids) if _key(item) == key), None)
+
+
+def _spots(stack: list[_Frame]) -> list[_Spot]:
+    return [frame.spot for frame in stack]
 
 
 def _walk_position(stack: list[_Frame], leaf: str | None) -> str:
-    """The position of a listing with levels: each frame's page and the index of its
-    item listed now, then the documents' next page."""
+    """The position of a listing with levels: where each frame stands, then the
+    documents' next page."""
     return json.dumps({"at": _spots(stack), "next": leaf}, separators=(",", ":"))
 
 
-def _read_walk(cursor: str | None, depth: int) -> tuple[list[tuple[str | None, int]], str | None]:
-    """The frames and the documents' next page a position of `_walk_position` holds; none
+def _read_walk(cursor: str | None, depth: int) -> tuple[list[_Spot], str | None]:
+    """The spots and the documents' next page a position of `_walk_position` holds; none
     for None. A frame may be missing at the bottom: the walk reads its first page."""
     if cursor is None:
         return [], None
@@ -407,14 +435,14 @@ def _read_walk(cursor: str | None, depth: int) -> tuple[list[tuple[str | None, i
         frames, leaf = data["at"], data["next"]
         if set(data) != {"at", "next"} or not isinstance(frames, list) or len(frames) > depth:
             raise ValueError
-        read: list[tuple[str | None, int]] = []
+        read: list[_Spot] = []
         for frame in frames:
-            position, index = frame
+            position, index, key = frame
             if not (position is None or isinstance(position, str)) or type(index) is not int:
                 raise ValueError
-            if index < 0:
+            if index < 0 or not (key is None or isinstance(key, str)):
                 raise ValueError
-            read.append((position, index))
+            read.append((position, index, key))
         if not (leaf is None or (isinstance(leaf, str) and len(read) == depth)):
             raise ValueError
     except (ValueError, TypeError, KeyError, RecursionError):
@@ -658,19 +686,21 @@ class MappedReader:
             except _PagesSpent:
                 return
         documents = self._listers[-1]
-        frames, leaf = _read_walk(start, len(self._listers) - 1)
+        spots, leaf = _read_walk(start, len(self._listers) - 1)
         stack: list[_Frame] = []
         # The pages the position stands in are read again, to learn each parent: they
-        # were counted when they were first read. A page that no longer lists the item
-        # the position names ends the frames there, and the walk goes on past it.
-        for position, index in frames:
+        # were counted when they were first read. Each parent is found by its key, where
+        # its page lists it now. A page that no longer lists it ends the frames there:
+        # the walk goes on with the item at its index, from that item's first page.
+        for position, index, key in spots:
             frame = await self._ids(len(stack), stack, values, position, deadline, counted=False)
-            frame.index = index
+            found = frame.find(index, key)
+            frame.index = index if found is None else found
             stack.append(frame)
-            if index >= len(frame.ids):
+            if found is None:
                 leaf = None
                 break
-        reached, held = start, _spots(stack)
+        reached = start
         try:
             while True:
                 held = _spots(stack)
@@ -1009,7 +1039,7 @@ def bound_reader(
     )
 
 
-class MappedSite:
+class MappedSite(ABC):
     """The reader class of a mapped profile, `{"reader", "origin", "credential_file"?,
     "mapping"}`, whose every call goes by its subclass's `kind`. `own_keys` are the
     reader keys the subclass's profile takes beside `mapping`, and `binder` the binder of
@@ -1037,10 +1067,10 @@ class MappedSite:
         self._owns_transport = transport is None
         self.call_timeout_s = call_timeout_s
 
+    @abstractmethod
     def binder(self, origin: PinnedOrigin, token: Token | None) -> Binder:
         """The binder of one turn: each call to `origin`, with `token` as the bearer
         token."""
-        raise NotImplementedError
 
     async def aclose(self) -> None:
         """Close the transport this class built. One it was given stays open."""

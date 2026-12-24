@@ -383,10 +383,16 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
 def test_a_mapped_profiles_mapping_is_checked_as_a_mapping_file() -> None:
     """Fails when a finding in the mapping a mapped profile holds is not named at its key
     under `$.mapping`, when the finding of one call hides another's, when a budget
-    refusal loses its key path, or when the profile reads the mapping's free text or its
-    field profile as a credential and misses one written in a request."""
+    refusal loses its key path, when the profile reads the mapping's free text or its
+    field profile as a credential and misses one written in a request, or when a reader
+    written as a list stops the check."""
     profile = {"reader": "http_mapped", "origin": "https://pages.example.com"}
     assert _profile_findings({**profile, "mapping": _mapping()}) == []
+    # A reader that is no name is the profile's own finding, not a stop of the check.
+    listed = {**profile, "reader": ["http_mapped"], "mapping": _mapping()}
+    assert _profile_findings(listed) == [
+        Finding("$.reader", "a profile names its reader", "invalid")
+    ]
     held = _mapping()
     held["fetch"]["http"]["retry"] = 2
     del held["list"]["complete"]

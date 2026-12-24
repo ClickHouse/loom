@@ -187,11 +187,10 @@ _Sent = Callable[[dict[str, Any]], Iterator[tuple[str, Any]]]
 
 def _holds_mapping(document: Any) -> bool:
     """Whether a profile is a mapped reader's that holds a read mapping."""
-    return (
-        isinstance(document, dict)
-        and document.get("reader") in MAPPED_READERS
-        and _HELD in document
-    )
+    if not isinstance(document, dict) or _HELD not in document:
+        return False
+    reader = document.get("reader")
+    return isinstance(reader, str) and reader in MAPPED_READERS
 
 
 def _document(raw: bytes, sent: _Sent, *, profile: bool = False) -> tuple[Any, list[Finding]]:

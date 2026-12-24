@@ -133,11 +133,17 @@ class McpSite(MappedSite):
         self._path = path
 
     def binder(self, origin: PinnedOrigin, token: Token | None) -> McpBinder:
+        # The mapping's pacing spaces each request of the session as well: the reader
+        # paces only the calls, and the first of a turn opens the session and lists its
+        # tools before it.
+        pacing = self.mapping.pacing
         session = McpSession(
             origin,
             self._path,
             token=token,
             limit=self.mapping.limits.max_result_bytes,
             call_timeout_s=self.call_timeout_s,
+            interval_s=0.0 if pacing is None else 1 / pacing.requests_per_second,
+            sleep=self._sleep,
         )
         return McpBinder(self.mapping, session)

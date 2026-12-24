@@ -219,6 +219,29 @@ async def test_a_stalled_session_ends_inside_the_call_timeout() -> None:
     assert loop.time() - started < 1.2
 
 
+async def test_the_mapping_pacing_spaces_every_request_of_the_session() -> None:
+    """Fails when the requests that open the session and list its tools reach the server
+    back to back inside the turn's first call: a server that holds a strict rate would
+    refuse the start of every turn."""
+    server = ToolServer(list(_TOOLS), _Pages(["one"]))
+    raw = _mapping(pacing={"requests_per_second": 20})
+    site = McpSite(profile("mcp_mapped", raw, path=PATH), **server.options(sleep=asyncio.sleep))
+    reader = site.reader(bound_to("mcp_mapped", raw))
+
+    await _pages(reader)
+    await reader.fetch("one", deadline=_soon())
+
+    assert server.methods == [
+        "initialize",
+        "notifications/initialized",
+        "tools/list",
+        "tools/call",
+        "tools/call",
+    ]
+    gaps = [later - earlier for earlier, later in zip(server.times, server.times[1:], strict=False)]
+    assert all(gap >= 0.045 for gap in gaps)
+
+
 def _followed() -> dict[str, Any]:
     """The mapping with two follow-ups, one reading a value of the fetch."""
     raw = _mapping()
@@ -491,6 +514,33 @@ async def test_a_walk_moved_past_a_lost_parent_keeps_a_position_it_reads() -> No
     assert caller.tools_called() == ["spaces", "folders", "list"]
 
 
+@pytest.mark.parametrize("change", ["removed-before", "listed-first"])
+async def test_a_walk_resumes_its_parent_where_the_upstream_lists_it_now(change: str) -> None:
+    """Fails when a walk cut inside a space resumes by the space's old index after an
+    earlier space was removed or a new one was listed first: it would send the cut
+    space's next page with another space, which an upstream may refuse on every turn,
+    and skip the rest of the cut space."""
+    contents = {"s1": ["a"], "s2": ["b", "c", "d"], "s3": ["e"]}
+    caller = _Tools(_spaces(contents))
+    first = await _pages(_reader(caller, _levels(max_pages=3)))
+    assert _ids(first) == ["a", "b", "c"] and first[-1].more
+
+    if change == "removed-before":
+        del contents["s1"]
+    else:
+        listed = {"s0": ["z"], **contents}
+        contents.clear()
+        contents.update(listed)
+    caller.calls.clear()
+    rest = await _pages(_reader(caller, _levels()), first[-1].checkpoint)
+
+    assert _ids(rest) == ["d", "e"] and not rest[-1].more
+    sent = [
+        (name, arguments.get("space"), arguments.get("cursor")) for name, arguments in caller.calls
+    ]
+    assert sent == [("spaces", "space", None), ("list", "s2", "2"), ("list", "s3", None)]
+
+
 @pytest.mark.parametrize("style", ["link_header", "next_url"])
 async def test_a_tool_listing_paged_by_a_link_is_refused_before_any_claim(
     tmp_path: Path, style: str
@@ -607,6 +657,29 @@ async def test_a_tombstoned_item_is_neither_put_nor_proof_of_a_removal() -> None
     assert report.listing == "complete" and report.counts["uploaded"] == 1
     assert "get" not in [name for name, arguments in caller.calls if arguments.get("id") == "d2"]
     assert server.observed() == [] and {"d1", "d2", "old"} <= set(server.copies)
+
+
+async def test_a_held_document_whose_fetch_fails_asks_no_removal_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the turn spends a step of its share on a removal check after a fetch
+    of a version 2 mapping fails `protocol`: that reader answers no `gone`, so the step
+    would buy no call."""
+    pages = _Pages(["one"])
+    pages.answers["get"] = lambda arguments: errored("no such page")
+    reader = _reader(_Tools(pages), _mapping())
+    asked: list[str] = []
+
+    async def removed(document_id: str, *, deadline: float) -> str:
+        asked.append(document_id)
+        return "unknown"
+
+    monkeypatch.setattr(reader, "removed", removed)
+    server = _Server()
+    server.hold("one", "r0", "Text one.")
+    report = await _turn(server, _Backend(reader))
+
+    assert report.counts["failed"] == 1 and asked == []
 
 
 async def test_a_version_1_listing_still_retires_what_it_no_longer_names() -> None:

@@ -6,7 +6,9 @@ A session lists the server's tools and calls them, nothing else. It opens with
 `initialize` and the `initialized` notice, then sends each request with the protocol
 version the server answered and the session id it gave, if any. An answer is one JSON
 body, or an event stream read up to the event that answers the request. Every request
-ends by its deadline and is read to a bound. A failure raises `ReaderError` with the
+ends by its deadline and is read to a bound, and starts `interval_s` after the one before
+it started at the soonest, so the requests that open the session and list its tools keep
+the upstream's rate as its tool calls do. A failure raises `ReaderError` with the
 reader's code; no text of the server leaves the session.
 """
 
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from typing import Any, Final, NoReturn
 
 from ._syntax import visible_ascii
@@ -109,7 +112,9 @@ class McpSession:
     """`ToolCaller` for the server at `path` of `origin`, for one turn. `token` answers
     the bearer token each request carries; `limit` is the bound of one tool result. A
     tool call ends by the deadline it is given, and a tool listing, which
-    `ToolCaller.list_tools` gives none, `call_timeout_s` after it starts."""
+    `ToolCaller.list_tools` gives none, `call_timeout_s` after it starts. Each request
+    starts `interval_s` after the one before it started at the soonest, waited with
+    `sleep`."""
 
     def __init__(
         self,
@@ -119,11 +124,16 @@ class McpSession:
         token: Token | None = None,
         limit: int,
         call_timeout_s: float = REQUEST_TIMEOUT_S,
+        interval_s: float = 0.0,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if not is_path(path) or "?" in path:
             raise ValueError("a server's path is a path at its origin")
         self._origin, self._path, self._token = origin, path, token
         self._limit, self._call_timeout_s = limit, call_timeout_s
+        self._interval_s, self._sleep = interval_s, sleep
+        # When the next request may start, on the running loop's clock.
+        self._next = 0.0
         self._version: str | None = None
         self._session = ""
         self._sent = 0
@@ -185,6 +195,7 @@ class McpSession:
         if version not in PROTOCOL_VERSIONS:
             raise ReaderError("protocol")
         self._version = version
+        await self._spaced(deadline)
         sent = await self._origin.request(
             "POST",
             self._path,
@@ -197,6 +208,19 @@ class McpSession:
         )
         if sent.status not in (200, 202, 204):
             _refuse(sent)
+
+    async def _spaced(self, deadline: float) -> None:
+        """Wait until the next request may start; `timeout` when that is not before
+        `deadline`."""
+        if not self._interval_s:
+            return
+        now = asyncio.get_running_loop().time()
+        due = max(now, self._next)
+        if due >= deadline:
+            raise ReaderError("timeout")
+        if due > now:
+            await self._sleep(due - now)
+        self._next = due + self._interval_s
 
     def _headers(self) -> dict[str, str]:
         headers = {"accept": _ACCEPT}
@@ -212,6 +236,7 @@ class McpSession:
         self._sent += 1
         request_id = self._sent
         body = _Body(request_id)
+        await self._spaced(deadline)
         answer = await self._origin.request(
             "POST",
             self._path,

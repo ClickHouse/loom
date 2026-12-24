@@ -1065,9 +1065,10 @@ class _Turn:
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
-            if held and e.code == "protocol":
+            if held and e.code == "protocol" and not reader.removal_needs_proof:
                 # A fetch that found nothing fails as any unreadable answer does; only
-                # the reader's own removal check says the document is gone.
+                # the reader's own removal check says the document is gone, and a reader
+                # that proves no removal answers no `gone` for one.
                 await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved
