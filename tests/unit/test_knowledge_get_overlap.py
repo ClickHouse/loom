@@ -70,7 +70,8 @@ async def test_a_found_own_document_still_waits_for_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plan may mark the call mirrored after the own read found the document."""
-    own_read, bag = asyncio.Event(), request_work.RequestWork()
+    own_read = asyncio.Event()
+    bag = request_work.RequestWork()
 
     async def prepare(*_: Any, **__: Any) -> Any:
         await asyncio.wait_for(own_read.wait(), 10)
@@ -93,7 +94,8 @@ async def test_a_found_own_document_still_waits_for_the_plan(
 async def test_under_the_postgres_authority_the_own_document_is_read_after_the_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both reads take a pooled connection there, so they run one after the other."""
+    """There they run one after the other, so a get takes no second connection from the
+    smaller pool (`pg_pool_max_size`)."""
     order: list[str] = []
 
     async def prepare(*_: Any, **__: Any) -> Any:
@@ -125,13 +127,13 @@ async def test_a_get_cancelled_after_its_own_read_failed_retrieves_that_error(
     async def prepare(*_: Any, **__: Any) -> Any:
         await asyncio.Event().wait()
 
-    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+    async def ordinary_get_row(*_: Any) -> documents.DocumentRow:
         own.append(weakref.ref(cast(asyncio.Task[Any], asyncio.current_task())))
         own_failed.set()
         raise RuntimeError("the own read failed")
 
     monkeypatch.setattr(source_access, "prepare", prepare)
-    monkeypatch.setattr(documents, "get_one", get_one)
+    monkeypatch.setattr(document_reads, "_ordinary_get_row", ordinary_get_row)
     unretrieved: list[dict[str, Any]] = []
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()

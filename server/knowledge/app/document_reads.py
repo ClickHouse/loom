@@ -1185,8 +1185,8 @@ async def _current_answer(
         )
     )
     # The own document is read beside the plan, which is awaited first even when the own
-    # document is found: it may mark the call mirrored. Under Postgres both take a pooled
-    # connection, so they run in turn.
+    # document is found: it may mark the call mirrored. Under Postgres they run in turn, so
+    # a get takes no second connection from its smaller pool (`pg_pool_max_size`).
     own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
