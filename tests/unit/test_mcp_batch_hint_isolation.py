@@ -291,9 +291,8 @@ def test_a_batch_entrys_screen_behind_mcp_takes_no_earlier_entrys_tag_or_request
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A two-entry batch sent to `POST /mcp`, each entry a served tool call: each entry's
-    `tools/call` screen runs under no statement tag or request id, the second's under none
-    the first entry's call bound, so the query log charges none of its branch and grant
-    reads to the first entry."""
+    `tools/call` screen runs under no statement tag or request id, so the query log charges
+    none of the second's branch and grant reads to the first entry."""
     # The statement tag and the request id each handler and each screen ran under.
     served: list[tuple[str, str | None]] = []
     screened: list[tuple[str, str | None]] = []

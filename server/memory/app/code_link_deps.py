@@ -381,7 +381,7 @@ class _Dependencies:
         linked = sorted({(a["path"], a["qualified_name"]) for a in links})
         ids = await code.symbol_ids_at(self.org, self.cns, linked, members=True)
         indexed = frozenset(symbol_id for some in ids.values() for symbol_id in some)
-        placed = frozenset(place for place, some in ids.items() if some)
+        placed = frozenset(ids)
         called = await self._calls_of(indexed, sorted({path for path, _ in linked}))
         return called, indexed, placed
 
@@ -416,16 +416,18 @@ class _Dependencies:
         calls under the ids its own file has at `head` that are not among `indexed`, those
         `called` read. Two C, C++ or Go files that define one name with one signature
         share an id (`_shares_ids`), whose row names one of them (`_definition_called`):
-        the index holds no id at the other's place. Two files of two languages may too
-        (`_may_share_ids`): the file of any other link is read when the index holds no id
-        at the link's place (`placed`). The loop of `_backfill` asks, so the read of the
+        the index holds no id at the other's place. Files of other languages may too
+        (`_definition_called`), so the file of any other link is read when the index holds
+        no id at the link's place (`placed`). A link on a class that holds its own id there
+        is not read, so the calls of a method whose id's row names another file are not
+        followed until a range finds them. The loop of `_backfill` asks, so the read of the
         file counts against its budget. The calls of an id are read once for the links of
         one file, whichever of them asks first: a class and each of its methods ask for
         some of the same ids. A file of tests is not read: the read of calls leaves out
         their call sites."""
         path, name = a["path"], a["qualified_name"]
         places = _callees(a, called)
-        if not (_shares_ids(path) or (path, name) not in placed) or is_test_path(path):
+        if is_test_path(path) or (not _shares_ids(path) and (path, name) in placed):
             return places
         prints = await self._prints(head, path) or {}
         own = {i for p in prints.values() if _inside(p.name, name) for i in p.ids}
@@ -576,17 +578,22 @@ class _Dependencies:
         return path, prints
 
     async def _definition_called(self, path: str, place: Place, end: str) -> Place:
-        """The definition that code in `path` calls where the index says `place`. Two C,
-        C++ or Go files may each define a function of one name and signature: they share an
-        id (`_shares_ids`), whose row names one of the files, and each file calls its own. A
-        Go file that defines it builds only where the other does not, and nothing calls
+        """The definition that code in `path` calls where the index says `place`. Two files
+        may each define a function of one qualified name and signature: they share an id,
+        whose row names one of the files, and each file calls its own. A definition of
+        `path` has that id only under the qualified name of `place`, which `_prints` keys by
+        `local_name(place[1], path)`, so the two files are read only where that is the name
+        `place` has in its own file. C and C++ names never hold the file, so two C or C++
+        files always are. Other names hold a module or package scope that two files can
+        share: `web/app.service.ts` and `web/app/service.ts`, `lib/index.mjs` and
+        `lib/index.cjs`, or a TypeScript file and the Go package of the same directory path.
+        A Go file that defines it builds only where the other does not, and nothing calls
         `init`. Of two Go files, one whose directory has another package scope
         (`go_dir_scope`) is in another package, and its names hold that scope (`go_scope`),
-        so no id of the two is the same and neither file is read. Two directories may have
-        one scope: the root and `root/`, or `a/b/` and `a.b/`. Two files of two languages
-        may also share an id (`_may_share_ids`), whatever their directories, so code of any
-        language reads both files for a callee of another language."""
-        if path == place[0] or not _may_share_ids(path, place[0]):
+        so no id of the two is the same and neither file is read, though the local names of
+        `a/` and `a/b/` may match. Two directories may have one scope: the root and `root/`,
+        or `a/b/` and `a.b/`."""
+        if path == place[0] or local_name(place[1], path) != _local(place):
             return place
         if language(path) == language(place[0]) == "go" and _go_scope(path) != _go_scope(place[0]):
             return place
@@ -634,14 +641,6 @@ def _shares_ids(path: str) -> bool:
     their names (`open_linux.go`, `open_windows.go`) with no `//go:build` line or the same
     one, or two `init` functions on the same line (`init@L<n>`)."""
     return pathless(path) or language(path) == "go"
-
-
-def _may_share_ids(path: str, other: str) -> bool:
-    """Whether a definition of `path` may have the id of one of `other`: `path` is a C,
-    C++ or Go file (`_shares_ids`), or the two files are of two languages, whose names
-    may come out the same (`web/app.service.ts` and package `service` in `web/app/` both
-    name `web.app.service::check`)."""
-    return _shares_ids(path) or language(path) != language(other)
 
 
 def _unparsed(prints: Mapping[str, Print] | None) -> dict[str, Print]:
