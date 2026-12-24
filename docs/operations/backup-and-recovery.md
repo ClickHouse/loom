@@ -718,8 +718,9 @@ loom restore-carry apply --file <file> --point <the time the backup started> --b
 
 No worker acts on a restored row before its removal is issued again. Start the deployment
 as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
-sent again and each key it leaves deleted where its writer deleted it
-([below](#a-backup-from-before-a-delete)).
+sent again, each key it leaves deleted where its writer deleted it
+([below](#a-backup-from-before-a-delete)) and each redaction it leaves redacted where the
+store's redaction scrubbed the shared copy its line names.
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -1830,10 +1831,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   who hashes the candidates, and in clear the keys, the ids of the typed records the store
   holds of such a key or of a redacted version's key that a typed record may copy, with
   that key's versions and their content hashes, the keys and versions of the shared copies
-  a redaction scrubbed, user ids, erasure scopes and the reference (ticket id) a request
-  named, blacklist patterns, grant subjects, the actors and requesters of the removals and
-  the reasons given for redactions and patterns: keep it as you keep the blacklist, off
-  the machine with the backup.
+  promoted from a redacted key, user ids, erasure scopes and the reference (ticket id) a
+  request named, blacklist patterns, grant subjects, the actors and requesters of the
+  removals and the reasons given for redactions and patterns: keep it as you keep the
+  blacklist, off the machine with the backup.
 - `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
   in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
   but an erasure is checked against the copy whatever its time: a write lands a while
@@ -2097,7 +2098,16 @@ retention (`LOOM_RETENTION_AUDIT_LOG_DAYS`): an export of the copy after then na
 the shared copies the copy's tables hold, so keep the first record for a restore of that
 backup again. A shared copy goes up to the earliest
 next version known of its key, the file's or a later one the copy's shared tables hold, a
-promotion of fresh text at the key since among them. The corrections and drafts made from the
+promotion of fresh text at the key since among them. A scrubbed shared copy holds the
+redaction marker, `[REDACTED]`, and so does a promotion of that text as its key's own: the
+export tells them apart by the copy's version, not its value. One promoted past the last
+redaction mark of its key and the clocks' bound holds it as written, and the file names it
+among the copies the store holds unscrubbed, which stay with their search rows, as a
+backup that copied the memory tables before the write it was promoted from holds it too;
+one promoted before, whose key held no such text by then, within the bound, is a scrub's.
+The file names any other as unproven, and the apply carries no redaction of its key: each
+line names the copy, and the apply exits 3. Redact the version in the copy where the
+store's redaction scrubbed that copy. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

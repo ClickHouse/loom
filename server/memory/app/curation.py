@@ -1402,8 +1402,10 @@ async def _scrub_shared_copies(
     every one, or its version stamp is above `promoted_by` (the redaction's time and the
     clocks' bound, as `next_version` stamps it), and whatever its version when `kept`
     names it, a copy the store holds unscrubbed: one promoted since the store's redaction,
-    which it did not scrub. A copy on a key they name no copy of is judged by its stamp
-    alone. `used` gets the (key, version) of each copy of `carried` it takes either way.
+    which it did not scrub. So is a copy holding the scrubbed value that `kept` names and
+    they do not: a promotion of that value as a key's own text. A copy on a key they name
+    no copy of is judged by its stamp alone. `used` gets the (key, version) of each copy of
+    `carried` it takes either way.
     With `named_only`, or when `head_now` holds the text, only the copies `carried` names:
     the head stays, and the store's redaction scrubbed those copies whatever a restored
     copy's head holds."""
@@ -1424,7 +1426,9 @@ async def _scrub_shared_copies(
 
     def selected(c: SharedCopy) -> bool:
         if c.value == REDACTED_VALUE:
-            return True
+            # A scrub's, unless the store holds it unscrubbed: a promotion of that value.
+            copy = (c.memory_key, c.version)
+            return copy in bound or kept is None or copy not in kept
         if _content_sha256_of_stored(c.value) != content_sha256:
             return False
         if (c.memory_key, c.version) in bound:

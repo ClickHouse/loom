@@ -2444,7 +2444,9 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     assert not await o.served("u", "k")
 
 
-@pytest.mark.parametrize("fresh", ["the fresh promoted text", "the redacted version's text"])
+@pytest.mark.parametrize(
+    "fresh", ["the fresh promoted text", "the redacted version's text", "[REDACTED]"]
+)
 @pytest.mark.parametrize("shared", ["copied after the redaction", "copied before the write"])
 async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     control_plane_url: str,
@@ -2470,9 +2472,11 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     left. A record of the applied copy carries the redaction, which the apply keeps in the
     copy's history with the shared copies the record names: an apply of it to another
     restore of the backup scrubs them all again, and a second finds the version
-    redacted. Text promoted at the key after that is a successor of the scrubbed copy,
-    which an apply of a later record of the copy leaves, the redacted version's own text
-    too: the record names the copy the store scrubbed, and a later one is no copy of it."""
+    redacted. Text promoted at the key after that, past the clocks' bound, is a successor
+    of the scrubbed copy, which an apply of a later record of the copy leaves, the redacted
+    version's own text too, and the redaction marker as a promotion's own text: the record
+    names the copy the store scrubbed, and a later one, which no redaction of the key
+    reached, among those it holds as written."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -2540,6 +2544,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     await o.set("u", key, "the second head")
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
+    redacted = datetime.now(UTC)
     assert not any(held(t) for t in texts), {t: held(t) for t in texts}  # the store's scrub
     if shared == "copied after the redaction":
         backup |= {t: _rows(ch_client, o.org, t) for t in promotions}
@@ -2604,8 +2609,10 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     assert statuses[1] == "skipped: redacted in the copy", statuses
     # Text promoted at the key since is a later version of the shared copy's key: a record
     # of this copy, applied to a backup whose search and shared tables hold both
-    # promotions and whose memory tables neither, scrubs the redacted one alone.
+    # promotions and whose memory tables neither, scrubs the redacted one alone. Promoted
+    # past the clocks' bound of the redaction, which then reached no later copy.
     text = f"the first head: {_HEAD_SECRET}" if fresh == "the redacted version's text" else fresh
+    await asyncio.sleep(max(0.0, (redacted - datetime.now(UTC)).total_seconds() + _SKEW_S + 1.1))
     await o.set("u", key, text)
     await o.call("memory.promote", k)
     (successor,) = ch_client.query(
@@ -2634,9 +2641,18 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
             for table, where in promoted.items()
         }
 
+    def named(path: Path) -> dict[str, list[list[Any]]]:
+        # The successor among the shared copies of the key the record names, by how.
+        entries = [json.loads(x) for x in path.read_text().splitlines()[1:]]
+        (e,) = [e for e in entries if e.get("memory_id") == first["memory_id"] and "shared" in e]
+        return {
+            how: [c[:2] for c in e[how] if c[1] >= successor] for how in ("shared", "shared_kept")
+        }
+
     assert all(copies().values()), copies()
     third = tmp_path / "third.jsonl"
     assert await restore_carry.export(store, third, orgs={o.org}) == 0
+    assert named(third) == {"shared": [], "shared_kept": [[key, successor]]}
     window = backup | {t: _rows(ch_client, o.org, t) for t in (*late, *promotions)}
     for t, rows in window.items():
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
@@ -2649,6 +2665,10 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     assert all(copies().values()), (copies(), out)
     if text == fresh:
         assert not await traced("shared"), out
+    # A record of the applied copy names the successor as the third did.
+    fourth = tmp_path / "fourth.jsonl"
+    assert await restore_carry.export(store, fourth, orgs={o.org}) == 0
+    assert named(fourth) == named(third)
 
 
 @pytest.mark.parametrize(

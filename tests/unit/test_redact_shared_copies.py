@@ -145,6 +145,34 @@ async def test_a_restored_copy_of_the_text_on_a_key_the_record_names_none_of_goe
     assert (("renamed", 5, 0) in scrubbed) == goes
 
 
+@pytest.mark.parametrize(
+    ("kept", "bounds", "goes"),
+    [
+        (None, [], True),
+        (set(), [], True),
+        ({("old", 2)}, [], False),
+        ({("old", 2)}, [("old", 2, 0)], True),
+    ],
+)
+async def test_a_restored_copy_of_the_scrubbed_value_the_store_holds_unscrubbed_stays(
+    calls: dict[str, Any],
+    kept: set[tuple[str, int]] | None,
+    bounds: list[tuple[str, int, int]],
+    goes: bool,
+) -> None:
+    """`loom restore-carry`: a copy that holds the scrubbed value is an earlier scrub's,
+    whose search rows go, unless the record names it as one the store holds unscrubbed
+    (`kept`) and not as one a redaction scrubbed (`bounds`): a promotion of that value as
+    its key's own text, whose rows stay. The store's own redaction names none kept."""
+    key = ("acme", "shop", "a", "-", "-", "k")
+    await curation._scrub_shared_copies(
+        key, sha256_value(SECRET), None, restored=True, bounds=bounds, kept=kept
+    )
+    ((_, scrubbed),) = calls["scrubbed"]
+    assert ("k", 4, 6) in scrubbed
+    assert (("old", 2, 0) in scrubbed) == goes
+
+
 async def test_no_copy_rewrites_nothing(
     calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
