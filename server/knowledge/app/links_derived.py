@@ -408,6 +408,10 @@ async def _answer(
         )
         for item, hop in hops.values()
     ]
+    # A mirrored copy is shown bare: its field-class masking reads where it is stored.
+    for node, (namespace, source_uri), _ in located:
+        if namespace:
+            node._stored_at = (namespace, source_uri)
     await with_kinds(org, located)
     proofs = tuple(p for _, path in ends.values() for p in path.proofs)
     return DerivedGraph(edges, [node for node, _, _ in located], proofs=proofs)

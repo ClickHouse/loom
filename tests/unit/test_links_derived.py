@@ -22,6 +22,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.api.models_links import Graph
 from server.knowledge.app import item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.store import document_facets
@@ -56,6 +57,7 @@ class Derived:
         self.finished: list[int] = []
         self.values: dict[tuple[str, str], list[str]] = {}
         self.value_reads: list[tuple[list[tuple[str, str]], str, int]] = []
+        self.graph: Graph | None = None  # the last answer's graph, before it is serialised
         monkeypatch.setattr(item_links_read, "load_relations", self._relations)
         monkeypatch.setattr(links_derived, "node_links", self._node_links)
         monkeypatch.setattr(document_facets, "items_facets", self._items_facets)
@@ -96,7 +98,8 @@ class Derived:
             # A step reads only the links it follows, never a walk's served order of each item's.
             patch.setattr(item_links_read, "_neighbours", _never)
             walk = await links_derived.add(inp, walk)
-        return item_links_read.answer_graph(walk, None).model_dump(mode="json")
+        self.graph = item_links_read.answer_graph(walk, None)
+        return self.graph.model_dump(mode="json")
 
 
 async def _never(*_: Any, **__: Any) -> Any:
@@ -390,6 +393,10 @@ async def test_a_mirrored_end_is_shown_bare_and_its_values_read_where_it_is_stor
     (node,) = [n for n in graph["nodes"] if n["address"] == "drive/notes"]
     assert (node["namespace"], node["title"]) == ("team", "Notes")
     assert "acl-1" not in str(graph) and sid not in str(graph)
+    # Its field-class masking reads the copy where it is stored, not the bare address shown.
+    assert derived.graph is not None
+    (shown,) = [n for n in derived.graph.nodes if n.address == "drive/notes"]
+    assert shown._stored_at == ("acl-1", copy)
     # The answer retains the copy's admission, so access that ends before it is sent refuses it.
     assert [item.candidate["source_uri"] for item in proved[0]] == [copy]
 
