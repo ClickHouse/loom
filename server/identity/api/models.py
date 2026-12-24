@@ -748,8 +748,9 @@ class NamespaceJoinOutput(BaseModel):
     status: str = "active"
     # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending, or
-    # when the namespace has no admin and the request waits on the org's admins.
+    # Active admins who can approve the pending request, on a restricted namespace from a
+    # token whose own role there is admin; empty when nothing is pending, or when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime

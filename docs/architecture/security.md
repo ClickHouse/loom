@@ -163,15 +163,18 @@ replaced account, and the token's revocation each refuse. Every other act a pers
 as the owner of an account or a source needs their own sign-in session
 (`connected_accounts.own_subject`): connecting an account; adding a connected source,
 changing its items and probing it; reading their MCP worker sources live and their
-copies; and the owner's details of their sources in `knowledge.source.list` and
-`knowledge.source.inspect`. The controls `connected_sources.require_operator` checks take
-the owner's session or a token that administers the namespace, whoever owns the source:
-an MCP worker source's pause and resume (`_set_paused`) and refresh
-(`_request_worker_refresh`), a connected source's sync (`_require_syncable`) and
-exclusion list (`source_exclusions.py`), and the removal of either (`require_manager`).
+copies; and seeing the owner's details of their sources in `knowledge.source.list` and
+`knowledge.source.inspect`. `connected_sources.require_operator`
+(`server/knowledge/app/connected_sources.py`) admits the owner's session, while the owner
+still writes in the namespace, or a token that administers the namespace, whoever owns
+the source, to: pause and resume an MCP worker source (`sources._set_paused`) and refresh
+it (`sources._request_worker_refresh`), sync a connected source
+(`sources._require_syncable`), change the exclusion list of either
+(`source_exclusions.handle_knowledge_source_exclude`, through `sources.require_manager`)
+and remove either (`sources.require_manager`), all under `server/knowledge/app/`.
 Setting a connected source's `rate_budget` always needs the owner's session
-(`_require_rate_owner`, through `_Caller.owner`), from an owner who also administers the
-namespace.
+(`sources._require_rate_owner`, through `sources._Caller.owner`), from an owner who also
+administers the namespace.
 
 The same rule names the person behind a credential for raw sessions
 (`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root

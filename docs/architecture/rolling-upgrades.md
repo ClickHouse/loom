@@ -18695,7 +18695,7 @@ in ClickHouse as before.
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
      creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name; on a restricted namespace, to a token whose own role is
+     those the map does not name at admin; on a restricted namespace, to a token whose own role is
      below admin; and those on a namespace with a default label. While both builds serve,
      a poll that lands on N-1 lists those requests to the token and a poll on N leaves
      them out, so the dashboard's bell can count them on one poll and not the next;
