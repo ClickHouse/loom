@@ -10569,10 +10569,10 @@ async def test_an_erasure_refuses_what_a_delivery_landed_after_its_refusal_step(
         "SELECT count(*) FROM loom.memory_refusals WHERE org = $1 AND scope_kind = $2 "
         "AND scope_value = $3"
     )
-    names, run = [name for name, _ in steps], dict(steps)
+    run = dict(steps)
+    names = list(run)
     try:
-        # A namespace erasure bumps the incarnation first, which erases nothing; the
-        # refusal step still runs before `pg_memory.delete`.
+        # A namespace erasure's first step, namespace_incarnations.bump, erases nothing.
         assert names.index("memory.refusals") < names.index("pg_memory.delete")
         if landed == "before":
             _land_late(ch_client, table, org, ns, user, text)
