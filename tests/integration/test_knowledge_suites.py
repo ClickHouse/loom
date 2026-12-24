@@ -1086,7 +1086,8 @@ def test_a_document_pin_drifts_when_the_document_is_rewritten(
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="writer-bot")
     base = {"org": org, "namespace": ns}
     address = "https://docs.example.com/policies/refunds"
-    page = {**base, "source_uri": address}
+    # `labels: []`: the writer's bot declares content from outside Loom.
+    page = {**base, "source_uri": address, "labels": []}
     _ok(url, writer, "knowledge.upsert", {**page, "content": "Refunds within thirty days."})
     pin = {"kind": "document_revision", "key": address}
     _ok(url, admin, "knowledge.suites.publish", {**base, **_document([_case(pins=[pin])])})

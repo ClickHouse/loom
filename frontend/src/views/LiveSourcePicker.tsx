@@ -18,7 +18,8 @@ import { useLoaderDelay } from "../components/ui/Loading";
 import { SectionHeading } from "../components/ui/SectionHeading";
 import { inTurn } from "../lib/inTurn";
 import { displayLink } from "../lib/displayLink";
-import type { KnowledgeSource } from "../lib/knowledgeSources";
+import type { KnowledgeSource, KnowledgeSourceList } from "../lib/knowledgeSources";
+import type { PlaceSourcesRead } from "../lib/usePlaceSources";
 
 // The most sources one search names (`live_sources` of `knowledge.search`).
 const MAX_LIVE_SOURCES = 3;
@@ -38,13 +39,17 @@ function searchable(s: KnowledgeSource): boolean {
   );
 }
 
+/** The searchable sources of `namespace`'s list. */
+function searchableIn(namespace: string, list: KnowledgeSourceList): LiveSourceRef[] {
+  return list.sources.filter(searchable).map((s) => ({ namespace, name: s.name }));
+}
+
 /** The searchable sources of `places`, in the places' order. A place whose list could
  *  not be read lists none. */
 async function readSources(org: string, places: string[], signal: AbortSignal): Promise<LiveSourceRef[]> {
   const read = await inTurn(places, READS_AT_ONCE, async (namespace) => {
     try {
-      const list = await listKnowledgeSources({ org, namespace }, { signal });
-      return list.sources.filter(searchable).map((s) => ({ namespace, name: s.name }));
+      return searchableIn(namespace, await listKnowledgeSources({ org, namespace }, { signal }));
     } catch {
       // The sources read elsewhere are listed.
       return [];
@@ -68,6 +73,7 @@ const same = (a: LiveSourceRef, b: LiveSourceRef) => a.namespace === b.namespace
 export function LiveSourcePicker({
   org,
   places,
+  own,
   placeLabel,
   picked,
   onChange,
@@ -75,15 +81,18 @@ export function LiveSourcePicker({
   org: string;
   /** The places the panel searches, its own first. */
   places: string[];
+  /** The source list of the panel's own place, which the panel reads once for this and
+   *  its facet panel; the other places' lists are read here. */
+  own: PlaceSourcesRead;
   /** A place's name; its namespace when the panel names no place. */
   placeLabel?: (namespace: string) => string;
   /** The sources picked, in the order picked. */
   picked: LiveSourceRef[];
   onChange: (picked: LiveSourceRef[]) => void;
 }) {
-  const key = JSON.stringify(places.slice(0, PLACES_READ));
+  const key = JSON.stringify(places.slice(1, PLACES_READ));
   const [state, setState] = useState<{ org: string; key: string; sources: LiveSourceRef[] } | null>(null);
-  // Read when the panel opens and when its places change.
+  // Read when the panel opens and when its other places change.
   useEffect(() => {
     const ctl = new AbortController();
     void readSources(org, JSON.parse(key) as string[], ctl.signal).then((sources) => {
@@ -93,8 +102,9 @@ export function LiveSourcePicker({
   }, [org, key]);
   const noteId = useId();
   // A list read for other places never shows under these.
-  const sources = state?.org === org && state.key === key ? state.sources : null;
-  if (sources === null) return <LoadingSources />;
+  const others = state?.org === org && state.key === key ? state.sources : null;
+  if (others === null || own.status === "loading") return <LoadingSources />;
+  const sources = own.status === "ready" ? [...searchableIn(places[0], own.list), ...others] : others;
   // Every read failed, or no source qualifies: the panel works without the control.
   if (!sources.length) return null;
   const full = picked.length >= MAX_LIVE_SOURCES;

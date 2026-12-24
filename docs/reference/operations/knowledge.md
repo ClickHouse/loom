@@ -1611,6 +1611,9 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `machine_authored` | `Literal['demote', 'include', 'exclude']` | `'demote'` | Passages bots or agents wrote: `demote` (the default) ranks them after the rest, `include` ranks them as any other, `exclude` leaves them out. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 | `expand` | `ExpandRequest \| None` | `None` | What to add to each hit once the hits are ranked, which moves none: `links` adds the links of its document you may read under `linked`. |
+| `facets` | `dict[str, str \| int \| float \| bool \| list[str \| int \| float \| bool] \| FacetRange] \| None` | `None` | Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. |
+| `facet_counts` | `list[str] \| None` | `None` | Facet fields to count over every readable item that passes the filters, not only the returned page. |
+| `facet_values` | `int \| None` | `None` | Values listed per counted field; default and ceiling knowledge_facet_count_max_values. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 Options this op takes and [`search.query`](search.md#searchquery) does not:
@@ -1648,6 +1651,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `columns` | `list[str] \| None` | With `format: "table"`, in place of `results`: the fields of each row of `rows`, in the order the hits first hold them, an object of scalars as one `<field>.<key>` column per key. |
 | `rows` | `list[list[Any]] \| None` | With `format: "table"`: one array per hit, in `results` order, a cell per column of `columns`, null where the hit lacks the field. |
 | `constants` | `dict[str, Any] \| None` | With `format: "table"`: the columns present and equal on every hit, by name, left out of `rows`; `{}` for a single hit. |
+| `facet_counts` | `dict[str, FacetFieldCounts] \| None` | With `facet_counts`: each field's values counted over every readable item that passes the request's filters and literal predicates, whatever the ranking (the count set); absent without `facet_counts`, or when the counts could not be read… |
 
 ## `knowledge.source.add`
 
@@ -1950,6 +1954,8 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 | `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
+| `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |
+| `facet_count_fields_max` | `int \| None` | The most fields one facet_counts request may count: the setting knowledge_facet_count_max_fields. |
 
 ## `knowledge.source.list_org`
 
@@ -3103,7 +3109,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, content ch
 
 ## `knowledge.upsert`
 
-Same fields as knowledge.add.
+The fields of knowledge.add, and what the write declares it came from beside what its run recorded.
 
 `POST /v1/knowledge.upsert` · MCP `loom_knowledge_upsert` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -3134,6 +3140,9 @@ Same fields as knowledge.add.
 | `decisions` | `list[str]` | *(computed)* | Decisions this document rests on, merged into the decisions: list of its frontmatter (each once, comments kept): decision:&lt;16 hex> (this namespace), &lt;namespace>/decision:&lt;16 hex> or memory:&lt;namespace>/decision:&lt;16 hex>, optionally followed… |
 | `change_note` | `str` | `''` | What this write changes and why, up to 500 characters; kept on the revision (or the draft) and shown to reviewers. |
 | `expected_draft_sha256` | `str \| None` | `None` | Under Agent drafts: the content_sha256 of your open draft of this document, which this write then replaces. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
+| `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -3150,6 +3159,8 @@ Same fields as knowledge.add.
 | `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

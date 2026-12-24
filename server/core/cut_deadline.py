@@ -18,14 +18,15 @@ fitted, stopped and judged by the soonest fixed cut alone (`fixed_at`), whether 
 search waited for the slot or found it free: a moving one may yet leave it the time. The
 tasks started inside a cut carry it in their context; outside, `left_s()` is `math.inf`,
 though another bound (a code.search stage deadline, a caller's timeout) may still cancel
-the task.
+the task. A wait for other tasks until a reserve before the cut (`wait_before_cut`) is
+how `search.query` waits for its sections and a search for its facet counts.
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -35,7 +36,7 @@ _left: ContextVar[Callable[[], float] | None] = ContextVar("loom_cut_left", defa
 # the loop time of the soonest fixed cut (`cut_at`) the current task runs under
 _fixed: ContextVar[float] = ContextVar("loom_cut_fixed", default=math.inf)
 # not a setting: how often a wait bounded by the cut reads what is left again (`ahead`,
-# the sections' wait), since a provider wait can move the cut out
+# `wait_before_cut`), since a provider wait can move the cut out
 RECHECK_S = 0.25
 
 
@@ -107,3 +108,19 @@ async def ahead[T](aw: Awaitable[T], reserve_s: float) -> T:
             task.cancel()
             task.add_done_callback(retrieve_task)
     raise TimeoutError
+
+
+async def wait_before_cut[T](
+    tasks: Iterable[asyncio.Task[T]], reserve_s: float = 0.0, *, left: Callable[[], float] = left_s
+) -> set[asyncio.Task[T]]:
+    """Wait for `tasks` until `reserve_s` before the cut `left()` reads, the current task's
+    (`left_s`) by default, read again every `RECHECK_S`, and return the ones still running
+    then. A `left()` of `math.inf` is no cut, and the wait then ends with the tasks. It
+    stops none, and neither does a cancellation of the wait, as with `asyncio.wait`: the
+    caller stops what it leaves running."""
+    # A task started eagerly may be done already, cut or not.
+    pending = {task for task in tasks if not task.done()}
+    while pending and (wait := left() - reserve_s) > 0:
+        timeout = None if wait == math.inf else min(wait, RECHECK_S)
+        _, pending = await asyncio.wait(pending, timeout=timeout)
+    return pending

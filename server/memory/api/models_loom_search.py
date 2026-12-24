@@ -67,6 +67,15 @@ from server.knowledge.api.models_docset import (
     clean_uri_prefixes,
     known_source_classes,
 )
+from server.knowledge.api.models_facets import (
+    FACET_COUNT_FIELDS_WIRE,
+    FACET_COUNTS_DESCRIPTION,
+    FACET_VALUES_DESCRIPTION,
+    FACETS_DESCRIPTION,
+    FacetField,
+    FacetFieldCounts,
+    FacetFilters,
+)
 from server.knowledge.api.models_knowledge import NamedNamespaces, _SearchHit
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
@@ -298,7 +307,8 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # Only these hit fields, by name, in every section; each hit also keeps what
     # addresses it (a document's `source_uri`, a memory's `memory_key`), its `namespace`,
     # `ref`, `next` and `source_class`. An unknown name is refused (reason
-    # `unknown_field`). Unset = every field.
+    # `unknown_field`). Unset = every field but a knowledge hit's `facets`, which are read
+    # only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
     # table: each section's `results` as `columns`, `rows` (one array per hit, null where
     # a hit lacks the field) and `constants` (the columns equal on every hit). Default
@@ -386,6 +396,21 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `links` adds the links of its document you may read under `linked`. Refused with a
     # time field; unset adds nothing.
     expand: ExpandRequest | None = None
+    # Facet conditions, as on knowledge.search: only the knowledge section reads them,
+    # every other section answers `skipped: "filtered_out"`. Refused with a time field.
+    facets: FacetFilters | None = Field(default=None, description=FACETS_DESCRIPTION)
+    # Facet fields to count over every readable knowledge item that passes the filters,
+    # answered under the top-level `facet_counts`; as on knowledge.search.
+    facet_counts: list[FacetField] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=FACET_COUNT_FIELDS_WIRE,
+        fail_fast=True,
+        description=FACET_COUNTS_DESCRIPTION,
+    )
+    facet_values: int | None = Field(
+        default=None, ge=1, json_schema_extra=MCP_HIDDEN, description=FACET_VALUES_DESCRIPTION
+    )
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -703,7 +728,14 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "live", "catalog", "set_changed", "namespaces_unread_count"):
+        for key in (
+            "tracker",
+            "live",
+            "catalog",
+            "set_changed",
+            "namespaces_unread_count",
+            "facet_counts",
+        ):
             if data.get(key) is None:
                 data.pop(key, None)
         if not data.get("applied"):
@@ -739,6 +771,10 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # what they did not search in time; absent when neither ran. Over MCP an answer whose
     # memory section abstains and whose other sections are empty says it too.
     searched: str = Field(default="", exclude_if=operator.not_)
+    # With `facet_counts`: the knowledge section's counts, as knowledge.search answers
+    # them; absent otherwise, or when the counts could not be read or ran past the section's
+    # deadline (coverage says why).
+    facet_counts: Annotated[dict[str, FacetFieldCounts] | None, CONTENT] = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
     applied: list[Applied] = Field(default_factory=list)

@@ -195,6 +195,9 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** Links the relation registry refused in the last turn, by reason. */
   links_refused?: Record<string, number>;
+  /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
+   *  block type. Empty for other kinds; absent from an older server. */
+  skipped_blocks?: Record<string, number>;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
@@ -260,6 +263,14 @@ export function linkCounts(
       .filter(([, n]) => n > 0)
       .sort(([a], [b]) => a.localeCompare(b)),
   };
+}
+
+/** The blocks a source's last turn left out of the copies it wrote, by type in name order;
+ *  none when it left none out, and for an answer without them. */
+export function skippedBlocks(sync: Pick<KnowledgeSourceSync, "skipped_blocks">): [type: string, n: number][] {
+  return Object.entries(sync.skipped_blocks ?? {})
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b));
 }
 
 /** A dependency outage holding a source's sync: the next try is at `until`. */
@@ -1177,6 +1188,11 @@ export interface KnowledgeSourceList {
   revoked_sources?: KnowledgeSourceRevoked[];
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
+  /** The facet fields the namespace's active sources declare, by name, each with its
+   *  declared value types; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[] }[] | null;
+  /** The most fields one search counts; absent from a server that counts none. */
+  facet_count_fields_max?: number | null;
 }
 
 export interface CopyCounts {

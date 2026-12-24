@@ -1441,11 +1441,12 @@ def turn_mapped(src: KnowledgeSource) -> bool:
     """Whether `src`'s meeting and chat documents get turn maps, from its sync
     (`discussion_writes.write_item`) or, for the transcripts an older build wrote, from
     the turn backfill: a Zoom recording source's transcripts, a Drive source's Meet
-    exports and a Slack source's threads and channel-days. A recording source of a
-    removed provider keeps transcripts that never get one."""
+    exports, a Slack source's threads and channel-days and a Notion source's meeting
+    pages. A recording source of a removed provider keeps transcripts that never get
+    one."""
     if src.kind == "recording":
         return src.config.get("provider") == "zoom"
-    return src.kind in {"gdrive", "slack"}
+    return src.kind in {"gdrive", "slack", "notion"}
 
 
 # `AccessRule.reader_policy`: who reads the copies a source stores
@@ -1904,6 +1905,8 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A page store's: the blocks the pages the last turn wrote left out, by type.
+    "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
     "secrets_masked": int,
     "secrets_held": int,

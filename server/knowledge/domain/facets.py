@@ -504,12 +504,17 @@ def _at(metadata: Mapping[str, Any], path: str) -> Any:
     return value
 
 
-def _scalar(value: Any) -> str | None:
+def scalar_text(value: str | int | float | bool) -> str:
+    """A scalar as the text a value type parses: a boolean as `true` or `false`, never 1,
+    a number as Python writes it, a string as it is. A write reads a metadata value and a
+    search a filter value through this one conversion, so the two match."""
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, str | int | float):
-        return str(value)
-    return None
+    return str(value)
+
+
+def _scalar(value: Any) -> str | None:
+    return scalar_text(value) if isinstance(value, str | int | float) else None
 
 
 def _texts(metadata: Mapping[str, Any], path: str) -> list[str]:

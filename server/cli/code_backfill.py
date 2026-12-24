@@ -369,12 +369,23 @@ def _worker_count(
 
     A run that names no count starts workers only when it runs the edge pass anyway
     (`edge_pass`): batches written side by side owe that pass, and a run that declined
-    it, a `--paths-file` repair and a resumed run with none recorded would gain it."""
+    it, a `--paths-file` repair and a resumed run with none recorded would gain it.
+
+    Under chDB the run stays in this process, which holds the data directory from its
+    connect: the engine would refuse it to a worker process."""
     from server.embedding import local
     from server.embedding.embedder import provider_for
     from server.settings import settings
 
     asked = args.workers or settings.code_backfill_workers
+    if settings.storage == "chdb":
+        if int(asked or 1) > 1:
+            print(
+                f"workers: 1, not {asked}: LOOM_STORAGE=chdb runs in one process, which "
+                "alone opens its directory",
+                file=sys.stderr,
+            )
+        return 1
     if asked:
         return int(asked)
     if not edge_pass:

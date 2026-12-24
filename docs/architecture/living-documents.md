@@ -1941,15 +1941,19 @@ text says, and no model reads it.
   span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
   hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
   it was not computed for.
-- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
-  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
-  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
-  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
-  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
-  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
-  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
-  ([one section, not the document](#the-file-hooks-documents)).
+- **No section from hidden text.** The parse record reads the frontmatter, headings, markers, declarations and names
+  with the spans blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no
+  section and names nothing, and a hidden frontmatter line declares no property, link, decision or repository: section
+  paths, outline entries and anchors come from visible text, and the parse record's paths equal the chunks'. What reads
+  a row's sections or names again outside the parse (a confirm, the outline's automatic anchors, a plan's earlier
+  switched-off sections, the names a container anchor's section cites) reads the same blanked text
+  (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans are a parse
+  input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from before parse
+  version 3, which was parsed with the passages in. Until it does, such a record is trusted ([one section, not the
+  document](#the-file-hooks-documents)). A record whose frontmatter was read with the passages in keeps the properties,
+  links and decisions a hidden line declared until it is parsed again for another reason (other text, spans, tags or
+  rules): no parse version names that reading, so nothing parses it again for it, and `knowledge.get` serves none of
+  them while the text it serves leaves part of the frontmatter out.
 
 ### Exclusion
 

@@ -174,10 +174,11 @@ def _backfilled(src: KnowledgeSource) -> bool:
     (`turn_mapped`, the predicate inspect counts by) that this build serves or, for Drive,
     writes into its namespace's mirror, while its admin has not paused it: a paused
     source's backfill keeps its state and goes on once it is resumed. A Slack conversation
-    gets its map only from the sync's write of it: one whose map write failed waits for its
-    next write."""
+    and a Notion page get their maps only from the sync's write of them, since their
+    authors are not in their text: one whose map write failed waits for its next write,
+    and a page stored with none is read again by its sync."""
     return (
-        src.kind != "slack"
+        src.kind not in {"slack", "notion"}
         and not src.paused
         and turn_mapped(src)
         and (served(src) or mirror_synced(src))

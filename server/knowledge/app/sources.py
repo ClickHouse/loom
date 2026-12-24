@@ -87,6 +87,7 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain import widening
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_held import HELD_LIST_MAX
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
@@ -143,6 +144,7 @@ from server.knowledge.app import (
     copy_freshness,
     document_rules,
     document_state,
+    facet_reads,
     item_links_write,
     legal_holds,
     mode_advice,
@@ -1760,6 +1762,8 @@ async def handle_knowledge_source_list(
             ExtractorDefault(id=r.id, version=r.version)
             for r in sorted(reference_rules.default_rules(), key=lambda r: r.id)
         ],
+        facet_fields=await _facet_fields(input.org, input.namespace),
+        facet_count_fields_max=settings.knowledge_facet_count_max_fields,
     )
 
 
@@ -1772,6 +1776,17 @@ async def _private_channels_offered(input: KnowledgeSourceListInput, adds: bool)
     from server.knowledge.app import source_controls  # it imports this module
 
     return await source_controls.is_admin(input.org, input.namespace)
+
+
+async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | None:
+    """The facets the namespace's active sources declare, by field; None, and noted, when
+    they could not be read, which an empty list would read as none declared."""
+    try:
+        found = await facet_reads.declared(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the declared facets must not fail the source list
+        degradations.partial("knowledge.source.list", "facets_unread", e)
+        return None
+    return [FacetFieldDeclared(field=f, types=sorted(found[f].types)) for f in sorted(found)]
 
 
 async def _fill_profiles(

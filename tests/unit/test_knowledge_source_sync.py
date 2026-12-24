@@ -4551,8 +4551,8 @@ def test_the_pass_counts_the_held_files_the_status_counts(
 
 
 # A sync kind's document writes: `write_item` writes a meeting or chat item through
-# `write_document`.
-_WRITES = ("write_document", "write_item")
+# `write_document`, and `write_native` a native kind's composed document through either.
+_WRITES = ("write_document", "write_item", "write_native")
 
 
 def test_every_sync_kind_holds_a_checks_refusal() -> None:
@@ -4591,7 +4591,9 @@ def test_every_sync_kind_holds_a_checks_refusal() -> None:
             covered[path.name] = covered.get(path.name, 0) + len(calls)
     assert writers == {
         "source_sync.py": 1,
+        "source_sync_github.py": 1,
         "source_sync_linear.py": 1,
+        "source_sync_linear_teams.py": 1,
         "source_sync_notion.py": 1,
         "source_sync_recording.py": 1,
         "source_sync_slack.py": 1,

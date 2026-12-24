@@ -21,8 +21,8 @@ import { Alert, Unavailable, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { EXPIRE_IN_HINT } from "../lib/bulkChangeWords";
 import { RULE_TYPES } from "../lib/copyRules";
-import { humanizeError } from "../lib/errorWords";
-import { ApiError, firstFieldError } from "../lib/errors";
+import { firstFieldError, humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import {
   type ApplyShown,
