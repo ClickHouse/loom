@@ -948,9 +948,10 @@ async def scope_coverage(
     The oldest version is read whatever `past_time_retained_from` says: where the
     history starts is this read's answer. Under the Postgres authority the read first
     waits at the barrier a read by key waits at (`_admit`). The erasure fence is read
-    after the statements; when it holds a user they ran with, they run again without
-    what that fence drops, and a fence over the namespace answers as a namespace that
-    holds no history. Nothing in the answer says an erasure is pending. A store or a
+    after the statements; when it holds a user or the extractor they ran with, they run
+    again without what that fence drops, and a fence over the namespace answers as a
+    namespace that holds no history. Nothing in the answer says an erasure is pending.
+    The counts hold no key a read by key would not serve (`store._changes`). A store or a
     ledger that fails fails the request; a read whose fence changed on each reading
     is refused with a 503."""
     started_s, now = int(time.time()), utc_now()
@@ -982,6 +983,7 @@ async def scope_coverage(
                         retention_days=None if window is None else window.days,
                         now_s=int(now.timestamp()),
                         fenced_users=users,
+                        fenced_extractor=fence.extractor,
                     ),
                     scope=scope,
                 )

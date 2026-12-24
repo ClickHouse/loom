@@ -365,14 +365,14 @@ class MemoryChangesOutput(AudienceEcho):
     # The two record times used; `until` is the first page's now when it was not sent.
     since: datetime
     until: datetime
-    # One entry a changed key, in key order. A key a read by key would not serve (its
-    # head is gone, stamped by an erasure, past its retention or, for a `high` key, past
-    # its expiry) has no entry, so a page may hold fewer than `limit`.
+    # One entry a changed key, in key order. A key a read by key would not serve has
+    # none: its head is gone or hidden from the caller, stamped by an erasure, past its
+    # retention, ahead of the history or, for a `high` key, past its expiry.
     changes: list[MemoryChange]
     # How many keys changed, by kind, over the whole window, whatever `kinds` and
     # `limit` say: the same on every page, except under a retention window, where each
-    # page counts again without the keys that have passed their deadline. A key its head
-    # leaves out of `changes` is counted too.
+    # page counts again without the keys that have passed their deadline. A key a read
+    # by key would not serve is not counted.
     counts: dict[str, int]
     # True when more changes of the asked kinds follow this page.
     truncated: bool = False

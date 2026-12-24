@@ -400,14 +400,15 @@ holds, where in force means the status is `active` or `conflicted`:
 | `retired`  | In force at `since` and not at `until`.                                        |
 | `revised`  | Any other change.                                                              |
 
-A key a read by key would not serve has no entry, as in `memory.history`: its head is
-gone, an erasure stamped it deleted, the retention window passed it, it is `high` and
-past its own expiry, or the history has not reached its current version yet. A page may
-then hold fewer entries than `limit`.
+A key a read by key would not serve has no entry and is not counted, as in
+`memory.history`: its head is gone or one you may not read, an erasure stamped it
+deleted, the retention window passed it, it is `high` and past its own expiry, or the
+history has not reached its current version yet. A count then never says that a key you
+cannot read changed. A head that changes while the read runs is the one exception: such a
+key can be counted with no entry, and a page can then hold fewer entries than `limit`.
 
 `counts` holds the number of changed keys of each of the five kinds over the whole
-window, a key with no entry for its head among them. It is the same on every page, and
-neither `kinds` nor `limit` narrows it.
+window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
 Under a retention window each page counts again, without the keys that have passed
 their deadline since the page before: no later page lists them.
 `kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by

@@ -1240,22 +1240,40 @@ def _changes(
     version in the window count only where the request may read them. The content hash
     and the writer the after version stores are read apart, for the keys of one page alone
     (`_change_details`). The aggregate's time is that of the keys in its range, so a
-    page bounds the range (`changed_keys`) and only the counts read the whole window."""
+    page bounds the range (`changed_keys`) and only the counts read the whole window.
+
+    A key is returned only when its head passes the head check a read by key applies
+    (`app.past_time.head_verdict`), written over each key's row in `loom.memory` with
+    `FINAL` and the bounds the aggregate reads of its whole history: the head is there
+    and the request may read it (the label condition, inside the read scope), it is not
+    deleted unless the history's newest delete is its version (else an erasure stamped
+    it), it is not above the history's newest version (the history is behind), and it
+    is not past its own expiry where any version of the key is `high`. A window in force
+    is judged by the head's expiry and first write as the history's newest version
+    carries them, which are the head's when the head is not above it. The heads are
+    read for the keys the window touches alone: those the narrow pass names. So a page
+    and the counts hold the same keys, which are those a read by key serves; the heads
+    are ClickHouse's under either authority, which the Postgres authority's lead."""
     in_range, params = _change_range(query, scope=scope, label=label, after=after, up_to=up_to)
-    params["live"] = list(CHANGE_LIVE_STATUSES)
+    params |= {"live": list(CHANGE_LIVE_STATUSES), "now_s": int(query.now_s)}
+    judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
     deadlines = having = ""
     if query.retention_days is not None:
         deadlines = f""",
                argMax((expires_at, created_at), version) AS head,
                argMaxIf(created_at, version, {_AT_UNTIL}) AS after_born"""
         window = "toIntervalDay({n:UInt32})"
-        judged_at = "toDateTime({now_s:UInt32}, 'UTC')"
         having = f"""
            AND coalesce(head.1, head.2 + {window}) > {judged_at}
            AND head.2 + {window} > {judged_at} AND after_born + {window} > {judged_at}"""
-        params |= {"n": int(query.retention_days), "now_s": int(query.now_s)}
+        params["n"] = int(query.retention_days)
     before_live = "(NOT before.3 AND has({live:Array(String)}, before.2))"
     after_live = "has({live:Array(String)}, after.2)"
+    touched = f"""
+              SELECT {_KEY_COLS}
+              FROM loom.memory_versions
+              WHERE {in_range}{_BEGUN_BY_UNTIL}
+                AND {_IN_WINDOW}"""
     sql = f"""
         SELECT {_KEY_COLS}, before, rows_before, after, versions_in_window,
                multiIf(after.3, 'deleted',
@@ -1273,18 +1291,27 @@ def _changes(
                         version, {_AT_UNTIL}) AS after,
                maxIf(version, {_AT_UNTIL} AND tombstoned_at IS NOT NULL AND {_READ})
                    AS last_delete,
-               countIf({_IN_WINDOW} AND {_READ}) AS versions_in_window{deadlines}
+               countIf({_IN_WINDOW} AND {_READ}) AS versions_in_window,
+               max(version) AS held_newest,
+               maxIf(version, tombstoned_at IS NOT NULL) AS held_delete,
+               max(sensitivity = 'high') AS held_high{deadlines}
         FROM loom.memory_versions FINAL
         WHERE {in_range}
-          AND ({_KEY_COLS}) IN (
-              SELECT {_KEY_COLS}
-              FROM loom.memory_versions
-              WHERE {in_range}{_BEGUN_BY_UNTIL}
-                AND {_IN_WINDOW})
+          AND ({_KEY_COLS}) IN ({touched})
         GROUP BY {_KEY_COLS}
         HAVING versions_in_window > 0 AND after.4
            AND (rows_before = 0 OR before.1 != after.1){having}
-        )"""
+        ) AS changed
+        INNER JOIN (
+        SELECT {_KEY_COLS}, version AS head_version,
+               isNotNull(tombstoned_at) AS head_deleted, expires_at AS head_expires_at
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND /*key*/ AND /*label*/
+          AND ({_KEY_COLS}) IN ({touched})
+        ) AS heads USING ({_KEY_COLS})
+        WHERE head_version <= held_newest
+          AND (NOT head_deleted OR head_version = held_delete)
+          AND (NOT held_high OR head_expires_at IS NULL OR head_expires_at > {judged_at})"""
     return label_scope.fill(sql, label, params), params
 
 
@@ -1378,7 +1405,7 @@ async def changed_keys(
         end = await _span_end(ch, query, scope=scope, label=label, after=after, span=span)
         sql, params = _changes(query, scope=scope, label=label, after=after, up_to=end)
         if kinds:
-            sql += "\n        WHERE kind IN {kinds:Array(String)}"
+            sql += "\n          AND kind IN {kinds:Array(String)}"
             params["kinds"] = list(kinds)
         sql += f"\n        ORDER BY {_KEY_COLS}\n        LIMIT {{page:UInt32}}"
         params["page"] = reach - len(named)

@@ -18820,16 +18820,21 @@ in ClickHouse as before.
      to the audience its page was read for, and binds none for a read for the caller
      alone, as N-1 binds none: a paged read for an audience whose pages land on
      different builds is refused 422 as a cursor the op did not issue, and one for the
-     caller alone pages across both. N's `memory.changes` also leaves out of a page a
-     key whose head a read by key would not serve (`past_time.head_verdict`), and under
-     a speaker erasure's fence the extractor's keys, which N-1 lists. N-1 answers as
-     before: it names the new fields in `ignored_args`, reads neither the header nor the
-     claim, and answers for the caller alone with no echo, which the SDKs and `loom call`
-     read as not applied when they sent an audience; it serves a bot that names no
-     audience, records no run read for the call, and refuses a grants-only bot by the
-     op's name. Each replica answers by its own rule, and neither stores anything N-1
-     cannot read, so a rollback needs no step.
-     `tests/unit/test_memory_changes.py`, `tests/unit/test_clean_up_cache.py`,
+     caller alone pages across both. N's `memory.changes` also leaves out of its pages
+     and its `counts`, and N's `namespace.history_coverage` out of its `changes`, a key
+     whose head a read by key would not serve (`past_time.head_verdict`, joined into the
+     change statement) and, under a speaker erasure's fence, the extractor's keys; N-1
+     lists and counts both. A caller-alone read whose pages land on both builds takes
+     the first page's counts on a later page, so the counts can be the other build's,
+     and a later N-1 page can list a key N left out; a page cut short still names at
+     least one key in its `cut` gap whichever build counted. N-1 answers as before: it
+     names the new fields in `ignored_args`, reads neither the header nor the claim, and
+     answers for the caller alone with no echo, which the SDKs and `loom call` read as
+     not applied when they sent an audience; it serves a bot that names no audience,
+     records no run read for the call, and refuses a grants-only bot by the op's name.
+     Each replica answers by its own rule, and neither stores anything N-1 cannot read,
+     so a rollback needs no step. `tests/unit/test_memory_changes.py`,
+     `tests/unit/test_past_time_label_sql.py`, `tests/unit/test_clean_up_cache.py`,
      `tests/unit/test_returns_content_audience_models.py` and
      `tests/unit/test_applied_fields.py` check N's side; the mixed-version gate does not
      check this rule.

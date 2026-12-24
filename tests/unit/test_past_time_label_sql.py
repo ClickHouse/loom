@@ -5,7 +5,8 @@ A key holds three versions an hour apart, the middle one carrying a removal entr
 reader does not hold. A read at a bound reads all three, so the caller judges the version
 that decides there (`app.past_time.judge`). A change read judges the version each bound
 resolves to: a key whose later version is hidden is not listed, and one whose earlier
-version is hidden compares as a key with no version then. A wildcard read widens to an
+version is hidden compares as a key with no version then; a key whose head is hidden is
+neither listed nor counted. A wildcard read widens to an
 identity whose version at the bound the reader may read. The upstream rule's ladder ends
 an identity's list above a hidden version and reads it as cut there. None of them lets a
 hidden version give its time to the version below it (docs/architecture/labels.md).
@@ -56,9 +57,14 @@ def _version(
 
 
 def _history(*versions: str) -> LocalCH:
+    """The `versions` in the history, and each key's head, the newest of them, in
+    `loom.memory` (which `FINAL` reduces to the newest version)."""
+    values = ", ".join(versions)
     return LocalCH(
         ddl("memory_versions"),
-        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES " + ", ".join(versions),
+        ddl("memory"),
+        f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {values}",
+        f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {values}",
     )
 
 
@@ -167,6 +173,25 @@ async def test_a_change_read_judges_the_version_each_bound_resolves_to(
     assert await _changes(before, end, ch) == {KEY: ("added", None, 2)}
     counts = await past_time.change_counts(_query(middle, after), scope=WHOLE_NAMESPACE, ch=ch)
     assert counts == {}
+
+
+async def test_a_change_read_leaves_out_a_key_whose_head_the_reader_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose versions in the window the reader may read, and whose head it may not,
+    has no entry and is in no count: a read by key would not serve it, and a count of it
+    would tell the reader that a key it cannot read changed. Fails when the change
+    statement judges the versions alone."""
+    ch = _history(_version(V1, "A"), _version(V2, "B"), _version(V3, "C", hidden=True))
+    window = (_between(V1, V2), _between(V2, V3))
+    assert await _changes(*window, ch) == {KEY: ("revised", V1, 1)}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(HIDING, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await _changes(*window, ch) == {}
+    assert await past_time.change_counts(_query(*window), scope=WHOLE_NAMESPACE, ch=ch) == {}
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:

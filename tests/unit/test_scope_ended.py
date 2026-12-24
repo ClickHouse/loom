@@ -512,6 +512,48 @@ async def test_weekly_keys_are_distinct(world: World, monkeypatch: pytest.Monkey
     assert out.keys == ["test_policy_this_session", "release_notes"]
 
 
+@pytest.mark.parametrize(("merged", "counted"), [("feat/y", ["two_tags"]), ("feat/x", [])])
+async def test_the_weekly_count_ends_a_row_with_two_branch_tags_by_its_labelled_branch(
+    world: World, monkeypatch: pytest.MonkeyPatch, merged: str, counted: list[str]
+) -> None:
+    """The startup pack counts a row tagged `branch:Feat/X` and then `branch:feat/y` as
+    ended once `feat/y`, the branch its label quotes, merged, as `mark_ended` labels it.
+    Fails when the count reads the merge of its first tag: `feat/x` merging would then
+    count a row whose label names `feat/y`."""
+    world.merges[merged] = NOW - timedelta(days=2)
+    tags = ["scope:branch", "branch:Feat/X", "branch:feat/y", REPO_TAG]
+    world.memory = [
+        {
+            "memory_key": "two_tags",
+            "session_id": "s-x",
+            "lineage": "s-x",
+            "tags": tags,
+            "created_at": NOW - timedelta(days=3),
+        }
+    ]
+    monkeypatch.setattr(scope_ended, "session_owner", lambda: "human:dana@example.com")
+    out = await scope_ended.scoped_ended("o", "ns", NOW - timedelta(days=7))
+    assert out is not None and out.keys == counted
+    (prs,) = world.ch.statements("FROM loom.code_pr_history")
+    assert prs.params["names"] == ["feat/y"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_ended_lines_read_a_row_by_its_labelled_branch() -> None:
+    """`applies="ended"` looks up the merge of the tag a branch row's label quotes: for a
+    row tagged `branch:Feat/X` and then `branch:feat/y`, `feat/y`. Fails when the lines
+    statement takes the first tag."""
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, memory_key, memory_id, session_id, tags,"
+        " created_at) VALUES ('o', 'ns', 'two', generateUUIDv4(), 's-x',"
+        f" ['scope:branch', 'branch:Feat/X', 'branch:feat/y', '{REPO_TAG}'],"
+        " '2026-12-01 09:00:00')",
+    )
+    (line,) = await store.scoped_lines("o", "ns", WHOLE_NAMESPACE, ch=ch)
+    assert (line.repo_tag, line.branch_tag, line.is_session) == (REPO_TAG, "branch:feat/y", False)
+
+
 async def test_applies_ended_params(world: World) -> None:
     world.runs.update({"s-ended": _run(48), "s-open": _run(1, active=1)})
     world.merges["feat/x"] = NOW - timedelta(days=3)

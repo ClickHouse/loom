@@ -642,7 +642,7 @@ LOOM_PAST_TIME_KEYS=5000 pytest tests/integration/test_past_time_search_scale.py
 with the kind of each change (`added`, `revised`, `retired`, `deleted` or `restored`),
 the two versions, the writer's `source_trace` and no memory text. Its `coverage` block
 has the shape described above, and `counts` holds the changed keys of each kind over the
-whole window on every page
+whole window on every page; neither holds a key that a read by key would not serve
 ([what changed between two times](./history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.
@@ -988,7 +988,7 @@ item a read by key or a search served with its text, marked with the record time
 answer was read at; and a `memory.sensitive_read` audit row for each served value of a
 `high` key.
 `memory.changes` serves no memory text and leaves the exposure-ledger row of the keys a
-page named; `namespace.history_coverage` leaves nothing.
+page lists; `namespace.history_coverage` leaves nothing.
 
 ## Consistency
 

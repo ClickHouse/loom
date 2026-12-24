@@ -12,12 +12,19 @@ the op probes no refusal. Its one text is the `source_trace` each after version'
 sent, which makes it a content read (`server.operations.content`): an audience narrows
 it, and it writes no read receipt, since it recalls no item (`receipt_census.INSPECT`).
 
-The page's keys then pass the head check a read by key and `memory.history` apply
-(`past_time.head_verdict`), read with their bounds in one statement: a key whose head is
-gone, was stamped deleted by an erasure, has passed the retention window, is `high` and
-past its own expiry, or is ahead of the history, is left out of the page as one that never
-existed. A writer's own delete passes it, so a `deleted` change is listed. The counts are
-of the history: a key the check leaves out of a page is still counted.
+The statements apply the head check a read by key and `memory.history` apply
+(`past_time.head_verdict`) to each key's head in ClickHouse (`store._changes`): a key whose
+head is gone or one the request may not read, was stamped deleted by an erasure, has passed
+the retention window, is `high` and past its own expiry, or is ahead of the history, is on
+no page and in no count, as a key that never existed. A writer's own delete passes it, so
+a `deleted` change is listed. The page's keys are then judged by `head_verdict` itself,
+against the heads and bounds a read by key reads, the Postgres authority's under it
+(`_served`). The two agree unless a head changed between the two reads, or the authority's
+head is ahead of ClickHouse's: a key the second leaves out then has no entry, and is still
+counted. So a page holds fewer entries than `limit` only then, and can hold none while
+`truncated` is true; its cursor continues after the last key the statement named. The page
+is not read on to fill it: a short page needs the two reads of one key's head to disagree,
+and the cursor already reads on from where the page ends.
 
 The answer applies the erasure fence read after its content: when the ledger names a
 user, the statements run again without that user's keys and without any key that holds
@@ -27,8 +34,8 @@ decisions reach the namespace, they run again without the extractor's keys; when
 names the namespace, the answer is the one an empty namespace gives. A reading that
 named a version which was gone before its details were read is dropped and the
 statements run again, so a page is cut where the statement that names its keys cut it,
-and lists every key of that statement's the head check serves. A read whose fence or
-history changed on each reading is refused with a 503.
+and lists every key that statement names which a read by key serves. A read whose fence
+or history changed on each reading is refused with a 503.
 
 A read is paged by a cursor that holds the last key the statement named, the counts of
 the first page, how many keys the pages before named and when the first page started,
@@ -212,7 +219,9 @@ async def _served(
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
     applies to each key it lists (`head_verdict`): one statement reads their heads and
-    bounds inside the request's read scope and label condition."""
+    bounds inside the request's read scope and label condition, the heads from the
+    Postgres authority under it. The statement that named the page applied the same
+    check to ClickHouse's heads, so this one leaves a key out only when the two differ."""
     if not page.keys:
         return []
     bounds, heads, _ = await store.bounds_and_heads(

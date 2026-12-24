@@ -17,13 +17,19 @@ from server.core.errors import (
 from server.core.label_scope import LabelScope
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
-from server.memory.app.past_time import Fence, HistoryStart
+from server.memory.app.past_time import Fence, HistoryStart, head_verdict
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Head, KeyBounds
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
 _VERSION = 1_900_000_000_000_000_000
+
+
+# A key's bounds and head when its newest version is its live head.
+_PLAIN = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
+_NEWEST = Head(_VERSION, None, None, SINCE)
 
 
 class _Down(RuntimeError):
@@ -57,7 +63,9 @@ class _Store:
     last one for every read after. `registration` is the namespace's directory row,
     `due` the epoch second a key passes its deadline under a retention window, and
     `heads` and `bounds` a key's head (None: it has none) and history bounds by name
-    where they are not those of a key whose newest version is its live head."""
+    where they are not those of a key whose newest version is its live head. The
+    statements judge the heads ClickHouse holds, which are `heads` but where `mirror`
+    names another (the Postgres authority's lead it), as `store._changes` does."""
 
     def __init__(
         self,
@@ -75,6 +83,7 @@ class _Store:
         self.registration: Any = None
         self.due: dict[str, int] = {}
         self.heads: dict[str, Head | None] = {}
+        self.mirror: dict[str, Head | None] = {}
         self.bounds: dict[str, KeyBounds] = {}
         self.head_reads: list[list[Any]] = []
         for owner, name, stub in (
@@ -100,7 +109,14 @@ class _Store:
             extractor = k.key[:3] == (EXTRACTOR_AGENT, "-", "-")
             return k.key[1].lower() in query.fenced_users or (query.fenced_extractor and extractor)
 
-        return [k for k in self.held if not fenced(k) and not due(k)]
+        def served(k: ChangedKey) -> bool:
+            # The statement's head check, on ClickHouse's heads.
+            name = k.key[3]
+            head = self.mirror[name] if name in self.mirror else self.heads.get(name, _NEWEST)
+            now = datetime.fromtimestamp(query.now_s, UTC)
+            return head_verdict(head, self.bounds.get(name, _PLAIN), None, now) == "serve"
+
+        return [k for k in self.held if not fenced(k) and not due(k) and served(k)]
 
     async def _admit(self, *_a: Any) -> None:
         self._fail("admit")
@@ -110,10 +126,8 @@ class _Store:
         if not ids:
             return {}, {}, self.registration
         self.head_reads.append(list(ids))
-        plain = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
-        bounds = {key: self.bounds.get(key[3], plain) for key in ids}
-        newest = Head(_VERSION, None, None, SINCE)
-        heads = {key: self.heads.get(key[3], newest) for key in ids}
+        bounds = {key: self.bounds.get(key[3], _PLAIN) for key in ids}
+        heads = {key: self.heads.get(key[3], _NEWEST) for key in ids}
         return bounds, {key: h for key, h in heads.items() if h is not None}, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
@@ -486,15 +500,15 @@ async def test_a_speaker_erasure_leaves_out_the_extractors_keys(
     assert later.counts == out.counts
 
 
-async def test_a_key_a_read_by_key_would_not_serve_has_no_entry(
+async def test_a_key_a_read_by_key_would_not_serve_has_no_entry_and_no_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The page's keys pass the head check `memory.history` applies: a key with no head,
-    one an erasure stamped deleted in place and a `high` key past its own expiry have no
-    entry and no trace, and the exposure ledger names none of them; a writer's own
-    delete is listed. One statement reads the page's heads. The counts are the
-    history's, and the cursor continues after the last key the statement named, listed
-    or not. Fails when the page is served by the history alone."""
+    """A key with no head (or one the caller may not read), one an erasure stamped
+    deleted in place and a `high` key past its own expiry have no entry, no trace and no
+    count, and the exposure ledger names none of them; a writer's own delete is listed.
+    A count of such a key would tell the caller that a key it cannot read changed. A
+    page of one entry then holds the next key a read by key serves, not an empty page.
+    Fails when the counts are of the history alone, or the page is served by it."""
     from server.memory.app import query
 
     store = _Store(monkeypatch, _FOUR)
@@ -512,8 +526,27 @@ async def test_a_key_a_read_by_key_would_not_serve_has_no_entry(
     monkeypatch.setattr(query, "_record_read_exposure", lambda _op, _in, keys: exposed.append(keys))
     out = await changes.handle_memory_changes(_input())
     assert [c.memory_key for c in out.changes] == ["k2"]
+    assert out.counts == {"added": 0, "revised": 0, "retired": 0, "deleted": 1, "restored": 0}
+    assert store.head_reads == [[_FOUR[1].key]] and exposed == [["k2"]]
+
+    first = await changes.handle_memory_changes(_input(limit=1))
+    assert ([c.memory_key for c in first.changes], first.truncated) == (["k2"], False)
+
+
+async def test_a_key_whose_head_a_read_by_key_judges_otherwise_has_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's keys are judged again by the heads a read by key reads, the Postgres
+    authority's under it: a key whose head there has gone while ClickHouse still holds
+    it has no entry and no trace, though the statements counted it, and the cursor
+    continues after it, so a page of one may be empty and truncated. Fails when the
+    page is served on ClickHouse's heads alone."""
+    store = _Store(monkeypatch, _FOUR)
+    store.heads = {"k1": None}
+    store.mirror = {"k1": _NEWEST}
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k2", "k3", "k4"]
     assert (out.counts["added"], out.counts["deleted"]) == (3, 1)
-    assert store.head_reads == [[k.key for k in _FOUR]] and exposed == [["k2"]]
 
     first = await changes.handle_memory_changes(_input(limit=1))
     assert (first.changes, first.truncated) == ([], True)
@@ -683,13 +716,14 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate, its narrow pass and the keys the fence drops read the namespace by
-    # its names alone; the aggregate judges by their label columns the version each bound
-    # resolves to, the deletes and the versions in the window.
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 4
-    assert sql.count("(namespace = {ls_t0:String})") == 4
+    # The aggregate, the heads, the narrow pass of each and the keys the fence drops read
+    # the namespace by its names alone; the aggregate judges by their label columns the
+    # version each bound resolves to, the deletes and the versions in the window, and the
+    # heads leg judges each head by its own.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 7
+    assert sql.count("(namespace = {ls_t0:String})") == 5
     assert "HAVING versions_in_window > 0 AND after.4" in sql
-    assert sql.count("has(tags, 'consolidated')") == 2
+    assert sql.count("has(tags, 'consolidated')") == 3
 
 
 def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() -> None:
@@ -719,7 +753,8 @@ def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() ->
         label=label,
         after=None,
     )
-    assert fenced.count(left_out) == 2 and EXTRACTOR_AGENT not in fenced
+    # The aggregate's range, its narrow pass and the heads leg's narrow pass.
+    assert fenced.count(left_out) == 3 and EXTRACTOR_AGENT not in fenced
     assert params["fenced_agent"] == EXTRACTOR_AGENT
 
 
@@ -744,7 +779,7 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     }
     label = LabelScope(targets=("n",))
     plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
-    assert "AS head" not in plain and "after_born" not in plain
+    assert "AS head," not in plain and "after_born" not in plain
     kept, _ = _changes(
         ChangeQuery(**asked, retention_days=30, now_s=1_900_000_123),
         scope=WHOLE_NAMESPACE,
@@ -752,8 +787,8 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
         after=None,
     )
     for sql in (plain, kept):
-        aggregate, narrow_pass = sql.split(" IN (\n")
-        assert bound not in aggregate and bound in narrow_pass
+        aggregate, narrow_pass, heads_pass = sql.split(" IN (\n")
+        assert bound not in aggregate and bound in narrow_pass and bound in heads_pass
     assert "argMax((expires_at, created_at), version) AS head" in aggregate
     assert "AND after_born + toIntervalDay({n:UInt32}) > " in kept
 
@@ -874,7 +909,7 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     ]
     assert [s.params["page"] for s in pages] == [3, 1, 1]
     for sent in pages[:2]:
-        assert sent.sql.count("memory_key <= {e_key:String}") == 2
+        assert sent.sql.count("memory_key <= {e_key:String}") == 3
     assert "e_key" not in pages[2].sql
 
     # A page the first span fills sends one statement of each.
@@ -1010,3 +1045,93 @@ async def test_a_later_page_under_a_retention_window_counts_again(
     assert {q.now_s for _, q in store.queries} == {
         int((first_now + timedelta(hours=2)).timestamp())
     }
+
+
+# Three versions of a key an hour apart, and when the heads' expiries fall around the
+# read's now.
+_T0 = datetime(2026, 1, 1, tzinfo=UTC)
+_V1, _V2, _V3 = (int((_T0 + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in (1, 2, 3))
+_NOW = _T0 + timedelta(hours=12)
+_PAST, _LATER = _T0 + timedelta(hours=5), _T0 + timedelta(days=2)
+# (key, its history as (version, deleted, high), its head as (version, deleted, expires)
+# or None for none): one key per test of the head check.
+_HEAD_CASES: list[tuple[str, list[tuple[int, bool, bool]], tuple[int, bool, Any] | None]] = [
+    ("served", [(_V1, False, False), (_V2, False, False)], (_V2, False, None)),
+    ("purged", [(_V1, False, False), (_V2, False, False)], None),
+    ("stamped_by_an_erasure", [(_V1, False, False), (_V2, False, False)], (_V2, True, None)),
+    ("deleted_by_its_writer", [(_V1, False, False), (_V2, True, False)], (_V2, True, None)),
+    ("history_behind", [(_V1, False, False), (_V2, False, False)], (_V3, False, None)),
+    ("high_past_expiry", [(_V1, False, True), (_V2, False, False)], (_V2, False, _PAST)),
+    ("high_before_expiry", [(_V1, False, True), (_V2, False, False)], (_V2, False, _LATER)),
+    ("past_expiry_not_high", [(_V1, False, False), (_V2, False, False)], (_V2, False, _PAST)),
+]
+
+
+def _row(key: str, version: int, *, deleted: bool, high: bool = False, expires: Any = None) -> str:
+    def at(t: datetime | None) -> str:
+        return "NULL" if t is None else f"'{t:%Y-%m-%d %H:%M:%S}'"
+
+    return (
+        f"('o', 'ns', 'a', '-', '-', '{key}', generateUUIDv4(), 'semantic', '{version}',"
+        f" {version}, '2026-01-01 00:00:00', {at(_T0 if deleted else None)}, {at(expires)},"
+        f" '{'high' if high else ''}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> None:
+    """For each test of the head check, the change statement lists and counts a key when
+    `head_verdict` serves it over the same head and history, on clickhouse-local
+    against the production tables. Fails when the statement judges the versions alone,
+    or tests the head otherwise than a read by key does."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type,"
+        " value, version, created_at, tombstoned_at, expires_at, sensitivity"
+    )
+    versions = [
+        _row(key, v, deleted=d, high=h) for key, history, _ in _HEAD_CASES for v, d, h in history
+    ]
+    heads = [
+        _row(key, head[0], deleted=head[1], expires=head[2])
+        for key, _, head in _HEAD_CASES
+        if head is not None
+    ]
+    ch = LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        f"INSERT INTO loom.memory_versions ({columns}) VALUES " + ", ".join(versions),
+        f"INSERT INTO loom.memory ({columns}) VALUES " + ", ".join(heads),
+    )
+    query = ChangeQuery("o", "ns", None, None, None, _V1 - 1, _V3 + 1, now_s=int(_NOW.timestamp()))
+    page = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=20, ch=ch
+    )
+    counts = await store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch)
+
+    def serves(history: list[tuple[int, bool, bool]], head: Any) -> bool:
+        deletes = [v for v, d, _ in history if d]
+        bounds = KeyBounds(
+            max(v for v, _, _ in history),
+            max(deletes) if deletes else None,
+            None,
+            None,
+            any(h for _, _, h in history),
+            _T0,
+            "",
+            "active",
+        )
+        held = None if head is None else Head(head[0], _T0 if head[1] else None, head[2], _T0)
+        return head_verdict(held, bounds, None, _NOW) == "serve"
+
+    served = sorted(key for key, history, head in _HEAD_CASES if serves(history, head))
+    assert served == [
+        "deleted_by_its_writer",
+        "high_before_expiry",
+        "past_expiry_not_high",
+        "served",
+    ]
+    assert page is not None and [k.key[3] for k in page.keys] == served
+    assert counts == {"added": 3, "deleted": 1}
