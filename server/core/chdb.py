@@ -156,7 +156,11 @@ def sync_client(
         raise
     # UTC whatever the host's zone, as server.core.ch pins the HTTP client.
     client.server_tz = UTC
-    _count_rows_written(client)
+    try:
+        _count_rows_written(client)
+    except ChdbUnavailable:
+        client.close()  # nothing else holds it, and it holds the engine open
+        raise
     _keep_temporary_files_in(path)
     return client
 

@@ -725,6 +725,46 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
         await client.close()
 
 
+def test_every_client_counts_what_it_wrote_and_one_whose_driver_cannot_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without chDB: `sync_client` wraps each client's summary, and closes a client whose
+    driver lacks the summary it wraps before refusing it. Fails when `sync_client` stops
+    calling the wrap, which brings back 0 written rows on Lite, or leaves the refused
+    client holding the engine open."""
+
+    class _Result:
+        def rows_written(self) -> int:
+            return 7
+
+    class _Client:
+        def __init__(self, backend: Any) -> None:
+            self._backend = backend
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    made: list[_Client] = []
+
+    def connect(**_: Any) -> _Client:
+        made.append(_Client(backend))
+        return made[-1]
+
+    backend: Any = types.SimpleNamespace(_summary=lambda result: {"read_rows": "0"})
+    monkeypatch.setitem(sys.modules, "chdb", types.ModuleType("chdb"))
+    monkeypatch.setattr(chdb.settings, "chdb_path", str(tmp_path))
+    monkeypatch.setattr(clickhouse_connect, "get_client", connect)
+    monkeypatch.setattr(chdb, "_keep_temporary_files_in", lambda path: None)
+    client = chdb.sync_client()
+    assert client._backend._summary(_Result())["written_rows"] == "7"
+    assert not made[-1].closed
+    backend = types.SimpleNamespace()
+    with pytest.raises(chdb.ChdbUnavailable, match="clickhouse-connect=="):
+        chdb.sync_client()
+    assert made[-1].closed
+
+
 @pytest.mark.parametrize(
     "client",
     [types.SimpleNamespace(_backend=types.SimpleNamespace()), types.SimpleNamespace()],
