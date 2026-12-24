@@ -532,8 +532,10 @@ class _Walks:
     members are read once, by the first page that needs them, and kept until its last walk
     is joined; a walk is kept until every walk that joins it is joined and, for a group's
     own walk, its membership is answered. A walk through a group not read whole admits
-    nobody, as does a walk that joins one that admits nobody, and the page reads no member
-    for either."""
+    nobody, as does a walk that joins one that admits nobody. The page reads no member for
+    a walk through a group not read whole, or through a walk an earlier page found admits
+    nobody: a walk past the members bound is known only once it is joined, after its page's
+    read."""
 
     def __init__(
         self, org: str, read_at: datetime, nesting: Nesting, complete: Mapping[str, bool]

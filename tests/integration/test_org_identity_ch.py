@@ -1,15 +1,15 @@
 """The org identity source's statements and passes in this process, on a real ClickHouse:
-the mail guard's lookup answers every state and raises on an unread table; the
-retirement pass retires a removed designated source's memberships, people, groups and
-directory aliases and rewrites its row without the option, and retires nothing for an
-org that designated another since; a directory group a complete turn dropped matches no
-address; a group entry of a source declaring the org's evidence is judged by the org's
-rows; a user erasure's `erased` rows outrank a turn's and its rewrite leaves no
-membership naming the user; a page of thousands of addresses loads whole; a page and a
-turn's end after a clear are refused by their proof; a replace keeps the old directory until the new source's first complete turn; a
-page claims its directory aliases under the org's alias lease and then the sources
-lease, in one check of two statements; a retirement leaves an alias rewritten since its
-pick; and the group evidence dry run's statements count the copies and members the
+the mail guard's lookup answers every state and raises on an unread table; the retirement
+pass retires a removed designated source's memberships, people, groups and directory
+aliases and rewrites its row without the option, and retires nothing for an org that
+designated another since; a directory group a complete turn dropped matches no address; a
+group entry of a source declaring the org's evidence is judged by the org's rows; a user
+erasure's `erased` rows outrank a turn's and its rewrite leaves no membership naming the
+user; a page of thousands of addresses loads whole; a page and a turn's end after a clear
+are refused by their proof; a replace keeps the old directory until the new source's first
+complete turn; a page claims its directory aliases under the org's alias lease and then the
+sources lease, in one check of two statements; a retirement leaves an alias rewritten since
+its pick; and the group evidence dry run's statements count the copies and members the
 directory adds. The Postgres authority's case runs the designated source's turn and its
 removal on that authority's source and alias rows."""
 

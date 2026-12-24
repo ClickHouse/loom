@@ -24,7 +24,12 @@ from server.knowledge.app import identity_stream, source_access
 from server.knowledge.app import org_identity as app
 from server.knowledge.domain import group_cap
 from server.knowledge.domain import source_worker_schedule as schedule
-from server.knowledge.domain.org_identity import ORG_NAMESPACE, ORG_SOURCE_ID, address_hash
+from server.knowledge.domain.org_identity import (
+    ORG_NAMESPACE,
+    ORG_SOURCE_ID,
+    address_hash,
+    join_members,
+)
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from tests.unit._group_read import answered
 
@@ -249,15 +254,30 @@ async def test_a_turns_end_reads_a_subtree_its_pages_share_once(
     assert world.keyed["org-identity"]["g2"] == ["g2@example.com", "g3@example.com"]
 
 
-async def test_a_group_many_groups_hold_is_joined_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when each holder walks the hub's subtree again: a directory where many groups
-    hold one large group costs the holders times the subtree."""
+async def test_a_group_many_groups_hold_is_read_and_joined_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when each holder walks the hub's subtree again, so a directory where many
+    groups hold one large group costs the holders times the subtree, or when the hub's
+    walk is dropped before its last holder, on a later page, is joined."""
     edges = {f"h{i}": ["hub"] for i in range(50)} | {"hub": [f"t{i}" for i in range(50)]}
     edges |= {f"t{i}": [] for i in range(50)}
-    nesting = app.Nesting.of(edges, 10)
-    walks = app._Walks(ORG, AT, nesting, dict.fromkeys(edges, True))
-    assert len(walks.order) == len(edges)
-    assert sum(len(nesting.held(key)) for key in walks.order) == 100
+    read = _listed(monkeypatch, edges)
+    joined: list[list[str] | None] = []
+
+    def join(own: list[str] | None, held: Any, bound: int) -> frozenset[str] | None:
+        joined.append(own)
+        return join_members(own, held, bound)
+
+    monkeypatch.setattr(app, "join_members", join)
+    walks = app._Walks(ORG, AT, app.Nesting.of(edges, 10), dict.fromkeys(edges, True))
+    found: dict[str, list[str] | None] = {}
+    for at in range(0, len(walks.order), 10):
+        found |= await walks.page(walks.order[at : at + 10])
+    assert sorted(g for c in read.await_args_list for g in c.args[1]) == sorted(edges)
+    assert len(joined) == len(edges) and joined.count(["hub@example.com"]) == 1
+    subtree = ["hub@example.com", *(f"t{i}@example.com" for i in range(50))]
+    assert found["h49"] == sorted(["h49@example.com", *subtree])
 
 
 async def test_a_root_through_a_group_not_read_whole_reads_nothing(
@@ -271,18 +291,27 @@ async def test_a_root_through_a_group_not_read_whole_reads_nothing(
     read.assert_not_awaited()
 
 
-async def test_a_group_holding_a_walk_past_the_bound_admits_nobody_and_is_not_read(
-    world: World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("page", "reads"),
+    [
+        # An earlier page joined the walk past the bound: its holder is not read.
+        (1, [["a"], ["b"], ["mid"]]),
+        # One page reads the holder's own members before it joins the walk it holds.
+        (app.PAGE, [["a", "b", "mid", "top"]]),
+    ],
+)
+async def test_a_group_holding_a_walk_past_the_bound_admits_nobody(
+    world: World, monkeypatch: pytest.MonkeyPatch, page: int, reads: list[list[str]]
 ) -> None:
     """Fails when a group that holds one past the members bound admits anyone, or reads
-    its own members although nothing it holds can be joined."""
-    monkeypatch.setattr(app, "PAGE", 1)
+    its own members once an earlier page found that walk admits nobody."""
+    monkeypatch.setattr(app, "PAGE", page)
     monkeypatch.setattr(app, "GROUP_MEMBERS_MAX", 2)
     read = _listed(monkeypatch, {"top": ["mid"], "mid": ["a", "b"], "a": [], "b": []})
     await app.end_turn(SRC, AT, whole=False, prove=_prove)
     assert world.keyed["org-identity"]["mid"] is None
     assert world.keyed["org-identity"]["top"] is None
-    assert [sorted(c.args[1]) for c in read.await_args_list] == [["a"], ["b"], ["mid"]]
+    assert [sorted(c.args[1]) for c in read.await_args_list] == reads
 
 
 @pytest.mark.parametrize(("bound", "cycle_cut"), [(10, 2), (1, 0)])

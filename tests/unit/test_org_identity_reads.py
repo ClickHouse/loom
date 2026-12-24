@@ -253,7 +253,6 @@ _PAIRS = [(f"eng-{i:04d}@example.com", gid) for i, gid in enumerate(_IDS)]
 @pytest.mark.parametrize(
     ("read", "key", "values", "sequential"),
     [
-        (lambda ch: store.erased("acme", _HASHES, ch=ch), "hashes", _HASHES, True),
         (lambda ch: store.known("acme", _HASHES, ch=ch), "hashes", _HASHES, False),
         (lambda ch: store.people_of("acme", _HASHES, ch=ch), "hashes", _HASHES, True),
         (lambda ch: store.groups_by_email("acme", _IDS, ch=ch), "emails", _IDS, False),
@@ -281,6 +280,26 @@ async def test_a_read_by_a_long_list_binds_it_a_field_at_a_time(
     assert all(ch_params.fits(v) for p in bound for v in p.values() if isinstance(v, list))
     assert [v for p in bound for v in p[key]] == sorted(set(values))
     assert all(on == sequential for _sql, on in ch.sequential)
+
+
+# A full page's hashes: 1,000 users of 51 addresses each and 50,000 group members, about
+# 6.9 MB rendered.
+_PAGE_HASHES = [f"{i:064x}" for i in range(101_000)]
+
+
+async def test_the_keep_out_read_binds_a_pages_hashes_in_one_statement() -> None:
+    """Fails when the `erased` read, which runs under the sources lease, binds a page's
+    hashes in one parameter, which ClickHouse refuses past its field limit, or splits into
+    a statement per field, which holds the lease for a hundred statements."""
+    ch = SeenCH().on("SELECT", [])
+    assert await store.erased("acme", [*_PAGE_HASHES, _PAGE_HASHES[0]], ch=ch) == set()
+    [(sql, sequential)] = ch.sequential
+    assert sequential and "FINAL" in sql
+    [statement] = ch.calls
+    lists = [v for v in statement.params.values() if isinstance(v, list)]
+    assert len(lists) > 100 and all(ch_params.fits(v) for v in lists)
+    assert [h for part in lists for h in part] == _PAGE_HASHES
+    assert statement.params["limit"] == len(_PAGE_HASHES)
 
 
 # A directory page's addresses: about 190 KB rendered, past what one form field carries.

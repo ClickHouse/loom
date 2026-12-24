@@ -4499,7 +4499,7 @@
           "maximum": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Most levels of groups held by groups that the org identity source's flattening walks from each group: a member reached only through a deeper path is not a member of that group, and the cut path is counted. 1 reads the groups a group holds directly."
+          "description": "Most levels of groups held by groups that the org identity source's flattening walks from each group: a member reached only through a deeper path is not a member of that group, and the cut path is counted for a group that admits someone. 1 reads the groups a group holds directly."
         },
         "knowledge_ingest_enabled": {
           "default": true,

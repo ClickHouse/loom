@@ -4,7 +4,8 @@ and `loom.org_identity_groups`, and its reads of the org's rows of
 so the next read on any replica finds it; every read that decides what a turn or a
 retirement writes runs past every write another replica committed. A read by a list of
 hashes, addresses or group ids binds it a form field's worth at a time (`_in_parts`): one
-page of a turn names up to 50,000 addresses."""
+page of a turn names up to 50,000 addresses. The keep-out read (`erased`), which runs
+under the sources lease, binds its list in one statement instead."""
 
 from __future__ import annotations
 
@@ -57,9 +58,9 @@ Rows = list[dict[str, Any]]
 async def _in_parts[T: (str, tuple[str, str])](
     values: Collection[T], read: Callable[[list[T]], Awaitable[Rows]]
 ) -> Rows:
-    """Every row `read` answers for `values`, sorted and each once, called with each part
-    that one bound parameter carries (`ch_params.chunks`): ClickHouse refuses a form field
-    past `http_max_field_value_size`. The caller's read settings hold for every part."""
+    """Every row `read` answers, called with `values` sorted and each once, a part per bound
+    parameter (`ch_params.chunks`): ClickHouse refuses a form field past
+    `http_max_field_value_size`. The caller's read settings hold for every part."""
     rows: Rows = []
     for part in ch_params.chunks(sorted(set(values))):
         rows += await read(part)
@@ -81,19 +82,19 @@ async def insert_groups(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None 
 
 async def erased(org: str, hashes: Collection[str], *, ch: _CHClient | None = None) -> set[str]:
     """Of `hashes`, those an `erased` people row holds: a turn writes nothing for them. Read
-    past every committed write; raises when it cannot be read."""
-    client = _client(ch)
-
-    def read(part: list[str]) -> Awaitable[Rows]:
-        return client.query_all(
-            f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
-            "AND address_sha256 IN {hashes:Array(String)} AND state = {erased:String} "
-            "LIMIT {limit:UInt32}",
-            params={"org": org, "hashes": part, "erased": ERASED, "limit": len(part)},
-        )
-
+    past every committed write; raises when it cannot be read. One statement, its list
+    bound in as many parameters as it needs (`ch_params.one_of`): it runs under the
+    sources lease, whose hold is bounded for a few statements."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    by_hash, params = ch_params.one_of("address_sha256", wanted, "hashes")
     with sequential_reads(), decision_reads():
-        rows = await _in_parts(hashes, read)
+        rows = await _client(ch).query_all(
+            f"SELECT address_sha256 FROM {PEOPLE} FINAL WHERE org = {{org:String}} "
+            f"AND {by_hash} AND state = {{erased:String}} LIMIT {{limit:UInt32}}",
+            params={"org": org, **params, "erased": ERASED, "limit": len(wanted)},
+        )
     return {str(r["address_sha256"]) for r in rows}
 
 

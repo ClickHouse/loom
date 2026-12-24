@@ -4467,8 +4467,8 @@ settings:
 
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that
-  # group, and the cut path is counted. 1 reads the groups a group holds directly.
-  # [live]
+  # group, and the cut path is counted for a group that admits someone. 1 reads the
+  # groups a group holds directly. [live]
   # knowledge_identity_nesting_max_depth: 10
 
   # Groups of one person counted for an audience that names them; past it no group grant

@@ -215,8 +215,8 @@ Read the org's identity source: the designated source, when its last complete id
 | `name` | `str \| None` | The source's name. |
 | `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. |
 | `kept_out` | `int \| None` | Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. |
-| `depth_cut` | `int \| None` | Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. |
-| `cycle_cut` | `int \| None` | Groups held back into their own path the last complete turn cut; null when none is designated. |
+| `depth_cut` | `int \| None` | Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth, counted for the groups that admit someone: members only such a path reaches are not members. |
+| `cycle_cut` | `int \| None` | Groups held back into their own path the last complete turn cut, counted for the groups that admit someone; null when none is designated. |
 
 ## `org.issuers.delete`
 
@@ -380,8 +380,8 @@ Designate the org's identity source, replacing any other, or clear the designati
 | `name` | `str \| None` | The source's name. |
 | `last_complete_turn_at` | `datetime \| None` | When the source's last complete identity turn under the org's key started (UTC): the time the org's memberships were read. |
 | `kept_out` | `int \| None` | Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. |
-| `depth_cut` | `int \| None` | Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth: members only such a path reaches are not members. |
-| `cycle_cut` | `int \| None` | Groups held back into their own path the last complete turn cut; null when none is designated. |
+| `depth_cut` | `int \| None` | Paths of groups held by groups the last complete turn cut past knowledge_identity_nesting_max_depth, counted for the groups that admit someone: members only such a path reaches are not members. |
+| `cycle_cut` | `int \| None` | Groups held back into their own path the last complete turn cut, counted for the groups that admit someone; null when none is designated. |
 
 ## `org.set_model_calls`
 
