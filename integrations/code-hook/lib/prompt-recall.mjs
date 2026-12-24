@@ -80,7 +80,8 @@ export const PRIVATE_SECTION = "private_notes";
 // The sections rendered as records.
 const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION, PRIVATE_SECTION];
 // The records of the memories and the private notes together, where both have one to give:
-// the notes get the places that the memories leave, and one at least.
+// the notes get the places that the memories leave, and one at least. Where no note fits,
+// the memories keep every place.
 const PLACES = 3;
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
@@ -911,8 +912,9 @@ function turnsPart(block, seen, fits, lineOf) {
  * `format` "pointers" adds each record and turn as one line (pointerLine), the
  * same ones in the same order, while those lines and the closing one that says
  * how to read a record in full stay within POINTER_ALL characters. The
- * sentences that explain labels are left out, `defer` is not asked, and a
- * record that does not fit is left out, the first too.
+ * sentences that explain labels are left out (the line that says whose the
+ * private notes are stays), `defer` is not asked, and a record that does not
+ * fit is left out, the first too.
  * Returns {text, seen, whole, printed}; "" when nothing is new, or the room is too
  * small for the first one's labels. `whole` are the citations of the records
  * added with all of their text (givenToEnd): not one that is cut, a pointer,
@@ -999,7 +1001,10 @@ export function renderRecall(
         return record && { ...record, whole: record.text === item.text && !record.cut && givenToEnd(item) };
       })
       .filter(Boolean);
-    const part = { tag: b.label || b.section, memories, lead: pointers ? [] : lead, lines: [], own: false };
+    // Pointers come without the sentences on labels. The first line of the private notes is none:
+    // it says whose they are, and not to repeat them.
+    const opening = pointers ? lead.slice(0, b.section === PRIVATE_SECTION ? 1 : 0) : lead;
+    const part = { tag: b.label || b.section, memories, lead: opening, lines: [], own: false };
     const places = placesOf(b.section, records.length);
     for (const record of [...records.filter((r) => !r.later), ...records.filter((r) => r.later)]) {
       if (part.lines.length === places) break;
@@ -1028,6 +1033,11 @@ export function renderRecall(
       shown(cites);
       printed.push({ cite, text: line, section });
     }
+  }
+  // No note fitted: the memories take back the place they gave up for it.
+  if (newNote && !printed.some((record) => record.section === PRIVATE_SECTION)) {
+    const rest = new Set([...accepted].filter((section) => section !== PRIVATE_SECTION));
+    return renderRecall(res, seen, { maxChars, holds, defer, accepted: rest, format });
   }
   // No record to read in full: the turns get the room of the line that says how.
   if (!parts.length) closing = "";

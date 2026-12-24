@@ -339,12 +339,24 @@ test("a prompt answered by a private note shows it labelled, its legend once", (
   // Given whole: the file hook does not print them again.
   assert.deepEqual(out.whole, ["memory:personal-ann/vpn", "memory:personal-ann/ports"]);
   assert.equal(renderRecall(pack, out.seen, { accepted }).text, "");
-  // One line for each record keeps the label too.
-  assert.ok(
-    recalled(renderRecall(pack, [], { accepted, format: "pointers" }).text).includes(
-      "- [memory:personal-ann/vpn by=human:ann@acme.dev date=2026-12-20] (private) What vpn says",
-    ),
-  );
+  // One line for each record keeps the label and the line that says whose they are, and
+  // leaves out what explains a label.
+  const notes = pack.blocks.find((b) => b.section === PRIVATE_SECTION);
+  const legend = "set aside: the team stopped pursuing this.";
+  notes.rendered = notes.rendered
+    .replace(PRIVATE_HEAD, `${PRIVATE_HEAD}\n${legend}`)
+    .replace("(private)", "(set aside: out of scope, 15 Dec)");
+  assert.ok(renderRecall(pack, [], { accepted }).text.includes(legend));
+  const pointer = (key, label) =>
+    `- [memory:personal-ann/${key} by=human:ann@acme.dev date=2026-12-20] ${label} What ${key} says`;
+  // The line that says how to read one follows the block.
+  assert.deepEqual(recalled(renderRecall(pack, [], { accepted, format: "pointers" }).text).slice(0, -1), [
+    "<recall.private_notes>",
+    PRIVATE_HEAD,
+    pointer("vpn", "(set aside: out of scope, 15 Dec)"),
+    pointer("ports", "(private)"),
+    "</recall.private_notes>",
+  ]);
 });
 
 test("an abstaining private section shows nothing", () => {
@@ -371,6 +383,16 @@ test("beside private notes the team's memories keep two of three places, and the
   // With no note, or none that is new, no memory gives a place up.
   const seen = ["memory:personal-ann/x"];
   assert.equal(renderRecall(withPrivate(memories(team), ["x"]), seen, { maxChars: 4000 }).seen.length, 5);
+});
+
+test("a private note that does not fit takes no memory's place", () => {
+  const team = ["a", "b", "c"].map((key) => [`memory:app/${key}`, `- [memory:app/${key} by=bo] "Rule ${key}"`]);
+  const pack = withPrivate(memories(team));
+  const alone = renderRecall(memories(team), []);
+  assert.equal(alone.seen.length, 3);
+  // Two memories and the note need more characters than the three memories.
+  assert.deepEqual(renderRecall(pack, [], { maxChars: alone.text.length }), alone);
+  assert.equal(renderRecall(pack, []).seen.at(-1), "memory:personal-ann/vpn");
 });
 
 test("the pack request names no private section", () => {

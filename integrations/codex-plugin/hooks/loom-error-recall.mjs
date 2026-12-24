@@ -4,8 +4,8 @@
 //
 // A shell command that failed with an environment error (a port in use, a missing package or
 // variable, a refused connection) is looked up in memory: one bounded context.pack of the
-// home namespace's memories and decisions, which brings the person's private notes too,
-// whose query is the program, its subcommand and at most three error lines, redacted
+// home namespace's memories and decisions, which brings the person's private notes too. Its
+// query is the program, its subcommand and at most three error lines, redacted
 // (lib/error-signature.mjs). The agent gets at most one record, and only when the pack is
 // confident and the record names the same port, package, variable, error code or command
 // (lib/error-recall.mjs). Each agent asks once for one failure between two compactions, and

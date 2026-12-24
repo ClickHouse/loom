@@ -113,21 +113,17 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "If the user asks you not to remember something or not to use memory, give\n",
             until="says so.\n\n",
         ),
-        # The session's question about out-of-date memories is the plugin's.
+        # Without the plugin no session start asks about out-of-date memories: the agent does.
         Edit(
             "add it\n  to the question about out-of-date memories that this session already asks,"
             " and\n  send `memory.verify` when the person says keep.",
-            "ask\n  the user whether to keep it, and send `memory.verify` when they say keep.",
+            "add it\n  to the one question you ask the user about out-of-date memories, and send\n"
+            "  `memory.verify` when they say keep.",
         ),
         # Capture review and suggestions are reviewed through the plugin's script.
         Edit('- Memories and suggestions waiting for review: "Review" in reference.md.\n'),
     ),
     "loom-memory/reference.md": (
-        Edit(
-            "add it to the session's one question about out-of-date\n  memories, and when"
-            " the person says keep,",
-            "ask the user whether to keep it, and when they\n  say keep,",
-        ),
         Edit(
             "run `namespace.audit` and the\n`loom-optimize` skill",
             "run `namespace.audit` and show the owner its\n"

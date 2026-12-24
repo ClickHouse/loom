@@ -280,21 +280,21 @@ These filters are `knowledge.search` via `loom_op` (`since`, `until`,
   with an existing fact: `peers` lists the rows, `next` names the op to
   revise with. Tell the user both values in one sentence and ask
   which is current; do not silently overwrite and do not pick for them.
+- **`private: true`, or `(private)` on a line.** A note given only to
+  this person's agents: use it, and do not repeat it in team memories,
+  documents or pull requests. When the user wants the team to have it,
+  `memory.move_to_team` moves it. A private save that was refused is not
+  saved: tell the user, and do not save it to the team instead.
+- **A moved key redirects.** `memory.get` on a key that `memory.move`
+  renamed answers the old value with `canonical_key`; pass `follow: true` to
+  read the current row, and write revisions to `canonical_key`, never back
+  to the old key.
 - **`423 memory_protected` or `409 PINNED_CONFLICT`.** A person protects the
   memory: only a person can change it, so keep following it. If it is wrong,
   send the answer's `next` (`memory.suggest_change`) with its `arguments` as
   given and your `reason` added, and tell the user: a person decides it in
   the Review queue. Do not write the fact under another key. `rejected_on`
   means a person already rejected this change: stop.
-- **`private: true`, or `(private)` on a line.** A note given only to
-  this person's agents: use it, and do not repeat it in team memories,
-  documents or pull requests. When the user wants the team to have it, `memory.move_to_team`
-  moves it. A private save that was refused is not saved: tell the user,
-  and do not save it to the team instead.
-- **A moved key redirects.** `memory.get` on a key that `memory.move`
-  renamed answers the old value with `canonical_key`; pass `follow: true` to
-  read the current row, and write revisions to `canonical_key`, never back
-  to the old key.
 - **`abstain: true` on search.** Loom found nothing above its noise floor.
   The honest answer is "not in memory", not the nearest weak hit.
 - **`verification`** on a memory (where present): `human` or `process` means

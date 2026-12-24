@@ -100,7 +100,7 @@ export function ownWords(line) {
 export function errorRecord(res, ask, { accepted, holds, had }) {
   const changes = res.section_meta?.memories?.session_changes || {};
   for (const section of [...ERROR_SECTIONS, PRIVATE_SECTION]) {
-    const block = accepted.has(section) && res.blocks?.find((b) => b.section === section);
+    const block = accepted.has(section) && res.blocks.find((b) => b.section === section);
     if (!block) continue;
     const { lead, items } = blockItems(block);
     for (const item of items) {

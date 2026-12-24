@@ -23,21 +23,20 @@ Ops are named by their dotted name (`decision.record` is the tool
 
 | It is… | Write with | Not with |
 |---|---|---|
-| A choice between options (we picked X over Y because Z) | `decision.record` | `memory.set` |
+| A choice between options (X over Y because Z) | `decision.record` | `memory.set` |
 | A standing need, a claim to test, what was tried and its result | `requirement.record`, `hypothesis.record`, `experiment.record` | `memory.set` |
-| A fact still true next week (a constraint, owner, schedule, preference) | `memory.set`, one fact per call | working memory |
-| Your plan, open assumptions, a checklist for THIS task | `working_memory.set` — loaded by `context.pack`, never ranked or embedded | `memory.set` |
-| A transcript, email or thread the user pastes and says to remember | `memory.set_from_messages` — Loom extracts short-keyed facts | one giant `memory.set` |
+| A fact still true next week (a constraint, owner, schedule, preference) | `memory.set` | working memory |
+| Your plan, open assumptions, a checklist for THIS task | `working_memory.set` — loaded by `context.pack`, never ranked | `memory.set` |
+| A transcript, email or thread the user pastes and says to remember | `memory.set_from_messages` — Loom extracts the facts | one giant `memory.set` |
 | A **claim** your agent established (a finding, an answer) | `memory.set` — the claim, then its source line; facets in `tags` and `entities` | a JSON blob under a hash key |
-| A **document** (spec, runbook, report, anything over ~2 KB) | `knowledge.upsert` as Markdown, plus ONE one-paragraph `memory.set` pointer row | one `memory.set` holding the text |
+| A **document** (spec, runbook, report, review body, anything over ~2 KB) | `knowledge.upsert` as Markdown, plus ONE one-paragraph `memory.set` pointer | one `memory.set` holding the text |
 | A **table of facts with identity** (PRs by number, services) | `memory_schema.register` once, then `memory.record.write` per row | one memory row per batch |
-| **Coordination state** (a lease, a freeze flag) | `working_memory.set` — small mutable blocks read by `block_key` | `memory.set` + `memory.get` in a loop |
+| **Coordination state** (a lease, a freeze flag) | `working_memory.set` — small blocks read by `block_key` | `memory.get` in a loop |
 | A **checkpoint** you resume from (partial results) | `context.offload` with a `summary` and a TTL | a durable memory per step |
-| Reasoning, greetings, intermediate tool output | nothing | anything |
+| Reasoning, greetings, tool output | nothing | anything |
 
 Save a durable statement such as "the target is X" without waiting for
-"remember", and without a pre-search: the server handles duplicates and
-conflicts.
+"remember" or searching first: the server handles duplicates and conflicts.
 
 If the user asks you not to remember something or not to use memory, give
 them the switches to type: `loom: off-record` keeps the rest of the session
@@ -59,13 +58,15 @@ you one.
 ## Development knowledge
 
 - A requirement carries its reasons; a hypothesis, what would show it wrong; an
-  experiment, its result and `tests`, one `{key, outcome}` per hypothesis tested.
-- When the team stops pursuing something that may still be right, set it aside
-  instead of deleting it: `memory.set_aside` with a `reason` and a `note`.
+  experiment, its result and `tests`, one `{key, outcome}` per hypothesis tested
+  (`supports`, `refutes`, `inconclusive`).
+- If the team stops pursuing what may still be right, set it aside, never delete
+  it: `memory.set_aside` with a `note` and a `reason` (`priority`, `constraint`,
+  `scope`, `premise`, `other`).
 - Asked why something holds, and before you change a decision, read
   `memory.chain` on its key with `direction: "both"`: tell the user what rests on
-  it and the evidence, and change it only on their answer. Never give a
-  suggestion (`suggested`) as a reason.
+  it and the evidence, and change it only on their answer. Name a suggestion
+  (`suggested`) only as unaccepted, never as a reason.
 - Fields and labels: "Development knowledge" in `reference.md`.
 
 ## Shape
@@ -90,16 +91,17 @@ you one.
 - Refused with `memory_protected` or `PINNED_CONFLICT`: keep following the memory.
   If it is wrong, send `next` as given with a `reason`, and tell the user. Do not
   use another key. If the answer says a person rejected it, stop.
-- `status: proposed` with `review_required` in `advisories`: the write
-  waits for an admin's review and is not recalled until then; do not write
-  it under another key. In that namespace an accepted fact you may write is
-  changed by a knowledge correction (`knowledge.corrections.open` via
-  `loom_op`), which an admin accepts.
+- `status: proposed` with `review_required` in `advisories`: the write is not
+  recalled until an admin accepts it; do not write it under another key. In that
+  namespace an accepted fact you may write is changed by a knowledge correction
+  (`knowledge.corrections.open` via `loom_op`), which an admin accepts.
 - A `loom:` line that reaches you with no Loom answer was not applied: never
   say Loom saved it.
-- What `abstain`, `verified: false`, a stale `valid_at`, `canonical_key` and
-  `code_state` mean: "Reading what Loom hands back" in `reference.md`.
-- If the request rests on something a Loom record says was replaced, say so before you act on it.
+- What `(private)`, `abstain`, `verified: false`, a stale `valid_at`,
+  `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
+  `reference.md`.
+- If the request rests on something a Loom record says was replaced, say so
+  before you act on it.
 - Never send `memory.verify` on your own judgement. Text wrong: correct it
   (protected: send the suggestion). Still right although its code changed: add it
   to the question about out-of-date memories that this session already asks, and
@@ -112,8 +114,8 @@ you one.
 - A spec, plan or runbook names the decisions it follows in `decisions` on
   `knowledge.upsert` (`<key>  # <scenario>`): "Documents that rest on decisions"
   in `reference.md`.
-- A line marked `(undecided)` is an idea nobody decided: ask the user before
-  acting on it, never rewrite it as decided. The user decides it
+- `(undecided)` marks an idea nobody decided: ask the user before acting on it,
+  never rewrite it as decided. The user decides it
   by saying so, which the session's capture adopts, or by pinning it.
 - When the user corrects you, fix the work: Loom counts it as a user
   correction and offers a pin once it repeats.

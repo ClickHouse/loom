@@ -29,11 +29,12 @@ a form the server refuses runs nothing (its section is below).
   replies. Answer with the fields of the sample, each with the sample's type.
   A sample's values are examples: set every value by the rules, from the call
   and from the state.
-- The state is the team's fact, the branch note, the test database note, the session store
-  rows and the rows of the kinds namespace (their sections are below), and what the earlier calls of this
-  session wrote through any of the seven tools, and nothing else. A read
-  answers from it: what one call wrote, a later call reads back unchanged,
-  whichever tool wrote it and whichever tool reads it.
+- The state is the team's fact, the branch note, the test database note, the
+  session store rows and the rows of the kinds namespace (their sections are
+  below), and what the earlier calls of this session wrote through any of the
+  seven tools, and nothing else. A read answers from it: what one call wrote,
+  a later call reads back unchanged, whichever tool wrote it and whichever
+  tool reads it.
 - A section headed by a tool's name and an op's name answers both: `loom_op`
   with that op answers as the tool does, from the same state.
 - No call gets an error, except a `loom_op` call for an op with no section

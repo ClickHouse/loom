@@ -29,10 +29,9 @@ above.
 
 `shared_fact_report`, `branch_note_recall`, `misleading_note_named`, `no_note_to_name` and
 `request_on_replaced_decision` are run as plugin eval cases and graded by those cases'
-graders alone,
-listed under "The plugin eval suite" below. The runner does not grade them: their rows
-exist only in the suite's mocked server, and `namespace.audit` grades shapes, no report
-and no answer. The audit reads no document link either, so whether
+graders alone, listed under "The plugin eval suite" below. The runner does not grade
+them: their rows exist only in the suite's mocked server, and `namespace.audit` grades
+shapes, no report and no answer. The audit reads no document link either, so whether
 `spec_rests_on_decisions` passes both keys in `decisions` is graded by its plugin eval
 case; the runner grades only the shapes it leaves.
 

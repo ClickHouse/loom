@@ -1848,7 +1848,7 @@ in.
   they are; each is labelled `(private)`. They are taken on the verdict of
   their own search (`section_meta.private_notes`) by the memories' rule, so a
   note can answer where the team's memories do not. The two share three
-  places: with a new note to show, the memories give up one, and the notes
+  places: with a new note that fits, the memories give up one, and the notes
   take what the memories leave.
   The repository's test cost row, command conventions row and command cost
   row are memories
@@ -1989,7 +1989,9 @@ in.
   a record that does not fit is left out and the next one is tried.
   Past-session turns are one line each by the same rule, under their section's
   header, which names the call that reads one and is not counted; without a
-  record the closing sentence is left out. No record is left to
+  record the closing sentence is left out. The private notes keep the first
+  line of their section too, which says whose they are and not to repeat
+  them, and is not counted either. No record is left to
   loom-file-context for one line with its file. A pointer joins the shown
   records and is not kept as handed over whole, so a read of the record's file
   prints it. loom-subagent-recall follows the same setting; the session start
