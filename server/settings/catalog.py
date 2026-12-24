@@ -1818,12 +1818,11 @@ class CodeSettings(BaseModel):
         stamped with its version when its writer builds it and written within the writer's
         pass: the ingest pass's deadline (`code_ingest_max_pass_seconds`), which the
         interval is at least, or the pass deadline of embed recovery or `code_paths_apply`,
-        the other workers that write chunk rows, under an hour. A refresh or
-        `loom code backfill` runs with no deadline and writes a round of files' rows when
-        the round ends (`code_ingest_round_files`) or sooner at
-        `code_ingest_round_write_rows` rows, minutes at the defaults, and `loom reembed`
-        writes each batch right after embedding it. The pinned deadlines:
-        `tests/unit/test_code_twin_purge.py`."""
+        the other workers that write chunk rows, under an hour. A writer with no pass
+        deadline (a refresh, a CLI command) either writes a round of files' rows when the
+        round ends (`code_ingest_round_files`) or sooner at `code_ingest_round_write_rows`
+        rows, minutes at the defaults, or stamps a row just before it writes it. The pinned
+        deadlines: `tests/unit/test_code_twin_purge.py`."""
         interval = self.code_twin_purge_interval_seconds
         if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
             raise ValueError(

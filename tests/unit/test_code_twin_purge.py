@@ -266,9 +266,11 @@ async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: Non
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
-    """A manual monotonic clock, with the usual 30 s read and 300 s DDL deadlines."""
+    """A manual monotonic clock the purge also sleeps on, with the usual 30 s read and
+    300 s DDL deadlines."""
     clock = ManualClock(0.0)
     monkeypatch.setattr(pt_store.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(pt_store, "sleep", clock.async_sleep)
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
     monkeypatch.setattr(settings, "ch_timeout_ddl_s", 300.0)
     return clock
@@ -317,6 +319,44 @@ async def test_a_write_is_retried_only_while_the_retry_ends_by_the_stop(
         await _purge(late, stop_at=clock.monotonic() + 315.0)
     _weight, copy = late.sent
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
+
+
+class _CutCopy(_Statements):
+    """Cuts the copy's first attempt on the client after it was sent, as a dropped
+    connection does, then retries it when `retries`, else raises."""
+
+    def __init__(self, clock: ManualClock, takes: float, *, retries: bool) -> None:
+        super().__init__(clock, takes)
+        self.retries = retries
+
+    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
+        _check_attempt()
+        self._send(sql)
+        if sql.startswith("INSERT") and self.sent.count(sql) == 1:
+            if not self.retries:
+                raise ConnectionError("peer closed")
+            _check_attempt()
+            self._send(sql)
+
+
+async def test_a_cut_copy_returns_once_the_attempt_the_server_runs_on_ends(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _clock(monkeypatch)
+    cut = _CutCopy(clock, takes=10.0, retries=False)
+    with pytest.raises(ConnectionError):
+        await _purge(cut, stop_at=1000.0)
+    # The copy, sent 10 s in with the DDL class's 300 s, may write until 310 s.
+    assert clock.monotonic() == 310.0
+    assert [sql.split()[0] for sql in cut.sent] == ["SELECT", "INSERT"]
+
+    clock = _clock(monkeypatch)
+    retried = _CutCopy(clock, takes=10.0, retries=True)
+    await _purge(retried, stop_at=1000.0)
+    # The retry ends at 30 s and the cut attempt runs on until 310 s, when the delete is
+    # sent; it takes 10 s more.
+    assert clock.monotonic() == 320.0
+    assert [sql.split()[0] for sql in retried.sent] == ["SELECT", "INSERT", "INSERT", "DELETE"]
 
 
 class _Repo:

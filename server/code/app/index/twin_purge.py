@@ -7,9 +7,9 @@ the live ones. Once per `code_twin_purge_interval_seconds` per namespace, the pa
 each configured twin's rows and live keys, and when the rows reach
 `code_twin_purge_min_ratio` times the keys it purges the rows FINAL no longer serves
 (`prefix_twin.purge_sql`), up to the version one interval back. A writer writes a chunk row
-within its pass of stamping its version, or within its round of files where it runs with no
-deadline, and the interval is longer (`CodeSettings._check_twin_purge_interval`), so no row
-a writer is still holding is touched.
+within its pass of stamping its version, or, where it runs with no deadline, within its
+round of files or right away, and the interval is longer
+(`CodeSettings._check_twin_purge_interval`), so no row a writer is still holding is touched.
 """
 
 from __future__ import annotations
@@ -78,6 +78,6 @@ async def maybe_purge(
                     *counted,
                 )
     except Exception as e:  # the rest of the walk must run
-        # The next purge drops what a failed one copied.
+        # A purge that finishes drops what a failed one copied.
         result.errors.append(f"{cfg.label}: {STATE_KEY}: {caller_text(e)}")
         logger.exception("code_ingest: twin purge failed for %s", cfg.label)
