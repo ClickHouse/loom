@@ -514,33 +514,22 @@ async def _undo_confirm(
     if not _same(sha, input.preview_sha256):
         raise PreconditionFailedError(_UNDO_STALE, reason="preview_stale", undo={"documents": n})
     actor = writer_actor()
-    async with leases.holding(
-        f"knowledge_archive_import:{src.org}",
-        ttl_s=ORG_CLAIM_TTL_S,
-        wait_s=ORG_CLAIM_WAIT_S,
-        settle_writes=True,
-    ) as mine:
-        if not mine:
-            raise _busy("another archive import of this org is being recorded")
-        async with sources.sources_lease(src.org, src.namespace):
-            fresh = await _fresh(src)
-            now = utc_instant(utc_now())
-            found = await _job_of(fresh, input.undo_job)
-            if _taken_by_undo(found, input.preview_sha256):
-                return _repeat(fresh, found, now)  # a confirm sent twice at once
-            await _require_undoable(fresh, found, check_publication=False)
-            stored, _ = _stored_preview(found, input.preview_sha256, now)
-            others = (v for v in await jobs_of(fresh) if v.job.job_id != found.job.job_id)
-            _refuse_open(fresh, others, now)
-            _refuse_cap(await archive_imports.active_in_org(fresh.org), now)
-            # After the job's last undo, and at or after the preview it takes (`_taken`).
-            at = max(_after_undo(found, now), stored.created_at)
-            undo = replace(
-                _decision(found.job, "undo", actor, at, sha256=input.preview_sha256),
-                preview=stored.preview,
-            )
-            await archive_imports.insert_decision(undo)
-            starts_after = await sources.ask_turn(fresh)
+    async with _under_claim(src) as (fresh, now, jobs):
+        found = await _job_of(fresh, input.undo_job)
+        if _taken_by_undo(found, input.preview_sha256):
+            return _repeat(fresh, found, now)  # a confirm sent twice at once
+        await _require_undoable(fresh, found, check_publication=False)
+        stored, _ = _stored_preview(found, input.preview_sha256, now)
+        _refuse_open(fresh, (v for v in jobs if v.job.job_id != found.job.job_id), now)
+        _refuse_cap(await archive_imports.active_in_org(fresh.org), now)
+        # After the job's last undo, and at or after the preview it takes (`_taken`).
+        at = max(_after_undo(found, now), stored.created_at)
+        undo = replace(
+            _decision(found.job, "undo", actor, at, sha256=input.preview_sha256),
+            preview=stored.preview,
+        )
+        await archive_imports.insert_decision(undo)
+        starts_after = await sources.ask_turn(fresh)
     await audit.emit(
         "knowledge.source.archive_import.undo",
         org=fresh.org,
