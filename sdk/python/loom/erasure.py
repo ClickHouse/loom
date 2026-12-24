@@ -61,9 +61,10 @@ def speaker_request_from_preview(
     whose selected names are not all its matched names ([] leaves it out), so the body
     never grows with the person's documents. Each chat member id the preview matched
     joins `slack_user_ids`, as it keyed every block the request names; an id the preview
-    left out is matched in no block. Each other matched id (a code-host login) joins
-    `upstream_ids` as `<kind>:<id>`: the erasure strips the change-history rows it wrote
-    and keeps it out of later syncs. Each mirror line is included (`mirrors`), its copies
+    left out is matched in no block. Each other matched id (a code-host login, or a
+    code-host, tracker or wiki user id) joins `upstream_ids` as `<kind>:<id>`: the erasure
+    strips the change-history rows a login wrote, erases the items a user id keys, and
+    keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
     erased too, unless `leave_mirrors` names its code. `report_id` names the removal
     request the erasure answers: the erasure takes it and resolves it when it finishes.
     ValueError, before anything is sent, for a token that names no title of the preview or
@@ -298,11 +299,13 @@ class ErasureClient:
         change-history rows by their login (`code_rows`), the mirrors of per-item sources,
         what could not be checked, names they may appear under, titles naming them,
         documents on legal hold, the decisions that quote or name them, and the forms a
-        text may name them by (`search_forms`). `upstream_ids` are KIND:ID accounts
-        (github:octo). `left_out_slack_user_ids` are member ids the preview found from an
-        email that are not this person's: no block matches by them, and the request
-        `speaker_request_from_preview` builds leaves them out. `["*"]` searches every
-        namespace with meetings, chats or their change history (org admin); past the
+        text may name them by (`search_forms`). `upstream_ids` are KIND:ID accounts: a
+        code-host login (github:octo), which finds change-history rows, or a user id
+        (github:id:<number>, linear:<user id>, notion:<user id>), which finds the issues,
+        comments and pages it wrote. `left_out_slack_user_ids` are member ids the preview
+        found from an email that are not this person's: no block matches by them, and the
+        request `speaker_request_from_preview` builds leaves them out. `["*"]` searches
+        every namespace with meetings, chats or their change history (org admin); past the
         setting `erasure_preview_org_max_namespaces` it is refused 422
         `preview_org_too_large`, so name the namespaces, 500 a call.
         Changes nothing in the sources: it writes an audit row with hashed identifiers and

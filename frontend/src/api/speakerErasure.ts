@@ -30,7 +30,8 @@ export interface SpeakerIdentifiers {
   emails: string[];
   slack_user_ids: string[];
   speaker_names: string[];
-  /** KIND:ID accounts (github:octo); sent only when there is one. */
+  /** KIND:ID accounts (github:octo, github:id:<number>, linear:<user id>, notion:<user id>);
+   *  sent only when there is one. */
   upstream_ids?: string[];
   /** Slack member IDs the preview found from an email that are not this person's: they
    *  match no document, though one that stores the email beside them still matches by the
@@ -283,9 +284,10 @@ function added(values: string[], more: string[]): string[] {
  *  names ([] leaves it out), so the body never grows with the person's documents; and a
  *  choice per title it may rewrite (a Slack channel's name is never sent). Each matched
  *  chat member id joins `slack_user_ids`, as it keyed every block the request names; one
- *  the preview left out is matched in no block. Each other matched id (a code-host login)
- *  joins `upstream_ids` as `KIND:ID`: the erasure strips the change-history rows it wrote
- *  and keeps it out of later syncs. Each mirror line is included (`mirrors`), its copies
+ *  the preview left out is matched in no block. Each other matched id (a code-host login,
+ *  or a code-host, tracker or wiki user id) joins `upstream_ids` as `KIND:ID`: the erasure
+ *  strips the change-history rows a login wrote, erases the items a user id keys, and
+ *  keeps both out of later syncs. Each mirror line is included (`mirrors`), its copies
  *  erased too, unless `leaveMirrors` names its code. Throws for a kept title or a left
  *  mirror the answer does not list, and for a preview that names no identifier. */
 export function speakerRequestFromPreview(answer: SpeakerPreview, choices: SpeakerErasureChoices): ErasureRequestBody {

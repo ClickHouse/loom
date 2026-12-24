@@ -334,7 +334,9 @@ class SourceWithoutReader(BaseModel):
 class SpeakerReceiptId(BaseModel):
     """One upstream id a person erasure's preview matched."""
 
-    kind: str  # the source kind, `github` for a code-host login, `slack` for a chat member id
+    # The source kind: `github` for a code-host login or user id, `linear` or `notion` for a
+    # tracker or wiki user id, `slack` for a chat member id
+    kind: str
     id_sha256: str  # person_hash(org, "uid", "<kind>:<id>")
     step: str  # how the preview found it: `email`, `slack_id` or `supplied`
 

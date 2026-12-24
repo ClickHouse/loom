@@ -2286,10 +2286,29 @@ retry runs at once. Keys are kept for 24 hours; a retry after that is a new requ
 
 ## Erasure
 
-The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
-a namespace erasure only stops the namespace's document sources before it. The step
-(`steps_pg._erase_once`) removes the scope in pages: transactions of at most
-`pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
+A user or namespace erasure runs `memory.refusals` (`server/erasure/store/refusals.py`)
+before every step that deletes (`server/erasure/app/saga_steps.py`); `pg_memory.delete`
+records the refusals of the history each page removes, and `memory.refusals.delivered`
+those of the five tables a delivery writes, as described below. In a user erasure the
+first step that deletes is `pg_memory.delete` (`server/erasure/store/steps_pg.py`). A
+namespace erasure first records the namespace's new incarnation
+(`namespace_incarnations.bump`), which deletes nothing, then runs `memory.refusals`, and
+then these steps, in this order, before `pg_memory.delete`:
+
+- `pg_knowledge_sources.retire`: retires the namespace's document sources, clearing their
+  credentials; deletes their retention controls, changes, kept items, exclusion rules and
+  cards in ClickHouse, and their queued retirements and exclusion lists in Postgres
+  (`knowledge_source_retirements`, `knowledge_source_exclusions`);
+- `knowledge_sources.retire`: retires the source rows a first boot left in ClickHouse, and
+  deletes those controls, changes, kept items, rules and cards again;
+- `media_jobs.cut`: counts the scope's audio and video jobs that wait for or run their
+  transcription, its mirrors' too, and deletes nothing;
+- `archive_imports.delete`: deletes the namespace's archive import jobs and decisions;
+- `knowledge_source_push.delete` and `pg_source_push.delete`: delete the namespace's
+  source push setup in ClickHouse and in Postgres.
+
+`pg_memory.delete` (`steps_pg._erase_once`) removes the scope in pages: transactions of
+at most `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
 revisions is a page of its own), so a page's hold grows with the page, not the scope,
 except a user page's read of its dependents, which scans the consolidated heads of its
 namespaces (no index on the tags bounds it).
@@ -2685,9 +2704,10 @@ authority, each with its audit row, and the answer does not count them; their
 
 The record of a deleted requirement, hypothesis, experiment or decision row is retired
 once its tombstone is committed, as a target of its delivery of its own
-(`DECISION_RECORD`, apart from the memory row a search reads): the request's publish or
-a publication lane retires it (`pg_publish.retire_kind_records`, a namespace and kind at a
-time, under the kind's schema), so a commit whose answer was lost loses its record too.
+(`DECISION_RECORD`, apart from the memory row a search reads): a publication lane retires
+it, which the writer does not wait for (`pg_publish.retire_kind_records`, a namespace and
+kind at a time, under the kind's schema), so a commit whose answer was lost loses its
+record too.
 The retirement keeps a record whose writer the authority holds live with a row of that
 kind, and copies only records below a version it draws just before reading the live
 writers (within the hosts' clock skew, as every version is), so a row recorded again
