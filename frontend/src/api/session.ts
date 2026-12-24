@@ -9,7 +9,7 @@ export interface CostLine {
   input_tokens: number;
   output_tokens: number;
   embedding_tokens: number;
-  /** Some of it is a share of a batch, split by each row's tokens. */
+  /** Some of it is estimated: a share of a batch, or a call whose provider reported no usage. */
   estimated: boolean;
   unpriced_calls: number;
 }

@@ -906,9 +906,10 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
 
 ## Where to use it
 
-- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)):
-  [`loom session show`](#in-a-terminal), `loom call session.receipt`, and the SDKs. Not
-  served over MCP: a person reads what a session cost outside the chat.
+- `session.receipt` ([reference](../../reference/operations/session.md#sessionreceipt)): in
+  the dashboard, the [session timeline](../code-index/agent-use.md#a-sessions-timeline);
+  [`loom session show`](#in-a-terminal); `loom call session.receipt`; the SDKs. Not served
+  over MCP: a person reads what a session cost outside the chat.
 - `session.list` ([reference](../../reference/operations/session.md#sessionlist)):
   `loom session list`, `loom call session.list`, and the SDKs. Not served over MCP, as the
   receipt.
