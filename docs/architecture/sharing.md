@@ -364,7 +364,7 @@ of the count is best effort: it is sent only when one of the slots all such coun
 process share and a ClickHouse pool slot are free at once, and is otherwise refused,
 which leaves the namespaces uncounted. The counts' slots are an eighth of
 `LOOM_CH_POOL_MAXSIZE`, at least one, or 8 when the pool is unbounded, apart from the
-`lead` block's
+other kinds'
 ([best-effort lane](clickhouse.md#statement-classes-deadlines-and-traffic-classes)). A
 count sends at most half of them at once, at least one: from 2 slots (a pool of 16 or
 more) two counts fit, and below that one count takes them all and a second is refused.

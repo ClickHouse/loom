@@ -5825,6 +5825,51 @@ def test_an_account_probe_reads_one_users_page_when_the_store_answers_a_total(
     dry = asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
     assert dry.probe is not None and dry.probe.users == 9_000
     assert account_store.user_listings() == [""] and len(account_store.listings()) == 1
+    assert dry.transcription is None  # the source transcribes nothing
+
+
+def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_bound(
+    fake: _Store, scoped: dict[str, Any], account_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scaled down tenfold, as above: the 9,000 users counted from one users page, the
+    projection lists the people after the first until the probe's bound of 2 s ends, then
+    answers the hours of the people it read, scaled to the account, as a floor. It never
+    lists the store's users again nor the first person's month."""
+    from server.auth import machines
+    from server.clients import _vendor
+    from server.knowledge.app import extractors
+
+    async def _no_draw(what: str, documented: Any = None) -> None:
+        return None
+
+    async def _fleet_at(migration: int) -> bool:
+        return True
+
+    async def _route(fmt: str, media_type: str = "") -> Any:
+        return SimpleNamespace(backend="local")
+
+    for k in range(9_000 - 3):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    started = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for user in ("u-0", "u-1"):
+        meeting = account_store.meeting(f"m-{user}", started, transcript=False)
+        account_store.add_meeting(user, meeting | {"duration": 60})
+    account_store.latency_s = 0.1
+    monkeypatch.setattr(_vendor, "draw", _no_draw)
+    monkeypatch.setattr(machines, "fleet_at_cached", _fleet_at)
+    monkeypatch.setattr(extractors, "media_route", _route)
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
+    body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
+    dry = asyncio.run(app.handle_knowledge_source_add(body))
+    assert dry.probe is not None and dry.probe.users == 9_000
+    t = dry.transcription
+    assert t is not None and t.cut and t.route == "local" and t.files_counted == 2
+    listed = [user for user, *_ in account_store.listings()]
+    assert account_store.user_listings() == [""]
+    assert listed[:3] == ["u-0", "u-1", "u-2"] and 3 < len(listed) < 20
+    assert len(set(listed)) == len(listed)
+    # Two hours among the people read, for every one of the 9,000.
+    assert t.audio_hours_per_window == round(2 * 9_000 / len(listed), 1)
 
 
 def test_a_check_of_an_account_says_about_when_it_may_count_excluded_people(

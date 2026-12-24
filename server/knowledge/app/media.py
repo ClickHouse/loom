@@ -1,6 +1,7 @@
 """What the transcribe stage of an audio or video job asks before a call and books after
 it: the deployment's transcription slots, the namespace's daily audio quota and its share
-of the spend cap, the job's media stream, and the worker row each answered call writes.
+of the spend cap, the job's media stream (an upload's stored bytes, or a source item's
+streamed from its store), and the worker row each answered call writes.
 
 A job that may not run now waits (`Wait`): it goes back to pending with the code and the
 time it is asked again, the attempt refunded. A job that can never run as asked fails
@@ -104,7 +105,7 @@ async def admit(
     and `quota_unread` when either cannot be read (fail closed)."""
     if route.backend == "openai_compatible" and settings.knowledge_stt_price_per_minute_usd is None:
         raise JobFailed("stt_unpriced", media.STT_UNPRICED_TEXT)
-    _bound_size(size)
+    _bound_size(size, source=media_job(job).source is not None)
     try:
         return await _held(job, route, lease_s=lease_s)
     except STORE_ERRORS:
@@ -118,19 +119,20 @@ async def held(job: Mapping[str, Any], *, size: int) -> Wait | None:
     through a route outage, and the queue's age, which leaves such a wait out, does not
     count it. None when neither holds it or either cannot be read: the job then waits on
     its route."""
-    _bound_size(size)
+    _bound_size(size, source=media_job(job).source is not None)
     try:
         return await _held(job, None)
     except STORE_ERRORS:
         return None
 
 
-def _bound_size(size: int) -> None:
+def _bound_size(size: int, *, source: bool = False) -> None:
     """JobFailed `too_large`, with knowledge_stt_max_media_bytes as its bound, for media of
-    `size` bytes past it."""
+    `size` bytes past it; `source` for a source item's, whose text says so."""
     bound = settings.knowledge_stt_max_media_bytes
     if size > bound:
-        raise JobFailed("too_large", media.too_large_text(size, bound), bound=bound)
+        text = media.too_large_text(size, bound, source=source)
+        raise JobFailed("too_large", text, bound=bound)
 
 
 async def _held(
@@ -181,6 +183,16 @@ class MediaStream:
     chunks: AsyncIterator[bytes]
 
 
+async def media_size(job: Mapping[str, Any]) -> tuple[int, blobs.Stored | None]:
+    """The media's bytes `admit` (or `held`) bounds, with where an upload's are stored
+    (`stored_upload`): a source item's size as its listing gave it, 0 when it gave none,
+    its stream's own length bounded again as it opens (`open_stream`)."""
+    if (ref := media_job(job).source) is not None:
+        return ref.size_bytes or 0, None
+    stored = await stored_upload(job)
+    return stored.size, stored
+
+
 async def stored_upload(job: Mapping[str, Any]) -> blobs.Stored:
     """Where an upload's media is stored, with its size, which `admit` (or `held`, while the
     route cannot be read) bounds before the quota is read; JobFailed `original_gone` when no
@@ -194,8 +206,27 @@ async def stored_upload(job: Mapping[str, Any]) -> blobs.Stored:
 
 
 @contextlib.asynccontextmanager
-async def open_stream(job: Mapping[str, Any], stored: blobs.Stored) -> AsyncIterator[MediaStream]:
-    """An upload's media as chunks off its store (`stored_upload`), with its stored size."""
+async def open_stream(
+    job: Mapping[str, Any], stored: blobs.Stored | None
+) -> AsyncIterator[MediaStream]:
+    """The job's media as chunks: an upload's off its store (`stored`, from `media_size`),
+    with its stored size; a source item's from its store (`media_sources.opened`), never
+    stored, sized by the Content-Length the store sent, else by its listing. A source
+    item with neither, or past knowledge_stt_max_media_bytes, fails `too_large` before
+    anything is sent, as no call takes a stream of unknown length."""
+    if (ref := media_job(job).source) is not None:
+        from server.knowledge.app import media_sources  # it imports this module
+
+        async with media_sources.opened(job, ref) as stream:
+            size = stream.size if stream.size is not None else ref.size_bytes
+            bound = settings.knowledge_stt_max_media_bytes
+            if size is None or size > bound:
+                text = media.too_large_text(size, bound, source=True)
+                raise JobFailed("too_large", text, bound=bound)
+            yield MediaStream(size, stream.chunks())
+        return
+    if stored is None:
+        raise ValueError("an upload's media is opened from where it is stored")
     org, ns, sha = str(job["org"]), str(job["namespace"]), str(job["sha256"])
     async with blobs.stream(org, ns, sha, stored=stored) as chunks:
         yield MediaStream(stored.size, chunks)

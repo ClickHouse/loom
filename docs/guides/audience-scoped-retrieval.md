@@ -142,22 +142,54 @@ delivery: see [Limits](#limits).
 
 ## 5. Check each result's audience label before posting
 
-Every document hit and every `knowledge.get` answer names the audience its namespace
-declares in `audience_label`, and whether a program wrote its text in
-`machine_authored` ([result labels](../architecture/security.md#result-labels)). Over MCP
-the tool result's `_meta.ifc.items` lists both for each item the reply serves
-([result `_meta`](../reference/mcp.md#result-_meta)). Before a reply leaves, the host
-checks the items it drew on against the destination:
+Every search hit names who may read it in `audience_label`: each hit of every
+`search.query` section, of `memory.search` and of `knowledge.search`, each memory a
+`memory.ask` answer lists, and every `knowledge.get` answer
+([result labels](../architecture/security.md#result-labels)). A document hit also says
+in `machine_authored` whether a bot or an agent wrote its text. Over MCP the tool
+result's `_meta.ifc.items` lists the label of each item the reply serves
+([result `_meta`](../reference/mcp.md#result-_meta)).
+
+Read under an audience, a label the namespace's grants decide (`members`, `labelled`,
+`restricted:<namespace>`) reads as that audience: `group:support` as the request spelled
+it, `internal` for `everyone`, `public` for `public`. Loom served the hit because the
+audience may read it. A hit of another org, such as an issue of a tracker the checkout's
+repository names, never reads as the audience, and one that all of that org's members
+read reads `members`, not `internal`. A row of one user, the caller's private note, a
+past-session turn only its writers may read and a live hit read `personal`. Before a
+reply leaves, the host checks the items it drew on against the audience it posts to:
 
 - `public` may be posted anywhere, and `internal` to any audience inside the org;
-- `members`, `restricted:<namespace>` and `personal` only where every reader of the
-  destination reads that namespace;
-- `item_access`, `labelled` and `unknown` only to the person who asked;
+- `group:<id>` and `user:<person>` only to that audience, compared case-insensitively;
+- `members`, `restricted:<namespace>`, `personal`, `item_access`, `labelled` and
+  `unknown` only to the person who asked;
 - an item with no label, from a server that does not label, as `unknown`.
+
+The SDKs apply these rules: `within(label, audience)` answers for one label, and
+`postable(results, audience)` splits a `search.query`, `memory.search` or
+`knowledge.search` answer, a list of hits (the Python SDK's `memory.search` and
+`knowledge.search` results among them) or `_meta.ifc.items` into the items to keep and
+those to refuse. It reads every hit of every section, the caller's private notes and a
+duplicate check's closest and nearest issues among them. A hit without its own label
+reads its section's `audience_label`, and a row of a live source's operation, which
+carries none, is refused. Both refuse the labels of the third line for every audience,
+`user:<the person>` included: a reply to the person who asked alone needs no check. An
+answer asked with `format: "table"` holds rows, not hits: `postable` raises for it, so
+check an answer in its object form.
+
+```python
+from loom import postable
+
+# `reader` reads as the person who asked (section 1).
+async with reader.with_audience("group:support"):
+    answer = await reader.call("search.query", {"query": question})
+kept = postable(answer, "group:support").kept
+```
 
 A reply that draws on an item the destination may not see is dropped, or drafted again
 without it. `machine_authored: true` marks text a program wrote: a host that quotes it says
-so.
+so. Reads outside search, such as `memory.get_by_id` and the list ops, carry no label per
+item, so a bot posts from search results.
 
 ## A bot before and after the person consents
 
@@ -189,7 +221,7 @@ per person and audience (`token_for(person, audience="group:support")`).
 | It leaves out the person's own collection, a user's rows, mirrored documents and live reads | Loom                                                         |
 | A revoked grant or a removed group member stops reading within the grant poll               | Loom ([consistency](../architecture/sharing.md#consistency)) |
 | Each answer echoes the audience it was served for                                           | Loom                                                         |
-| Each document hit and fetch names its namespace's audience label                            | Loom                                                         |
+| Each search hit and document fetch names its audience label                                 | Loom                                                         |
 | Which audience a destination's readers are                                                  | Host                                                         |
 | Every read of a request carries that audience                                               | Host                                                         |
 | The agent's tool arguments cannot name a collection, a user, an audience or a search scope  | Host                                                         |

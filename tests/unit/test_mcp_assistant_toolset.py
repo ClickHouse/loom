@@ -769,6 +769,32 @@ def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
     assert named["agent"] == "writer"
 
 
+@pytest.mark.parametrize("assistant", [False, True])
+@pytest.mark.parametrize(
+    "op_name",
+    ["memory.get", "memory.verify", "stewardship.assign", "stewardship.get", "stewardship.review"],
+)
+def test_an_explicit_blank_memory_writer_is_part_of_the_address(
+    monkeypatch: pytest.MonkeyPatch, op_name: str, assistant: bool
+) -> None:
+    from server.observability.assistant_call import set_assistant_call
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "o", "namespace": "ns", "agent": "client"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
+    arguments: dict[str, Any] = {"agent": ""}
+    set_assistant_call(assistant)
+    try:
+        asyncio.run(
+            mcp_call._bind_caller_identity(OPERATIONS_BY_NAME[op_name], arguments, None, None)
+        )
+    finally:
+        set_assistant_call(False)
+    assert arguments["agent"] == ""
+
+
 @pytest.mark.parametrize("op_name", ["memory.aggregate", "memory.provenance"])
 def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
     monkeypatch: pytest.MonkeyPatch, op_name: str

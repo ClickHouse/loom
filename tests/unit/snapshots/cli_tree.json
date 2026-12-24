@@ -41848,7 +41848,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           }
          ]
@@ -42037,7 +42037,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           },
           {
@@ -42285,7 +42285,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "for a memory: the agent that wrote it",
+           "help": "the memory's writer, '' for an unnamed writer",
            "metavar": "AGENT"
           },
           {
@@ -53756,7 +53756,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), default docs, slides, pdf, pptx; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video), default docs, slides, pdf, pptx; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {
@@ -54435,7 +54435,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), replacing the stored file kinds; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
+               "help": "gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video), replacing the stored file kinds; linear: the data sets of the team and workspace items given beside it (issues, projects, project_updates, documents, customer_requests), comma-separated; repeatable",
                "metavar": null
               },
               {

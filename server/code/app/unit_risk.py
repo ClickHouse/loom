@@ -2,9 +2,9 @@
 
 The risk block on a served code unit — churn, amp, tested, callees
 (code/app/risk.py) — is five keyed reads in two rounds, and overlapping them with
-the search has a ceiling: the symbol read is a bloom-filter skip-index scan of
-code_symbols under FINAL at 43–77 ms whatever it returns, so the annotation keeps ~one
-round trip on the critical path. This module is the table that removes it:
+the search has a ceiling: the symbol read of code_symbols under FINAL is a round trip of
+its own, so the annotation keeps ~one round trip on the critical path. This module is the
+table that removes it:
 
 - `read_rows` — the search's one keyed statement for the ranked pool's head
   (unit ids on the ORDER BY), returning only rows fresher than
@@ -67,8 +67,9 @@ COMMIT_CALLEE_PATHS_MAX = 200
 # the weekly builder's round: paths built, staged and inserted together; the chunk-span
 # read takes the round in one statement
 BUILD_PATHS_PER_ROUND = 200
-# paths per symbol statement in the builder (the live read keeps 20: a skip-index scan
-# costs the same whatever the IN list holds)
+# paths per symbol statement in the builder (the live read keeps 20), for fewer round trips;
+# the statement's key read and key set grow with its paths, and paths holding a large share
+# of the namespace's keys can take up to twice a plain read of them
 SYMBOL_PATHS_PER_STATEMENT = 100
 INSERT_BATCH = 5000
 # function symbols read per file when building (the served-set read cuts
