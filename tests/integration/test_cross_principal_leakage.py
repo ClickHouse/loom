@@ -19668,7 +19668,8 @@ def _link_search(
     return _no_instant(dict(r.json()))
 
 
-def _hits(answer: dict[str, Any]) -> set[tuple[str, str]]:
+def _hit_addresses(answer: dict[str, Any]) -> set[tuple[str, str]]:
+    """The namespace and address of each hit of a `knowledge.search` answer."""
     return {(hit["namespace"], hit["source_uri"]) for hit in answer["results"]}
 
 
@@ -19724,21 +19725,23 @@ async def test_a_link_filter_counts_no_link_the_caller_cannot_read(
         }
 
     before = probes()
-    assert _hits(before["no_fix"]) == {(pub, "issues/1.md"), (pub, "issues/2.md")}
+    assert _hit_addresses(before["no_fix"]) == {(pub, "issues/1.md"), (pub, "issues/2.md")}
     never = search(reader, linked_to={"address": "changes/never.md", "namespace": restricted})
     assert before["item_out_of_reach"] == never and never["results"] == []
     assert before["fixes_of_1"]["results"] == before["fixes_of_2"]["results"] == []
 
     write_links(ch_client, org, Link(restricted, "changes/9.md", "changes/9.md", "issues/1.md"))
     assert probes() == before
-    assert _hits(search(insider, **no_fix)) == {(pub, "issues/2.md")}
-    assert _hits(search(insider, **fixes_of("issues/1.md"))) == {(restricted, "changes/9.md")}
+    assert _hit_addresses(search(insider, **no_fix)) == {(pub, "issues/2.md")}
+    assert _hit_addresses(search(insider, **fixes_of("issues/1.md"))) == {
+        (restricted, "changes/9.md")
+    }
 
     third_party = Link(restricted, "notes/triage.md", "changes/7.md", "issues/2.md")
     write_links(ch_client, org, third_party)
     assert probes() == before
-    assert _hits(search(insider, **no_fix)) == set()
-    assert _hits(search(insider, **fixes_of("issues/2.md"))) == {(pub, "changes/7.md")}
+    assert _hit_addresses(search(insider, **no_fix)) == set()
+    assert _hit_addresses(search(insider, **fixes_of("issues/2.md"))) == {(pub, "changes/7.md")}
 
 
 async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller_out_of(
@@ -19787,11 +19790,11 @@ async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller
         return _link_search(control_plane_url, token, org, ns, word, **no_fix)
 
     before = search(outsider)
-    assert _hits(before) == _hits(search(owner)) == {(ns, "issues/1.md")}
+    assert _hit_addresses(before) == _hit_addresses(search(owner)) == {(ns, "issues/1.md")}
 
     write_links(ch_client, org, Link(copy.mirror, copy.uri, copy.public_uri, "issues/1.md"))
     assert search(outsider) == before
-    assert _hits(search(owner)) == set()
+    assert _hit_addresses(search(owner)) == set()
 
 
 def test_request_alerts_only_reach_the_signed_in_organization(
