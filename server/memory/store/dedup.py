@@ -463,7 +463,7 @@ async def canonical_rows_by_ids(
     params: dict[str, Any] = {"org": org, "ids": ids}
     in_label, in_names = await label_scope.terms(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
-    held = final_reads.keys_holding(
+    in_keys = final_reads.keys_holding(
         "loom.memory",
         "namespace, agent, user_id, session_id, memory_key",
         f"org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}",
@@ -476,7 +476,7 @@ async def canonical_rows_by_ids(
                content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
-        PREWHERE org = {{org:String}} AND {held}
+        PREWHERE org = {{org:String}} AND {in_keys}
         WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
