@@ -7169,6 +7169,9 @@ export interface ErasureListRow {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
 }
 
 export interface WaitingOnHold {
@@ -7293,6 +7296,9 @@ export interface SpeakerPreviewNamespace {
   code_rows?: SpeakerCodeRow[];
   code_rows_more?: number;
   mirrors?: SpeakerMirrorLine[];
+  derived_rows?: SpeakerDerivedRow[];
+  derived_more?: number;
+  derived_outside_scope?: number;
 }
 
 export interface SpeakerPreviewDocument {
@@ -7394,6 +7400,16 @@ export interface SpeakerMirrorLine {
   count?: number | null;
 }
 
+export interface SpeakerDerivedRow {
+  kind: "document" | "memory" | "shadow";
+  namespace: string;
+  key: string;
+  memory_id?: string;
+  basis: "quotes" | "names";
+  path: string;
+  summary: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7404,6 +7420,7 @@ export interface ErasureSpeakerPreviewOutput {
   truncated?: boolean;
   unchecked_namespaces?: string[];
   search_forms?: string[];
+  derived_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7430,6 +7447,11 @@ export interface SpeakerReceiptMirror {
   code: string;
   choice: "include" | "leave";
   count?: number | null;
+}
+
+export interface HeldDerived {
+  namespace: string;
+  source_uri: string;
 }
 
 export interface ErasureStatusOutput {
@@ -7479,6 +7501,12 @@ export interface ErasureStatusOutput {
   held_outside?: string[] | null;
   unattributed?: string | null;
   scope_sentence?: string | null;
+  derived_erased?: Record<string, number> | null;
+  derived_scrubbed?: Record<string, number> | null;
+  derived_outside_scope?: number | null;
+  held_derived?: HeldDerived[] | null;
+  held_sentence?: string | null;
+  derived_line?: string | null;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -10399,6 +10427,16 @@ export interface KnowledgeFacetExplain {
   snapshot?: string | null;
 }
 
+export interface ItemMeta {
+  ifc: IfcLabel;
+}
+
+export interface IfcLabel {
+  source_class: string;
+  audience_label: string;
+  machine_authored: boolean;
+}
+
 export interface FetchItemOut {
   namespace?: string | null;
   body_total?: number | null;
@@ -10470,6 +10508,9 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   deferred?: boolean;
 }
 
@@ -10608,6 +10649,9 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
   applied?: Applied[];
@@ -12489,6 +12533,9 @@ export interface SearchHit {
   linked?: LinkedItem[] | null;
   linked_cut?: NodeCut | null;
   facets?: Record<string, string[]> | null;
+  audience_label?: string;
+  machine_authored?: boolean;
+  _meta?: ItemMeta | null;
 }
 
 export interface Alternate {
@@ -13248,6 +13295,10 @@ export interface KnowledgeSourceImportArchiveInput {
   until?: string | null;
   /** Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. Writes no document. */
   dry_run?: boolean;
+  /** The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. */
+  confirm?: string;
+  /** The preview_sha256 of the source's unexpired previewed job, which the confirm starts. */
+  preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;
 }
@@ -13261,14 +13312,18 @@ export interface KnowledgeSourceArchiveImport {
   error?: string;
   /** The reason code under error, such as bad_zip, too_many_members or part_not_found; '' when none. */
   error_reason?: string;
-  /** Why the job waits: screen_unavailable, participants_unreadable or publication_pending; '' when it does not. */
+  /** Why the job waits: screen_unavailable, participants_unreadable, state_unreadable or publication_pending; '' when it does not. */
   paused_reason?: string;
   /** Who started the job with a dry run. */
   requested_by?: string;
+  /** Who confirmed the preview; '' before a confirm. */
+  confirmed_by?: string;
   /** Who cancelled the job; '' when nobody did. */
   cancelled_by?: string;
   /** When the dry run recorded the job, ISO UTC. */
   created_at?: string;
+  /** When the preview was confirmed, ISO UTC; '' before a confirm. */
+  confirmed_at?: string;
   /** When the job's work started, ISO UTC; '' before. */
   started_at?: string;
   /** When the job ended, ISO UTC; '' while it is open. */
@@ -13281,6 +13336,8 @@ export interface KnowledgeSourceArchiveImport {
   preview_expires_at?: string;
   /** The job's counts so far. */
   counts?: ArchiveCountsOut;
+  /** Channels whose skip reason at the import's end differs from the preview's, sorted; set once the import is done. */
+  changed_channels?: string[];
 }
 
 export interface ArchiveCountsOut {
@@ -13334,7 +13391,7 @@ export interface ArchiveChannelCountOut {
 export interface KnowledgeSourceImportArchiveOutput {
   /** The source name. */
   name: string;
-  /** The job the call recorded or stopped. */
+  /** The job the call recorded, confirmed or stopped. */
   job: KnowledgeSourceArchiveImport;
   /** When the source's next turn may start, ISO UTC; '' when none was requested. */
   starts_after?: string;
@@ -13436,6 +13493,10 @@ export interface KnowledgeSourceSync {
   summary_withheld?: number | null;
   /** Recording source: meetings the last sync pass found no transcript of, still waiting for one or given up. Null for every other source. */
   no_transcript?: number | null;
+  /** Recording source that follows the store: meetings found in the store's trash or answered deleted there since the last full listing began, whose transcripts and  */
+  store_deleted?: number | null;
+  /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
+  store_deleted_held?: number | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -22607,6 +22668,11 @@ export interface OntologyEntry {
   attributes?: RelationAttribute[];
   aliases?: string[];
   origin?: "seed" | "namespace";
+  copy_of?: "seed" | null;
+  hidden?: boolean;
+  memory_facts?: boolean | null;
+  memory_facts_own?: boolean;
+  warnings?: TermWarning[];
   usage_notes?: string;
   code_refs?: string[];
   code_refs_declared?: string[];
@@ -22629,6 +22695,11 @@ export interface RelationAttribute {
   type: string;
   enum?: string[];
   required?: boolean;
+}
+
+export interface TermWarning {
+  code: string;
+  text: string;
 }
 
 export interface EntitySpec {
@@ -22669,6 +22740,11 @@ export interface VocabularyDelivery {
   capped: number;
 }
 
+export interface ExtractionOffer {
+  types_accepted: number;
+  offered_per_input: number;
+}
+
 export interface NamespaceListOntologyOutput {
   audience?: string | null;
   entries: OntologyEntry[];
@@ -22676,6 +22752,8 @@ export interface NamespaceListOntologyOutput {
   namespace: string;
   derived_max_path?: number | null;
   delivery?: VocabularyDelivery | null;
+  extraction?: ExtractionOffer | null;
+  section_warnings?: TermWarning[];
 }
 
 export interface NamespaceMarkSeenInput {
@@ -22687,6 +22765,36 @@ export interface NamespaceMarkSeenInput {
 export interface NamespaceMarkSeenOutput {
   namespace: string;
   seen_at: string; // date-time
+}
+
+export interface NamespaceOntologyVerbsInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  namespace: string;
+  limit?: number;
+  stored_form_of?: string[];
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OntologyVerb {
+  stored: string;
+  facts: number;
+  memories: number;
+}
+
+export interface NamespaceOntologyVerbsOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  verbs?: OntologyVerb[];
+  truncated?: boolean;
+  stored_forms?: Record<string, string>;
+  skipped?: "not_memory" | null;
 }
 
 export interface NamespaceRetrievalDefaults {
@@ -22760,7 +22868,7 @@ export interface NamespaceRegisterInput {
   review_policy?: "off" | "independent" | null;
   /** Who may change a memory a person pinned or verified: `off` (the default), any writer, or `people`, only a person on their own call. Under `people` an agent, a s */
   memory_protection?: "off" | "people" | null;
-  /** Whether Loom expires memories here on its own once a day: '' (the default) does not, `misleading` expires those agents reported as misleading at least twice and */
+  /** Whether Loom expires memories here daily; left out keeps the stored choice, the empty string turns it off, `misleading` expires those agents reported as mislead */
   clean_up_auto?: "" | "misleading" | "misleading_and_unused" | null;
   /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
   archived_on?: string | null;
@@ -22867,6 +22975,7 @@ export interface NamespaceRegisterOntologyOutput {
   entry?: OntologyEntry | null;
   sha256?: string;
   written?: boolean;
+  layer_effect?: "follows" | "copies" | null;
 }
 
 export interface NamespaceSnapshotOutput {
@@ -23042,6 +23151,34 @@ export interface NamespaceSearchCategoriesOutput {
   results: CategoryHit[];
 }
 
+export interface NamespaceSetInheritedOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts" | "inherit_memory_facts";
+  if_match_sha256?: string | null;
+  dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface NamespaceSetInheritedOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts" | "inherit_memory_facts";
+  entry: OntologyEntry;
+  previous: OntologyEntry;
+  written: boolean;
+  consequence: string;
+  folds?: string[];
+  dry_run?: boolean;
+}
+
 export interface NamespaceSnapshotInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -23135,6 +23272,7 @@ export interface TryEntry {
   usage_notes?: string | null;
   code_refs?: string[] | null;
   transitive?: boolean | null;
+  cardinality?: "" | "one" | "many" | null;
   inverse?: string | null;
   direction?: string | null;
   authority_class?: "" | "strong" | "lead" | null;
@@ -23204,6 +23342,7 @@ export interface NamespaceTryOntologyOutput {
   capped?: number;
   budget_tokens?: number;
   preview?: TryPreview | null;
+  layer_effect?: "follows" | "copies" | null;
 }
 
 export interface NamespaceTuneInput {
@@ -27668,6 +27807,35 @@ export interface TrackerSimilarOutput {
   namespaces?: string[];
 }
 
+export interface StoreSpec {
+  /** The namespaces whose documents it reads. */
+  read_namespaces: string[];
+  /** Per family (issue, change): kind and address template. */
+  kinds?: Record<string, FamilySpec> | null;
+  /** Item column -> the facet field that holds it. */
+  columns?: Record<string, string> | null;
+  /** Edge type -> the link relation that holds it. */
+  relations?: Record<string, string> | null;
+  /** Derived tables by contract name. */
+  tables?: Record<string, DerivedTable>;
+}
+
+export interface FamilySpec {
+  /** The source kind that writes them. */
+  kind: string;
+  /** The address template, e.g. github://{container}/issues/{number}. */
+  address: string;
+}
+
+export interface DerivedTable {
+  /** The family whose items the rows come from. */
+  family: "issue" | "change";
+  /** A facet field: one row per value of it. */
+  explode?: string | null;
+  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  columns?: Record<string, string>;
+}
+
 export interface TrackerSourceNamespaceSpec {
   /** qa-<team>; standard or restricted. */
   namespace: string;
@@ -27693,18 +27861,22 @@ export interface TrackerSourceAddInput {
   org: string;
   /** Source name: 2–32 lower-case letters, digits, - or _. */
   name: string;
-  /** ClickHouse host (a URL is accepted; only the host is kept). */
-  host: string;
+  /** ClickHouse host (a URL is accepted; only the host is kept). Required for store external. */
+  host?: string;
   /** HTTPS port (8443 on ClickHouse Cloud). */
   port?: number;
   /** TLS. */
   secure?: boolean;
-  /** The database holding the contract views. */
-  database: string;
-  /** A READ-ONLY user (SELECT on the views and system.columns). */
-  user: string;
+  /** The database holding the contract views. Required for store external. */
+  database?: string;
+  /** A READ-ONLY user (SELECT on the views and system.columns). Required for store external. */
+  user?: string;
   /** Stored encrypted at rest; never returned. */
-  password: string;
+  password?: string;
+  /** external: a ClickHouse database holding the record contract; loom: Loom's own documents, facets and links of the namespaces store_spec names. */
+  store?: "external" | "loom";
+  /** For store loom: the namespaces, kinds, facet columns, relations and derived tables the binding reads; only read_namespaces is required. */
+  store_spec?: StoreSpec | null;
   /** The tracker namespaces reading this source. */
   namespaces: TrackerSourceNamespaceSpec[];
   /** Per logical table (github_issues, github_prs, edges, …): the team's table (`source`) and, per logical column, an expression over its columns — a column name, {l */
@@ -27738,6 +27910,8 @@ export interface TrackerSourceAddOutput {
   written?: boolean;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
+  store?: "external" | "loom";
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceCheckInput {
@@ -27769,6 +27943,7 @@ export interface TrackerSourceCheckOutput {
   id_basis?: "upstream_id" | "source_id" | "";
   id_note?: string;
   dangling_edges?: DanglingEdges | null;
+  store?: "external" | "loom";
 }
 
 export interface TrackerSourceInspectInput {
@@ -27879,6 +28054,10 @@ export interface TrackerSourceSetMappingInput {
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
+  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  store?: "external" | "loom" | null;
+  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  store_spec?: StoreSpec | null;
 }
 
 export interface TrackerSourceSetMappingOutput {
@@ -28686,12 +28865,14 @@ export type OpName =
   | "namespace.list_mine"
   | "namespace.list_ontology"
   | "namespace.mark_seen"
+  | "namespace.ontology_verbs"
   | "namespace.register"
   | "namespace.register_category"
   | "namespace.register_ontology"
   | "namespace.restore"
   | "namespace.rollback"
   | "namespace.search_categories"
+  | "namespace.set_inherited_ontology"
   | "namespace.snapshot"
   | "namespace.summary"
   | "namespace.taxonomy"
@@ -29293,12 +29474,14 @@ export interface OpMap {
   "namespace.list_mine": { input: NamespaceListMineInput; output: NamespaceListMineOutput };
   "namespace.list_ontology": { input: NamespaceListOntologyInput; output: NamespaceListOntologyOutput };
   "namespace.mark_seen": { input: NamespaceMarkSeenInput; output: NamespaceMarkSeenOutput };
+  "namespace.ontology_verbs": { input: NamespaceOntologyVerbsInput; output: NamespaceOntologyVerbsOutput };
   "namespace.register": { input: NamespaceRegisterInput; output: NamespaceRegisterOutput };
   "namespace.register_category": { input: NamespaceRegisterCategoryInput; output: NamespaceRegisterCategoryOutput };
   "namespace.register_ontology": { input: NamespaceRegisterOntologyInput; output: NamespaceRegisterOntologyOutput };
   "namespace.restore": { input: NamespaceRestoreInput; output: NamespaceRestoreOutput };
   "namespace.rollback": { input: NamespaceRollbackInput; output: NamespaceRollbackOutput };
   "namespace.search_categories": { input: NamespaceSearchCategoriesInput; output: NamespaceSearchCategoriesOutput };
+  "namespace.set_inherited_ontology": { input: NamespaceSetInheritedOntologyInput; output: NamespaceSetInheritedOntologyOutput };
   "namespace.snapshot": { input: NamespaceSnapshotInput; output: NamespaceSnapshotOutput };
   "namespace.summary": { input: NamespaceSummaryInput; output: NamespaceSummaryOutput };
   "namespace.taxonomy": { input: NamespaceTaxonomyInput; output: NamespaceTaxonomyOutput };
@@ -29900,12 +30083,14 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "namespace.set_inherited_ontology", group: "namespace", method: "setInheritedOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.snapshot", group: "namespace", method: "snapshot", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.summary", group: "namespace", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.taxonomy", group: "namespace", method: "taxonomy", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30409,11 +30594,13 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_list_mine": "namespace.list_mine",
   "loom_namespace_list_ontology": "namespace.list_ontology",
   "loom_namespace_mark_seen": "namespace.mark_seen",
+  "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
   "loom_namespace_register": "namespace.register",
   "loom_namespace_register_category": "namespace.register_category",
   "loom_namespace_register_ontology": "namespace.register_ontology",
   "loom_namespace_rollback": "namespace.rollback",
   "loom_namespace_search_categories": "namespace.search_categories",
+  "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
   "loom_namespace_summary": "namespace.summary",
   "loom_namespace_taxonomy": "namespace.taxonomy",
   "loom_namespace_try_ontology": "namespace.try_ontology",

@@ -342,6 +342,12 @@ TURN_STATE_LEASE_WAIT_S = 30.0  # not a setting: each holder reads or writes a f
 # On a workers pod, a source turned less than this share of the sync interval ago is
 # skipped: another pod (or a leader of the previous build) ran it.
 _DUE_SHARE = 0.5  # not a setting: the pods' passes interleave within one interval
+# not a setting: the archive import leg time one sync pass gives its turns, one leg at a
+# time across its concurrent turns, so the other sources of the pass keep their share.
+ARCHIVE_LEG_MAX_S = 300.0
+# not a setting: the leg time one request worker pass gives its turns, so a sync request's
+# turn still starts within a minute behind an import.
+ARCHIVE_PROMPT_LEG_MAX_S = 30.0
 # Uploaded files the extractor reads from their bytes, by the store's type.
 _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["pdf"]: "pdf",
@@ -627,6 +633,9 @@ class TurnResult:
     # read through), which the turn's revalidation pass reads through too: in memory
     # only, never in the sync state.
     upstream: Any = field(default=None, repr=False)
+    # A leg made progress a later turn goes on with (an archive import): a request this
+    # turn settles leaves no idle hold, as a turn that wrote a document does. Not stored.
+    continues: bool = False
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -815,6 +824,14 @@ class PassResult:
         self.cut_reason = self.cut_reason or bound
 
 
+@dataclass(slots=True)
+class LegTime:
+    """Seconds a pass's archive import legs may still spend. An object on `Pass`, so each
+    turn's copy of the pass (`_turn_pass`) spends the same seconds."""
+
+    left: float = 0.0
+
+
 @dataclass
 class Pass:
     """What every turn of one pass shares: the time budget, per uploaded format whether an
@@ -833,6 +850,11 @@ class Pass:
     unwatched: set[UUID] = field(default_factory=set)
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
     profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
+    # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
+    # ARCHIVE_LEG_MAX_S for the sync pass, its mirrored phase included,
+    # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
+    # runs no leg.
+    leg_time: LegTime = field(default_factory=LegTime)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -879,7 +901,11 @@ async def run_sync(
     freshness from the states it read (`source_freshness.publish`). The mining leg reads
     only the sources whose turn ran on this process."""
     result = PassResult()
-    run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_turn))
+    run = Pass(
+        budget=_budget(),
+        left=int(settings.knowledge_source_sync_documents_per_turn),
+        leg_time=LegTime(ARCHIVE_LEG_MAX_S),
+    )
     deployment_wide = leader.runs_deployment_part()
     if deployment_wide:
         # An admin's delete request goes first, before the backlog of changed files and
@@ -928,7 +954,7 @@ async def run_sync(
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
         # rest of the pass's own budget, and their document bound is their own.
-        await _sync_mirrored(mirrored, details, run.budget, result)
+        await _sync_mirrored(mirrored, details, run, result)
     order, rest, lately = _queue([s for s in usable if not _mirrored(s)], details)
     result.left_to_others |= lately
     result.sources = len(order) + len(mirrored)
@@ -1078,8 +1104,8 @@ async def _sync_order(
 
 def _turn_pass(run: Pass) -> Pass:
     """A turn's own document budget over the pass's shared time budget, formats,
-    pass id and unwatched workers: `replace` is shallow, so those are the same objects,
-    and a number on `Pass` is the turn's own."""
+    pass id, unwatched workers and leg time: `replace` is shallow, so those are the same
+    objects, and a number on `Pass` is the turn's own."""
     return dataclasses.replace(run, left=int(settings.knowledge_source_sync_documents_per_turn))
 
 
@@ -1091,7 +1117,7 @@ def _after(order: list[KnowledgeSource], i: int, rest: list[KnowledgeSource]) ->
 async def _sync_mirrored(
     mirrored: list[KnowledgeSource],
     details: dict[str, dict[str, Any]],
-    whole: PassBudget,
+    whole: Pass,
     result: PassResult,
 ) -> None:
     """The mirrored sources start work in the first quarter of the pass under their own
@@ -1100,10 +1126,12 @@ async def _sync_mirrored(
     too: a source whose turns keep ending incomplete (one with more changed files than
     the bound) keeps its request, and going first on it would starve the rest. Up to
     `knowledge_source_worker_turn_concurrency` worker copy turns run at once; a native
-    mirrored source's turn runs alone, once those in flight finish."""
+    mirrored source's turn runs alone, once those in flight finish. Their archive import
+    legs spend the pass's leg time, as the namespace sources' do."""
     run = Pass(
-        budget=whole.phase(1 - _MIRROR_SHARE),
+        budget=whole.budget.phase(1 - _MIRROR_SHARE),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
+        leg_time=whole.leg_time,
     )
 
     def synced_at(src: KnowledgeSource) -> str:
@@ -4149,7 +4177,7 @@ async def _write_state(
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
         stamp = current.get("state_value", "")
-        if turn.changed or turn.removed:
+        if turn.changed or turn.removed or turn.continues:
             detail.pop("request_idle_at", None)
         if turn.complete:
             # A change made after this listing is stamped later than anything it saw.
@@ -4221,11 +4249,12 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
     ended ok and neither wrote nor retired a document holds the source's next prompt
     turn for a sync interval (`prompt_not_before`): requests that concern none of its
     documents start one turn per interval. The hold is left as it is by every other
-    turn, ended by one that wrote or retired a document, and never set once another
-    request was made during the turn, which only a person's request can be."""
+    turn, ended by one that wrote or retired a document or left a leg's work for the next
+    turn (`continues`), and never set once another request was made during the turn,
+    which only a person's request can be."""
     if again:
         detail["requested_at"] = source_ops._request_stamp()
-    if turn.status == "ok" and not (turn.changed or turn.removed):
+    if turn.status == "ok" and not (turn.changed or turn.removed or turn.continues):
         detail["request_idle_at"] = now
 
 

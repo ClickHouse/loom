@@ -20,6 +20,7 @@ the whole hits are committed (`server.transport.reply_shaping`).
 from __future__ import annotations
 
 from collections.abc import Collection
+from functools import cache
 from typing import Any
 
 from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
@@ -91,10 +92,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # another time, whose answer alone carries them); what says which span of the text it
 # holds and how the read continues (`cut` holds the one continuation); its
 # `source_class`, by which the prompt fence tells the text of a document copied from
-# outside Loom (`prompt_fence.fence_untrusted`); with `fresh`, what the source read now;
-# with `links`, the graph and what says how it was read (`applied`, `ignored_args`,
-# `namespaces_unread_count`); and the audience the answer was served for
-# (`AudienceEcho`), which an item does not carry, as it carries no links.
+# outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
+# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
+# what the source read now; with `links`, the graph and what says how it was read
+# (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
+# served for (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
     {
         "found",
@@ -102,6 +104,9 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "source_uri",
         "namespace",
         "source_class",
+        "audience_label",
+        "machine_authored",
+        "_meta",
         "replaced_by",
         "your_draft",
         "draft",
@@ -149,11 +154,22 @@ def resolve_names(
     return frozenset(asked) | always
 
 
+@cache
+def wire_names(model_cls: type[BaseModel]) -> frozenset[str]:
+    """The names `model_cls` serves its fields under, which `fields` names: a field's alias
+    where the model serializes by alias (`_meta` for `meta`), its attribute name otherwise."""
+    by_alias = model_cls.model_config.get("serialize_by_alias", False)
+    return frozenset(
+        (info.serialization_alias or name) if by_alias else name
+        for name, info in model_cls.model_fields.items()
+    )
+
+
 def resolve(
     model_cls: Any, fields: list[str] | None, *, always: frozenset[str]
 ) -> frozenset[str] | None:
-    """`resolve_names` against the fields of `model_cls`."""
-    return resolve_names(model_cls.model_fields, fields, always=always)
+    """`resolve_names` against the names `model_cls` serves (`wire_names`)."""
+    return resolve_names(wire_names(model_cls), fields, always=always)
 
 
 def project(data: dict[str, Any], keep: frozenset[str] | None) -> dict[str, Any]:

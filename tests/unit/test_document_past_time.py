@@ -84,7 +84,9 @@ def _head(
     )
 
 
-def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
+def _passage(
+    now: datetime, version: int, revision: int, source_class: str = "asserted"
+) -> dict[str, Any]:
     return {
         "chunk_idx": 0,
         "content": "text",
@@ -94,6 +96,7 @@ def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
         "user_id": "-",
         "hidden_reason": "",
         "hidden": 0,
+        "source_class": source_class,
     }
 
 
@@ -174,6 +177,21 @@ async def test_a_read_by_revision_answers_todays_description(
     block = got.history_coverage
     assert block is not None and block.todays == ["access"]
     assert "title" not in str(block.kinds[0].reason) and "title" not in block.summary.lower()
+
+
+async def test_an_earlier_revision_names_the_class_its_passages_were_written_with(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of an earlier revision, answered as its passages, labels them with
+    the class the head row holds now rather than the class they were written with."""
+    _revisions(now, monkeypatch, 60.0, source_class="imported")
+    stamp = _stamp(now, 60.0)
+    written = AsyncMock(return_value=[_passage(now, stamp, 1, source_class="derived")])
+    monkeypatch.setattr(past_store, "passages_of_revision", written)
+    whole, passages = await _by_revision(2), await _by_revision(1)
+    assert (whole.as_recorded, whole.source_class) == ("exact", "imported")
+    assert (passages.as_recorded, passages.source_class) == ("identified", "derived")
+    assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "derived"
 
 
 async def test_a_read_that_finds_no_passages_names_only_access_as_todays(

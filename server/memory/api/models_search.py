@@ -1019,7 +1019,8 @@ class _MemorySearchHit(
     # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
     # for one session, branch or person, else `everywhere`. Only on a scoped hit.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for; only on a branch hit.
+    # The branch a branch row is kept for, as on memory.get; only on a branch hit whose
+    # tag is a branch name in a line's form.
     fact_branch: str = ""
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.

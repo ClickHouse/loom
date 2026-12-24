@@ -268,11 +268,11 @@ def test_a_candidate_that_fixes_one_case_and_breaks_another_reads_failed(
     assert _results(url, admin, base, sha, "billing/plans/pro")["state"] == "missing"
     assert _results(url, admin, base, sha, "shipping/eta") == _NOT_COVERED
 
-    # the audit row names no case and no configuration value
+    # the audit row names the key, and no content hash, case or configuration value
     rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
-    assert sha in recorded and KEY in recorded
+    assert KEY in recorded and sha not in recorded
     # (`refund-window` is also the tail of the memory key, so the other two ids are read)
     for text in ("card-number", "old-window", "scripted", "1 of 1"):
         assert text not in recorded, text
@@ -582,11 +582,11 @@ def test_results_for_a_document_revision_read_satisfied(
     # and a key of the suite holds no set of the document's
     assert _results(url, admin, base, sha)["state"] == "missing"
 
-    # the audit row names the address under `source_uri`, no key, case or value
+    # the audit row names the address under `source_uri`, no content hash, key, case or value
     rows = _submissions(url, admin, base)
     assert len(rows) == 1
     recorded = str(rows[0])
-    assert sha in recorded and POLICY in recorded and "source_uri" in recorded
+    assert POLICY in recorded and "source_uri" in recorded and sha not in recorded
     for text in ("memory_key", "card-number", "old-window", "scripted", "1 of 1"):
         assert text not in recorded, text
 

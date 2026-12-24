@@ -17,7 +17,7 @@ import pytest
 
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.api.models_kinds import kind_state
-from server.memory.app import after_write
+from server.memory.app import after_write, read_receipts
 from server.memory.app import for_file as mff
 from server.memory.app.read_receipts import records_receipts
 from server.memory.domain import (
@@ -29,8 +29,12 @@ from server.memory.domain import (
 )
 from server.memory.domain.decision_schema import FAILURE_TAG
 from server.memory.domain.fact_scope import ServeLine
-from server.memory.domain.read_receipts import MEMORY
+from server.memory.domain.read_receipts import MEMORY, receipts
 from tests.unit import receipt_fakes
+from tests.unit import test_dispute_mark as mark_tests
+from tests.unit.test_definition_disputes import NINETY, THIRTY
+
+namespace = mark_tests.namespace  # the fixture: a namespace's definitions
 
 
 class _CH:
@@ -2635,3 +2639,145 @@ async def test_a_hit_names_its_row_s_class_so_a_copied_row_is_fenced_over_mcp(
         "<<data matched_files 0a1b2c3d>>\nsrc/a.cpp\n<</data 0a1b2c3d>>"
     ]
     assert own == out.hits[1].model_dump()
+
+
+# --- a disputed definition ------------------------------------------------------------------
+
+
+def _definition(state: dict[str, Any], key: str, **over: Any) -> dict[str, Any]:
+    """The definition under `key`, saved for the whole namespace, as the file read has it."""
+    head = state["heads"][key]
+    held = {
+        "memory_id": head.memory_id,
+        "memory_type": "definition",
+        "agent": "-",
+        "version": head.version,
+    }
+    return _row(key, json.dumps(head.value), **(held | over))
+
+
+@pytest.mark.asyncio
+async def test_a_disputed_definition_reads_what_its_search_hit_reads(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.for_file` or a file's listing reads another dispute for a
+    definition saved for the whole of the addressed namespace than `memory.search` reads
+    for the same revision, names no other claim, or leaves the other claim a hit's
+    guidance carries out of the answer's receipt items, whether the block prints the
+    hit's row or not."""
+    mark_tests._put(namespace, (mark_tests.A, THIRTY))
+    mark_tests._put(namespace, (mark_tests.B, NINETY), version=3)
+    searched = await mark_tests.searched(namespace, mark_tests.A)
+    assert searched.dispute == "unresolved" and searched.definition_dispute is not None
+
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([_definition(namespace, mark_tests.A)]))
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.cpp")
+    bag = read_receipts._Bag()
+    token = read_receipts._notes.set(bag)
+    try:
+        out = await mff.handle_memory_for_file(asked)
+    finally:
+        read_receipts._notes.reset(token)
+    [hit] = out.hits
+    assert mark_tests.dispute_fields(hit.use_guidance) == mark_tests.dispute_fields(searched)
+    [other] = out.model_dump()["hits"][0]["use_guidance"]["definition_dispute"]["others"]
+    assert (other["memory_key"], other["version"]) == (mark_tests.B, 3)
+    # the printed row, then the other claim its guidance carries, at the claim's version
+    served = receipts(read_receipts.for_file_items(asked, out), bag.paired())
+    assert [(item.namespace, item.key, noted.version) for item, noted in served] == [
+        ("n", mark_tests.A, 1),
+        ("n", mark_tests.B, 3),
+    ]
+    # `hits` serves the guidance of a row the block does not print, and its other claim
+    unprinted = out.model_copy(update={"printed": []})
+    claims = read_receipts.for_file_items(asked, unprinted)
+    assert [(item.namespace, item.key, item.version) for item in claims] == [("n", mark_tests.B, 3)]
+
+    [listed], _skipped = await mff.listing_rows(asked)
+    assert hit.use_guidance is not None
+    assert listed["use_guidance"] == hit.use_guidance.model_dump()
+
+
+@pytest.mark.asyncio
+async def test_a_printed_definition_keeps_its_revision_beside_a_later_claim_of_its_key(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file read selects two definitions of one name, and the first is written
+    again before they are compared: the second's guidance carries the first's new head.
+    Fails when the receipt names the first key at the later revision alone, though the
+    block printed the text of the earlier one."""
+    a, b = mark_tests.A, mark_tests.B
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    rows = [_definition(namespace, a), _definition(namespace, b)]
+    later = {**THIRTY, "body": "Signed in during the last 45 days."}
+    mark_tests._put(namespace, (a, later), version=2)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH(rows))
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.cpp")
+    bag = read_receipts._Bag()
+    token = read_receipts._notes.set(bag)
+    try:
+        out = await mff.handle_memory_for_file(asked)
+    finally:
+        read_receipts._notes.reset(token)
+    assert sorted(row.memory_key for row in out.printed) == [a, b]
+    guidance = {hit.memory_key: hit.use_guidance for hit in out.hits}
+    assert guidance[a] is not None and guidance[a].dispute == "unknown"  # its head moved on
+    assert guidance[b] is not None and guidance[b].definition_dispute is not None
+    carried = guidance[b].definition_dispute.others
+    assert [(other.memory_key, other.version) for other in carried] == [(a, 2)]
+    served = receipts(read_receipts.for_file_items(asked, out), bag.paired())
+    assert sorted((item.key, noted.version) for item, noted in served) == [(a, 1), (a, 2), (b, 1)]
+
+
+@pytest.mark.asyncio
+async def test_the_decisions_of_a_path_compare_no_definition(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decisions_for_paths` serves each row's line and text and no guidance. Fails when
+    a definition tagged `decision` among them costs a comparison no answer serves, or
+    when the same row is not compared by a read that serves its guidance."""
+    from server.memory.app import code_link_reads, code_plane_reads
+
+    async def readable(_org: str, asked: set[str]) -> set[str]:
+        return asked
+
+    mark_tests._put(namespace, (mark_tests.A, THIRTY), (mark_tests.B, NINETY))
+    row = _definition(namespace, mark_tests.A, tags=["decision"], namespace="n")
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([dict(row)]))
+    found = await code_plane_reads.decisions_for_paths("o", "n", ["src/a.cpp"], limit=5)
+    assert [r["memory_key"] for r in found.served] == [mark_tests.A]
+    assert namespace["order"] == []
+
+    asked = MemoryForFileInput(org="o", namespace="n", path="src/a.cpp")
+    [listed], _skipped = await mff.listing_rows(asked)
+    assert listed["use_guidance"]["dispute"] == "unresolved"
+    assert namespace["order"] == ["located", "names", "heads", "exceptions"]
+
+
+@pytest.mark.asyncio
+async def test_a_definition_outside_the_addressed_namespace_keeps_unknown(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a file read compares a row of another namespace than the one it
+    addresses, a definition saved for one agent, or any row of a read that addresses
+    none: each keeps `unknown` and sends no mark statement."""
+
+    async def _states(_org: str, found: list[dict[str, Any]]) -> list[str]:
+        return ["unknown"] * len(found)
+
+    monkeypatch.setattr(mff, "guidance_code_states", _states)
+    monkeypatch.setattr(mff, "guidance_source_states", _states)
+    mark_tests._put(namespace, (mark_tests.A, THIRTY), (mark_tests.B, NINETY))
+    rows = [
+        _definition(namespace, mark_tests.A, namespace="elsewhere"),
+        _definition(namespace, mark_tests.A, namespace="n", agent="agent-1"),
+    ]
+    await mff.guided_file_rows("o", rows, namespace="n")
+    unaddressed = [_definition(namespace, mark_tests.A, namespace="n")]
+    await mff.guided_file_rows("o", unaddressed)
+    for row in (*rows, *unaddressed):
+        use = row["use_guidance"]
+        assert use.dispute == "unknown" and use.definition_dispute is None
+        assert "dispute_unknown" in use.reasons
+    assert namespace["order"] == []

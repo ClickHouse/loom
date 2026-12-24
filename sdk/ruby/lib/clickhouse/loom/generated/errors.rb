@@ -205,6 +205,11 @@ module ClickHouse
       CODE = "BAD_SHA"
     end
 
+    # `BAD_STORE_SPEC`: Server code
+    class BadStoreSpec < Error
+      CODE = "BAD_STORE_SPEC"
+    end
+
     # `BAD_TIME`: Server code
     class BadTime < Error
       CODE = "BAD_TIME"
@@ -878,6 +883,11 @@ module ClickHouse
     # `NOT_BUILT`: Server code
     class NotBuilt < Error
       CODE = "NOT_BUILT"
+    end
+
+    # `NOT_EXTERNAL`: Server code
+    class NotExternal < Error
+      CODE = "NOT_EXTERNAL"
     end
 
     # `NOT_FOUND`: Server code
@@ -1682,6 +1692,7 @@ module ClickHouse
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
+      "BAD_STORE_SPEC" => BadStoreSpec,
       "BAD_TIME" => BadTime,
       "BATCH_CONFLICT" => BatchConflict,
       "BATCH_NOT_STARTED" => BatchNotStarted,
@@ -1817,6 +1828,7 @@ module ClickHouse
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_A_WORKSTREAM" => NotAWorkstream,
       "NOT_BUILT" => NotBuilt,
+      "NOT_EXTERNAL" => NotExternal,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NOT_PROTECTED" => NotProtected,
