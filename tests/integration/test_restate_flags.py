@@ -68,7 +68,7 @@ async def _ch_connected():
 def _agent(control_plane_url: str, mint_test_token: Any, namespace: str) -> Any:
     from loom import Agent
 
-    tok = mint_test_token(org=ORG, namespaces=[namespace], roles=["admin"])
+    tok = mint_test_token(org=ORG, namespaces=[namespace], roles=["admin"], subject="itest@loom")
     return Agent(org=ORG, namespace=namespace, agent="t", base_url=control_plane_url, api_key=tok)
 
 

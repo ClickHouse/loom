@@ -3630,8 +3630,12 @@ The To decide tabs, in order:
   that exact memory. A key starting with `hint:` also identifies a memory.
   **Swap A and B** changes which memory the decision applies to.
   **Keep A** retires the memories flagged against A. **Allow both** keeps
-  both claims. If A has more than one open conflict, check **Other memories
-  named by A** before confirming **Keep A in all conflicts** or **Allow all**.
+  both claims. Open **Other memories named by A** to see which other claims
+  a decision can affect. **Keep A in all conflicts** retires the memories
+  still flagged against A. **Allow all** can also save exceptions for earlier
+  conflicts that have already been settled. This also applies to **Both still
+  hold** on a restatement. Only pairs with two different, nonempty keys can
+  have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live
   conflict still names it.

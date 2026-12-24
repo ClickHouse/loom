@@ -99,6 +99,7 @@ import { forgetShared, readAfterDecision, shared } from "../../lib/sharedReads";
 import { listReviewQueue } from "../../api/reviewQueue";
 import { memoryReadLimits } from "../../lib/readScope";
 import { useRowNav } from "../../lib/useRowNav";
+import { drawnRows, MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import {
   acceptAdds,
   deleteAdds,
@@ -1175,6 +1176,35 @@ function comparisonLabel(row: ConflictRow, other?: ConflictRow): string {
   return text && text !== preview(other) ? `${row.memory_key} “${text}”` : `${row.memory_key} (ID ${row.memory_id})`;
 }
 
+function RelatedMemories({ ids, byId }: { ids: string[]; byId: ReadonlyMap<string, ConflictRow> }) {
+  const [open, setOpen] = useState(false);
+  const { list, shown, moreLabel, showMore } = useShowMore(ids, MORE_SHOWN, {
+    key: (id) => id,
+    rows: (root) => drawnRows(root, "data-peer"),
+  });
+  return (
+    <details className="mt-2" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <Summary>Other memories named by A ({fmtInt(ids.length)})</Summary>
+      {open && (
+        <>
+          <ul ref={list} className="m-0 mt-2 space-y-1 pl-5">
+            {shown.map((id) => (
+              <li key={id} data-peer={id}>
+                <MemoryKey memoryId={id} memKey={byId.get(id)?.memory_key} />
+              </li>
+            ))}
+          </ul>
+          {moreLabel && (
+            <Link component="button" type="button" size="sm" onClick={showMore}>
+              {moreLabel}
+            </Link>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
+
 /** Only a verified update of the same fact can retire another memory in bulk. */
 function whyReviewPair(
   target: ConflictRow,
@@ -1385,6 +1415,7 @@ function ConflictsPanel() {
           type="secondary"
           disabled={busy || loadingMore || loadingResolver}
           onClick={() => {
+            focusViewHeading();
             setBulkResults(null);
             setRows(null);
             setReload((n) => n + 1);
@@ -1732,7 +1763,7 @@ function ConflictsPanel() {
   // The server settles every open conflict of A. A named peer may be on a later
   // page or already settled, so distinguish references from confirmed conflicts.
   const alsoWith = [...new Set(current.conflict_with)].filter((id) => id && id !== current.memory_id && id !== peerId);
-  const multiple = !cut && !restate && (alsoWith.length > 0 || current.conflict_with_hidden === true);
+  const multiple = !cut && (alsoWith.length > 0 || current.conflict_with_hidden === true);
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
   // The server's count is cached for a minute; it is never less than the conflicts on hand.
   const held = total === null ? null : Math.max(total, queued.length);
@@ -1764,10 +1795,10 @@ function ConflictsPanel() {
     } else if (multiple) {
       const keep = decision === "revise";
       const yes = await confirmAction({
-        title: keep ? "Keep A in all its open conflicts?" : "Allow all of A’s open conflicts?",
+        title: keep ? "Keep A in all its open conflicts?" : "Keep all these memories?",
         message: keep
           ? `Keeping ${current.memory_key} retires every memory still flagged against it, including any outside this comparison.`
-          : `This keeps ${current.memory_key} and the other memories. It records exceptions for every active memory A names, including earlier conflicts that are already settled.`,
+          : `This keeps ${current.memory_key} and the other memories. Loom saves exceptions only for active pairs with two different, nonempty keys. This can include earlier conflicts that are already settled.`,
         confirmLabel: keep ? "Keep A in all conflicts" : "Allow all",
       });
       if (!yes || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -1906,7 +1937,6 @@ function ConflictsPanel() {
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
-                    aria-label={`Keep ${comparisonLabel(s.target, s.peer)} and retire ${comparisonLabel(s.peer, s.target)}`}
                     checked={bulkSelected.has(s.key)}
                     disabled={busy || !!resolveReason}
                     onChange={(e) =>
@@ -1920,6 +1950,9 @@ function ConflictsPanel() {
                   />
                   <span className="text-sm">
                     Select update · Resolver confidence {(s.confidence * 100).toFixed(1)}%
+                  </span>{" "}
+                  <span className="sr-only">
+                    Keep {comparisonLabel(s.target, s.peer)} and retire {comparisonLabel(s.peer, s.target)}
                   </span>
                 </label>
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
@@ -1988,27 +2021,28 @@ function ConflictsPanel() {
         {multiple && (
           <div className="mb-3 text-sm">
             <p className="m-0">
-              This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged
-              against it.
+              {restate
+                ? "Keeping both can also create exceptions for earlier conflicts. Check the other memories named by A."
+                : "This decision applies to all open conflicts involving A. Keeping A retires every memory still flagged against it."}
             </p>
             {current.conflict_with_hidden && <p className="m-0">Some related memories are outside your access.</p>}
             {alsoWith.length > 0 && (
-              <details
+              <RelatedMemories
                 key={JSON.stringify([identity.org, identity.namespace, selectedPair, current.memory_id])}
-                className="mt-2"
-              >
-                <Summary>Other memories named by A ({fmtInt(alsoWith.length)})</Summary>
-                <ul className="m-0 mt-2 space-y-1 pl-5">
-                  {alsoWith.map((id) => (
-                    <li key={id}>
-                      <MemoryKey memoryId={id} memKey={byId.get(id)?.memory_key} />
-                    </li>
-                  ))}
-                </ul>
-              </details>
+                ids={alsoWith}
+                byId={byId}
+              />
             )}
           </div>
         )}
+        {!multiple &&
+          !cut &&
+          peerKey !== undefined &&
+          (!current.memory_key || !peerKey || current.memory_key === peerKey) && (
+            <p className="m-0 mb-3 text-sm">
+              You can keep both memories. A saved exception requires two different, nonempty keys.
+            </p>
+          )}
         {suggestionsAsked && !historyIncomplete && other && !restate && !suggestions.has(selectedPair) && (
           <p className="m-0 mb-3 text-sm">
             {manual.get(selectedPair) ??

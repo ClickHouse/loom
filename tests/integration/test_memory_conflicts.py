@@ -172,6 +172,7 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "revise"
+    assert "At least one other memory shares this key" in suggestion["rationale"]
     assert "Compare their sources and dates" in suggestion["rationale"]
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written

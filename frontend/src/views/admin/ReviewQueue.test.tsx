@@ -815,11 +815,17 @@ describe("ReviewQueue", () => {
     });
     seed("ns-a", "admin");
     const user = userEvent.setup();
-    render(<ReviewQueue />);
+    render(
+      <main id="main">
+        <ReviewQueue />
+      </main>,
+    );
     await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await screen.findByText("Resolver update suggestions", {}, WAIT);
-    const change = screen.getByRole("checkbox", { name: "Keep a and retire b" }).closest("li")!;
+    const change = screen
+      .getByRole("checkbox", { name: "Select update · Resolver confidence 99.0% Keep a and retire b" })
+      .closest("li")!;
     expect(within(change).getByText("Keep")).toBeVisible();
     expect(within(change).getByText("Retire")).toBeVisible();
     expect(within(change).getByRole("button", { name: "Open memory a" })).toBeVisible();
@@ -858,6 +864,10 @@ describe("ReviewQueue", () => {
     expect(getMemoryById).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Reason for the decision" })).toHaveValue("");
     expect(listConflicts).toHaveBeenCalledTimes(1);
+    screen.getByRole("button", { name: "Refresh conflicts" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2), WAIT);
   }, 20000);
 
   it("distinguishes same-key memories without including a withheld value", async () => {
@@ -964,7 +974,7 @@ describe("ReviewQueue", () => {
       }
       await screen.findByText("Resolver update suggestions", {}, WAIT);
       expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-      expect(screen.getByRole("checkbox", { name: "Keep style “spaces” and retire style “tabs”" })).toBeVisible();
+      expect(screen.getByRole("checkbox", { name: /Keep style “spaces” and retire style “tabs”/ })).toBeVisible();
       await user.click(screen.getByRole("button", { name: "Select this page" }));
       await user.click(screen.getByRole("button", { name: "Accept selected" }));
       await waitFor(
@@ -2124,6 +2134,50 @@ describe("ReviewQueue", () => {
     expect(container.querySelector('time[datetime="2026-12-15T10:00:00.000Z"]')).toBeNull();
   });
 
+  it("only promises exceptions for pairs with different keys when allowing several memories", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        { ...conflict("style"), version: 30, conflict_with: ["same", "id-style_v2"] },
+        { ...conflict("style"), memory_id: "same", version: 20, conflict_with: ["id-style"] },
+        { ...conflict("style_v2"), version: 10, conflict_with: ["id-style"] },
+      ],
+      next_before_version: null,
+    });
+    vi.mocked(resolveConflict).mockReset();
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    confirmAction.mockResolvedValueOnce(false);
+    await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/different, nonempty keys.*already settled/) }),
+    );
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
+
+  it("loads the other memory links only on demand and focuses the last page", async () => {
+    const others = Array.from({ length: 51 }, (_, i) => `peer-${i}`);
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [
+        { ...conflict("style"), version: 30, conflict_with: ["id-other", ...others] },
+        { ...conflict("other"), version: 20, conflict_with: ["id-style"] },
+      ],
+      next_before_version: null,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    const summary = await screen.findByText("Other memories named by A (51)", {}, WAIT);
+    const region = within(summary.closest("details")!);
+    expect(region.queryAllByRole("button", { hidden: true })).toHaveLength(0);
+    await user.click(summary);
+    const more = await region.findByRole("button", { name: "Show 1 more" }, WAIT);
+    expect(region.getAllByRole("listitem")).toHaveLength(50);
+    await user.click(more);
+    expect(region.getAllByRole("listitem")).toHaveLength(51);
+    await waitFor(() => expect(region.getByRole("button", { name: /Related memory peer-50/ })).toHaveFocus());
+  });
+
   // Fails when a decision on a memory in two conflicts takes both off with nothing said: the
   // queue names the other conflict first, and both lines go.
   it("says a decision settles every conflict of its memory, and takes each line off", async () => {
@@ -2150,7 +2204,7 @@ describe("ReviewQueue", () => {
     ).toEqual(["t/a and t/b", "t/a and t/c"]);
     expect(screen.getByText(/This decision applies to all open conflicts involving A/)).toBeVisible();
     await user.click(screen.getByText("Other memories named by A (1)"));
-    expect(screen.getByRole("button", { name: "Open memory t/c" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Open memory t/c" }, WAIT)).toBeVisible();
     confirmAction.mockResolvedValueOnce(false);
     await user.click(screen.getByRole("button", { name: "Keep A in all conflicts" }));
     expect(confirmAction).toHaveBeenCalledWith(
@@ -3553,6 +3607,28 @@ describe("ReviewQueue", () => {
         WAIT,
       );
       expect(screen.queryByRole("button", { name: "Both still hold" })).toBeNull();
+    });
+
+    it("asks before allowing a restatement that still names an earlier peer", async () => {
+      vi.mocked(listConflicts).mockResolvedValue({
+        rows: [restater([OTHER, SUCCESSOR])],
+        next_before_version: null,
+      });
+      vi.mocked(useRestates).mockReturnValue(flagged(false, [OTHER, SUCCESSOR]));
+      vi.mocked(resolveConflict).mockReset();
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      expect(await screen.findByText(/Keeping both can also create exceptions/, {}, WAIT)).toBeVisible();
+      await user.click(screen.getByText("Other memories named by A (1)"));
+      expect(await screen.findByRole("button", { name: /Open Related memory x-0000/ }, WAIT)).toBeVisible();
+      expect(screen.queryByText(/Keeping A retires/)).toBeNull();
+      confirmAction.mockResolvedValueOnce(false);
+      await user.click(screen.getByRole("button", { name: "Both still hold" }));
+      expect(confirmAction).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("already settled") }),
+      );
+      expect(resolveConflict).not.toHaveBeenCalled();
     });
 
     it("a restater flagged against another memory too keeps the three decisions and shows the note", async () => {
