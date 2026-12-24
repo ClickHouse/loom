@@ -324,6 +324,10 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"
     ),
+    "server/knowledge/app/source_sync_notion_workspace.py::t.objects": (
+        "one sync turn's window of at most _OBJECTS_KEPT objects read by id, gone when the"
+        " turn ends"
+    ),
     "server/memory/app/decision_cascade.py::_SEEN": (
         "the lineage worker's last backfill of each namespace, at most SEEN_MAX: a dropped"
         " one costs one extra backfill"

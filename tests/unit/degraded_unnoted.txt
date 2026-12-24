@@ -636,6 +636,7 @@ server/memory/app/loom_search/plan.py::_tracker::1                              
 server/memory/app/move.py::_redirect_source::1                                         write
 server/memory/app/move_to_team.py::_index::1                                           write  # the search document of a note moved to the team: the move stands and answers, the failure is logged, and the row is queued for the embedding worker
 server/memory/app/names_replaced.py::_refresh::1                                       logged_only_nonanswer  # the replaced-decision list's build, behind the reads in its own context: a failed first build is kept unread, which _namespace_marks notes as names_replaced_unread, a list held before still answers, and the build is due again after REFRESH_S
+server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at what the request's time left; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
 server/memory/app/namespace_types.py::get_type_config::1                               settings
