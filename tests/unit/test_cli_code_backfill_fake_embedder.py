@@ -1,7 +1,9 @@
 """`loom code backfill` embeds with the fake embedder only under `--allow-fake-embedder`,
 whichever flag asks for the vectors: `--embed` embeds each file as it indexes, and
 `--phase embed` fills the stored stubs. The fake's vectors rank by character overlap, so
-both spellings refuse with one message and exit 2 before the run embeds anything."""
+both spellings refuse and exit 2 before the run embeds anything, each with the remedy
+that works for it: the embed phase fills only the stubs indexed under the embedder that
+is set."""
 
 from __future__ import annotations
 
@@ -18,11 +20,20 @@ _SPELLINGS = pytest.mark.parametrize(
     "spelling", [{"embed": True}, {"phase": "embed"}], ids=["embed-flag", "embed-phase"]
 )
 
-_REFUSAL = (
+_REFUSED = (
     "refusing to backfill with the fake embedder 'fake-ngram-8': the vectors would be "
     "unusable. Set LOOM_EMBEDDING_MODEL to a real embedder (local, or a hosted model with "
-    "its key) or pass --allow-fake-embedder for a dev run.\n"
+    "its key)"
 )
+# What each spelling prints after the shared start.
+_REMEDY = {
+    "embed": " or pass --allow-fake-embedder for a dev run.\n",
+    "phase": (
+        "; the embed phase fills only the stubs indexed under the embedder that is set, so "
+        "index again with --embed if the index was built under the fake one. Or pass "
+        "--allow-fake-embedder for a dev run.\n"
+    ),
+}
 
 
 def _world(
@@ -50,11 +61,11 @@ def test_a_backfill_refuses_to_embed_with_the_fake_embedder(
     capsys: pytest.CaptureFixture[str],
     spelling: dict[str, Any],
 ) -> None:
-    """Fails while `--phase embed` starts the embed phase without the question `--embed`
-    is asked: it exits 0 with the stubs embedded by the fake."""
+    """Fails while `--phase embed` starts the embed phase without asking
+    `_fake_embedder_refusal`: it exits 0 with the stubs embedded by the fake."""
     plan, phases = _world(monkeypatch, tmp_path, FakeNGramEmbedder(dim=8))
     assert _backfill(**spelling) == 2
-    assert capsys.readouterr().err == _REFUSAL
+    assert capsys.readouterr().err == _REFUSED + _REMEDY[next(iter(spelling))]
     assert plan["batches"] == []
     assert phases == []
 

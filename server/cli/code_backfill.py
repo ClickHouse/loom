@@ -472,11 +472,13 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
             return 2
-        # Before the phase reads its first page: a run refused for its embedder records nothing.
-        if refused := _fake_embedder_refusal(args, get_embedder()):
+        org, ns = _identity(args)
+        # Before the phase reads its first page of stubs: a run refused for its embedder
+        # records no pass.
+        if refused := _fake_embedder_refusal(args, get_embedder(), fills_stubs=True):
             print(refused, file=sys.stderr)
             return 2
-        return await _backfill_embed(CodeRepo(), *_identity(args), args)
+        return await _backfill_embed(CodeRepo(), org, ns, args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
@@ -805,18 +807,29 @@ def _repair_refusal(args: argparse.Namespace) -> str:
     return ""
 
 
-def _fake_embedder_refusal(args: argparse.Namespace, embedder: Any) -> str:
+def _fake_embedder_refusal(
+    args: argparse.Namespace, embedder: Any, *, fills_stubs: bool = False
+) -> str:
     """Why the run does not embed with `embedder`, or "": the fake embedder's vectors
     rank by character overlap, so a run stores them only under `--allow-fake-embedder`.
-    `--embed` and `--phase embed` both ask here, so the two answer alike."""
+    `--embed` and `--phase embed` both ask here, so the two refuse alike. `fills_stubs`:
+    the run is the embed phase, which reads the stubs stored under the label of the
+    embedder that is set, so its remedy says that an index built under the fake one is
+    indexed again."""
     if "fake" not in embedder.model_name or getattr(args, "allow_fake_embedder", False):
         return ""
-    return (
+    refused = (
         f"refusing to backfill with the fake embedder {embedder.model_name!r}: "
         "the vectors would be unusable. Set LOOM_EMBEDDING_MODEL to a real "
-        "embedder (local, or a hosted model with its key) "
-        "or pass --allow-fake-embedder for a dev run."
+        "embedder (local, or a hosted model with its key)"
     )
+    if fills_stubs:
+        return refused + (
+            "; the embed phase fills only the stubs indexed under the embedder that is "
+            "set, so index again with --embed if the index was built under the fake one. "
+            "Or pass --allow-fake-embedder for a dev run."
+        )
+    return refused + " or pass --allow-fake-embedder for a dev run."
 
 
 def _is_repair(args: argparse.Namespace) -> bool:
