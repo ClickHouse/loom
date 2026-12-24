@@ -1806,9 +1806,9 @@ and in every scope.
   sooner, or change its type, scope or repository, reopen it as undecided, set it aside or
   label it `high`, which takes it out of search. A use, a conflict mark, a lock, a file, any
   other tag, a higher confidence, a later end, a sensitivity below `high` and a recheck time
-  set, moved or cleared pass. The
-  refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
-  (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+  set, moved or cleared pass. The refusal is 423 `LOCKED`, `reason: "memory_protected"`,
+  with `held_by` (`pin` or `verification`) and `refused_action`, and nothing of the batch is
+  stored.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
