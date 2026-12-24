@@ -3107,6 +3107,9 @@ type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
 
+// KnowledgeSourceTraversal is a model used by Loom operations.
+type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
+
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
 type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
@@ -15948,8 +15951,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
-	"memory.pin":                             {{"only_for", ""}, {"stage", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"only_for", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.pin":                             {{"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.set":                             {{"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},

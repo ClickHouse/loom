@@ -1173,11 +1173,11 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                 _discussion(input, row, start),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
-                _facets(input, row),
+                _facets(input, row, output),
             )
             output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
-            # explained over the text the answer serves, the turns it leaves out cut too
+            # judged and explained over the text the answer serves, its cut turns left out
             output.facets, output.facet_explain = facet_reads.item_facets(
                 facets, row, output._hidden_cuts
             )
@@ -1478,12 +1478,22 @@ async def _discussion(
     return found, turn_map
 
 
-async def _facets(input: KnowledgeGetInput, row: DocumentRow) -> facet_reads.FacetsRead | None:
-    """The served row's facet values, with what explains them when asked
+async def _facets(
+    input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput
+) -> facet_reads.FacetsRead | None:
+    """The served row's facet values, with what explains them when asked, and what judges
+    them when `output` leaves hidden passages out or `_without_machine_text` may cut the
+    row's text: with `exclude`, a meeting's or chat's turns, or a machine's whole text
     (`facet_reads.read_facets`). A failed read answers without them, and `degraded` names
     `facets_unread`."""
+    cut = bool(output._hidden_cuts) or (
+        input.machine_authored == "exclude"
+        and bool(discussion_hits.kind_of(row) or ifc.machine_authored(row.author_kind))
+    )
     try:
-        return await facet_reads.read_facets(row, explain=input.explain == "facets")
+        return await facet_reads.read_facets(
+            row, explain=input.explain == "facets", leaves_text_out=cut
+        )
     except Exception as e:  # noqa: BLE001 — a failed facet read must not fail the get
         degradations.partial("knowledge.get", "facets_unread", error_summary(e))
         return None

@@ -1144,6 +1144,7 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
     ) -> MemorySetResult:
         """Write a memory entry.
 
@@ -1240,6 +1241,12 @@ class MemoryClient:
         words>"}`: read the revision from `page.raw["results"][i]["revision"]`
         of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
         set is sent alone, never coalesced.
+
+        `private=True` saves the memory for the person alone, in their own namespace, which
+        the answer names; it is shown to them beside this one. A server that cannot keep it
+        private saves nothing (`AuthInsufficient` with code `PRIVATE_UNAVAILABLE`, 403). One that
+        predates the field stores it where others read it: that raises `PrivateNotKept`,
+        which names where the text is.
         """
         payload = self._set_payload(
             memory_key,
@@ -1266,6 +1273,7 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1396,6 +1404,7 @@ class MemoryClient:
         dry_run: bool = False,
         proposed: bool = False,
         citations: list[Citation] | None = None,
+        private: bool = False,
     ) -> MemorySetOutput:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1429,6 +1438,7 @@ class MemoryClient:
             dry_run=dry_run,
             proposed=proposed,
             citations=citations,
+            private=private,
         )
         return cast("MemorySetOutput", await self._agent.transport.post("/v1/memory.pin", payload))
 

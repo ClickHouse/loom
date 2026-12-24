@@ -4480,7 +4480,8 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private"
         ],
         "promote": [
           "memory_key",
@@ -4629,7 +4630,8 @@
           "relations",
           "dry_run",
           "proposed",
-          "citations"
+          "citations",
+          "private"
         ],
         "set_from_messages": [
           "messages",
@@ -5574,6 +5576,7 @@
     "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "PrivateNotKept",
     "Publication",
     "PublicationError",
     "PublicationSet",

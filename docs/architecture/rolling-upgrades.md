@@ -17372,6 +17372,47 @@ in ClickHouse as before.
      `tests/integration/test_names_replaced_reads.py` check N's side; the mixed-version gate
      does not check this rule.
 
+743. **Private notes** (`377_private_notes_gate.sql`, no statement;
+     `private_notes.PRIVATE_NOTES_MIGRATION`). N saves a `memory.set` or `memory.pin` with
+     `private: true` in the person's own namespace, and cuts what a session repeats of a
+     person's notes before it files the session's text in a team. N-1 ignores the field,
+     names it in `ignored_args` and saves the text in the team's namespace, and it files a
+     session's text whole. So N opens private saves only once every live server runs the
+     migration (`machines.fleet_at_cached`): until then such a call answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
+     leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
+     wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
+     call that reaches N-1 all the same raises the not-applied error of every SDK, which
+     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
+     notes stored: they stay in their owners' own namespaces under the reserved tag
+     `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
+     private note in the team's namespace and files what a session repeats of an old one
+     there. `tests/integration/test_private_notes.py` and
+     `tests/integration/test_private_capture.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+744. **A page store source reads its workspace, with exclusions**
+     (`378_notion_workspace_gate.sql`, no statement;
+     `sources.NOTION_WORKSPACE_MIGRATION`). N-1 knows no `workspace`,
+     `exclude_data_source` or `exclude_creator` item of a `notion` source: it would read
+     such a source as one with no page or database, and a full turn of it would retire
+     every copy the source holds. So an add or update that stores one of these items
+     answers 503 `OVERLOADED` (`retry_after_s` 30) until `machines.fleet_at` says every
+     live process runs the gate migration (a dry run stores nothing and is answered), and
+     no N-1 process is live when the first such row exists. Such a row has no id-list
+     form, so its `kind` column is empty and a build before items never reads it. The
+     sync state keys only N writes (`traversal`, `changes`, `queue`, `checkpoint_at`, the
+     `data_sources` map and the marks in `child_pages` values) belong to workspace
+     sources alone; a page source keeps reading `child_pages` values as before, and an
+     update that drops the workspace item drops the traversal's keys and its
+     `child_pages` map, as does the record of a workspace turn that ran meanwhile. The
+     `sync.traversal` field of `knowledge.source.inspect` is additive: N-1 serves none,
+     and an older SDK ignores it. Rolled back to N-1 with a workspace source stored:
+     replace its workspace item with page and database items, or remove the source,
+     before the rollback.
+     `tests/unit/test_notion_workspace_items.py` checks the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
