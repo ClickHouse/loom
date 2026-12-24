@@ -718,32 +718,29 @@ def test_a_run_with_a_held_lesson_exits_1_with_the_count_and_writes_nothing(
         suite_gate.use_reader(before)
 
 
-@pytest.mark.deleted_value_check
-def test_a_rerun_leaves_out_a_lesson_deleted_in_loom_and_writes_the_rest(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Fails when a second import stops at the write fence, which refuses a whole batch for
-    one lesson deleted since the first, or when it embeds the deleted text again."""
+def _import_run(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Stands in for the stores and the embedder of a whole `import-clickgap` run, and
+    records what the run sent each: `deleted` holds the values the write fence refuses,
+    `dropped` the keys whose vector the publication drops."""
     import server.core.ch as ch_mod
     from server.cli import import_clickgap as cli
     from server.core.hashing import served_row_value
     from server.memory.store import refusals
 
-    deleted: list[Any] = []
-    embedded: list[str] = []
-    written: list[dict[str, Any]] = []
-    verified: list[int] = []
+    run = SimpleNamespace(
+        deleted=[], dropped=set(), embedded=[], written=[], indexed=[], verified=[]
+    )
 
     async def _refused_rows(_ch: Any, rows: Any) -> list[int]:
-        return [at for at, r in enumerate(rows) if served_row_value(r) in deleted]
+        return [at for at, r in enumerate(rows) if served_row_value(r) in run.deleted]
 
     async def _insert(rows: list[dict[str, Any]], **_k: Any) -> None:
         if await _refused_rows(None, rows):
             raise refusals._refused()
-        written.extend(rows)
+        run.written.extend(rows)
 
     async def _embed_many(texts: list[str]) -> list[list[float]]:
-        embedded.extend(texts)
+        run.embedded.extend(texts)
         return [[0.1, 0.2] for _ in texts]
 
     async def _enroll(*_a: Any) -> Any:
@@ -753,10 +750,14 @@ def test_a_rerun_leaves_out_a_lesson_deleted_in_loom_and_writes_the_rest(
         return {}
 
     async def _admitted(rows: list[Any], **_k: Any) -> list[Any]:
-        return rows
+        return [r for r in rows if r["memory_key"] not in run.dropped]
+
+    async def _index(rows: list[Any], **_k: Any) -> int:
+        run.indexed.append([r["memory_key"] for r in rows])
+        return len(rows)
 
     async def _verify(_w: Any, lessons: int) -> bool:
-        verified.append(lessons)
+        run.verified.append(lessons)
         return True
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: SimpleNamespace())
@@ -764,20 +765,51 @@ def test_a_rerun_leaves_out_a_lesson_deleted_in_loom_and_writes_the_rest(
     monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", _no_heads)
     monkeypatch.setattr("server.memory.store.insert_memory_versions", _insert)
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", _admitted)
+    monkeypatch.setattr("server.memory.store.index_late_rows", _index)
     monkeypatch.setattr(refusals, "refused_rows", _refused_rows)
     monkeypatch.setattr(cli, "_clickgap_enroll", _enroll)
     monkeypatch.setattr(cli, "_clickgap_verify", _verify)
+    return run
+
+
+@pytest.mark.deleted_value_check
+def test_a_rerun_leaves_out_a_lesson_deleted_in_loom_and_writes_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a second import stops at the write fence, which refuses a whole batch for
+    one lesson deleted since the first, or when it embeds the deleted text again."""
+    from server.cli import import_clickgap as cli
+    from server.core.hashing import served_row_value
+
+    run = _import_run(monkeypatch)
     args = _args(_export(tmp_path, ((7, "a"), (8, "b"), (9, "c"))), dry_run=False)
     args.batch_size = 2
     assert cli._cmd_import_clickgap(args) == 0
-    assert [r["memory_key"] for r in written] == ["lesson_7", "lesson_8", "lesson_9"]
+    assert [r["memory_key"] for r in run.written] == ["lesson_7", "lesson_8", "lesson_9"]
     assert "left out" not in capsys.readouterr().out
 
-    deleted.append(served_row_value(written[0]))
-    embedded.clear()
-    written.clear()
+    run.deleted.append(served_row_value(run.written[0]))
+    run.embedded.clear()
+    run.written.clear()
     assert cli._cmd_import_clickgap(args) == 0
-    assert [r["memory_key"] for r in written] == ["lesson_8", "lesson_9"]
-    assert embedded == ["b", "c"]
-    assert verified == [3, 2]
+    assert [r["memory_key"] for r in run.written] == ["lesson_8", "lesson_9"]
+    assert run.embedded == ["b", "c"]
+    assert run.verified == [3, 2]
     assert "1 of 3 lessons left out: a deletion refuses their text" in capsys.readouterr().out
+
+
+def test_each_window_s_admitted_vector_rows_are_folded_into_the_bm25_statistics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every window carries the version drawn when the run began, so a later one can land
+    under the refresh watermark, where no pass counts it. Fails when a window's rows are not
+    handed to index_late_rows, or when a row the publication dropped is."""
+    from server.cli import import_clickgap as cli
+
+    run = _import_run(monkeypatch)
+    run.dropped.add("lesson_8")
+    args = _args(_export(tmp_path, ((7, "a"), (8, "b"), (9, "c"))), dry_run=False)
+    args.batch_size = 2
+    assert cli._cmd_import_clickgap(args) == 0
+    assert run.indexed == [["lesson_7"], ["lesson_9"]]
+    assert len({r["version"] for r in run.written}) == 1

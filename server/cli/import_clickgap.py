@@ -889,7 +889,11 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
     from server.cli._ch import disconnect
     from server.core.ch import get_client
     from server.memory.app.provenance import writer_actor
-    from server.memory.store import insert_embedding_rows, insert_memory_versions
+    from server.memory.store import (
+        index_late_rows,
+        insert_embedding_rows,
+        insert_memory_versions,
+    )
 
     async def _run() -> int:
         sqlite_path = args.sqlite
@@ -972,6 +976,8 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             if emb_batch:
                 admitted = await insert_embedding_rows(emb_batch, ch=ch)
                 total_emb += len(admitted)
+                # The version is the run's, so a later window can land under the BM25 watermark.
+                await index_late_rows(admitted, ch=ch)
         _clickgap_print_lessons(w, total_items, total_emb)
 
         await _clickgap_write_entity_vectors(w)

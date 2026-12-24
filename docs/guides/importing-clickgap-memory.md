@@ -41,7 +41,8 @@ while the export holds the text that was rejected; a lesson imported with other 
 none.
 The run replaces the lesson's text, tags, entities and expiry with the export's and sets its
 confidence to 1.0. A lesson that expired in Loom, as `loom memory prune --apply` expires one,
-is imported again.
+is imported again. A lesson stored with its `recall_count` as its score loses that score; if
+it was used or recalled in Loom, the score stands until its next use or recall.
 
 A lesson deleted in Loom is left out, and the run prints how many were: a deletion refuses
 the text it removed for good ([memory consent](../architecture/memory-consent.md)). One whose
@@ -83,7 +84,8 @@ publication lanes to send it to ClickHouse. With no server up, the first batch a
 committed is published once a server starts, and a second run writes the rest.
 
 `--agent` defaults to `clickgap`; `--batch-size` sets rows per ClickHouse insert (default
-1000). The verification block at the end prints, and fails the run (exit 1) on:
+1000). The verification block at the end prints these, and fails the run (exit 1) only on
+wrong-model embedding rows:
 
 - live memory rows against the number of lessons imported;
 - wrong-model embedding rows (must be 0);
@@ -151,7 +153,9 @@ failed search makes the run exit non-zero, gates or not. A run with no computabl
 fails `--min-tau`.
 
 Summaries (`summary → episodic`) are excluded from probes, since they are non-searchable by
-design. `--seed` (default 42) makes the probe sample reproducible; `--concurrency`
+design. Every other lesson of the export can be probed, and one that search does not serve
+counts as a miss: one the import left out, labelled `high`, rejected in Loom or past its
+expiry. `--seed` (default 42) makes the probe sample reproducible; `--concurrency`
 (default 8) bounds concurrent searches.
 
 ## Use suppression memories
