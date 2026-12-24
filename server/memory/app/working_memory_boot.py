@@ -7,10 +7,10 @@ moves".
 
 A tombstone is not copied: no Postgres reader needs the text it keeps. A block whose key
 Postgres cannot store is left out, since no request under the Postgres authority can
-address it. So is one whose label entries it cannot store, which the copy's `::jsonb` cast
-refuses: the block cannot be copied with the label ClickHouse holds, and without its
-removal entries it would reach readers they keep it from. A text it cannot store is copied
-with U+FFFD in its place.
+address it. So is one whose label it cannot store, which the copy's statement refuses:
+the block cannot be copied with the label ClickHouse holds, and without its removal entries
+it would reach readers they keep it from. A text it cannot store is copied with U+FFFD in
+its place.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from server.core import boot_copies, mode_steps, pg
+from server.core import boot_copies, label_scope, mode_steps, pg
 from server.erasure.domain.scopes import Unfinished
 from server.memory.api.models_working_memory import DEFAULT_CHAR_LIMIT, MAX_CHAR_LIMIT
 from server.memory.store import pg_working_memory
@@ -61,7 +61,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             r
             for r in kept
             if not pg_working_memory.unstorable_key(r, r["block_key"])
-            and not pg.unstorable([r.get("input_namespaces"), r.get("reach_removed")])
+            and not pg.unstorable(label_scope.carried(r))
         ]
         if len(storable) < len(kept):
             log.warning(
