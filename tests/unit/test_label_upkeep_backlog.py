@@ -4,7 +4,8 @@ the oldest item's age published once the whole sweep of the orgs is counted; an 
 backlog cannot be read counts nothing and is a failed leg of the pass; the count takes at
 most half of the pass's time, and a sweep it does not finish publishes nothing and goes on
 in the next pass after the last org counted; a sweep left for over an hour starts again;
-a stopped pass stops the count, and the count runs before the recount."""
+a stopped pass stops the count, and the count runs before the recount, whose outcome
+records the backlog of a whole sweep alone."""
 
 from __future__ import annotations
 
@@ -89,7 +90,7 @@ async def test_a_pass_short_of_time_publishes_nothing_and_leaves_the_rest(
     _room(monkeypatch, 3600.0, 3600.0, 1.0)
     world["backlog"] = {"acme": (2, naive_utc_now())}
     # The figures of a part of the orgs would read as a smaller backlog.
-    assert await label_upkeep.backlog_pass() == (2, True)
+    assert await label_upkeep.backlog_pass() == (None, True)
     assert (world["read"], world["published"]) == (["acme"], [])
 
 
@@ -102,7 +103,7 @@ async def test_the_next_pass_goes_on_after_the_last_org_counted(
         "globex": (3, now - timedelta(hours=1)),
     }
     _room(monkeypatch, 3600.0, 3600.0, 1.0)
-    assert await label_upkeep.backlog_pass() == (2, True)
+    assert await label_upkeep.backlog_pass() == (None, True)
     monkeypatch.setattr(label_upkeep.pass_context, "time_left", lambda: 3600.0)
     assert await label_upkeep.backlog_pass() == (5, False)
     assert world["read"] == ["acme", "globex", "initech"]
@@ -119,7 +120,7 @@ async def test_the_count_leaves_the_recount_half_of_the_pass(
     """With 300 s left at its start, the count starts no org once 180 s are left: half the
     pass, and one org's room."""
     _room(monkeypatch, 300.0, 290.0, 200.0, 170.0)
-    assert await label_upkeep.backlog_pass() == (0, True)
+    assert await label_upkeep.backlog_pass() == (None, True)
     assert (world["read"], world["published"]) == (["acme", "globex"], [])
 
 
@@ -150,7 +151,7 @@ async def test_the_backlog_is_counted_before_the_recount(
 ) -> None:
     order: list[str] = []
 
-    async def backlog_pass() -> tuple[int, bool]:
+    async def backlog_pass() -> tuple[int | None, bool]:
         order.append("backlog")
         return 4, False
 
@@ -162,3 +163,32 @@ async def test_the_backlog_is_counted_before_the_recount(
     monkeypatch.setattr(label_upkeep, "_pass", recount)
     done = await label_upkeep.run_pass()
     assert (order, done["awaiting_review"]) == (["backlog", "recount"], 4)
+
+
+@pytest.mark.parametrize("unfinished", [(None, True), (None, False)])
+async def test_a_pass_that_published_no_sweep_records_no_backlog(
+    monkeypatch: pytest.MonkeyPatch, unfinished: tuple[None, bool]
+) -> None:
+    """The items of a part of the orgs, or of none when the orgs could not be read, are no
+    backlog."""
+
+    async def backlog_pass() -> tuple[int | None, bool]:
+        return unfinished
+
+    async def recount() -> dict[str, Any]:
+        return {"orgs": 1, "entries": 0}
+
+    monkeypatch.setattr(label_upkeep, "backlog_pass", backlog_pass)
+    monkeypatch.setattr(label_upkeep, "_pass", recount)
+    assert "awaiting_review" not in await label_upkeep.run_pass()
+
+
+async def test_orgs_that_cannot_be_read_publish_nothing(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def review_orgs() -> list[str]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(label_upkeep.declassify, "review_orgs", review_orgs)
+    assert await label_upkeep.backlog_pass() == (None, False)
+    assert world["published"] == []

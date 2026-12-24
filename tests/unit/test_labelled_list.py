@@ -1,8 +1,9 @@
 """`governance.labelled_list`: each view's role and refusal, the namespaces view that names
 no namespace the caller does not read and counts what waits in a fixed number of
 statements, titles only for rows the caller reads whole and ids that never name a row's
-content, cited items cut to the caller's reads and read from at most 90 days back, a
-declared row's droppable namespaces, and a stable cursor."""
+content, cited items cut to the caller's reads and read from the first write of what each
+row holds, at most 90 days back, a declared row's droppable namespaces, and a stable
+cursor."""
 
 from __future__ import annotations
 
@@ -164,6 +165,7 @@ def _row(i: int, entries: tuple[str, ...], set_id: int) -> store.Selected:
         run="r1",
         writer="ana",
         written_at=datetime(2026, 1, 2, 0, 0, i),
+        first_written_at=datetime(2026, 1, 1),
     )
 
 
@@ -177,8 +179,8 @@ async def test_rows_name_what_the_caller_reads_and_count_the_rest(
     rows = [_row(1, ("legal#0",), 1), _row(2, ("legal#0", "hr#0"), 2)]
     reads: list[str] = []
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": {1: ("legal#0",), 2: ("hr#0", "legal#0")}}
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        return {"team~derived": {1: ("legal#0",), 2: ("hr#0", "legal#0")}}, False
 
     async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
         reads.append("page")
@@ -232,16 +234,16 @@ async def test_the_cited_read_reaches_no_further_back_than_the_lists_bound(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row whose key was first written a year ago reads its write's citations from at
-    most 90 days back; a row written since reads them from its own write."""
+    most 90 days back; a key first written since reads them from its first write."""
     for ns in ("legal", "team"):
         world["reach"][(ns, Role.VIEWER)] = True
     world["reach"][("legal", Role.ADMIN)] = True
     now = naive_utc_now()
-    found = [replace(_row(1, ("legal#0",), 1), written_at=now - timedelta(days=365))]
+    found = [replace(_row(1, ("legal#0",), 1), first_written_at=now - timedelta(days=365))]
     asked: list[datetime] = []
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": {1: ("legal#0",)}}
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        return {"team~derived": {1: ("legal#0",)}}, False
 
     async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
         return found
@@ -256,9 +258,54 @@ async def test_the_cited_read_reaches_no_further_back_than_the_lists_bound(
     await HANDLE(_list("rows"))
     bound = now - timedelta(days=LISTS_DAYS_MAX)
     assert abs((asked[0] - bound).total_seconds()) < 60
-    found[0] = replace(found[0], written_at=now - timedelta(days=2))
+    found[0] = replace(found[0], first_written_at=now - timedelta(days=2))
     await HANDLE(_list("rows"))
     assert asked[1] == now - timedelta(days=2)
+
+
+async def test_a_row_written_again_since_its_write_keeps_its_cited_items(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declassify of another namespace writes the row a version later than the
+    `memory.set` audit row that holds its citations, and writes none of its own: the row
+    still lists them, and no row of the page is older than that version."""
+    for ns in ("legal", "team", "cited"):
+        world["reach"][(ns, Role.VIEWER)] = True
+    world["reach"][("legal", Role.ADMIN)] = True
+    now = naive_utc_now()
+    set_at = now - timedelta(days=10)
+    found = [
+        replace(
+            _row(1, ("legal#0",), 1),
+            written_at=now - timedelta(days=1),
+            first_written_at=set_at - timedelta(seconds=1),
+        )
+    ]
+
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        return {"team~derived": {1: ("legal#0",)}}, False
+
+    async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
+        return found
+
+    async def cited(org: str, targets: Any, **kw: Any) -> dict[Any, Any]:
+        # The audit log holds the row's one `memory.set`, read from `oldest` on.
+        reached = kw["oldest"] - timedelta(minutes=1) <= set_at
+        return {("team", "m1", ""): ("memory:cited/known",)} if reached else {}
+
+    async def heads(org: str, refs: Any, condition: str, params: Any) -> Any:
+        return {("memory", "cited", "known"): _head("loom.memory", "cited", "known", "Known")}
+
+    async def where(params: Any, **kw: Any) -> str:
+        return "scoped"
+
+    monkeypatch.setattr(store, "sets_naming", sets_naming)
+    monkeypatch.setattr(store, "page", page)
+    monkeypatch.setattr(store, "cited", cited)
+    monkeypatch.setattr(store, "heads", heads)
+    monkeypatch.setattr(label_scope, "where", where)
+    (row,) = (await HANDLE(_list("rows"))).rows
+    assert ([d.id for d in row.derived_from], row.derived_from_unreadable) == (["known"], 0)
 
 
 def test_the_cursor_reads_back() -> None:
@@ -300,6 +347,7 @@ def _selected(table: str, key: tuple[str, ...], item_id: str, title: str) -> sto
         run="r1",
         writer="",
         written_at=datetime(2026, 1, 2),
+        first_written_at=datetime(2026, 1, 2),
     )
 
 
@@ -319,8 +367,8 @@ async def test_a_withheld_title_shows_neither_the_block_key_nor_the_address(
         _selected("loom.documents", ("team~derived", "kb://acme/merger.md"), "d" * 64, "Merger"),
     ]
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": {2: ("hr#0", "legal#0")}}
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        return {"team~derived": {2: ("hr#0", "legal#0")}}, False
 
     async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
         return found
@@ -362,8 +410,9 @@ async def test_a_document_of_one_address_in_two_targets_shows_its_own_citations(
         for shadow, digit in (("team~derived", "d"), ("ops~derived", "e"))
     ]
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
-        return {"team~derived": {2: ("hr#0", "legal#0")}, "ops~derived": {2: ("hr#0", "legal#0")}}
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
+        sets = {2: ("hr#0", "legal#0")}
+        return {"team~derived": sets, "ops~derived": sets}, False
 
     async def page(org: str, r: store.Rows, **kw: Any) -> list[store.Selected]:
         return found
@@ -404,13 +453,15 @@ async def test_the_namespaces_view_counts_what_waits_in_one_read_each(
     since = datetime(2026, 1, 2)
     calls: list[str] = []
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+    async def sets_naming(org: str, entries: Any, **kw: Any) -> tuple[dict[str, Any], bool]:
         calls.append("sets")
         assert entries == ["hr#0", "legal#0"]
+        # The review targets' shadows alone.
+        assert sorted(kw["shadows"]) == ["ops~derived", "team~derived"]
         return {
             "team~derived": {7: ("legal#0",), 8: ("hr#0", "legal#0")},
             "ops~derived": {9: ("hr#0",)},
-        }
+        }, False
 
     async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
         calls.append("waiting")

@@ -32,10 +32,11 @@ async def place(
     org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
 ) -> None:
     """Rewrite `row`, a selected row of `target` or its shadow, with `label`, calling
-    `landed` once its new version is stored: a failure of what follows it (the other
-    version's retirement, the relabel of its vectors and chunks, its embedding queue)
-    raises after the row counts as rewritten. A row that moved since the selection is left,
-    and `landed` is not called."""
+    `landed` once its new version is stored: a memory row's supersede of the version under
+    the other name, or a moved row's embedding queue, raises after the row counts as
+    rewritten; a failed relabel of a row's vectors or chunks is logged and leaves them
+    under the old label, served to fewer readers. A row that moved since the selection is
+    left, and `landed` is not called."""
     if row.table == "loom.memory":
         await _memory(org, target, row, label, landed)
     elif row.table == "loom.working_memory":

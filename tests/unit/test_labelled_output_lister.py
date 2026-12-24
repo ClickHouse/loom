@@ -5,7 +5,8 @@ one per run with a Declared complete write since its last review, for the target
 and declassify-role holders, a run of '' included; nothing for anyone else, for a caller
 under the bot rules or for a target that does not ask. The backlog counts the items the
 lister lists, whoever reviews them: none for a set of a person's entry alone or of an
-earlier incarnation's."""
+earlier incarnation's. The label sets are read for the review targets' shadows alone, and
+a read at its bound answers `capped`."""
 
 from __future__ import annotations
 
@@ -49,9 +50,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def review_names(org: str) -> ReviewNames:
         return state["names"]
 
-    async def sets_naming(org: str, entries: Any) -> dict[str, dict[int, tuple[str, ...]]]:
+    async def sets_naming(
+        org: str, entries: Any, *, shadows: Any = None
+    ) -> tuple[dict[str, dict[int, tuple[str, ...]]], bool]:
+        state["shadows_read"] = sorted(shadows)
         held = {i: e for i, e in state["sets"].items() if set(e) & set(entries)}
-        return {"team~derived": held} if held else {}
+        found = {"team~derived": held} if held and "team~derived" in shadows else {}
+        return found, state.get("sets_cut", False)
 
     async def waiting_runs(org: str, sets: Any) -> tuple[dict[Any, datetime], bool]:
         read = set(sets.get("team~derived", ()))
@@ -177,6 +182,29 @@ async def test_a_waiting_read_at_its_bound_answers_capped(world: dict[str, Any])
     assert (total, capped, len(entries)) == (1, True, 1)
 
 
+async def test_a_label_set_read_at_its_bound_answers_capped(
+    world: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    world["reach"].update({("legal", Role.VIEWER): True, ("legal", Role.ADMIN): True})
+    world["reach"][("team", Role.VIEWER)] = True
+    world["waiting"] = {("r1", 7): SINCE}
+    world["sets_cut"] = True
+    total, capped, _ = await labelled_list.labelled_outputs_waiting("acme", "legal", 50, None)
+    assert (total, capped) == (1, True)
+    with caplog.at_level("INFO", logger=labelled_list.log.name):
+        assert await labelled_list.backlog("acme") == (1, SINCE)
+    assert "counted to its read bound" in caplog.text
+
+
+async def test_the_backlog_reads_the_label_sets_of_the_review_shadows_alone(
+    world: dict[str, Any],
+) -> None:
+    world["names"] = replace(world["names"], shadowed=frozenset({"team", "ops"}))
+    world["waiting"] = {("r1", 7): SINCE}
+    assert await labelled_list.backlog("acme") == (1, SINCE)
+    assert world["shadows_read"] == ["team~derived"]
+
+
 class _Client:
     def __init__(self, answer: list[dict[str, Any]] | None = None) -> None:
         self.seen: list[tuple[str, dict[str, Any], bool]] = []
@@ -231,6 +259,31 @@ async def test_the_waiting_runs_of_every_shadow_are_one_statement_a_table(
         # The longest waiting first, one past the bound.
         assert "ORDER BY since, namespace, run, label_set_id LIMIT {cap:UInt32}" in sql
         assert params["cap"] == store.WAITING_MAX + 1
+
+
+async def test_the_label_sets_read_is_one_past_its_bound_in_the_shadows_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {"namespace": "team~derived", "label_set_id": i, "input_namespaces": ["legal#0"]}
+        for i in range(3)
+    ]
+    client = _Client(rows)
+    monkeypatch.setattr(store.ch, "get_client", lambda: client)
+    monkeypatch.setattr(store.pg, "enabled", lambda: False)
+    monkeypatch.setattr(store, "SETS_NAMING_MAX", 2)
+    sets, cut = await store.sets_naming("acme", ["legal#0"], shadows={"team~derived"})
+    assert (sorted(sets["team~derived"]), cut) == ([0, 1], True)
+    ((sql, params, sequential),) = client.seen
+    assert "AND namespace IN {shadows:Array(String)}" in sql and "LIMIT {cap:UInt32}" in sql
+    assert (params["shadows"], params["cap"], sequential) == (["team~derived"], 3, True)
+    # With no shadows named, every shadow's sets; with an empty set of them, no read.
+    client.seen.clear()
+    assert (await store.sets_naming("acme", ["legal#0"]))[1] is True
+    ((sql, params, _),) = client.seen
+    assert "/*shadows*/" not in sql and "shadows" not in params
+    assert await store.sets_naming("acme", ["legal#0"], shadows=()) == ({}, False)
+    assert len(client.seen) == 1
 
 
 async def test_the_waiting_runs_past_the_bound_keep_the_longest_waiting(

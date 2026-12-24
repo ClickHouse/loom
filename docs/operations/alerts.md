@@ -1215,7 +1215,11 @@ last read it (`loom.governance.labelled_awaiting_review_oldest_s`;
 `loom.governance.labelled_awaiting_review` counts the items). An item is one run's rows
 labelled with a namespace, or one run's Declared complete writes, in a target whose
 settings ask for review (`declassify_review`)
-([labels](../architecture/labels.md#declassify)).
+([labels](../architecture/labels.md#declassify)). A memory row or a block waits from its
+latest version's write, so one written again since, by a declassify of another of its
+label namespaces among others, waits from that write. The gauges are reported for an
+hour after the pass last counted every org; while a count takes longer, the alert has no
+data.
 
 Find it on the dashboard under Review queue → Labelled outputs, where a holder of the
 label namespace's declassify role, or the target's admin, sees Waiting for review.

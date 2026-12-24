@@ -9,7 +9,8 @@ read with sequential consistency: what a confirm hashes and rewrites is what eve
 holds. Under the Postgres memory authority, memory heads, working-memory blocks and document
 heads are read from Postgres, which holds them: a rewrite holds each row to the version its
 head shows. The lists decide nothing and read with the default settings, but the reads of
-what waits for review read with sequential consistency (`waiting_runs`, `declared_runs`).
+the label sets a confirm moves rows to and of what waits for review read with sequential
+consistency (`sets_naming`, `waiting_runs`, `declared_runs`).
 
 A row's id never names its content: a memory's `memory_id`, a document's address hash (the
 SHA-256 of its `source_uri`) and a working-memory block's hash of its key, so a list can
@@ -65,12 +66,14 @@ BLOCK_ID_PG: Final = (
 @dataclass(frozen=True, slots=True)
 class Table:
     """A labelled table a declassification rewrites: its rows' kind, the columns beside
-    `org` that name one row (namespace first), its rows' id, title, revision, live and
-    written-time terms (a version's write, not its key's first one), and the column each
-    filter field matches (None: no row of the table can match it). Postgres holds each
-    under its authority (`_PG_TABLES`). The census of labelled reads
-    (`tests/unit/label_reads.py`) reads `table` as what every statement over `TABLES`
-    reads."""
+    `org` that name one row (namespace first), its rows' id, title, revision, live,
+    written-time and first-written terms, and the column each filter field matches (None:
+    no row of the table can match it). A row's written time is its version's write; its
+    first write is that of what the row holds, which no later version moves: a memory's or
+    a block's key (`created_at`, carried by each version), a document's revision
+    (`ingested_at`, carried by its relabel). Postgres holds each under its authority
+    (`_PG_TABLES`). The census of labelled reads (`tests/unit/label_reads.py`) reads
+    `table` as what every statement over `TABLES` reads."""
 
     table: str
     kind: ItemKind
@@ -80,6 +83,7 @@ class Table:
     revision_sql: str
     live_sql: str
     written_sql: str
+    first_written_sql: str
     writer_sql: str
     columns: Mapping[str, str | None]
 
@@ -100,6 +104,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             revision_sql="0",
             live_sql="tombstoned_at IS NULL",
             written_sql="updated_at",
+            first_written_sql="created_at",
             writer_sql="actor",
             columns={"tags": "tags", "source_class": "source_class", "writer": "actor"},
         ),
@@ -112,6 +117,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             revision_sql="0",
             live_sql="tombstoned_at IS NULL",
             written_sql="updated_at",
+            first_written_sql="created_at",
             writer_sql="''",
             columns={"tags": None, "source_class": None, "writer": None},
         ),
@@ -124,6 +130,7 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
             revision_sql="revision",
             live_sql="superseded_at IS NULL",
             written_sql="ingested_at",
+            first_written_sql="ingested_at",
             writer_sql="actor",
             columns={"tags": "tags", "source_class": "source_class", "writer": "actor"},
         ),
@@ -170,8 +177,8 @@ class Selector:
 @dataclass(frozen=True, slots=True)
 class Selected:
     """One selected row: its table, the columns that name it, its version and revision, its
-    id and title, its label columns, the run it was derived in, its writer and when it was
-    written."""
+    id and title, its label columns, the run it was derived in, its writer, when its version
+    was written and when what it holds was first written (`Table`)."""
 
     table: str
     key: tuple[str, ...]
@@ -184,6 +191,7 @@ class Selected:
     run: str
     writer: str
     written_at: datetime
+    first_written_at: datetime
     revision: int = 0
 
     @property
@@ -245,7 +253,8 @@ def select_sql(t: Table, condition: str) -> str:
     return f"""
 SELECT {key}, {t.id_column} AS item_id, substring({t.title_sql}, 1, {TITLE_MAX}) AS title,
        version, {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
-       derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at
+       derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
+       {t.first_written_sql} AS first_written_at
 {t.source}
 WHERE org = {{org:String}} AND namespace IN ({{target:String}}, {{shadow:String}})
   AND (hasAny(input_namespaces, {{entries:Array(String)}})
@@ -309,6 +318,7 @@ def _selected(t: Table, r: Mapping[str, Any]) -> Selected:
         run=str(r.get("derived_from_run") or ""),
         writer=str(r.get("writer") or ""),
         written_at=r["written_at"],
+        first_written_at=r["first_written_at"],
         revision=int(r.get("revision") or 0),
     )
 
@@ -316,15 +326,16 @@ def _selected(t: Table, r: Mapping[str, Any]) -> Selected:
 @dataclass(frozen=True, slots=True)
 class _PgTable:
     """How `select` reads a table Postgres holds under its memory authority: the clause it
-    reads it from, its label and live terms, written-time term (and whether it is naive
-    UTC text), the selected columns, the term each filter field matches (absent: no row
-    can match it) and the term a lapsed selection holds a row to (`{v}` the bound
-    entries)."""
+    reads it from, its label and live terms, written-time and first-written terms (and
+    whether they are naive UTC text), the selected columns, the term each filter field
+    matches (absent: no row can match it) and the term a lapsed selection holds a row to
+    (`{v}` the bound entries)."""
 
     source: str
     label: str
     live: str
     written: str
+    first_written: str
     naive: bool
     columns: Mapping[str, str]
     field: Mapping[str, str]
@@ -355,6 +366,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             label=_ROW_HELD,
             live="row->>'tombstoned_at' IS NULL",
             written="coalesce(row->>'updated_at', row->>'created_at')::timestamp",
+            first_written="(row->>'created_at')::timestamp",
             naive=True,
             columns={"id": "memory_id::text", "title": "memory_key", "revision": "0", **_ROW_LABEL},
             field=_ROW_FIELDS,
@@ -365,6 +377,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             label="(input_namespaces && $3::text[] OR reach_removed && $4::text[])",
             live="TRUE",  # a deleted block leaves no row
             written="updated_at",
+            first_written="created_at",
             naive=False,
             columns={
                 "id": BLOCK_ID_PG,
@@ -386,6 +399,7 @@ _PG_TABLES: Final[Mapping[str, _PgTable]] = MappingProxyType(
             label=_ROW_HELD,
             live="NOT deleted AND row->>'superseded_at' IS NULL",
             written="(row->>'ingested_at')::timestamp",
+            first_written="(row->>'ingested_at')::timestamp",
             naive=True,
             columns={
                 "id": "encode(sha256(convert_to(source_uri, 'UTF8')), 'hex')",
@@ -453,7 +467,7 @@ async def _select_pg(
         f" version, {columns['revision']} AS revision, {columns['entries']} AS input_namespaces,"
         f" {columns['removals']} AS reach_removed, {columns['set']} AS label_set_id,"
         f" {columns['run']} AS derived_from_run, {columns['writer']} AS writer,"
-        f" {spec.written} AS written_at"
+        f" {spec.written} AS written_at, {spec.first_written} AS first_written_at"
         f" {spec.source} WHERE org = $1 AND namespace = ANY($2::text[])"
         f" AND {' AND '.join(terms)} ORDER BY {key} LIMIT {bind(cap)}",
         *args,
@@ -767,38 +781,51 @@ async def write_heads(
 
 # --- Label sets -------------------------------------------------------------------------
 
-_SETS_NAMING_SQL: Final = f"""
+_SETS_NAMING_SQL: Final = """
 SELECT namespace, label_set_id, input_namespaces
 FROM loom.label_sets FINAL
-WHERE org = {{org:String}} AND hasAny(input_namespaces, {{entries:Array(String)}}) AND removed = 0
+WHERE org = {org:String} AND hasAny(input_namespaces, {entries:Array(String)}) AND removed = 0
+  /*shadows*/
 ORDER BY namespace, label_set_id
-LIMIT {SETS_NAMING_MAX}
+LIMIT {cap:UInt32}
 """
-_SETS_NAMING_PG: Final = f"""
+_SETS_NAMING_PG: Final = """
 SELECT namespace, label_set_id, input_namespaces
 FROM loom.label_sets
 WHERE org = $1 AND input_namespaces && $2::text[] AND NOT removed
+  AND ($3::text[] IS NULL OR namespace = ANY($3::text[]))
 ORDER BY namespace, label_set_id
-LIMIT {SETS_NAMING_MAX}
+LIMIT $4
 """
 
 
-async def sets_naming(org: str, entries: Sequence[str]) -> dict[str, dict[int, tuple[str, ...]]]:
-    """The org's live label sets that hold one of `entries`, by shadow and set id."""
-    if not entries:
-        return {}
+async def sets_naming(
+    org: str, entries: Sequence[str], *, shadows: Collection[str] | None = None
+) -> tuple[dict[str, dict[int, tuple[str, ...]]], bool]:
+    """The org's live label sets that hold one of `entries`, in `shadows` when given, by
+    shadow and set id, and whether there were more than `SETS_NAMING_MAX` (the first by
+    shadow and id are answered). Read with sequential consistency: a confirm writes the sets
+    it moves rows to, and the lists are read again right after it."""
+    if not entries or (shadows is not None and not shadows):
+        return {}, False
+    names = None if shadows is None else sorted(shadows)
+    cap = SETS_NAMING_MAX + 1
     if pg.enabled():
-        rows = await pg.fetch_rows(_SETS_NAMING_PG, org, list(entries))
+        rows = await pg.fetch_rows(_SETS_NAMING_PG, org, list(entries), names, cap)
     else:
-        with ch.query_tag("governance.labelled.sets"):
-            rows = await ch.get_client().query_all(
-                _SETS_NAMING_SQL, {"org": org, "entries": list(entries)}
-            )
+        params: dict[str, Any] = {"org": org, "entries": list(entries), "cap": cap}
+        where = ""
+        if names is not None:
+            params["shadows"] = names
+            where = "AND namespace IN {shadows:Array(String)}"
+        sql = _SETS_NAMING_SQL.replace("/*shadows*/", where)
+        with ch.query_tag("governance.labelled.sets"), ch.sequential_reads():
+            rows = await ch.get_client().query_all(sql, params)
     out: dict[str, dict[int, tuple[str, ...]]] = {}
-    for r in rows:
+    for r in rows[:SETS_NAMING_MAX]:
         set_id = set_ids.u64(int(r["label_set_id"]))
         out.setdefault(str(r["namespace"]), {})[set_id] = tuple(r["input_namespaces"] or ())
-    return out
+    return out, len(rows) > SETS_NAMING_MAX
 
 
 # --- Labelled rows ----------------------------------------------------------------------
@@ -849,7 +876,8 @@ def _page_sql(t: Table, where: str) -> str:
 SELECT {", ".join(t.key)}, {t.id_column} AS item_id,
        substring({t.title_sql}, 1, {TITLE_MAX}) AS title, version,
        {t.revision_sql} AS revision, input_namespaces, reach_removed, label_set_id,
-       derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at
+       derived_from_run, {t.writer_sql} AS writer, {t.written_sql} AS written_at,
+       {t.first_written_sql} AS first_written_at
 {t.source}
 WHERE org = {{org:String}} AND {where} AND {t.live_sql}
   AND ({t.written_sql}, {{tname:String}}, namespace, {t.id_column})
@@ -862,7 +890,8 @@ LIMIT {{cap:UInt32}}
 _BLOCKS_PG: Final = f"""
 SELECT {", ".join(TABLES["loom.working_memory"].key)}, {BLOCK_ID_PG} AS item_id,
        left(block_key, {TITLE_MAX}) AS title, version, 0 AS revision, input_namespaces,
-       reach_removed, label_set_id, derived_from_run, '' AS writer, updated_at AS written_at
+       reach_removed, label_set_id, derived_from_run, '' AS writer, updated_at AS written_at,
+       created_at AS first_written_at
 FROM loom.working_memory
 WHERE org = $1 AND /*where*/
   AND (updated_at, 'loom.working_memory', namespace, {BLOCK_ID_PG})

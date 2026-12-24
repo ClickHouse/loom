@@ -64,6 +64,9 @@ log = logging.getLogger(__name__)
 NAMESPACES_MAX: Final = 200
 # The audit rows a page of a declared view reads past its rows, for its cursor.
 _RIGHT_AFTER: Final = 1
+# The tables whose rows' writes cite items: a memory's `memory.set`, a document's
+# `knowledge.upsert`.
+_CITING: Final = frozenset({"loom.memory", "loom.documents"})
 
 
 def _refused_label(namespace: str) -> AuthInsufficientError:
@@ -226,7 +229,9 @@ async def _rows(
     the newest first."""
     org, name = input.org, input.namespace
     incarnation = (await namespace_labels.facts(org, [name]))[name].incarnation
-    sets = await store.sets_naming(org, [f"{name}#{incarnation}"])
+    sets, cut = await store.sets_naming(org, [f"{name}#{incarnation}"])
+    if cut:
+        log.info("labelled rows of %s read to the label sets' bound", log_value(name))
     shadows = [s for s in sorted(sets) if await reader.viewer(naming.target_of(s))]
     if not shadows:
         return [], None
@@ -304,15 +309,18 @@ async def _derived(
     their titles, and how many others (unreadable, deleted or never stored), which are
     never named. At most three statements for the page: the writes' audit rows, then one
     title read per item kind."""
-    memory_ids = {r.id for r in rows if r.table == "loom.memory"}
-    uris = {
-        (naming.target_of(r.namespace), r.item_key) for r in rows if r.table == "loom.documents"
-    }
-    if not memory_ids and not uris:
+    citing = [r for r in rows if r.table in _CITING]
+    if not citing:
         return {}
-    targets = {naming.target_of(r.namespace) for r in rows}
-    # The lists' bound: a row whose latest write is older shows none of its cited items.
-    oldest = max(min(to_naive_utc(r.written_at) for r in rows), to_naive_utc(_bound()))
+    memory_ids = {r.id for r in citing if r.table == "loom.memory"}
+    uris = {
+        (naming.target_of(r.namespace), r.item_key) for r in citing if r.table == "loom.documents"
+    }
+    targets = {naming.target_of(r.namespace) for r in citing}
+    # A row's citations are in the audit row of its last `memory.set` or `knowledge.upsert`,
+    # written no earlier than what the row holds was first written: a later version (a
+    # declassify, a lock) writes none. A write before the lists' bound shows none.
+    oldest = max(min(to_naive_utc(r.first_written_at) for r in citing), to_naive_utc(_bound()))
     refs = await store.cited(org, targets, memory_ids=memory_ids, uris=uris, oldest=oldest)
     parsed = {k: [parse_ref(x) for x in v] for k, v in refs.items()}
     wanted: set[tuple[str, str, str]] = set()
@@ -328,7 +336,7 @@ async def _derived(
         )
         heads = await store.heads(org, sorted(wanted), condition, params)
     out: dict[tuple[str, str], tuple[list[DerivedItem], int]] = {}
-    for r in rows:
+    for r in citing:
         target = naming.target_of(r.namespace)
         key = (target, r.id, "") if r.table == "loom.memory" else (target, "", r.item_key)
         items: list[DerivedItem] = []
@@ -492,27 +500,28 @@ async def _labelled_items(
 ) -> tuple[dict[tuple[str, str, str], datetime], bool]:
     """Each (label namespace, target, run) of the live rows of the shadows of `review` under
     a label set that holds the namespace's current incarnation, waiting since the oldest of
-    them under any such set, and whether the read reached its bound: an entry of an earlier
-    incarnation, or a person's, is no item, as no declassification drops it. With a
-    `reader`, only the targets it reads. One label-set read and one statement per table for
-    them all."""
+    them under any such set, and whether a read (of the label sets or of the waiting runs)
+    reached its bound: an entry of an earlier incarnation, or a person's, is no item, as no
+    declassification drops it. With a `reader`, only the targets it reads. One label-set
+    read of the review shadows and one statement per table for them all."""
     facts = await namespace_labels.facts(org, label_namespaces)
-    entry_of = {n: f"{n}#{facts[n].incarnation}" for n in label_namespaces}
-    sets = await store.sets_naming(org, sorted(entry_of.values()))
+    name_of = {f"{n}#{facts[n].incarnation}": n for n in label_namespaces}
+    shadows = [naming.shadow_of(t) for t in review]
+    sets, cut = await store.sets_naming(org, sorted(name_of), shadows=shadows)
     wanted: dict[str, list[int]] = {}
     for shadow, by_id in sorted(sets.items()):
-        target = naming.target_of(shadow)
-        if target in review and (reader is None or await reader.viewer(target)):
+        if reader is None or await reader.viewer(naming.target_of(shadow)):
             wanted[shadow] = sorted(by_id)
     waiting, capped = await store.waiting_runs(org, wanted)
     # A run's rows under two label sets that both hold a namespace are one item of it.
     first: dict[tuple[str, str, str], datetime] = {}
     for (shadow, run, set_id), since in waiting.items():
-        for name, entry in entry_of.items():
-            if entry in sets[shadow][set_id]:
+        for entry in sets[shadow][set_id]:
+            name = name_of.get(entry)
+            if name is not None:
                 item = (name, naming.target_of(shadow), run)
                 first[item] = min(first.get(item, since), since)
-    return first, capped
+    return first, cut or capped
 
 
 async def _declared_entries(

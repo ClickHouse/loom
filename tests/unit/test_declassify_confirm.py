@@ -41,6 +41,7 @@ def _row(i: int) -> store.Selected:
         run="r1",
         writer="ana",
         written_at=datetime(2026, 1, 1),
+        first_written_at=datetime(2026, 1, 1),
     )
 
 
@@ -305,6 +306,7 @@ def test_a_read_receipt_names_the_whole_key_and_the_revision(
         run="",
         writer="",
         written_at=datetime(2026, 1, 1),
+        first_written_at=datetime(2026, 1, 1),
     )
     document = store.Head(
         table="loom.documents",

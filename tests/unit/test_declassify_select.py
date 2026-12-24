@@ -295,6 +295,7 @@ def _row(i: int) -> store.Selected:
         run="r1",
         writer="ana",
         written_at=datetime(2026, 1, 1),
+        first_written_at=datetime(2026, 1, 1),
     )
 
 

@@ -29,7 +29,8 @@ namespaces ask for it, and the age of the oldest, for the
 pass's time, so the recount always has the rest. The gauges publish a whole sweep of the
 orgs or nothing, as a part of the orgs would read as a smaller backlog: a sweep the
 pass's share does not finish is left to the next pass, which goes on after the last org
-it counted, and the pass is behind.
+it counted, and the pass is behind. A sweep left unfinished for over an hour starts
+again, and the gauges are reported for an hour after the last whole sweep.
 """
 
 from __future__ import annotations
@@ -113,12 +114,14 @@ _sweep = _Sweep()
 
 
 async def run_pass() -> dict[str, Any]:
-    """One pass; its outcome is what `_pass` counted. A pass that counted nothing is idle."""
+    """One pass; its outcome is what `_pass` counted, with the backlog of a sweep the pass
+    finished. A pass that counted nothing is idle."""
     with record_pass(WORKER) as rec:
         awaiting, backlog_left = await backlog_pass()
         set_query_tag("label_upkeep.recount")
         done = rec.outcome = await _pass()
-        done["awaiting_review"] = awaiting
+        if awaiting is not None:
+            done["awaiting_review"] = awaiting
         if not done.get("entries") and not backlog_left:
             pass_context.mark_idle()
         elif done.get("left") or backlog_left:
@@ -126,21 +129,22 @@ async def run_pass() -> dict[str, Any]:
     return done
 
 
-async def backlog_pass() -> tuple[int, bool]:
+async def backlog_pass() -> tuple[int | None, bool]:
     """Count the labelled outputs waiting for review in every org whose namespaces ask for
     it (`labelled_list.backlog`), and publish them with the age of the oldest
     (`loom.governance.labelled_awaiting_review`) once every org is counted. The count
     starts no org past `_BACKLOG_SHARE` of the pass's time left: the orgs not reached are
     left to the next pass, which goes on after the last org counted, and the gauges keep
-    their figures until then. An org whose backlog cannot be read counts nothing and is a
-    failed leg of the pass, so an org that keeps failing shows in the worker's failures.
-    Returns the items counted so far, and whether orgs were left for the next pass."""
+    the last whole sweep's figures, reported for an hour after it, until then. An org whose
+    backlog cannot be read counts nothing and is a failed leg of the pass, so an org that
+    keeps failing shows in the worker's failures. Returns the items it published (None
+    when it published none), and whether orgs were left for the next pass."""
     set_query_tag("label_upkeep.backlog")
     try:
         orgs = sorted(await declassify.review_orgs())
     except Exception as e:  # noqa: BLE001 — the recount stands; the gauges wait for the next pass
         log.warning("labelled backlog: the orgs could not be read: %s", error_summary(e))
-        return 0, False
+        return None, False
     sweep = _sweep
     if time.monotonic() - sweep.began > _SWEEP_FRESH_SECONDS:
         sweep.restart()
@@ -156,7 +160,7 @@ async def backlog_pass() -> tuple[int, bool]:
                 len(todo) - i,
                 len(orgs),
             )
-            return sweep.items, True
+            return None, True
         try:
             n, first = await labelled_list.backlog(org)
         except Exception as e:  # noqa: BLE001 — one org's backlog never stops the others'
