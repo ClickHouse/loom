@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 from server.core.diagnostics import public_only
 from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
@@ -78,6 +78,7 @@ _memory_drops: Any = None
 _memory_protected: Any = None
 _links_refused: Any = None
 _vocabulary_reads: Any = None
+_links_derived_evaluations: Any = None
 _links_written: Any = None
 _links_deferred: Any = None
 _link_read_seconds: Any = None
@@ -427,7 +428,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _link_read_cuts
-    global _extractor_matches, _memory_protected
+    global _extractor_matches, _memory_protected, _links_derived_evaluations
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -481,18 +482,28 @@ def _init_memory_instruments(meter: Any) -> None:
     )
 
     # Links refused at write; `reason` is a closed enum (`self_link`, the relation
-    # registry's `relation_unknown`, `relation_retired` and `endpoint_type`, and
-    # `source_unknown`: a mirrored copy no registered source names, not derived).
+    # registry's `relation_unknown`, `relation_retired`, `endpoint_type` and
+    # `derived_relation`, and `source_unknown`: a mirrored copy no registered source
+    # names, not derived).
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
         unit="1",
     )
-    # A links read of `knowledge.get`, by depth.
+    # A links read of `knowledge.get`, by depth, and the walk of one derived rule, by its
+    # path's length and its name (capped per process, `label_cap`; '' for a plain read).
     _link_read_seconds = meter.create_histogram(
         name="loom.links.read",
-        description="Seconds one links read took, by depth",
+        description="Seconds one links read or derived rule walk took, by depth and rule",
         unit="s",
+    )
+    # Derived rule walks by outcome, a closed set: `ok`, `cut` (the node or seed bound
+    # stopped it; a hub left out alone counts as `ok`) and `relation_retired` (a relation
+    # of its path is not accepted).
+    _links_derived_evaluations = meter.create_counter(
+        name="loom.links.derived_evaluations",
+        description="Derived rule walks of a links read, by outcome",
+        unit="1",
     )
     # Links reads cut short, once a read by `reason`: limit (a node's `limit`, or past an
     # item's sorted block), hub (a node not walked through), nodes (the node cap), or
@@ -2951,16 +2962,36 @@ def record_vocabulary_read(read: str, result: str) -> None:
 
 
 @public_only
-def record_link_read(seconds: float, *, depth: int, cuts: Iterable[str] = ()) -> None:
+def record_link_read(
+    seconds: float, *, depth: int, cuts: Iterable[str] = (), rule: str = ""
+) -> None:
     """Record one links read's time by the depth it was asked to walk, clamped to the
-    hops setting (a small whole number), and each reason it was cut for, from a closed
-    set. Never raises."""
+    hops setting (a small whole number), and by `rule` for a derived rule's walk (a
+    capped label, `label_cap.capped`; '' for a links read), and count each reason it was
+    cut for, from a closed set. Never raises."""
     if _link_read_seconds is None or _link_read_cuts is None:
         return
     try:
-        _link_read_seconds.record(float(seconds), attributes={"depth": str(int(depth))})
+        _link_read_seconds.record(
+            float(seconds), attributes={"depth": str(int(depth)), "rule": str(rule)[:64]}
+        )
         for reason in cuts:
             _link_read_cuts.add(1, attributes={"reason": str(reason)})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+DERIVED_OUTCOMES: Final = ("ok", "cut", "relation_retired")
+
+
+@public_only
+def record_derived_evaluation(outcome: str) -> None:
+    """Count one derived rule walk by outcome (`DERIVED_OUTCOMES`; any other is
+    dropped). Never raises."""
+    if _links_derived_evaluations is None or outcome not in DERIVED_OUTCOMES:
+        return
+    try:
+        _links_derived_evaluations.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -39,11 +39,12 @@ ROW_COLUMNS: Final = (
     "transitive",
     "ever_accepted",
     "entity_spec",
+    "derived_json",
 )
 _RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
 _ENTRY = (
     "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
-    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec"
+    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, derived_json"
 )
 
 
@@ -135,15 +136,15 @@ async def read_snapshot(
 ) -> list[dict[str, Any]]:
     """What the ontology cache holds: the accepted and pending entries of every kind, an
     entity type's description cut to `chars` (the extraction prompt shows that much) and
-    its entity spec, a relation verb's transitive flag, and every relation verb whatever
-    its status, so a retired relation still renders stored links. A pending entry is read
-    for the notes a write answers (a pending type or verb); readers of the accepted
-    vocabulary test `status` themselves."""
+    its entity spec, a relation verb's transitive flag and derived rule, and every relation
+    verb whatever its status, so a retired relation still renders stored links. A pending
+    entry is read for the notes a write answers (a pending type or verb); readers of the
+    accepted vocabulary test `status` themselves."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"transitive, {_RELATION}, entity_spec FROM {TABLE} FINAL "
+        f"transitive, {_RELATION}, entity_spec, derived_json FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb') "
         "ORDER BY kind, name",
@@ -162,8 +163,8 @@ async def read_relation_verbs(
     ch = ch or _default_client()
     within, params = ch_params.one_of("namespace", namespaces, "namespaces")
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION} "
-        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
+        f"SELECT namespace, kind, name, status, cardinality, transitive, {_RELATION}, "
+        f"derived_json FROM {TABLE} FINAL WHERE org = {{org:String}} AND {within} "
         "AND kind = 'relation_verb' ORDER BY namespace, name",
         params={"org": org, **params},
     )
@@ -185,8 +186,9 @@ async def read_layers(
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
         f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
-        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, description, "
-        "kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description "
+        "derived_json, multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
+        "description, kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') "
+        "AS description "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb' "

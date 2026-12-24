@@ -1844,11 +1844,20 @@ type DerivedFromIn = wire.DerivedFromIn
 // DerivedFromOut is a model used by Loom operations.
 type DerivedFromOut = wire.DerivedFromOut
 
+// DerivedIn is a model used by Loom operations.
+type DerivedIn = wire.DerivedIn
+
 // DerivedIntoOut is a model used by Loom operations.
 type DerivedIntoOut = wire.DerivedIntoOut
 
 // DerivedRule is a model used by Loom operations.
 type DerivedRule = wire.DerivedRule
+
+// DerivedStepIn is a model used by Loom operations.
+type DerivedStepIn = wire.DerivedStepIn
+
+// DerivedWarning is a model used by Loom operations.
+type DerivedWarning = wire.DerivedWarning
 
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
@@ -4804,6 +4813,12 @@ type ObserveRecordInput = wire.ObserveRecordInput
 
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput = wire.ObserveRecordOutput
+
+// OntologyDerivedRule is a model used by Loom operations.
+type OntologyDerivedRule = wire.OntologyDerivedRule
+
+// OntologyDerivedStep is a model used by Loom operations.
+type OntologyDerivedStep = wire.OntologyDerivedStep
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry

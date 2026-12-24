@@ -86,7 +86,13 @@ class ValidationError(LoomServerError):
     `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
-    with its `field` and every refusal in `refusals`; and nothing was written.
+    with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
+    `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
+    for a rule that would replace a live stored or seed relation or the reverse,
+    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
+    `unknown_relation` or `derived_of_derived` with the path's `field`, and
+    `unknown_facet` for a `project` no source of the namespace declares, naming those
+    that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -135,7 +141,8 @@ class ValidationError(LoomServerError):
     identity or a group, and read as a person through their consented delegation; nothing
     was written. A source's link `profile` (`knowledge.source.add`, `.update`) answers it
     with the `field` at fault, such as `profile.links[0].relation`, and `reason`
-    `relation_unknown`, `relation_retired`, `profile_endpoint_type`, `profile_attribute`,
+    `relation_unknown`, `relation_retired`, `derived_relation` (a derived rule, computed at
+    read and never stored), `profile_endpoint_type`, `profile_attribute`,
     `profile_template`, `person_edges_off` or `rule_id_reserved`, and for its reference
     extractors with the `extractor` too: `extractor_duplicate` for an id two entries take,
     `extractor_default_unknown` for a default Loom does not ship, `extractors_max` (with
@@ -1993,7 +2000,8 @@ class OverloadedError(LoomServerError):
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on or
     changes the attribution opt-out list (its dry run too), a
-    `namespace.register_ontology` that sends a relation field or an entity kind's spec,
+    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
+    kind's spec,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,

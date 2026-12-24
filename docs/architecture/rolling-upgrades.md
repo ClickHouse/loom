@@ -17413,9 +17413,10 @@ in ClickHouse as before.
      `OVERLOADED` (`reason: "rollout_incomplete"`) and saves nothing, the MCP listing
      leaves `private` out and `GET /v1/whoami` says `why: "rollout"`. The cutting does not
      wait for the fleet: N cuts what repeats a note that exists, whatever servers run. A
-     call that reaches N-1 all the same raises the not-applied error of every SDK, which
-     in Python is `PrivateNotKept` and names where the text is. Rolled back to N-1 with
-     notes stored: they stay in their owners' own namespaces under the reserved tag
+     call that reaches N-1 all the same raises in every SDK: `PrivateNotKept` in Python and
+     a `LoomException` with code `PRIVATE_NOT_KEPT` in Java and .NET, which name where the
+     text is, and the not-applied error in the others. Rolled back to N-1 with notes
+     stored: they stay in their owners' own namespaces under the reserved tag
      `private-to:<team>`, and N-1 serves them to whoever reads those, but it saves a new
      private note in the team's namespace and files what a session repeats of an old one
      there. `tests/integration/test_private_notes.py` and
@@ -17871,6 +17872,28 @@ in ClickHouse as before.
      the row a top-level read tombstones, and `tests/unit/test_code_link_deps.py` the
      callee a top-level read names; the mixed-version gate does not check this rule.
 
+761. **Derived relation rules** (`385_namespace_ontology_derived.sql`: the column
+     `loom.namespace_ontology.derived_json`; `derived_rules.DERIVED_RULES_MIGRATION`; wire
+     change): N stores a derived rule, a relation computed at read from a path of stored
+     relations, in `derived_json`, and answers `links.derived` on `knowledge.get` with the
+     links its rules compute ([links](links.md#derived-rules)). N-1 knows neither the
+     column nor the fields. It serves `derived` on `namespace.register_ontology` as an
+     unknown field, naming it in `ignored_args` and storing a plain relation verb, and
+     answers `links.derived` with 200, naming it in `ignored_args` and adding no derived
+     link. Its ontology writer inserts a whole row by its own column list, so a register
+     it served would land the column's DEFAULT (`''`) over a stored rule. So N's
+     `namespace.register_ontology` that sends `derived` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live replica runs migration 385: no rule exists while N-1 serves. A name N-1
+     registered as a plain verb during the rollout is a stored relation to N, which a
+     rule may take only after it is tombstoned. Nothing a rule derives is stored, and
+     `derived_json` holds relation and facet names only, so erasure is unchanged. A
+     rollback below 385 after rules were stored leaves each one a verb without relation
+     fields to N-1, under which its link writers accept links, and a register N-1 serves
+     clears the rule; so the rules are tombstoned before the rollback.
+     `tests/unit/test_namespace_ontology_derived.py` checks the gate; the mixed-version
+     gate checks the wire fields (`derived_relations_across`).
+
 761. **A derive reads the text a read serves, and every item is derived again once the
      fleet does** (`385_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
@@ -18226,6 +18249,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a base build whose `github` repository item has no `pulls` refuses an update that sets
   it with a 422 `BAD_CONFIG` naming the field (`github_pulls_across`, rule 755; skipped
   where the base build has no `github` kind, or one whose item takes `pulls`);
+- a derived rule registered through the base build is named in its `ignored_args` and
+  stored as a plain relation verb, and the base build answers `links.derived` with no
+  derived link, naming it there too; this build refuses a rule with a 503
+  `rollout_incomplete` and a 30-second retry while the base build serves, and stores it
+  once the base build stops (`derived_relations_across`, rule 761; skipped where the base
+  build declares the rule);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
