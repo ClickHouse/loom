@@ -1996,7 +1996,7 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   or not served.
 - **Link audits.** `knowledge.links.audit` `sample` and `label` show the stored text around each span, hidden passages
   too, so they are refused the same way for anyone but a person over HTTP (403 `person_only`,
-  `refused_action: "link_audit"`); `status` answers counts alone.
+  `refused_action: "link_audit"`); `status` answers counts, the interval and the serving state, no item text.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 

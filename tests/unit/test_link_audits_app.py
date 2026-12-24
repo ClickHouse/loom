@@ -975,8 +975,8 @@ async def test_only_a_person_over_http_samples_or_labels(world: World) -> None:
     """Sample and label show stored item text, hidden passages too: an agent's admin token
     over HTTP, or a person's over MCP, is refused before any read, even of the source
     (the agent is refused for a source that does not exist, which a person is told is
-    missing), and named as the act refused. Status answers counts alone, to the agent
-    too. A person's own HTTP call passes."""
+    missing), and named as the act refused. Status answers counts, the interval and the
+    serving state, no item text, to the agent too. A person's own HTTP call passes."""
     world.docs = {A: _doc(A, "Login fails", "Blocked by OPS-7."), TARGET: _doc(TARGET, "Root", "x")}
     world.starts = [A]
     world.candidates = [_link(A, sample_id="00000000000000a1")]
@@ -989,8 +989,11 @@ async def test_only_a_person_over_http_samples_or_labels(world: World) -> None:
                 await link_audits.handle_knowledge_links_audit(call)
             assert refused.value.extra == {"reason": "person_only", "refused_action": "link_audit"}
         status = await link_audits.handle_knowledge_links_audit(_input())
-    with over_http(False), pytest.raises(AuthInsufficientError):
-        await link_audits.handle_knowledge_links_audit(sample)
+    with over_http(False):
+        for call in (sample, label):
+            with pytest.raises(AuthInsufficientError) as refused:
+                await link_audits.handle_knowledge_links_audit(call)
+            assert refused.value.extra == {"reason": "person_only", "refused_action": "link_audit"}
     assert (world.starts_reads, world.candidate_calls, world.head_owners) == ([], [], [])
     assert world.inserted == [] and world.read_owners == []
     assert (status.version, status.labels) == (2, 0)
