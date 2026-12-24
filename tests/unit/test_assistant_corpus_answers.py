@@ -24,8 +24,14 @@ from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import Applied, Cut, LegCoverage, NextCall, present_coverage
 from server.help.app import docs
 from server.insights.domain.doc_sets import statement_of
-from server.knowledge.api.models_query import KnowledgeQueryOutput, QueryReceipt, QueryResultColumn
+from server.knowledge.api.models_query import (
+    KnowledgeQueryInput,
+    KnowledgeQueryOutput,
+    QueryReceipt,
+    QueryResultColumn,
+)
 from server.knowledge.app import facet_reads
+from server.knowledge.domain.facet_counts import DeclaredField
 from server.llm import agent as model
 from server.memory.app.loom_search import fanout
 from server.memory.domain import prompt_fence
@@ -50,12 +56,21 @@ ROSTER = {
     "code.search",
     "code.symbol",
 }
+
+
+def _facet_plan(**plan: Any) -> dict[str, Any]:
+    """`plan` as a model sends it, once the served input takes it: a plan shape the facet
+    query refuses fails the tests."""
+    KnowledgeQueryInput.model_validate({"org": ORG, "namespace": NAMESPACE, **plan})
+    return plan
+
+
 # A facet count: its plan, and its result with the statement the plan ran.
-PLAN = {
-    "datasets": [{"alias": "d", "kind": "facets", "fields": ["priority"]}],
-    "group_by": [{"column": {"column": "priority"}}],
-    "aggregates": [{"fn": "count", "name": "n"}],
-}
+PLAN = _facet_plan(
+    datasets=[{"alias": "d", "kind": "facets", "fields": ["priority"]}],
+    group_by=[{"column": {"column": "priority"}}],
+    aggregates=[{"fn": "count", "name": "n"}],
+)
 PLAN_SQL = "SELECT priority, count() AS n FROM facets_d GROUP BY priority ORDER BY n DESC"
 FACET_ROWS = KnowledgeQueryOutput(
     columns=[
@@ -82,9 +97,9 @@ class Declared:
     `(org, namespaces)` each read asked for."""
 
     def __init__(self) -> None:
-        self.answer: Mapping[str, frozenset[str]] | Exception = {
-            "priority": frozenset({"keyword"}),
-            "component": frozenset({"keyword"}),
+        self.answer: Mapping[str, DeclaredField] | Exception = {
+            "priority": DeclaredField(frozenset({"keyword"})),
+            "component": DeclaredField(frozenset({"keyword"})),
         }
         self.asked: list[tuple[str, list[str]]] = []
 
@@ -94,7 +109,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> Declared:
     """The namespace's declared facets, read through `Declared`, with SQL allowed."""
     seam = Declared()
 
-    async def read(org: str, namespaces: Sequence[str]) -> dict[str, frozenset[str]]:
+    async def read(org: str, namespaces: Sequence[str]) -> dict[str, DeclaredField]:
         seam.asked.append((org, list(namespaces)))
         if isinstance(seam.answer, Exception):
             raise seam.answer
@@ -515,7 +530,8 @@ def test_a_name_the_call_wrote_stays_unknown_where_its_result_echoes_it(shipped:
     # The statement, and a column ClickHouse names by its expression, echo the call.
     column = {"name": "countIf(like(body, '%LOOM_FOO_BAR%'))", "type": "UInt64"}
     counted = {"statement": ran, "columns": [column], "rows": [[0]]}
-    plan = {**PLAN, "where": [{"column": "title", "op": "eq", "values": ["LOOM_FOO_BAR"]}]}
+    where = [{"column": {"column": "priority"}, "op": "eq", "value": "LOOM_FOO_BAR"}]
+    plan = _facet_plan(**PLAN, where=where)
     receipt = {**FACET_ROWS["receipt"], "plan": plan, "params": {"p0": "LOOM_FOO_BAR"}}
     later = {"cut": {"reason": "budget", "next": {"arguments": {"query": "LOOM_FOO_BAR"}}}}
     echoed = [

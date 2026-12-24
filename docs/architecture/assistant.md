@@ -367,9 +367,9 @@ that ran:
 
 A facet count cites the same way. A `knowledge.query` result returns the statement its
 plan compiled to as `receipt.sql`, and a block whose text is it binds to that call under
-rule 1. That statement writes every value as a parameter (`{p0:String}`): the org and
-namespace, the dataset and its snapshot, and each filter value, which the result returns
-as `receipt.params`. Runs of one plan shape with different values therefore return the
+rule 1. That statement writes every value as a parameter (`{fq0:String}`): the org and
+namespace, each facet field it reads, each filter value and the row limit, which the
+result returns as `receipt.params`. Runs of one plan shape with different values return the
 same text, so the block binds only when every call that returned it ran with the same
 parameters. Otherwise it is unverified, bound to no run, and its reason says the
 statement ran more than once with different parameters. A plan sends no SQL, so rule 2

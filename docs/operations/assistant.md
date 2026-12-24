@@ -188,8 +188,8 @@ tokens grow with the square of its rounds of reads. Size the bounds for the answ
 expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 21 KB with SQL and facet counting offered), the catalogue and the guide, within
-  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 48 KB of ASCII
+  (about 24 KB with SQL and facet counting offered), the catalogue and the guide, within
+  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 51 KB of ASCII
   text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
@@ -211,10 +211,10 @@ The token check counts the next request by its bytes, a bound on its tokens, and
 turn's reservation is its request's bytes at the price's cache-write rate plus a whole
 output. For example, a thread of 30 messages of 2,500 characters (75 KB, under the
 history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
-28 KB), and five rounds of two 9 KB reads after the planned search: the last of six
-requests is about 204 KB, under 0.8 × 260,000. By that turn the answer has used about
-185,000 tokens, and its check adds the request's 204,000 bytes and 8,192 output tokens:
-about 400,000, under 0.8 × 600,000. At the defaults the same answer reads one round: its
+31 KB), and five rounds of two 9 KB reads after the planned search: the last of six
+requests is about 207 KB, under 0.8 × 260,000. By that turn the answer has used about
+190,000 tokens, and its check adds the request's 207,000 bytes and 8,192 output tokens:
+about 405,000, under 0.8 × 600,000. At the defaults the same answer reads one round: its
 thread is cut to 30,000 bytes, the history share of a 100,000-byte context bound, and its
 second turn passes the token share and then the token bound, ending on `token_budget`.
 With a catalogue and guide at their bounds, P grows by about 20 KB, so raise the context

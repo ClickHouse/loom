@@ -212,7 +212,10 @@ def test_a_sql_query_with_no_set_shows_the_sql_it_sent() -> None:
 
 
 def test_a_facet_query_step_carries_the_statement_its_plan_ran() -> None:
-    plan = {"datasets": [{"alias": "d", "kind": "facets"}], "aggregates": [{"fn": "count"}]}
+    plan = {
+        "datasets": [{"alias": "d", "kind": "facets", "fields": ["priority"]}],
+        "aggregates": [{"fn": "count", "name": "n"}],
+    }
     ran = "SELECT count() AS n FROM facets_d"
     result = {"rows": [[6]], "receipt": {"sql": ran, "plan": plan, "params": {}}}
     step = step_of("knowledge.query", plan, result, ok=True, origin="model_tool", duration_ms=4)
