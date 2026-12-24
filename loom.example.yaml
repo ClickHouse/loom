@@ -3791,6 +3791,11 @@ settings:
   # setting. [live]
   # knowledge_fetch_fresh_max_items: 10
 
+  # The most parts, 1 to 64, one composite read may declare; a declaration with more is
+  # refused with 422 `too_many_parts`, which names this setting. Raising it lets one
+  # live.query call of a composite run more reads. [live]
+  # knowledge_composite_max_parts: 16
+
   # How many top per-item hits, 0 to 50, a search may ask to recheck live with
   # `recheck_permissions`; a larger request is served at this many and `applied` names
   # this setting. A hit that takes a revoked hit's place is rechecked in a second round,

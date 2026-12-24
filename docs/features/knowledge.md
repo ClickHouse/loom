@@ -317,6 +317,21 @@ operation.
   Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
+  in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
+  admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
+  to check it; over MCP, through `loom_op` ([composite reads](#composite-reads)).
+- `knowledge.composite.list` ([reference](../reference/operations/knowledge.md#knowledgecompositelist)):
+  in the dashboard, Library → Sources → Catalogue, Composite reads;
+  `loom call knowledge.composite.list`; over MCP, through `loom_op`.
+- `knowledge.composite.approve` ([reference](../reference/operations/knowledge.md#knowledgecompositeapprove)):
+  in the dashboard, Library → Sources → Catalogue → **Approve**;
+  `loom call knowledge.composite.approve name=<name> digest=<digest>`. Not served over
+  MCP: only a person approves.
+- `knowledge.composite.remove` ([reference](../reference/operations/knowledge.md#knowledgecompositeremove)):
+  in the dashboard, Library → Sources → Catalogue, **Discard this version** on a pending
+  version and **Remove** on the name; `loom call knowledge.composite.remove`; over MCP,
+  through `loom_op`.
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
   a namespace admin asks why a person can or cannot read one item of the namespace's
   shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
@@ -427,18 +442,33 @@ operation.
   repositories, issues and the source's mode) whose refused line keeps Add off, and a
   private repository needs the statement ticked before Add. Edit items adds a
   repository by name, and asks for the statement when the update is refused for a
-  private one. `knowledge.source.check` answers the same checklist in `checks`. The
-  Library lists the source; each repository's state is in the `repositories` sync
+  private one. `knowledge.source.check` answers the same checklist in `checks`. A
+  repository's pull requests are read only when its item sets `pulls`: the
+  **Pull requests** switch of the add form or of Edit items, or the held item with
+  `pulls` set in `add_items` or `--item-json`, such as
+  `--item-json '{"type":"repository","id":"acme/api","owner":"acme","name":"api","ignore_labels":["wontfix"],"pulls":true}'`.
+  An added item replaces the held item of its repository, so it carries the whole item
+  as `loom knowledge source list` shows it, its ignore lists included: a field left out
+  is dropped. With `pulls`, the App needs `pull_requests: read`, without which Check
+  refuses the permissions line and a sync turn reports the repository's pull requests as
+  `missing_permission`, keeping those already stored. Without `pulls`, the repository's
+  stored pull requests are retired. A pull request's facets `state`, `merged_at`,
+  `base_ref`, `head_ref` and `merge_commit` come from the kind's default rules, and a
+  search's `facets` and `facet_counts` take them as they take a profile's own. The
+  Library lists the source; each repository's state, its pull requests' included
+  (`pulls_status`, `pull_documents`, `backfill_stamp`), is in the `repositories` sync
   block of `knowledge.source.list` and `knowledge.source.inspect`, in
   `loom knowledge source inspect` and in the source's details under **Repositories**,
-  and `ops.incidents` names the repositories of a failing source that could not be read.
-  A listing page that GitHub keeps failing with a server error or no answer, asked again
-  at smaller sizes (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`),
-  leaves its repository stuck there (`stuck_since`, `stuck_size`): the CLI
-  prints `stuck` and the `sync-now` command to run once the outage ends, and the details
-  show **Stuck** with what to do. An issue is retired once its
-  own lookup answers it deleted or moved to another repository, once an ignore list
-  leaves it out, or once its repository leaves the items or the installation; an issue a
+  and `ops.incidents` names the repositories of a failing source that could not be
+  read. A listing page that GitHub keeps failing with
+  a server error or no answer, asked again at smaller sizes
+  (`LOOM_KNOWLEDGE_PAGE_SIZE_FLOOR`, `LOOM_KNOWLEDGE_PAGE_RETRIES`), leaves its
+  repository stuck there (`stuck_since`, `stuck_size`): the CLI prints `stuck` and the
+  `sync-now` command to run once the outage ends, and the details show **Stuck** with
+  what to do. An issue is retired once its own lookup answers it deleted or moved to
+  another repository, once an ignore list leaves it out, or once its repository leaves
+  the items or the installation, and a pull request once an ignore list leaves it out,
+  its item no longer sets `pulls` or its repository leaves; an issue or pull request a
   failing or rate-limited read left out stays
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - A tracker source of teams:
@@ -2724,6 +2754,109 @@ release that adds them.
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
   section, and its `knowledge.get` of a `catalog://` address answers `found: false`.
+
+### Composite reads
+
+A composite read is a named set of reads a namespace admin declares once, with parameters,
+and a person approves before it serves. Each part runs one operation with that
+operation's own input and checks:
+
+| Part kind | Runs                                                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search`  | `search.query` over one namespace, its request's `namespace`, else the composite's, whatever the op's default scope                              |
+| `fetch`   | `knowledge.get` in its request's `namespace`, else the composite's                                                                               |
+| `query`   | `knowledge.query`, as `fetch` picks its namespace                                                                                                |
+| `live`    | one named operation of `live.query`: its request holds `op` (`<namespace>/<live source>/<operation>`) and only `params`, `fields` and `max_rows` |
+
+A part's request leaves out what each call supplies: `org`, `agent`, `user_id`,
+`session_id`, `read_scope`, `audience`, `run_id`, `deadline_ms` and `reply_chars`. A
+`search` part sets no `namespaces` and no `namespace_scope` other than `this`, a `fetch`
+part's `items` name no `namespace` of their own, and a `live` part never names another
+composite read.
+
+A binding fills one field of a part's request when the composite runs. `path` is the
+field, dotted (`links.depth`), and a `name[]` segment maps a list into objects:
+`items[].source_uri` from two addresses gives two items, each with its `source_uri`. A
+binding takes `param`, a declared parameter (`string`, `integer`, `number`, `boolean` or
+`strings`, each with an optional `default`), or `part`, an earlier part, with `select`:
+`addresses` of a `search` or `fetch` part's items, or `column:<name>` of a `query` or
+`live` part's rows. A binding never fills `namespace`, `namespace_scope` or `namespaces`,
+at any depth (`items[].namespace`), so the person who approves sees the namespace each
+part reads, nor a `live` part's field other than `params`, `fields` and `max_rows`. A
+binding reads only an earlier part, so the parts run in waves: the ones bound to no part
+first, then each part once every part it reads answered.
+
+`knowledge.composite.set` checks each part's request, its bindings filled with
+placeholders, against the input of the op it runs. With `dry_run` it answers each part's
+check, the waves, the digest and the card lint's findings on the texts the card shows,
+and stores nothing. A field a column fills is checked only when the composite runs, where
+its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
+whether the caller reads a part's namespace. From the command line, with the declaration
+in a file:
+
+```bash
+loom call knowledge.composite.set --data @composite.json dry_run=true
+loom call knowledge.composite.set --data @composite.json
+```
+
+The file holds `name`, `description`, `params` and `parts`. A `namespace` key in it wins
+over `--namespace` and the token's namespace; `namespace=<ns>` on the command line wins
+over the file.
+
+In the dashboard, a namespace admin adds one from the same file under Library → Sources →
+Catalogue → Composite reads → **Add from file**, which refuses a file whose `namespace` is
+another than the open one: **Check** sends the dry run and lists each part's check, and
+**Save** stores the version. The section lists each approved composite read to every
+reader of the namespace, and each pending version to its admins with **Approve** and
+**Discard this version**; an approved one has **Remove**.
+
+Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
+digest: the hash of its description and its declaration, without the name, so the same
+body under two names has one digest. A set of a digest that is pending or approved writes
+nothing and answers its state (`stored: false`). A name holds one pending version: a new
+one supersedes the version waiting, which stays approvable by its digest. A namespace
+holds at most 200 composite reads, counted when a set adds a name or an approval brings
+back a name with no pending or approved version (`too_many_composites`), and one declares
+at most `knowledge_composite_max_parts` parts (16 by default, at most 64).
+
+Only a person approves a version, over HTTP: in the dashboard, Library → Sources →
+Catalogue → **Approve**, which shows the description, the parameters and each part's op,
+namespace, request and bindings, and the change from the serving version, then the lint
+findings and the digest, before the approve control is enabled; or with
+`loom call knowledge.composite.approve name=<name> digest=<digest>`, which asks at the
+terminal first. An agent's token and every MCP call are refused with `person_only`: an
+agent may declare a composite read through `loom_op`, and it runs under every reader's
+authority once approved. Approval runs the card lint on each text the card shows: the
+description, each parameter's description and each string of a parameter's default. It
+refuses a text that names an operation or a `loom_` word, instructs agents, links to a
+host other than this deployment's own `public_base_url` (any link, when it is unset) or
+holds a hidden character (`description_lint`, with `field` naming the text, such as
+`params.1.description`). The approved version serves; the one approved before it is
+superseded, and a pending change leaves the approved version serving until it is
+approved itself.
+
+`knowledge.composite.remove` with a pending version's `digest` discards that version and
+leaves the serving one; without `digest` it retires the name, its pending version and its
+card, and a person who approves one of its superseded versions brings it back.
+`knowledge.composite.list` answers the approved versions with their parameters, parts and
+the call that runs them, and each text as the card serves it. A namespace admin's answer
+also holds each part's request and bindings, the texts as written with their lint
+findings and when each version was set, and `include_pending` adds the pending versions.
+Another caller's `include_pending` is answered the approved versions alone, and `applied`
+names the field.
+
+Each approved composite read is a catalogue card of type `composite`, at
+`catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
+that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
+it. Each text is linted again at every read with the phrases and operation names in
+force: a description or a parameter's description that a refusing finding holds is left
+out, and so is a parameter's default that holds one. The card and the line serve only to
+readers of its namespace; a card whose namespace grant cannot be verified is left out,
+and the answer says so in `degraded` (`identity: composite_reach_unverified`).
+`live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
+answers as an operation that does not exist. Each version is a row of
+`loom.knowledge_composites` that names no person: who set, approved or removed it is in
+the audit log, whose rows hold the name and digest only.
 
 ### A source's contract
 
@@ -7324,8 +7457,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
   which answers its state, `#<number> <title>`, link and revision. A deleted issue reads
   `gone` and one transferred to another repository `moved`; a repository no sync of the
   source has listed yet, and a private one no person's statement covers, read
-  `no_access` with nothing sent. The installation's token, minted from the App's key, is
-  kept in the server's memory for up to 30 minutes and dropped when GitHub refuses it
+  `no_access` with nothing sent, and a pull request reads `unknown` with nothing sent,
+  since its sync and the revalidation of the open ones read it again. The installation's
+  token, minted from the App's key, is kept in the server's memory for up to 30 minutes
+  and dropped when GitHub refuses it
   ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send

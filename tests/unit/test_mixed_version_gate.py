@@ -4134,3 +4134,80 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     assert {op for _, op, _ in asked} == {"entity.decide"}
     assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
     assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]
+
+
+_REPOSITORY_FIELDS = (
+    '    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "failures"),
+    [
+        pytest.param(
+            422,
+            {"code": "BAD_CONFIG", "message": "add_items[0]: unknown key 'pulls'"},
+            0,
+            id="older-build",
+        ),
+        pytest.param(200, {}, 1, id="older-build-takes-pulls"),
+        pytest.param(
+            422,
+            {"code": "BAD_CONFIG", "message": "add_items[0]: the installation lists no acme/api"},
+            1,
+            id="older-build-refuses-for-another-reason",
+        ),
+    ],
+)
+def test_a_pulls_item_is_refused_by_a_base_build_whose_repository_item_lacks_it(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, status: int, detail: dict, failures: int
+) -> None:
+    """Fails when the gate passes a base build that takes a repository item with `pulls`,
+    or refuses it for a reason that does not name the field."""
+    from server.knowledge.store import sources as sources_store
+
+    (tmp_path / "server/knowledge/domain").mkdir(parents=True)
+    (tmp_path / "server/knowledge/domain/sources.py").write_text(_REPOSITORY_FIELDS)
+    stored: list[tuple[str, list[dict]]] = []
+
+    async def insert_source(src: object, *, ch: object) -> None:
+        stored.append((src.kind, src.items))  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(sources_store, "insert_source", insert_source)
+    asked: list[tuple[str, str, dict]] = []
+
+    def answer(build: str, op: str, body: dict) -> tuple[int, dict]:
+        asked.append((build, op, body))
+        return status, detail
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.github_pulls_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    [(kind, items)] = stored
+    [(build, op, body)] = asked
+    assert (kind, build, op) == ("github", "N-1", "knowledge.source.update")
+    assert body["add_items"] == [{**items[0], "pulls": True}]
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        ("", "N-1 has no github kind"),
+        (_REPOSITORY_FIELDS.replace('"name",', '"name", "pulls",'), "takes pulls"),
+    ],
+    ids=["no-github-kind", "takes-pulls"],
+)
+def test_no_pulls_item_is_sent_to_a_base_build_without_the_kind_or_that_takes_it(
+    tmp_path, capsys: pytest.CaptureFixture[str], held: str, why: str
+) -> None:
+    (tmp_path / "server/knowledge/domain").mkdir(parents=True)
+    (tmp_path / "server/knowledge/domain/sources.py").write_text(held)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.github_pulls_across()
+    assert scenario.failures == [] and why in capsys.readouterr().out

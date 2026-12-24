@@ -48,6 +48,7 @@ import pytest
 
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
+from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
 from tests.integration._eventually import (
     ACL_OPS,
@@ -1114,6 +1115,7 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
     _seed_answer_draft(s)
     _seed_planned_correction(control_plane_url, tok_a, s)
     _seed_report_canaries(control_plane_url, tok_a, s)
+    _seed_composite(control_plane_url, tok_a, s, mint_test_token)
     _SEED_CACHE[control_plane_url] = s
     return s
 
@@ -1221,6 +1223,34 @@ def _seed_stale_citing_fact(base: str, tok_a: str, s: _Seed, mint_test_token: An
         interval=0.5,
         description="tenant A to read the deleted document's address through curator.status",
     )
+
+
+def _seed_composite(base: str, tok_a: str, s: _Seed, mint_test_token: Any) -> None:
+    """A composite read of namespace A, approved by a person, whose description holds a
+    nonce: `knowledge.composite.list` and the catalogue show it to A's readers, so the
+    walk's reads of A as another principal must hold no nonce."""
+    n = _canary()
+    s.nonces.append(n)
+    declaration = {
+        **composite_decl(),
+        "org": s.org,
+        "namespace": s.ns_a,
+        "description": f"Blocker issues of the {n} rollout and the changes that fix them.",
+    }
+    stored = _past_own_pace(base, tok_a, "knowledge.composite.set", declaration)
+    assert stored.status_code == 200 and stored.json()["state"] == "pending", stored.text
+    # A person approves: an approval by a service account is refused.
+    person = mint_test_token(
+        org=s.org, namespaces=[s.ns_a], roles=["admin"], subject="amy", is_service_account=False
+    )
+    approve = {
+        "org": s.org,
+        "namespace": s.ns_a,
+        "name": declaration["name"],
+        "digest": stored.json()["digest"],
+    }
+    approved = _past_own_pace(base, person, "knowledge.composite.approve", approve)
+    assert approved.status_code == 200, approved.text
 
 
 def _seed_answer_draft(s: _Seed) -> None:

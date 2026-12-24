@@ -136,6 +136,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
@@ -1751,6 +1752,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("kb://acme/notes.md", "stated:text", "mentions", 1, 2)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which version of a composite read serves, and what a change of one writes.
+    "composite read versions": lambda c: composite_store.rows("acme", "eng", "blocker_fixes"),
+    "composite read serving": lambda c: composite_store.serving("acme", ["eng"], cap=10),
+    "composite read listing": lambda c: composite_store.listing(
+        "acme", "eng", name="", states=["approved"], cap=10
+    ),
+    "composite read names": lambda c: composite_store.names("acme", "eng"),
     # The owners of a kind's keys decide which records an origin may write.
     "entity record owners": lambda c: entity_records.owners(
         "acme",

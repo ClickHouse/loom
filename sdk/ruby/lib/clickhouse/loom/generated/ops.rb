@@ -211,6 +211,10 @@ module ClickHouse
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
         "knowledge.catalog" => OpSpec.new("knowledge.catalog", "knowledge", "catalog", true, true, "viewer", "stable", %w[audience reply_chars org namespace namespaces sources kinds fields include_items lint cursor include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace citations include_turns include_per_item].freeze, %w[org namespace citations].freeze),
+        "knowledge.composite.approve" => OpSpec.new("knowledge.composite.approve", "knowledge", "composite_approve", true, false, "admin", "experimental", %w[org namespace name digest].freeze, %w[org namespace name digest].freeze),
+        "knowledge.composite.list" => OpSpec.new("knowledge.composite.list", "knowledge", "composite_list", true, true, "viewer", "experimental", %w[org namespace name include_pending].freeze, %w[org namespace].freeze),
+        "knowledge.composite.remove" => OpSpec.new("knowledge.composite.remove", "knowledge", "composite_remove", false, false, "admin", "experimental", %w[org namespace name digest].freeze, %w[org namespace name].freeze),
+        "knowledge.composite.set" => OpSpec.new("knowledge.composite.set", "knowledge", "composite_set", true, false, "admin", "experimental", %w[org namespace name description params parts dry_run].freeze, %w[org namespace name description parts].freeze),
         "knowledge.corrections.apply" => OpSpec.new("knowledge.corrections.apply", "knowledge", "corrections_apply", true, false, "admin", "experimental", %w[audience org namespace correction_id approved_sha256 include_per_item].freeze, %w[org namespace correction_id approved_sha256].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[audience org namespace correction_id reason include_per_item].freeze, %w[org namespace correction_id reason].freeze),
         "knowledge.corrections.checkpoint" => OpSpec.new("knowledge.corrections.checkpoint", "knowledge", "corrections_checkpoint", true, false, "writer", "experimental", %w[audience org namespace correction_id stage outcome reason inspected external outputs cost include_per_item].freeze, %w[org namespace correction_id stage outcome].freeze),
@@ -2426,6 +2430,34 @@ module ClickHouse
         # Required: org, namespace, citations.
         def citations_check(body = nil, request_options: nil, **fields)
           call_op("knowledge.citations.check", body, fields, request_options)
+        end
+
+        # `knowledge.composite.approve` (admin, Idempotency-Key, experimental).
+        # Approve a pending composite read by its digest: it serves to every reader of the
+        # Required: org, namespace, name, digest.
+        def composite_approve(body = nil, request_options: nil, **fields)
+          call_op("knowledge.composite.approve", body, fields, request_options)
+        end
+
+        # `knowledge.composite.list` (viewer, read-only, experimental).
+        # List the namespace's approved composite reads with their parameters and parts.
+        # Required: org, namespace.
+        def composite_list(body = nil, request_options: nil, **fields)
+          call_op("knowledge.composite.list", body, fields, request_options)
+        end
+
+        # `knowledge.composite.remove` (admin, experimental).
+        # Discard a pending version of a composite read by its digest, which leaves the
+        # Required: org, namespace, name.
+        def composite_remove(body = nil, request_options: nil, **fields)
+          call_op("knowledge.composite.remove", body, fields, request_options)
+        end
+
+        # `knowledge.composite.set` (admin, Idempotency-Key, experimental).
+        # Declare a composite read of the namespace, or check one with `dry_run`. Each part's
+        # Required: org, namespace, name, description, parts.
+        def composite_set(body = nil, request_options: nil, **fields)
+          call_op("knowledge.composite.set", body, fields, request_options)
         end
 
         # `knowledge.corrections.apply` (admin, Idempotency-Key, experimental).

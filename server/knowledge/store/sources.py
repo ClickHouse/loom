@@ -2932,6 +2932,8 @@ async def _copy_rows(
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
         " AS stripped_by, "
+        # The host's stable id of the item (`source_fields.DOCUMENT_ID_KEY`).
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, "
         f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
         "ORDER BY source_uri",
         params=params,
@@ -2977,6 +2979,7 @@ async def _with_liveness(
             "derived_at": str(r.get("derived_at") or ""),
             "source_container": str(r.get("source_container") or ""),
             "stripped_by": str(r.get("stripped_by") or ""),
+            "document_id": str(r.get("document_id") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }

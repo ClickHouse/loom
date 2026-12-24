@@ -128,13 +128,15 @@ REFRESH_BOUND_S = 20.0  # not a setting: one refresh's embedding time; the next 
 _NOTED: dict[tuple[str, str], asyncio.Task[None]] = {}
 _AGAIN: set[tuple[str, str]] = set()
 # The type of the card a line is served from: a source's, which `catalog.cards_for` reads,
-# for its own line and its items', and a live source's registration card, which a provider
-# reads, for its own line and its operations'.
+# for its own line and its items', a live source's registration card, which a provider
+# reads, for its own line and its operations', and a composite read's card, which a
+# provider reads, for its own line.
 _CARD_OF_LINE: dict[IndexCardType, CardType] = {
     "source": "source",
     "item": "source",
     "registration": "registration",
     "operation": "registration",
+    "composite": "composite",
 }
 # Punctuation around a query word, which a name it matches does not hold.
 _EDGE = "\"'`.,;:!?()[]{}<>"

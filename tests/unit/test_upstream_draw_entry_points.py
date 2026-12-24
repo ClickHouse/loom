@@ -55,6 +55,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
+    "server.knowledge.app.revalidation_github": (_UNDER, "source_sync._sync_turn's last phase"),
     "server.knowledge.app.scheduled_probes": (_OPENS, "_run_probe: sync_scope per source"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),

@@ -1269,6 +1269,22 @@
               "body",
               "options"
             ],
+            "composite_approve": [
+              "body",
+              "options"
+            ],
+            "composite_list": [
+              "body",
+              "options"
+            ],
+            "composite_remove": [
+              "body",
+              "options"
+            ],
+            "composite_set": [
+              "body",
+              "options"
+            ],
             "corrections_apply": [
               "body",
               "options"

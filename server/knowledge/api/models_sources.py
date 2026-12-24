@@ -1067,8 +1067,23 @@ class KnowledgeSourceRepositoryState(BaseModel):
     last_synced_at: str = ""
     # Where its next listing starts: changes from this time on, ISO UTC.
     stamp: str = ""
-    # Its issues the source stores.
+    # Its issues the source stores, its pull requests included.
     documents: int = 0
+    # Its pull requests: '' while its item does not set `pulls`; missing_permission: the
+    # installation does not read pull requests, and the stored ones stay as they are;
+    # backfilling: a listing that names every item is under way, for the ones changed
+    # before they were read (`backfill_stamp`); deferred: a rate limit holds that listing
+    # until the next turn; ok: every one is read.
+    pulls_status: Literal["ok", "backfilling", "deferred", "missing_permission", ""] = ""
+    # Its pull requests the source stores, among `documents`.
+    pull_documents: int = 0
+    # Its issues stored before documents carried GitHub's node id: backfilling or
+    # deferred while a listing that names every item writes them again with it; ok once
+    # none is left; '' before a pass read the repository.
+    ids_status: Literal["ok", "backfilling", "deferred", ""] = ""
+    # With `pulls_status` or `ids_status` backfilling or deferred: where the listing that
+    # names every item goes on from, ISO UTC; '' at its start.
+    backfill_stamp: str = ""
 
 
 class KnowledgeSourceTraversal(BaseModel):
@@ -2572,8 +2587,11 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case}}: an issue with an ignored label or author is not written, and an "
-    f"ignored commenter's comments are left out; "
+    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"the installation's pull_requests read permission must cover)}}: an issue with an "
+    f"ignored label or author is not written, and an ignored commenter's comments are "
+    f"left out; an added item replaces the held item of its repository, so send the whole "
+    f"held item with the field changed; "
     f"notion: {{type: page | database, id}}, or one {{type: workspace}} (every page and "
     f"data-source row shared with the integration, on a shared source and never beside "
     f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
