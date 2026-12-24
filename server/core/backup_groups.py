@@ -165,22 +165,17 @@ def group_of(table: str) -> Group:
 def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
     """The tables of `group` among `existing`, the schema's MergeTree-family tables
     (`system.tables`, as `loom.<name>`), in name order. Content is every table in neither
-    list: a new table is backed up the day it lands. A rebuild's copies are not (`_copy`)."""
+    list: a new table is backed up the day it lands. A rebuild's twin and rollback copy are
+    not: every table filled and exchanged in for another takes one of their names, and no
+    migration creates a table under either (`tests/unit/test_backup_groups.py`)."""
     return sorted(
         t
         for t in set(existing)
         if group_of(t) == group
         and t not in NOT_BACKED_UP
         and not t.startswith("loom._")
-        and not _copy(t)
+        and not t.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
-
-
-def _copy(table: str) -> bool:
-    """Whether `table` has the name a rebuild gives its twin or its rollback copy. Every
-    copy of a table that is filled and exchanged in takes one, and no migration creates a
-    table under either (`tests/unit/test_backup_groups.py`)."""
-    return table.endswith((TWIN_SUFFIX, PRE_SUFFIX))
 
 
 # `backup_destination`: a named collection on the deployment's bucket, or a backup disk.

@@ -181,8 +181,8 @@ def test_every_table_a_migration_creates_is_backed_up_but_coordination_state() -
     """So no table of the schema has a name `tables_of` leaves out as a rebuild's copy."""
     created = _created_tables()
     taken = {t for group in bg.GROUPS for t in bg.tables_of(group, created)}
-    left = sorted(t for t in created - taken if t not in bg.NOT_BACKED_UP)
-    assert [t for t in left if not t.startswith("loom._")] == []
+    left = created - taken - bg.NOT_BACKED_UP.keys()
+    assert sorted(t for t in left if not t.startswith("loom._")) == []
 
 
 @pytest.mark.parametrize(
