@@ -18342,7 +18342,9 @@ in ClickHouse as before.
      `373_run_reads.sql` (`label_scope.LABEL_MIGRATION`), which N-1 runs too. N-1 serves no
      shadow row, so a row N stored labelled stays hidden from it, but it computes no label:
      it stores the same write unlabelled in the target and names the label fields in
-     `ignored_args`. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
+     `ignored_args`. N-1's conflict resolver skips no shadow, so N flags no shadow row
+     `conflicted` and leaves none owed a judgement: N-1 finds none to judge against another
+     label set's rows. So `ops.capabilities` and `/v1/whoami` answer `write_labels: pending`
      until `machines.fleet_at` says every live process runs the gate migration, and a
      client built with `require_write_labels` holds those writes until then
      ([labels](labels.md#rolling-upgrades)). The mixed-version gate checks that N reports

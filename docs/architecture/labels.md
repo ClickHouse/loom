@@ -534,7 +534,10 @@ once the write is judged and prepared, so a refused write leaves none.
 
 Everything else the write decides runs on the target: its blacklist, conflict check,
 dedupe, policies and checks. A pin or a conditional `memory.set` holds the key lock where
-the row lands, as an unpin or a retirement of that row takes it. The conflict check and
+the row lands, as an unpin or a retirement of that row takes it, and a conditional
+`memory.set` stored apart holds the target's key lock too, the two taken in name order.
+Under Postgres its commit is held to the target's head it read, and judges the target's
+generation, so a head created there since sends it back. The conflict check and
 dedupe weigh a write against the rows of its own readers (`label_scope.beside_write`): an
 unlabelled write against the target's rows alone, and a labelled one against those and the
 shadow rows of its own label set, so no write folds into, duplicates or is refused by a row
@@ -543,11 +546,14 @@ and required suites, and keeps the source tags the target's legal holds cover
 (`legal_holds.assert_tags_kept` with `holds_of`). What would derive from the row in the
 target's own tables is not written: a row in a shadow flags, retires and refines no row of
 the target, projects no entity edge or stated relation, and runs no restate probe. Its
-`conflict` and `refines` verdicts keep the shadow rows of its own label set alone, which it
-flags and retires in the shadow as any write does, and with none of them left the write is
-clear (`set_commit._within_shadow`). The conflict resolver judges no shadow row: a shadow
-holds rows of several label sets under no policy of its own, so a pair a labelled write
-flags there waits for a person, and its row is owed no judgement. A labelled write that
+`refines` verdict keeps the shadow rows of its own label set alone, which it retires in
+the shadow as any write does, and with none of them left the write is clear. Its
+`conflict` verdict is clear and flags no row (`set_commit._within_shadow`): no operation
+settles a pair stored in a shadow, since `conflicts.resolve` reads its rows in the target,
+so both rows stay served as they were written. The conflict resolver judges no shadow row,
+and a labelled write leaves none owed a judgement: a shadow holds rows of several label
+sets whose readers differ, and the resolver reads a row's cluster with no label set, so it
+would judge one set's row against another's. A labelled write that
 merges into a target row adds that row no evidence and links none of its relations to it,
 since the row's readers may not read what the write was derived from.
 
@@ -566,8 +572,13 @@ same way: a reader of both names is served the shadow's row in place of it, so a
 `memory.set` stored apart reads it beside the shadow's head and meets its lock, pin and
 code-namespace writer as it would another set's. The reply's `chunks_superseded` counts
 the chunks of the write's own label set alone. A conditional `memory.set` compares its
-hash against the head it would continue; its `absent` fails over the target's live head
-too, as the same write unlabelled does (409 `PRECONDITION_FAILED` with that head's hash).
+hash with the head it would continue, or, when it continues none, with the head a reader
+of both names is served in place of the new row: another set's head in the shadow or the
+target's live head, whichever a keyed read serves first, which lends the new row nothing.
+Its `absent` fails over each of those heads that is live, as the same write unlabelled
+fails over the target's (409 `PRECONDITION_FAILED` with the served head's hash). A head
+among them the caller's label scope leaves out meets no precondition, `absent` included
+(`write._set_check_if_match`).
 A document stored in a shadow keeps its claim, head and own effects there; a
 `derived_from` entry that names no namespace still names the target; a write that sends
 `replaces` is refused 422, and a write the review would hold as a draft is refused 403
@@ -694,7 +705,8 @@ writes) and stores the write unlabelled in its target, where every reader of the
 reads it. Its answer has no `label_checked`, so the SDKs report the fields as not applied
 (`server/operations/applied_fields.py`). It serves no shadow row, since it leaves every
 shadow out of each read, so a row this build stored labelled stays hidden from it. Its
-copy back-fill, which does not know shadows, may begin a walk on one; this build walks no
+conflict resolver, which skips no shadow, finds no shadow row to judge, since this build
+flags none and leaves none owed. Its copy back-fill, which does not know shadows, may begin a walk on one; this build walks no
 shadow, counts none as a build in flight, and empties the copy row of a shadow it meets
 (`vector_copy_backfill._clear_shadows`).
 

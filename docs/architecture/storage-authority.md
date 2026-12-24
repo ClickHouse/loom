@@ -986,10 +986,12 @@ sequenceDiagram
      authority. An erasure's Postgres step and a forget take the refusal locks
      exclusively before they write what these reads see, so those locks order the reads
      and need no generation row;
-   - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
-     generation at the statement's snapshot, with no row lock, and locks the head of each
-     checked key in key order: each written key, and each guard key, whose head the
-     admission read only to authorize another row's write (`Admission.head_keys`). A head
+   - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
+     each namespace of a checked key at the statement's snapshot, with no row lock, and
+     locks the head of each checked key in key order: each written key, and each guard
+     key, whose head the admission read only to authorize another row's write
+     (`Admission.head_keys`). A guard key's namespace is judged though the commit writes
+     no row there, so a head created at a guard key that had none makes it miss too. A head
      lock that waited for another commit returns the head that commit wrote, whose seq is
      past the generation read. When every checked key has a head, the commit then reads the
      generations again in a statement of its own, the heads held, so a write that waited for
@@ -1041,8 +1043,8 @@ sequenceDiagram
      which refuses new served content under a covered key with 409 `CHECKS_REQUIRED` and
      nothing committed;
    - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
-     still holds the judged generation and, only when every one does, advances them by
-     the number of rows, upserts the heads, inserts the revisions and their deliveries,
+     still holds the judged generation and, only when every one does, advances each by
+     the number of rows it writes there, upserts the heads, inserts the revisions and their deliveries,
      marks the idempotency key, if any, `committed` with the revisions under its lease
      token, and adds each org's change in live heads to `loom.org_usage_counts`
      ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since

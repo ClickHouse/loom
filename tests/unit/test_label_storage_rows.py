@@ -3,9 +3,9 @@ stores the memory version row, its search document and its chunks, and a documen
 chunks, under the target's derived shadow with every label column; a write with only
 removals stays in the target with them; a document stored apart is judged by its target. A
 head of another label set lends the write nothing but keeps its lock, pin, hold and writer
-and stays one live head, and the target's head keeps its lock and writer under a key a
-labelled write stores apart. A labelled write flags and retires the rows of its own set
-alone, and its label state is stored only right before its row."""
+and stays one live head, and the target's head keeps its lock, writer and precondition
+under a key a labelled write stores apart. A labelled write retires the rows of
+its own set alone and flags none, and its label state is stored only right before its row."""
 
 from __future__ import annotations
 
@@ -205,36 +205,129 @@ def test_a_head_of_another_set_lends_the_new_row_nothing() -> None:
     assert not w.had_existing_row and w.memory_row["label_set_id"] == LABELLED.label_set_id
 
 
-@pytest.mark.parametrize(("label", "stored"), [(LABELLED, "c~derived"), (None, "c")])
-async def test_a_conditional_write_checks_the_head_where_its_row_lands(
-    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, stored: str
-) -> None:
+def _key_row(namespace: str, value: str, *, label: LabelSet | None = None, version: int = 1) -> Any:
+    """A live head of key `k` in `namespace`, of `label`'s set (None: unlabelled)."""
     import server.memory.store as memory_repo
 
-    reads: list[tuple[str, dict[str, Any]]] = []
+    return memory_repo.MemoryRow(
+        memory_id=f"m-{namespace}-{version}",
+        org="acme",
+        namespace=namespace,
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        memory_type="semantic",
+        value=value,
+        confidence=1.0,
+        created_at=NOW,
+        version=version,
+        expires_at=None,
+        pinned=False,
+        status="active",
+        label_set_id=label.label_set_id if label is not None else 0,
+    )
+
+
+def _reading(monkeypatch: pytest.MonkeyPatch, shadow_head: Any) -> list[tuple[str, Any]]:
+    """A conditional write's strong re-read on ClickHouse, with `shadow_head` the key's head
+    in `c~derived` and the target's head `ours`. Returns the namespaces it reads."""
+    import server.memory.store as memory_repo
+
+    reads: list[tuple[str, Any]] = []
 
     async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
         reads.append((identity.namespace, kw))
-        # The shadow's head is another set's; the target's is unlabelled.
-        if identity.namespace == "c":
-            return SimpleNamespace(namespace="c", label_set_id=0, value="theirs", sensitivity="")
-        return _head(OTHER)
+        return _key_row("c", "ours") if identity.namespace == "c" else shadow_head
 
     monkeypatch.setattr(memory_write.pg, "enabled", lambda: False)
     monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
     monkeypatch.setattr(memory_write, "request_scope", lambda: None)
-    body = _body(label, if_match_sha256=served_content_sha256("theirs"))
-    w = SimpleNamespace(input=body, existing=None)
+    return reads
+
+
+@pytest.mark.parametrize(("label", "stored"), [(LABELLED, "c~derived"), (None, "c")])
+async def test_a_conditional_write_checks_the_head_where_its_row_lands(
+    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, stored: str
+) -> None:
+    reads = _reading(monkeypatch, _key_row("c~derived", "theirs", label=OTHER))
+    body = _body(label, if_match_sha256=served_content_sha256("ours"))
+    w = SimpleNamespace(input=body, existing=None, head=None, target_head=None)
     if label is None:  # an unlabelled write continues whatever the target holds
         await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
         assert w.existing is not None
-    else:  # another set's head is no head of this write: its hash names nothing held
+    else:  # another set's head, which this caller may not read, meets no hash
         with pytest.raises(HTTPException) as refused:
             await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
         assert refused.value.status_code == 409
+        assert refused.value.detail["current_sha256"] == "" and w.existing is None
     # A read for a write reads the rows of the namespace it names, and no other.
     ((namespace, kw),) = reads
     assert namespace == stored and kw["strong"] is True
+
+
+@pytest.mark.parametrize("pg", [False, True])
+async def test_a_labelled_write_continuing_no_head_compares_the_targets_hash(
+    monkeypatch: pytest.MonkeyPatch, pg: bool
+) -> None:
+    """A reader of both names read the target's head where the shadow holds none: its hash
+    holds for the labelled write as it does unlabelled, and the head lends the new row
+    nothing. Another hash is refused with the head's own."""
+    target = _key_row("c", "ours")
+    _reading(monkeypatch, None)
+    monkeypatch.setattr(memory_write.pg, "enabled", lambda: pg)
+    for sent in (served_content_sha256("ours"), served_content_sha256("older")):
+        w = SimpleNamespace(
+            input=_body(LABELLED, if_match_sha256=sent),
+            existing=None,
+            head=None,
+            target_head=target,
+        )
+        if sent == memory_write.served_sha256(target):
+            await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
+        else:
+            with pytest.raises(HTTPException) as refused:
+                await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
+            assert refused.value.detail["current_sha256"] == memory_write.served_sha256(target)
+        assert w.existing is None
+
+
+@pytest.mark.parametrize("readable", [True, False])
+async def test_a_create_only_write_over_another_sets_head_is_refused(
+    monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """A labelled write is served in place of a live head another set wrote at its key in
+    the shadow: `absent` fails over it, with its hash for a caller who reads it, and with
+    none for one who does not."""
+    theirs = _key_row("c~derived", "theirs", label=OTHER)
+
+    async def hides(org: str, namespace: str, row: object) -> bool:
+        return row is not None and not readable
+
+    monkeypatch.setattr(label_scope, "hides", hides)
+    w = SimpleNamespace(
+        input=_body(LABELLED, if_match_sha256="absent"),
+        existing=None,
+        head=theirs,
+        target_head=None,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
+    assert refused.value.status_code == 409
+    sha = memory_write.served_sha256(theirs) if readable else ""
+    assert refused.value.detail["current_sha256"] == sha
+    # A deleted head of another set holds no key.
+    deleted = theirs.model_copy(update={"tombstoned_at": NOW})
+    w.head = deleted
+    await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
+
+
+def test_a_hash_is_compared_with_the_head_a_keyed_read_serves_first() -> None:
+    older, newer = _key_row("c", "a"), _key_row("c~derived", "b", label=OTHER, version=2)
+    assert memory_write._served_first([older, newer]) is newer
+    retired = newer.model_copy(update={"status": "superseded"})
+    assert memory_write._served_first([older, retired]) is older
+    assert memory_write._served_first([]) is None
 
 
 def test_a_document_continues_only_a_head_of_its_own_label_set() -> None:
@@ -700,38 +793,33 @@ def _peer(memory_id: str, namespace: str) -> ConflictPeer:
 MINE, THEIRS = _peer("m1", "c~derived"), _peer("m2", "c")
 
 
-@pytest.mark.parametrize("verdict", ["conflict", "refines"])
-def test_a_labelled_write_disputes_the_rows_of_its_own_set_alone(verdict: str) -> None:
-    """A write stored apart flags and retires the rows stored beside it, of its own label
-    set, never the target's: their marks would show a reader of the target alone a change
-    made from what it may not read. With none of its own left, the write is clear. It owes
-    the conflict resolver nothing, since the resolver reads no shadow row."""
+def test_a_labelled_write_retires_rows_of_its_own_set_alone_and_flags_none() -> None:
+    """A write stored apart retires the rows stored beside it that it refines, of its own
+    label set, never the target's: their retirement would show a reader of the target alone
+    a change made from what it may not read. With none of its own left, the write is clear.
+    A `conflict` is clear and flags no row, since no operation settles a pair stored in a
+    shadow and the conflict resolver judges none."""
     from server.memory.app.set_commit import _within_shadow
 
-    def result(*peers: ConflictPeer) -> ConflictResult:
-        refined = list(peers) if verdict == "refines" else []
-        return ConflictResult(
-            verdict=verdict, peers=list(peers), refined_peers=refined, review=True
-        )
-
-    kept = _within_shadow(result(MINE, THEIRS), "c~derived")
-    assert (kept.verdict, kept.peers, kept.review) == (verdict, [MINE], False)
-    assert kept.refined_peers == ([MINE] if verdict == "refines" else [])
-    cleared = _within_shadow(result(THEIRS), "c~derived")
-    assert (cleared.verdict, cleared.peers, cleared.refined_peers) == ("clear", [], [])
-    assert cleared.review is False
-    near = ConflictResult(verdict="clear", peers=[], review=True)  # a peer under the threshold
-    assert _within_shadow(near, "c~derived").review is False
+    refines = ConflictResult(verdict="refines", peers=[MINE, THEIRS], refined_peers=[MINE, THEIRS])
+    kept = _within_shadow(refines, "c~derived")
+    assert (kept.verdict, kept.peers, kept.refined_peers) == ("refines", [MINE], [MINE])
+    for result in (
+        ConflictResult(verdict="refines", peers=[THEIRS], refined_peers=[THEIRS]),
+        ConflictResult(verdict="conflict", peers=[MINE, THEIRS]),
+    ):
+        cleared = _within_shadow(result, "c~derived")
+        assert (cleared.verdict, cleared.peers, cleared.refined_peers) == ("clear", [], [])
     merge = ConflictResult(verdict="merge", peers=[THEIRS], existing_memory_id="m2")
     assert _within_shadow(merge, "c~derived") is merge
 
 
-async def test_two_contradicting_writes_of_one_label_set_surface_a_conflict(
+async def test_two_contradicting_writes_of_one_label_set_flag_no_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The second of two contradicting writes of one label set meets the first in the
-    shadow: its verdict is `conflict`, it names that row, and the two are flagged there. A
-    row of the target it contradicts too is neither named nor flagged."""
+    shadow, and a row of the target too: the write is clear, names neither and flags
+    neither, so no pair waits in the shadow for a settlement no operation makes."""
     from server.memory.app import conflicts, set_commit
 
     async def check(**kw: Any) -> ConflictResult:
@@ -774,10 +862,9 @@ async def test_two_contradicting_writes_of_one_label_set_surface_a_conflict(
     w.embedder = SimpleNamespace(model_name="m")
     w.excerpt, w.embedding, w.key_embedding, w.key_text = "v", [0.0, 1.0], [0.0, 0.0], ""
     cfg, result, peers, dry = await set_commit._set_conflict_verdict(w, config())
-    assert dry is None and result.verdict == "conflict"
-    assert [p.memory_id for p in peers] == ["m1"]
+    assert dry is None and (result.verdict, peers) == ("clear", [])
     landed = await set_commit._set_dual_write(w, None, cfg, result)
-    assert landed.verdict == "conflict" and marked == [("c~derived", ["m1"])]
+    assert landed.verdict == "clear" and marked == []
     # Whether the row is owed the resolver is asked where it is stored.
     assert owed_in == ["c~derived"]
 
@@ -811,7 +898,9 @@ async def test_a_pin_or_conditional_write_locks_the_key_where_its_row_lands(
     monkeypatch.setattr(memory_write, "_memory_set_phases", phases)
     sent = {"if_match_sha256": "absent"} if conditional else {"pinned": True}
     assert await memory_write._handle_memory_set(_body(label, **sent)) == "stored"
-    assert taken == [locked]
+    # A conditional write stored apart holds the target's key too, which an unlabelled
+    # conditional write of it holds, the names in sorted order.
+    assert taken == (["c", locked] if conditional and label else [locked])
 
 
 async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(

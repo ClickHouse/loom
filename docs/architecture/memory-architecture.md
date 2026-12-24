@@ -74,7 +74,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    the namespace's write configuration. A write whose label names a namespace
    (`_write_label`) continues its key in the target's derived shadow, where its row lands
    (`_stored_in`): the live row is read there, and a pin or a conditional write holds the
-   key lock there. Its label set and removal entries are stored right before the row
+   key lock there, a conditional write the target's key lock too. Its label set and removal entries are stored right before the row
    (`_store_label_state`), and its version row, search document and chunks land in the
    shadow with the label's columns. The write configuration, the conflict check and every
    policy are the target's, and nothing the write does flags, retires or projects into the
@@ -107,7 +107,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    head already checked by the guards under the key's write lock. An expired physical
    row stays attached to the write, so its locks and pin still hold and Postgres
    admission checks that row's exact version before replacing it. Lifecycle status and
-   `valid_to` do not make an exact-key-readable row absent.
+   `valid_to` do not make an exact-key-readable row absent. A labelled write stored apart
+   compares a hash, when it continues no head, with the head a reader is served in place
+   of its row, and its `absent` fails over every such head
+   ([labels](labels.md#storing-a-labelled-write)).
    Pending proposals carry `requires_review` through revisions, rejection, deletion and
    snapshots. The storage commit checks the locked current head before activating it or
    clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
@@ -528,8 +531,9 @@ oldest. A row still owed after `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_OWED_AGE_DAYS`
 is no longer judged; it stays as it was written. The age is its vector row's, the write
 time of the revision owed. Neither reads a namespace that
 `namespace.delete` soft-deleted; its rows are judged if it is registered again. Neither
-reads a derived shadow: it holds rows of several label sets under no policy of its own,
-so a pair a labelled write flags there waits for a person
+reads a derived shadow: it holds rows of several label sets whose readers differ, and a
+cluster is read with no label set, so a row would be judged against another set's. A
+labelled write flags no row there and leaves none owed
 ([labels](labels.md#storing-a-labelled-write)).
 
 **The cluster.** A row is judged against up to `LOOM_MEMORY_CONFLICT_RESOLVER_MAX_PEERS`

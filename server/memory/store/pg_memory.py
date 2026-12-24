@@ -1350,14 +1350,11 @@ def deleted_kind_record(row: Mapping[str, Any]) -> bool:
 
 def _batch_indexes(
     stored: list[dict[str, Any]],
-) -> tuple[
-    dict[tuple[str, str], int], list[tuple[str, str]], dict[IdentityKey, int], list[IdentityKey]
-]:
+) -> tuple[dict[tuple[str, str], int], dict[IdentityKey, int], list[IdentityKey]]:
     per_scope: dict[tuple[str, str], int] = {}
     for r in stored:
         s = (r["org"], r["namespace"])
         per_scope[s] = per_scope.get(s, 0) + 1
-    scopes = sorted(per_scope)
     # The newest version of each key is its head; a batch may carry a key twice.
     # Each key's head, as its index in `stored`.
     heads: dict[IdentityKey, int] = {}
@@ -1366,7 +1363,7 @@ def _batch_indexes(
         if k not in heads or int(r["version"]) >= int(stored[heads[k]]["version"]):
             heads[k] = i
     keys = sorted(heads)
-    return per_scope, scopes, heads, keys
+    return per_scope, heads, keys
 
 
 def _version_delivery_targets(
@@ -1522,7 +1519,7 @@ async def _write(
         scope_orgs=[s[0] for s in scopes],
         scopes=[s[1] for s in scopes],
         judged=[judged[s] for s in scopes],
-        advances=[per_scope[s] for s in scopes],
+        advances=[per_scope.get(s, 0) for s in scopes],
         head_orgs=[r["org"] for r in head_rows],
         head_namespaces=[r["namespace"] for r in head_rows],
         head_agents=[r["agent"] for r in head_rows],
@@ -1581,6 +1578,15 @@ def _checked_keys(keys: list[IdentityKey], admission: Admission | None) -> list[
     return sorted(set(keys) | set(admission.head_keys))
 
 
+def _judged_scopes(keys: list[IdentityKey]) -> list[tuple[str, str]]:
+    """The namespaces of the checked keys, each once, in order: those the commit writes,
+    and a guard key's though it writes none there. A key with no head has no row to lock,
+    so a commit that created its head since the judgement must make the write miss, as
+    the namespace's generation does for a written key (`_WRITE` advances a namespace it
+    writes no row of by none)."""
+    return sorted({(k[0], k[1]) for k in keys})
+
+
 async def _commit_followers(conn: Any, caused: Sequence[jobs.Spec]) -> None:
     """The rows a commit writes after its heads, in its transaction: a removal's governance
     record (`governance_journal.commit_pending`), so the removal and its record commit
@@ -1631,8 +1637,9 @@ async def commit_versions(
         # A namespace's generation shares its key with the policy generations.
         raise ValidationError("'*' and '' are not namespace names")
     per_row = _version_delivery_targets(stored, targets)
-    per_scope, scopes, heads, keys = _batch_indexes(stored)
+    per_scope, heads, keys = _batch_indexes(stored)
     check_keys = _checked_keys(keys, admission)
+    scopes = _judged_scopes(check_keys)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)

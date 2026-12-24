@@ -73,9 +73,10 @@ from server.memory.store.pg_memory import (
     Admission,
     AdmissionMoved,
     PeerErased,
+    heads_unchanged,
     write_recheck,
 )
-from server.memory.store.rows import MemoryRow, identity_key
+from server.memory.store.rows import IdentityKey, MemoryRow, identity_key
 from server.observability import degradations, invocation
 
 log = logging.getLogger(__name__)
@@ -385,7 +386,8 @@ class _SetWrite:
         derive from it in the target's own tables (entity edges, stated relations, the
         retirement or flag of the target's rows it would supersede, refine, contradict or
         restate) is not written, so no reader of the target meets it. Rows of its own label
-        set, stored beside it, it flags and retires as any write does (`_within_shadow`)."""
+        set, stored beside it, it retires as any write does, and flags none
+        (`_within_shadow`)."""
         return self.stored_in != self.input.namespace
 
 
@@ -430,15 +432,21 @@ async def commit_set_rows(
     verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
-    write to: `pg_memory.write_recheck`."""
+    write to: `pg_memory.write_recheck`, and for a conditional write stored apart the
+    target's head it was checked against too (`_target_guard`)."""
     held = write_recheck(
         w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
     )
-    admission = Admission(
-        generations=dict(w.generations),
-        # One key: the memory.set's own.
-        recheck=lambda _key, head: held(head),
-    )
+    guard = _target_guard(w)
+    beside = heads_unchanged(guard)
+
+    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
+        if key in guard:
+            beside(key, head)
+        else:  # the memory.set's own key
+            held(head)
+
+    admission = Admission(generations=dict(w.generations), recheck=recheck, head_keys=tuple(guard))
     if semantic and w.peer_rows is not None:
         admission.gap_check = pg_admission.set_gap_check(
             memory_type=w.input.memory_type,
@@ -481,6 +489,16 @@ async def commit_set_rows(
         else:
             w.generations, w.peer_rows = absorbed
         raise VerdictStale() from moved
+
+
+def _target_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
+    """The target's live head a conditional write stored apart checked its precondition
+    against, by its key (None: no live head): the commit holds the write to it as an
+    unlabelled conditional write of the key is held, so a row created or changed there
+    since sends the write back. Empty for any other write."""
+    if not (w.input.if_match_sha256 and w.stored_apart):
+        return {}
+    return {identity_key({**w.memory_row, "namespace": w.input.namespace}): w.target_head}
 
 
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:
@@ -1037,19 +1055,17 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
 
 
 def _within_shadow(result: ConflictResult, shadow: str) -> ConflictResult:
-    """`result` for a write stored in `shadow`: a `conflict` or `refines` verdict over the
-    peers stored there alone, the rows of the write's own label set, which have its readers.
-    A mark or a retirement of a row of the target would show a reader of the target alone
-    a change made from what it may not read. With no such peer left the write is clear. It
-    owes the conflict resolver nothing, since the resolver reads no shadow row."""
-    if result.review:
-        result = replace(result, review=False)
+    """`result` for a write stored in `shadow`: a `refines` verdict over the peers stored
+    there alone, the rows of the write's own label set, which have its readers, and clear
+    with no such peer left: a retirement of a row of the target would show a reader of the
+    target alone a change made from what it may not read. A `conflict` is clear and flags
+    no row, since no operation settles a pair stored in a shadow and the conflict resolver
+    judges none."""
     if result.verdict not in ("conflict", "refines"):
         return result
-    peers = [p for p in result.peers if p.namespace == shadow]
     refined = [p for p in result.refined_peers if p.namespace == shadow]
-    kept = refined if result.verdict == "refines" else peers
-    if kept:
+    if result.verdict == "refines" and refined:
+        peers = [p for p in result.peers if p.namespace == shadow]
         return replace(result, peers=peers, refined_peers=refined)
     return replace(result, verdict="clear", peers=[], refined_peers=[])
 
@@ -1377,15 +1393,15 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
         after_write.index_late_rows([embedding_row], ch=ch)
 
     # Post-insert (so the new row's UUID exists for the cross-link): flag
-    # both the new row and every close-but-different peer as conflicted, where they are
-    # stored (a write stored apart is judged beside its own shadow's rows alone).
+    # both the new row and every close-but-different peer as conflicted. A write stored
+    # apart flags none (`_within_shadow`).
     if conflict_result.verdict == "conflict":
         with traced("conflicts.mark_peers", peers=len(conflict_result.peers)):
             landed = await mark_peers_conflicted(
                 org=input.org,
                 new_memory_id=memory_id,
                 peer_ids=[p.memory_id for p in conflict_result.peers],
-                namespace=w.stored_in,
+                namespace=input.namespace,
             )
         if landed == "conflict":
             w.flagged.add(memory_id)

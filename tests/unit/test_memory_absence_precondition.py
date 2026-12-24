@@ -14,6 +14,7 @@ from server.core.errors import ValidationError
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import set_commit, write
 from server.memory.app.set_commit import _SetWrite
+from server.memory.store import pg_memory
 from server.memory.store.pg_memory import HeadMoved, identity_key, write_recheck
 from tests.unit.test_memory_key_write_lock import FakeKeeper, _locks
 
@@ -189,6 +190,32 @@ async def test_expired_absence_uses_exact_commit_admission(
     monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
     with pytest.raises(HeadMoved):
         await set_commit.commit_set_rows(w, [w.memory_row], 0)
+
+
+async def test_a_conditional_set_stored_apart_commits_over_the_targets_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Under Postgres the commit holds a conditional write stored apart to the target's head
+    # it checked, by the target's key, and judges the target's namespace though it writes
+    # no row there: a head created at the target's key since sends the write back.
+    w = _state()
+    w.memory_row = {**vars(_row()), "namespace": "n~derived"}
+    target_key = identity_key(vars(_row()))
+    committed: list[Any] = []
+
+    async def commit(rows: Any, *, admission: Any, **kwargs: Any) -> None:
+        assert tuple(admission.head_keys) == (target_key,)
+        admission.recheck(identity_key(rows[0]), None)  # the shadow's key, empty as read
+        admission.recheck(target_key, None)  # the target's, empty as read
+        with pytest.raises(HeadMoved):
+            admission.recheck(target_key, vars(_row(version=2)))
+        committed.append(pg_memory._judged_scopes(sorted([identity_key(rows[0]), target_key])))
+
+    monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
+    await set_commit.commit_set_rows(w, [w.memory_row], 0)
+    assert committed == [[("o", "n"), ("o", "n~derived")]]
+    # A write stored in its target holds no second head.
+    assert set_commit._target_guard(_state()) == {}
 
 
 @pytest.mark.parametrize("guard,dry_run", [("pin", False), ("lock", False), ("pin", True)])

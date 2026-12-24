@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Iterable
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -553,7 +554,7 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     the write goes above the head, keeps its memory_id and label columns, and answers to
     its lock and pin. A write stored apart (`_stored_in`) is served in place of the
     target's head to a reader of both names, so it answers to that head's lock, pin, writer
-    and `absent` precondition too (`_guard_other_head`, `_set_check_if_match`); any other
+    and precondition too (`_guard_other_head`, `_set_check_if_match`); any other
     write reads no second head. A write that pins asks for no pinned row, but for an
     agent's, which may stand beside no protected one.
     """
@@ -771,27 +772,28 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 async def _set_check_if_match(w: _SetWrite) -> None:
     """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
 
-    Under Postgres a hash is checked against the strong head the guards checked, which the
-    commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
-    the key lock. Absence uses the head the guards checked, keeping an expired physical row
-    for exact commit admission, and for a write stored apart the target's live head too,
-    which a reader of both names would no longer meet. A live head the caller's label scope
-    leaves out meets no precondition, `absent` included, since the write would go above it:
-    its 409 names none of the head and says no hash holds (`hidden_head_refusal`).
+    A hash is compared with the live head the write continues, or, for a write that
+    continues none, with the head a reader of the key is served in place of the new row
+    (`_served_in_place_of`), picked as a keyed read picks it (`_served_first`); that head
+    lends the row nothing. `absent` fails over the head the write continues and over each
+    head it would be served in place of, unless it expired. Under Postgres the heads are
+    the strong ones the guards checked, which the commit holds the write to
+    (`commit_set_rows`); on ClickHouse a hash re-reads the key's head where the row lands
+    strongly under the key lock, and a write stored apart holds the target's lock too
+    (`_handle_memory_set`). Absence keeps an expired physical row for exact commit
+    admission. A live head the caller's label scope leaves out meets no precondition,
+    `absent` included, since the write would go above it or be served in its place: its 409
+    names none of the head and says no hash holds (`hidden_head_refusal`).
     """
-    input, existing = w.input, w.existing
+    input, existing, head = w.input, w.existing, w.head
     if not input.if_match_sha256:
         return
-    if input.if_match_sha256 == "absent":
-        if _absent(existing):
-            existing = w.target_head
-            if _absent(existing):
-                return
-    elif not pg.enabled():
+    absent = input.if_match_sha256 == "absent"
+    if not absent and not pg.enabled():
         import server.memory.store as memory_repo
 
         # The head phase 2 read, where the row lands.
-        stored = await memory_repo.get_by_key_for_write(
+        head = await memory_repo.get_by_key_for_write(
             _stored_identity(input),
             input.memory_key,
             fresh=True,
@@ -801,13 +803,31 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-        existing = _own_head(input, stored)
-    if await label_scope.hides(input.org, input.namespace, existing):
-        raise hidden_head_refusal()
-    current_sha = served_sha256(existing)
-    if current_sha != input.if_match_sha256:
-        raise stale_hash_refusal(existing, current_sha)
+        existing = _own_head(input, head)
+    others = [
+        h
+        for h in _served_in_place_of(_own_head(input, head), head, w.target_head)
+        if h is not None and h.tombstoned_at is None
+    ]
+    if absent:
+        heads = [h for h in (existing, *others) if not _absent(h)]
+    else:
+        heads = [existing] if existing is not None else others
+    for other in heads:
+        if await label_scope.hides(input.org, input.namespace, other):
+            raise hidden_head_refusal()
+    served = _served_first(heads)
+    current_sha = served_sha256(served)
+    holds = served is None if absent else current_sha == input.if_match_sha256
+    if not holds:
+        raise stale_hash_refusal(served, current_sha)
     w.existing = existing
+
+
+def _served_first(heads: list[Any]) -> Any:
+    """The head of `heads` a keyed read serves first, None for none: one reads serve now
+    before any other, then the newest (`reads.WILDCARD_KEY_ORDER`)."""
+    return max(heads, key=lambda h: (served_now(h), h.version), default=None)
 
 
 def _head_entities(w: _SetWrite) -> list[str]:
@@ -1041,14 +1061,22 @@ async def _handle_memory_set(
             operation=op,
         ):
             return await _memory_set_phases(input)
-    async with key_write_lock.key_write_locks.hold(
-        input.org,
-        stored_in,
-        input.agent,
-        input.user_id,
-        input.session_id,
-        input.memory_key,
-    ):
+    # A conditional write stored apart holds the target's key too, as an unlabelled
+    # conditional write of it does, so the target head its precondition reads stays put;
+    # the names are taken in sorted order, so no two writers each hold what the other waits
+    # for.
+    async with AsyncExitStack() as held:
+        for namespace in sorted({input.namespace, stored_in}):
+            await held.enter_async_context(
+                key_write_lock.key_write_locks.hold(
+                    input.org,
+                    namespace,
+                    input.agent,
+                    input.user_id,
+                    input.session_id,
+                    input.memory_key,
+                )
+            )
         return await _memory_set_phases(input)
 
 
