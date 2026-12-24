@@ -409,7 +409,7 @@ either: neither comes from a grant.
   TTL, and a read that ran across a change is not served, as for any read. Every value the
   cache keeps per org is read ahead the same way. Under the Postgres authority nothing is
   read ahead: the grant and group reads are Postgres index lookups, and a request past the
-  TTL of an org value, read from ClickHouse there too, waits for its read.
+  TTL of an org value waits for its read.
 - Every other process, on this server or another, drops the org's entries within
   `acl_watermark_poll_seconds` (1 s). The write adds one change for its org to
   `loom.acl_versions` (a `SummingMergeTree`, counted per org and kind of change), and each
