@@ -1592,30 +1592,43 @@ def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
     assert _client.detail_line(422, "", hostile) == f"HTTP 422 validation_error: {shown}"
 
 
-_NOTE = " (at a key whose name is not shown)"
+_KEY_NOTE = " (at a key whose name is not shown)"
+_NAME_NOTE = " (at a name that is not shown)"
 
 
 @pytest.mark.parametrize(
     ("loc", "msg", "said"),
     [
         # A key the refusal lists whole, past the field's 100 characters of the line.
-        (["filter", "k" * 2044], _WRONG, f"filter: {_WRONG}{_NOTE}"),
+        (["filter", "k" * 2044], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
         (["filter", "k" * 93], _WRONG, f"filter.{'k' * 93}: {_WRONG}"),
-        (["filter", "k" * 94], _WRONG, f"filter: {_WRONG}{_NOTE}"),
+        (["filter", "k" * 94], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
         # Counted as the line writes it: each escape takes four characters.
         (["filter", "\x1b" * 23], _WRONG, f"filter.{'\\x1b' * 23}: {_WRONG}"),
-        (["filter", "\x1b" * 24], _WRONG, f"filter: {_WRONG}{_NOTE}"),
-        # A server that ended the field itself: the note once.
-        (["filter"], _WRONG + _NOTE, f"filter: {_WRONG}{_NOTE}"),
+        (["filter", "\x1b" * 24], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
+        # A server that ended the field itself: its note follows the field.
+        (["filter"], _WRONG + _KEY_NOTE, f"filter{_KEY_NOTE}: {_WRONG}"),
+        # A long message is cut after the note, never through it.
+        (["filter"], "x" * 300 + _KEY_NOTE, f"filter{_KEY_NOTE}: {'x' * 300}"[:200]),
+        (["filter", "k" * 2044], "x" * 300, f"filter{_NAME_NOTE}: {'x' * 300}"[:200]),
     ],
-    ids=["listed", "at-the-share", "past-the-share", "escaped-at", "escaped-past", "noted"],
+    ids=[
+        "listed",
+        "at-the-share",
+        "past-the-share",
+        "escaped-at",
+        "escaped-past",
+        "noted",
+        "noted-long",
+        "past-the-share-long",
+    ],
 )
 def test_a_refusals_line_names_a_key_whole_or_not_at_all_and_keeps_the_reason(
     loc: list[Any], msg: str, said: str
 ) -> None:
-    """Fails when the line of a refusal cuts a key of its field, or loses the reason to a
-    long one: a key that would take the field past its 100 characters ends it at its
-    parent, and the reason says so."""
+    """Fails when the line of a refusal cuts a segment of its field, loses the reason to
+    a long key, or loses the note to a long reason: a segment that would take the field
+    past its 100 characters ends it at its parent, and the note follows the field."""
     detail = {**_INVALID, "errors": [{"loc": loc, "msg": msg}], "errors_more": 2}
     assert _client.detail_line(422, "", detail) == (
         f"HTTP 422 VALIDATION_FAILED: {said}; and 2 more not listed"

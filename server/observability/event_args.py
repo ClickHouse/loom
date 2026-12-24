@@ -54,7 +54,7 @@ from pydantic.fields import FieldInfo
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
-from server.core.listed_names import LINE_PLACE_CHARS, key_noted, shown_loc
+from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
@@ -1090,20 +1090,21 @@ def _row_keeps(place: list[Any]) -> bool:
 def validation_error_text(errors: list[dict[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
-    (a VALIDATION_FAILED row says which field). A field names a key whole or not at
-    all: a key the bound would cut or change (`_row_keeps`) ends the field at its
-    parent, and the message says so (`shown_loc`). An error after the first is
-    written only when it fits the bound whole, and `; …` ends a text that leaves one
+    (a VALIDATION_FAILED row says which field). A field names each segment whole or not
+    at all: a segment the bound would cut or change (`_row_keeps`) ends the field at its
+    parent, and a note after the field says so, as does the note a listed message ends
+    with (`line_place`); the bound then cuts only the message. An error after the first
+    is written only when it fits the bound whole, and `; …` ends a text that leaves one
     out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so the
     response and the two ledgers describe the failure in the same words."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, dict):
             continue
-        at, hidden = shown_loc(err.get("loc") or (), fits=_row_keeps)
-        msg = str(err.get("msg") or err.get("type") or "invalid")
+        said = str(err.get("msg") or err.get("type") or "invalid")
+        at, note, msg = line_place(err.get("loc") or (), said, fits=_row_keeps)
         loc = ".".join(str(x) for x in at) or "body"
-        parts.append(f"{loc}: {key_noted(msg) if hidden else msg}")
+        parts.append(f"{loc}{note}: {msg}")
     text = parts[0] if parts else ""
     for count, part in enumerate(parts[1:], start=2):
         # Room for the mark the text ends with when a later error does not fit.

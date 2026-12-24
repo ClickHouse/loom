@@ -754,8 +754,7 @@ def test_the_example_keeps_a_value_that_is_no_credential() -> None:
     assert masked(model, kept) == kept
 
 
-# A key as long as an error's path holds one, of the characters whose escaped forms are
-# the longest, with a line break.
+# A key of the characters whose escaped forms are the longest, with a line break.
 _WIDE_KEY = "\U0001f600" * 63 + "\n"
 
 
@@ -780,7 +779,7 @@ _WIDE_KEY = "\U0001f600" * 63 + "\n"
         "a-printable-key",
         "a-line-break-in-a-key",
         "a-line-break-in-the-message",
-        "a-key-at-its-length-bound",
+        "a-key-of-wide-characters",
         "a-message-that-cannot-be-listed",
         "a-key-that-renders-as-nothing",
         "a-message-that-renders-as-nothing",

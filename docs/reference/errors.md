@@ -160,26 +160,27 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   `"…"`. A key the caller chose is never cut: one that cannot be listed by the rule for a
   name above (an empty key, or one past 2,046 bytes as an answer lists it) ends `loc` at
   its parent, and `msg` ends with ` (at a key whose name is not shown)`. Each key is
-  judged alone, so the error of a sibling key that can be listed still names it, until
-  the `loc`s of the refusal take 16,384 bytes together as JSON with ASCII escapes: a
-  segment that would pass that ends its `loc` at its parent the same way.
-  `detail.errors_more` is the number of errors left out, present only when there are
-  some. The `loom` command line prints each listed error on its own line under the
-  refusal, as `<field>: <message>`, or `<message>` alone for an empty `loc`, and then
+  judged alone, so the error of a sibling key that can be listed still names it. The
+  `loc`s listed take at most 16,384 bytes together as JSON with ASCII escapes: the list
+  ends before the first error after the first whose `loc` would pass that, and counts it
+  and the rest in `detail.errors_more`, the number of errors left out, present only when
+  there are some. The `loom` command line prints each listed error on its own line under
+  the refusal, as `<field>: <message>`, or `<message>` alone for an empty `loc`, and then
   `and <n> more not listed` when errors were left out, on standard error with or without
   `--json`; a command that words a refusal in one line of its own prints that line
-  alone. A client command of the server package, which prints
-  one line of at most 200 characters before the count, names the first error and counts
-  the others in the same words; a key that would take its field past 100 characters
-  ends the field at its parent, with the same note, so the line keeps the message. The
-  dashboard's line names the first four and counts the others the same way. The call
-  ledger row of the refusal, and the trace row of a code operation, keep 200 characters:
-  `<field>: <message>` of the first error, its message cut to fit, then each later error
-  that fits whole, and `; …` when one does not. There a key that would take its field
-  past 100 characters, or that holds a quote mark or white space other than single
-  spaces, ends the field at its parent with the same note. The Python, TypeScript, Ruby,
-  Rust, Java and .NET clients keep both fields on the error's
-  `detail`; the Go client's error carries the code and the message. A list or object of
+  alone. A client command of the server package, which prints one line of at most 200
+  characters before the count, names the first error and counts the others in the same
+  words. The dashboard's line names the first four and counts the others the same way.
+  The call ledger row of the refusal, and the trace row of a code operation, keep 200
+  characters: `<field>: <message>` of the first error, then each later error that fits
+  whole, and `; …` when one does not. The client line and the rows give a field at most
+  100 characters: a segment that would take it past that ends the field at its parent,
+  and ` (at a name that is not shown)` follows the field, since the segment can be a
+  field name as well as a key. On a row, so does a segment that holds a quote mark or
+  white space other than single spaces. A ` (at a key whose name is not shown)` that ends
+  a listed `msg` moves to after the field the same way, so a cut of a long message never
+  drops it. The Python, TypeScript, Ruby, Rust, Java and .NET clients keep both fields on
+  the error's `detail`; the Go client's error carries the code and the message. A list or object of
   an op's input, or of the declared body of a route that is not an op, that states no
   maximum length, and an object whose values are checked,
   stops at its first invalid item, so the errors listed for it are that item's; so does

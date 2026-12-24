@@ -21,7 +21,7 @@ from server.core.errors import (
     cut_text,
     listed_errors,
 )
-from server.core.listed_names import KEY_NOT_SHOWN, NAME_NOT_SHOWN
+from server.core.listed_names import KEY_NOT_SHOWN, NAME_NOT_SHOWN, NAME_NOT_SHOWN_AT
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
 from server.transport._common import errors_more, validation_errors
@@ -215,6 +215,10 @@ def test_a_key_an_answer_can_repeat_is_named_whole_in_an_errors_path(
     assert _wire_size(over_mcp) < 2 * len(key) + 1024
 
 
+# The refusal of a key a closed model has no field for.
+_EXTRA = "Extra inputs are not permitted"
+
+
 class _Keyed(BaseModel):
     """An object whose values are each checked, every invalid one listed."""
 
@@ -224,12 +228,12 @@ class _Keyed(BaseModel):
     filter: dict[str, str]
 
 
-def test_the_keys_of_a_refusals_paths_stay_within_their_bytes_together(
+def test_a_refusal_lists_errors_while_their_paths_fit_their_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the `loc`s of one refusal pass `LOC_BYTES` together, when a key they
-    leave out is cut rather than its path ending at its parent with the note, or when a
-    key within the bound is not named whole."""
+    """Fails when the `loc`s a refusal lists pass `LOC_BYTES` together, when an error
+    past them is listed at all, or not counted as left out, or when a key within the
+    bound is not named whole."""
 
     async def _run(_inp: Any) -> _Ran:
         return _Ran()
@@ -239,26 +243,48 @@ def test_the_keys_of_a_refusals_paths_stay_within_their_bytes_together(
     over_http, over_mcp = _refused(
         wire(monkeypatch, [op]), op, {**IDENT, "filter": dict.fromkeys(keys, 1)}
     )
-    for errors in (over_http.json()["detail"]["errors"], over_mcp["structuredContent"]["errors"]):
-        assert sum(len(json.dumps(e["loc"])) for e in errors) <= LOC_BYTES
-        named = [e["loc"] for e in errors if len(e["loc"]) == 2]
-        assert named == [["filter", key] for key in keys[: len(named)]]
-        assert len(named) == LOC_BYTES // len(json.dumps(["filter", keys[0]]))
-        hidden = errors[len(named) :]
-        assert [(e["loc"], e["msg"]) for e in hidden] == [
-            (["filter"], _NOT_A_STRING + KEY_NOT_SHOWN)
-        ] * (ERRORS_LISTED - len(named))
-    # 16,450 bytes over HTTP. Over MCP 25,165: the text's lines name the first four errors'
-    # keys again.
-    assert len(over_http.content) < LOC_BYTES + 1024
+    # Seven fit: each `["filter", <key>]` takes 2,058 bytes.
+    fit = LOC_BYTES // len(json.dumps(["filter", keys[0]]))
+    listed = [
+        {"type": "string_type", "loc": ["filter", key], "msg": _NOT_A_STRING} for key in keys[:fit]
+    ]
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == ERRORS_LISTED - fit
+    assert sum(len(json.dumps(e["loc"])) for e in listed) <= LOC_BYTES
+    assert f"(+{ERRORS_LISTED - 4} more errors)" in over_mcp["content"][0]["text"]
+    # 14,985 bytes over HTTP. Over MCP 23,624: the text's lines name the first four
+    # errors' keys again.
+    assert len(over_http.content) < LOC_BYTES
     assert _wire_size(over_mcp) < LOC_BYTES + 4 * 2048 + 1024
 
 
-# The refusal of a key a closed model has no field for.
-_EXTRA = "Extra inputs are not permitted"
+def test_an_error_past_the_paths_bytes_is_left_out_not_placed_at_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an error whose `loc` would take the listed `loc`s past `LOC_BYTES` is
+    listed: with an empty `loc`, which names the call as a whole, or at a field name. Eight
+    unknown keys under a part of `knowledge.composite.set` fill the bytes exactly; the
+    ninth key is left out and counted."""
+
+    async def _run(_inp: Any) -> _Ran:
+        return _Ran()
+
+    model = _REAL["knowledge.composite.set"].input_model
+    op = probe("test.bound_composite_set", model, _Ran, _run, writes=False)
+    keys = [f"{i}" + "k" * 2031 for i in range(8)]
+    body = {**composite_decl(), **IDENT}
+    body["parts"][0] |= {**dict.fromkeys(keys, 1), "dept": 1}
+    over_http, over_mcp = _refused(wire(monkeypatch, [op]), op, body)
+    listed = [{"type": "extra_forbidden", "loc": ["parts", 0, key], "msg": _EXTRA} for key in keys]
+    assert sum(len(json.dumps(e["loc"])) for e in listed) == LOC_BYTES
+    for data in (over_http.json()["detail"], over_mcp["structuredContent"]):
+        assert data["errors"] == listed
+        assert data["errors_more"] == 1
 
 
-_HIDDEN_ON_A_ROW = f"parts.0: {_EXTRA}{KEY_NOT_SHOWN}"
+_HIDDEN_ON_A_ROW = f"parts.0{KEY_NOT_SHOWN}: {_EXTRA}"
+_ENDED_ON_A_ROW = f"parts.0{NAME_NOT_SHOWN_AT}: {_EXTRA}"
 
 
 @pytest.mark.parametrize(
@@ -267,7 +293,7 @@ _HIDDEN_ON_A_ROW = f"parts.0: {_EXTRA}{KEY_NOT_SHOWN}"
         ("", ["parts", 0], _EXTRA + KEY_NOT_SHOWN, _HIDDEN_ON_A_ROW),
         ("k" * 3000, ["parts", 0], _EXTRA + KEY_NOT_SHOWN, _HIDDEN_ON_A_ROW),
         # Listed whole, but past the share of the row's 200 characters a field takes.
-        ("k" * 2044, ["parts", 0, "k" * 2044], _EXTRA, _HIDDEN_ON_A_ROW),
+        ("k" * 2044, ["parts", 0, "k" * 2044], _EXTRA, _ENDED_ON_A_ROW),
         ("dept", ["parts", 0, "dept"], _EXTRA, f"parts.0.dept: {_EXTRA}"),
     ],
     ids=["empty", "past-the-bound", "past-the-rows-share", "listed"],

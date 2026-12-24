@@ -562,9 +562,9 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   a key they have no field for with `422 VALIDATION_FAILED`: a filter the
   caller did not write must not select rows. The key's entry in
   `detail.errors` has the type `extra_forbidden` and the key's path as `loc`
-  (`["target", "filter", "tag_any"]`), where a key longer than 64 characters is its
-  first 63 and `…` ([the error envelope](./errors.md#the-error-envelope-over-http)).
-  The call is refused before it runs, with
+  (`["target", "filter", "tag_any"]`)
+  ([the error envelope](./errors.md#the-error-envelope-over-http)). The call is refused
+  before it runs, with
   `dry_run` on or off. Over MCP the refusal also names the field a near miss
   most likely meant ([MCP errors](./mcp.md#errors)).
 - A field removed from the wire is treated as unknown: served, and named in

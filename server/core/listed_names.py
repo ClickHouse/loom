@@ -8,7 +8,8 @@ nothing written as an escape. A refusal names the org and namespace a request se
 such name (`quoted_scope`), and lists several names together or not at all
 (`quoted_names`). The transports bound the argument names an answer lists with the same
 rule (`names_fit`). An error's place in a call's arguments ends at the parent of a key
-that cannot be listed, and its message then says so (`shown_loc`, `KEY_NOT_SHOWN`).
+that cannot be listed, and its message then says so (`shown_loc`, `KEY_NOT_SHOWN`); a line
+that holds a place within a bound ends it the same way (`line_place`).
 """
 
 from __future__ import annotations
@@ -74,6 +75,9 @@ def shown_name(name: Any) -> str | None:
 
 # What an error's message adds when its place stops at a key no answer can repeat.
 KEY_NOT_SHOWN = " (at a key whose name is not shown)"
+# What a line adds after an error's place when it ends the place before a segment it
+# cannot hold whole: a key, a field name or a validator's label.
+NAME_NOT_SHOWN_AT = " (at a name that is not shown)"
 # The most characters an error's place takes of a line of 200 that holds it with its
 # message: a ledger row's error text, or a client's line for a refusal.
 LINE_PLACE_CHARS = 100  # not a setting: half the line, so the message follows the place
@@ -84,12 +88,12 @@ def shown_loc[Segment](
 ) -> tuple[list[Segment], bool]:
     """`loc`, an error's place in a call's arguments, up to the first key an answer cannot
     repeat (`shown_name`), and whether it stopped there: such an error is placed at the
-    key's parent, and its message ends with `KEY_NOT_SHOWN` (`key_noted`). Each key is
-    judged alone, so the error of a sibling key that can be listed still names it. A field
-    name and a validator's label always pass `shown_name`, so only a key the caller chose
-    stops the place there. A text that holds places within a bound passes `fits`: any
-    string segment also stops the place when `fits` refuses the place through it, so the
-    text holds each key it names whole. An index never stops it."""
+    key's parent, and its message ends with `KEY_NOT_SHOWN`. Each key is judged alone, so
+    the error of a sibling key that can be listed still names it. A field name and a
+    validator's label always pass `shown_name`, so only a key the caller chose stops the
+    place there. A line that holds the place within a bound passes `fits`
+    (`line_place`): any string segment also stops the place when `fits` refuses the place
+    through it. An index never stops it."""
     shown: list[Segment] = []
     for segment in loc:
         if isinstance(segment, str) and (
@@ -100,9 +104,19 @@ def shown_loc[Segment](
     return shown, False
 
 
-def key_noted(msg: str) -> str:
-    """`msg` ending with `KEY_NOT_SHOWN` once: a message an answer listed may hold it."""
-    return msg if msg.endswith(KEY_NOT_SHOWN) else msg + KEY_NOT_SHOWN
+def line_place[Segment](
+    loc: Iterable[Segment], msg: str, *, fits: Callable[[list[Segment]], bool]
+) -> tuple[list[Segment], str, str]:
+    """A listed error as a line of bounded length holds it: the place up to the first
+    segment `fits` refuses (`shown_loc`), the note that follows the place, and the message.
+    The note is `NAME_NOT_SHOWN_AT` when the line ends the place, since the segment it
+    stops at can be a field name or a label as well as a key; else `KEY_NOT_SHOWN` when
+    the message ends with it, moved from there. A line written `<place><note>: <message>`
+    then cuts only the message, never the note."""
+    at, ended = shown_loc(loc, fits=fits)
+    told = msg.endswith(KEY_NOT_SHOWN)
+    note = NAME_NOT_SHOWN_AT if ended else KEY_NOT_SHOWN if told else ""
+    return at, note, msg.removesuffix(KEY_NOT_SHOWN)
 
 
 _QUOTE_MARK = re.compile("(['\"])")
