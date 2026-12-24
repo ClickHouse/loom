@@ -1729,14 +1729,16 @@ async def test_the_export_refuses_before_it_writes(
         ddl("namespaces"),
         "INSERT INTO loom.namespaces (org, namespace, owner_email) VALUES ('acme', 'team', 'al')",
         ddl("namespace_grants"),
+        ddl("memory"),  # whose derived shadow the export probes, as it does documents
+        ddl("documents"),
     ]
 
     class Local:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
             assert sequential_reads_active()
             return run(setup, sql, params)
 
-        async def query_one(self, sql: str, params: Any = None) -> Any:
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
             assert sequential_reads_active()
             return next(iter(run(setup, sql, params)), None)
 
@@ -1759,6 +1761,10 @@ async def test_the_export_refuses_before_it_writes(
         ClickHouse table here holds none."""
         return []
 
+    async def no_shadow_head(sql: str, *args: Any) -> None:
+        """Under Postgres the derived shadows' heads, of which the table here holds none."""
+        return None
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     out = tmp_path / "bundle"
     with pytest.raises(TransferRefused, match="erasures that have not completed") as refused:
@@ -1772,6 +1778,7 @@ async def test_the_export_refuses_before_it_writes(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_registry, "walk", head)
     monkeypatch.setattr(pg, "fetch_rows", no_grants)
+    monkeypatch.setattr(pg, "fetchval", no_shadow_head)
     monkeypatch.setattr(pg_documents, "unpublished", unpublished)
     owed = r"document publications have not finished: acme/team \(2 owed, 1 parked\)"
     with pytest.raises(TransferRefused, match=owed):
@@ -1821,6 +1828,238 @@ async def test_the_export_refuses_before_it_writes(
     with pytest.raises(TransferRefused, match="erasures requested while the export read"):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert list(out.iterdir()) == []
+
+
+# A labelled row's label columns as a labelled write stores them (`labels.label_columns`).
+_LABELLED = {
+    "input_namespaces": "['finance#0']",
+    "label_set_id": "7",
+    "reach_removed": "[]",
+    "derived_from_run": "'run-1'",
+}
+
+
+def _insert(table: str, row: dict[str, str]) -> str:
+    """An INSERT of `row`, whose values are SQL literals, into `loom.<table>`."""
+    return f"INSERT INTO loom.{table} ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+
+
+def _memory(ns: str, key: str, *, labelled: bool = False, deleted: bool = False) -> str:
+    return _insert(
+        "memory",
+        {
+            "org": "'acme'",
+            "namespace": f"'{ns}'",
+            "agent": "'a'",
+            "memory_key": f"'{key}'",
+            "memory_type": "'semantic'",
+            "value": f"'\"{key}\"'",
+            "memory_id": "generateUUIDv4()",
+            "content_sha256": f"'{'c' * 64}'",
+            "version": "1",
+            "tombstoned_at": "now()" if deleted else "NULL",
+            **(_LABELLED if labelled else {}),
+        },
+    )
+
+
+def _document(ns: str, uri: str, *, labelled: bool = False, deleted: bool = False) -> str:
+    return _insert(
+        "documents",
+        {
+            "org": "'acme'",
+            "namespace": f"'{ns}'",
+            "source_uri": f"'{uri}'",
+            "content": "'text'",
+            "version": "1",
+            "superseded_at": "now()" if deleted else "NULL",
+            **(_LABELLED if labelled else {}),
+        },
+    )
+
+
+def _shadow_export(
+    monkeypatch: pytest.MonkeyPatch, rows: list[str]
+) -> tuple[Any, list[tuple[str, Any, Any]]]:
+    """A source deployment on clickhouse-local, its registry naming `notes` and `team` and
+    holding `rows`, with the sections the case does not read written empty: its client, and
+    the statements each export sends through it, with their parameters and settings."""
+    from server.cli import instance_export as exp
+
+    setup = [
+        ddl("erasure_requests"),
+        ddl("storage_authority"),
+        "INSERT INTO loom.storage_authority (authority, epoch, deployment_id) "
+        "VALUES ('clickhouse', 1, 'src')",
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'notes'), ('acme', 'team')",
+        ddl("namespace_grants"),
+        ddl("memory"),
+        ddl("memory_usage_totals"),
+        ddl("documents"),
+        ddl("knowledge_sources"),
+        *rows,
+    ]
+    sent: list[tuple[str, Any, Any]] = []
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            sent.append((sql, params, kw.get("settings")))
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            sent.append((sql, params, kw.get("settings")))
+            return next(iter(run(setup, sql, params)), None)
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in run(setup, sql, params):
+            yield r
+
+    async def no_identity(w: BundleWriter, *_: Any) -> set[tuple[str, str]]:
+        for name in (
+            "namespace_types",
+            "namespace_policies",
+            "namespace_guides",
+            "entity_decisions",
+            "sso_links",
+            "service_accounts",
+            "bots",
+            "connected_accounts",
+            "blacklist",
+        ):
+            with w.section(name):
+                pass
+        return set()
+
+    async def no_refusals(w: BundleWriter, *_: Any) -> None:
+        with w.section("memory_refusals"):
+            pass
+
+    async def nothing(*_: Any) -> Any:
+        return []
+
+    async def left(*_: Any) -> Any:
+        return {"code_repos": [], "knowledge_sources": [], "rows": []}
+
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    for name, fake in (
+        ("_identity_sections", no_identity),
+        ("_deletion_refusals", no_refusals),
+        ("revocations", nothing),
+        ("_left_behind", left),
+    ):
+        monkeypatch.setattr(exp, name, fake)
+    return Local(), sent
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled write is stored in its target's derived shadow (`labels.store_namespace`),
+    which no registry row names, and the bundle carries no label: an export of a namespace
+    whose shadow holds a live memory or document refuses before it writes anything, naming
+    the namespace and what its shadow holds, rather than leave those rows behind. The
+    namespace selected alone refuses the same way. Each probe reads one row with the
+    condition cache off."""
+    rows = [
+        _memory("notes", "plain"),
+        _memory("notes~derived", "summary", labelled=True),
+        _document("team", "plain.md"),
+        _document("team~derived", "digest.md", labelled=True),
+        _memory("team~derived", "brief", labelled=True),
+    ]
+    client, sent = _shadow_export(monkeypatch, rows)
+    out = tmp_path / "bundle"
+    held = (
+        r"^the derived shadows of these namespaces hold labelled rows, which a bundle of "
+        r"this release does not carry: acme/notes \(memory\), acme/team \(memory, document\)\. "
+        r"Export on a later release\.$"
+    )
+    with pytest.raises(TransferRefused, match=held):
+        await export(client, orgs=["acme"], namespaces=None, out=out)
+    assert not out.exists()
+    # one statement per namespace and table, each naming the shadow by a parameter
+    probes = [
+        (sql, s)
+        for sql, p, s in sent
+        if any(str(v).endswith("~derived") for v in (p or {}).values())
+    ]
+    assert len(probes) == 4, sent
+    assert all(sql.endswith(" LIMIT 1") for sql, _ in probes), probes
+    assert all(s == {"use_query_condition_cache": 0} for _, s in probes), probes
+    alone = r"acme/notes \(memory\)\. Export on a later release\.$"
+    with pytest.raises(TransferRefused, match=alone):
+        await export(client, orgs=["acme"], namespaces=["notes"], out=out)
+    assert not out.exists()
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_namespace_whose_derived_shadow_holds_no_live_row_exports_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow whose memory was deleted and whose document was superseded (`notes`), or no
+    shadow at all (`team`), refuses nothing: the bundle carries the namespaces' own rows as
+    before."""
+    rows = [
+        _memory("notes", "plain"),
+        _memory("notes~derived", "summary", labelled=True, deleted=True),
+        _document("notes~derived", "digest.md", labelled=True, deleted=True),
+        _document("team", "plain.md"),
+    ]
+    client, _ = _shadow_export(monkeypatch, rows)
+    out = tmp_path / "bundle"
+    manifest = await export(client, orgs=["acme"], namespaces=None, out=out)
+    assert manifest["counts"] == {
+        "acme": {"notes": {"memories": 1}, "team": {"documents": 1}},
+    }
+    b = Bundle.open(out)
+    assert [(r["namespace"], r["memory_key"]) for r in b.records("memories")] == [
+        ("notes", "plain")
+    ]
+    assert [(r["namespace"], r["source_uri"]) for r in b.records("documents")] == [
+        ("team", "plain.md")
+    ]
+
+
+async def test_under_postgres_the_shadow_probe_reads_the_authoritys_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the probe reads the shadow's heads from Postgres, one row
+    of each table, and no ClickHouse statement: ClickHouse may lag a committed write."""
+    from server.cli import instance_export as exp
+    from server.core import pg
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    held = {("loom.memory_current", "team~derived"), ("loom.knowledge_heads", "notes~derived")}
+
+    async def fetchval(sql: str, *args: Any) -> Any:
+        sent.append((sql, args))
+        table = sql.split(" FROM ", 1)[1].split()[0]
+        return 1 if (table, args[1]) in held else None
+
+    class NoClickHouse:
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> Any:
+            raise AssertionError(sql)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetchval", fetchval)
+    match = (
+        r"these namespaces hold labelled rows, which a bundle of this release does not carry: "
+        r"acme/notes \(document\), acme/team \(memory\)\. "
+    )
+    with pytest.raises(TransferRefused, match=match):
+        await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["notes", "team"]})
+    assert sorted((sql.split(" FROM ", 1)[1].split()[0], args) for sql, args in sent) == [
+        ("loom.knowledge_heads", ("acme", "notes~derived")),
+        ("loom.knowledge_heads", ("acme", "team~derived")),
+        ("loom.memory_current", ("acme", "notes~derived")),
+        ("loom.memory_current", ("acme", "team~derived")),
+    ]
+    assert all(sql.endswith(" LIMIT 1") for sql, _ in sent), sent
+    sent.clear()
+    await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["other"]})
+    assert len(sent) == 2
 
 
 async def test_an_account_brought_for_its_row_brings_no_settings(

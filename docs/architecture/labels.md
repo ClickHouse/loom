@@ -19,8 +19,10 @@ that holds a `~` is reserved too, as mirror (`acl-<24 hex>`) and code store (`cr
 names are: no request, token, grant or registration may name one
 (`naming.RESERVED_REFUSED`), and the default namespace setting refuses one. The gate
 refuses a request that names one with that refusal before any grant is read, and an
-org-wide read or export leaves shadows out (`naming.reserved_name_sql`). A model endpoint
-treats a shadow as restricted, whatever the directory says
+org-wide read or export leaves shadows out (`naming.reserved_name_sql`). An instance
+export, which carries no label, refuses a namespace whose shadow holds a live memory or
+document instead ([every rewrite carries them](#every-rewrite-carries-them)). A model
+endpoint treats a shadow as restricted, whatever the directory says
 (`server/llm/endpoint_posture.py`).
 
 A shadow sorts apart from its target by its namespace, so no label column joins a sort key
@@ -75,13 +77,18 @@ appends, replacements and deletes.
 The memory snapshot carries no label. `namespace.snapshot` of a namespace that holds a
 memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
 (`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
-back without its label. An instance export refuses the same way for a memory or a document
-that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
-carries no label either. Nor does it carry label settings: an export that selects a
-namespace whose settings differ from the defaults refuses before it writes anything
-(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
-default label to every reader. The head-state hash leaves the columns out, so it reads the
-same on builds with and without them.
+back without its label. The instance export's bundle carries no label either, and the
+export reads each namespace it carries by name, so it would leave behind a labelled write,
+which is stored in the namespace's shadow. When the shadow of a namespace whose content the
+export carries holds a live memory or document, the export refuses before it writes
+anything and names each such namespace (`instance_export.refuse_labelled_shadows`, which
+reads the heads in Postgres under the Postgres memory authority). A memory or a document
+of the namespace itself that carries a label or a removal refuses it too
+(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
+carry label settings: an export that selects a namespace whose settings differ from the
+defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
+the target would serve a namespace with a default label to every reader. The head-state
+hash leaves the columns out, so it reads the same on builds with and without them.
 
 ## Label state
 

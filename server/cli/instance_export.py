@@ -28,8 +28,16 @@ from server.auth import (
 )
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
-from server.core.ch import sequential_reads
+from server.core import (
+    label_scope,
+    naming,
+    pg,
+    pg_code_repos,
+    pg_grants,
+    pg_namespace_types,
+    pg_registry,
+)
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
 from server.core.shielded import in_thread
@@ -550,7 +558,10 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
     """A memory or document that carries a label or a removal refuses the export: the bundle
-    carries neither, so the target would serve the row to readers the source refuses it."""
+    carries neither, so the target would serve the row to readers the source refuses it. A
+    write whose label only removes namespaces is stored in its target with its removals;
+    one whose label names a namespace is stored in the target's derived shadow, which
+    `refuse_labelled_shadows` checks (`labels.store_namespace`)."""
     if label_scope.is_labelled(row):
         raise TransferRefused(
             f"{org}/{ns} holds a {kind} with a label or a removal, which a bundle of this "
@@ -569,6 +580,72 @@ async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
                 f"{org}/{held[0]} holds label settings, which a bundle of this release does "
                 "not carry: export on a later release."
             )
+
+
+# The heads a labelled write stores in its target's derived shadow, of each kind the bundle
+# carries: (kind, ClickHouse table, its live rows, Postgres table, its live heads).
+_SHADOW_HEADS = (
+    (
+        "memory",
+        "loom.memory FINAL",
+        "tombstoned_at IS NULL",
+        "loom.memory_current",
+        "row->>'tombstoned_at' IS NULL",
+    ),
+    (
+        "document",
+        "loom.documents FINAL",
+        "superseded_at IS NULL",
+        "loom.knowledge_heads",
+        "NOT deleted",
+    ),
+)
+
+
+async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]]) -> None:
+    """A namespace whose derived shadow holds a live memory or document refuses the export,
+    naming each such namespace and what its shadow holds. A labelled write is stored in the
+    shadow (`labels.store_namespace`), which no registry row names, so the export, which
+    reads each namespace by name, would leave it behind, and the bundle carries no label to
+    bring it with. One row of each table is read per namespace, from the memory authority:
+    under Postgres its heads, since ClickHouse may lag a committed write."""
+    held = []
+    for org, names in content.items():
+        for ns in names:
+            shadow = naming.shadow_of(ns)
+            kinds = [
+                kind for kind, *where in _SHADOW_HEADS if await _holds_live(ch, org, shadow, *where)
+            ]
+            if kinds:
+                held.append(f"{org}/{ns} ({', '.join(kinds)})")
+    if held:
+        raise TransferRefused(
+            "the derived shadows of these namespaces hold labelled rows, which a bundle of "
+            f"this release does not carry: {', '.join(held)}. Export on a later release."
+        )
+
+
+async def _holds_live(
+    ch: Any, org: str, namespace: str, table: str, live: str, pg_table: str, pg_live: str
+) -> bool:
+    """Whether `namespace` holds a live row of `table` (`pg_table` under the Postgres
+    authority). The answer decides whether rows exist, so the condition cache is off."""
+    if pg.enabled():
+        if pg.unstorable((org, namespace)):
+            return False  # no head holds what Postgres cannot store
+        found = await pg.fetchval(
+            f"SELECT 1 FROM {pg_table} WHERE org = $1 AND namespace = $2 AND {pg_live} LIMIT 1",
+            org,
+            namespace,
+        )
+        return found is not None
+    rows = await ch.query_all(
+        f"SELECT 1 FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        f"AND {live} LIMIT 1",
+        params={"org": org, "ns": namespace},
+        settings=decision_settings(),
+    )
+    return bool(rows)
 
 
 async def _memories(
@@ -941,6 +1018,7 @@ async def _export(
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
     await refuse_label_settings(selected)
+    await refuse_labelled_shadows(ch, content)
     await refuse_unpublished_documents(content)
     async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]

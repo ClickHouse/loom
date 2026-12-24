@@ -308,6 +308,8 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
         ddl("namespace_label_settings"),
         f"INSERT INTO loom.namespace_label_settings (org, namespace, {setting}, version) "
         f"VALUES ('acme', 'team', {value}, 1)",
+        ddl("memory"),  # whose derived shadows an export with no setting probes
+        ddl("documents"),
     ]
 
     class Local:
