@@ -2896,12 +2896,14 @@ keys cannot all be listed (an empty name, one that is not valid UTF-8, or names 
 2,048 bytes together), one error at `request` names none of them. The op's input gives
 its own error under a key inside a request field, such as for an unknown key of `links`,
 which refuses one, or a `live` part's `params` key past 64 characters. Such an error
-judges that key alone: an empty name, or one past 2,046 bytes as an answer lists it, ends
-the error's place at its parent, such as `request.links` or `request.params`, and the
-message says a key's name is not shown. A sibling key that can be listed is still named,
-and each key that cannot gets an error of its own. A key of `links` that is not valid
-UTF-8 is refused at `request.links`, and the message, in the input's own words, does not
-say a key's name is not shown: the input refuses the field's keys before it reads any.
+judges that key alone: an empty name, one past 2,046 bytes as an answer lists it, or one
+that holds U+FFFD ends the error's place at its parent, such as `request.links` or
+`request.params`, and the message says a key's name is not shown. A sibling key that can
+be listed is still named, and each key that cannot gets an error of its own. A key of
+`links` that is not valid UTF-8 is refused at `request.links`, and the message, in the
+input's own words, does not say a key's name is not shown: the input refuses the field's
+keys before it reads any. A `params` key that is not valid UTF-8 reads as U+FFFD in the
+input's error, so that error ends at `request.params` and says the name is not shown.
 The set's own 422 places its errors by the same rule, such as the error for a part's key
 other than `id`, `kind`, `request` and `bindings`
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
