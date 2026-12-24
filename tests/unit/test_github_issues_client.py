@@ -895,6 +895,29 @@ async def test_a_retry_after_that_is_a_date_is_the_wait_the_caller_and_the_budge
     assert upstream_budgets.paused(KEY) == pytest.approx(1800)
 
 
+async def test_a_wait_is_whole_seconds_for_the_caller_and_the_budget(
+    fake: FakeGitHub, events: Events, upstream_budgets: FakeBudgets, wall: ManualClock
+) -> None:
+    """Fails when the wait is not rounded up: the caller is told a fraction of a second,
+    and the budget, told whole seconds, pauses for less than the caller waits."""
+    wall.advance(0.25)
+    headers = {"x-ratelimit-reset": str(WALL + 120)}
+    fake.queue(f"/repos/{REPO}/issues", httpx.Response(429, headers=headers))
+    with pytest.raises(github_issues.RateLimited) as limited:
+        await github_issues.issue_page(_inst(), REPO, since="")
+    assert limited.value.retry_after_s == 120
+    [report] = [e for e in events if e[0] == "report"]
+    assert report[1:] == (True, 120.0)
+
+
+@pytest.mark.parametrize("value", ["\u00b2", "9" * 10, "9" * 5000, "-1", ""])
+def test_a_page_count_that_is_no_number_of_nine_digits_reads_as_none(value: str) -> None:
+    """Fails when a next link's `page` or `per_page` is converted at any length or from
+    digits `int` refuses: the client raises where the link is asked as it is."""
+    assert github_issues._count(value) == 0
+    assert github_issues._count("999999999") == 999999999
+
+
 async def test_a_retry_after_date_that_has_passed_leaves_the_wait_to_the_reset(
     fake: FakeGitHub, wall: ManualClock
 ) -> None:

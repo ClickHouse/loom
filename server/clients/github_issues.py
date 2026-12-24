@@ -385,9 +385,16 @@ def _next_url(headers: httpx.Headers, path: re.Pattern[str], what: str) -> str:
     return _inside(url, path, what) if url else ""
 
 
+# The digits of a page number or a page size: a longer run names neither.
+_COUNT_DIGITS = 9
+
+
 def _count(value: str | None) -> int:
-    """A positive whole number of a query parameter; 0 for anything else."""
-    return int(value) if value and value.isascii() and value.isdigit() else 0
+    """A positive whole number of a query parameter; 0 for anything else, a run of more
+    than `_COUNT_DIGITS` digits included: `int` refuses a long one."""
+    if value and value.isascii() and value.isdigit() and len(value) <= _COUNT_DIGITS:
+        return int(value)
+    return 0
 
 
 def _sized(url: str, size: int, path: re.Pattern[str], what: str) -> tuple[str, int]:
