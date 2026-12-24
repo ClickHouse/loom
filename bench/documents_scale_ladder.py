@@ -8,9 +8,13 @@ chunk count is drawn from a log-normal with median 4 and mean 8 (p99 61), capped
 `documents_scale`. A chunk's vector is a seeded mixture of 4,096 clusters on the unit sphere
 at 3,072 dimensions, generated inside ClickHouse from the chunk's address: each cluster's
 centre is the fake embedder's vector of the cluster's text, and a member is its centre plus
-noise, about 0.78 cosine away. A query is a cluster's text, which the server embeds to the
-centre, so recall@10 of an approximate method is read against the exact method's answers to
-the same queries. No provider is called: the server runs `fake-ngram-3072`.
+noise, about 0.78 cosine away. A query is the text of one of the first 100 clusters, which
+the server embeds to the centre. Each of those clusters also holds ten near members, the
+first chunks of documents 0 to 999, at a tenth of the noise (0.997 cosine from the centre):
+a query's ten true neighbours, far from any tie with the cluster's other members, so
+recall@10 of an approximate method, read against the exact method's answers, measures the
+index and not how it breaks near-ties. No provider is called: the server runs
+`fake-ngram-3072`.
 
 Under the Postgres authority each document's head is generated in Postgres by the same
 row-number functions (`INSERT … SELECT FROM generate_series`), in the slim shape a head
@@ -26,20 +30,30 @@ The rungs:
   whose free disk does not hold them: the disk guard says what it needs.
 - `H1`: 10^5 and 10^6 documents with 8×10^5 and 8×10^6 chunk rows, both authorities.
 - `H2`: 10^7 and 10^8 documents with as many chunk rows, the Postgres authority.
-- `H3`: 10^9 documents with as many chunk rows, the Postgres authority, tested against H2's
-  fits (`--predictions`).
+- `H3`: 10^9 documents with as many chunk rows, the Postgres authority.
 
-The hosted rungs spend money: they run only with `--spend-approved`, against a server and
-stores the operator started (`--env`), and the harness touches nothing but its own org and
-its own scratch database.
+Only `L` has the three points a fit needs. `H2` and `H3` take the earlier rungs' outputs
+(`--predictions`, once each): their points are tested against the earlier rungs' fits, and
+their exponent bars are judged on the fits of every rung's points together.
+
+The local rungs record latencies, since the host is shared; the hosted rungs judge them.
+The hosted rungs spend money: they run only with `--spend-approved`, against servers and
+stores the operator started, one of each authority (`--env postgres=pg.env`). The harness
+touches nothing but its own org, which it creates and deletes, and its own scratch
+database. The server runs with auth on, since the `org.*` ops serve a platform admin
+alone: the harness signs an org admin's and a platform admin's tokens with the server's
+root secret (`LOOM_JWT_SECRET` in its env).
 
 The legs, in order, at each point: `postgres-bytes` at rest, `method-ivf` (whose build
 completes the namespace's coded copy, which the other methods then read), `method-exact`,
 `method-codes-first` and `method-hnsw` (each method set by `knowledge.vector_search_set`, an
 index built and serving first, then one search a second and ten a second for `--seconds`
 each), `ingest` (`knowledge.bulk_add` of `--ingest-docs` new documents), `postgres-bytes`
-again, then `namespace-erasure`. Once every point ran, the largest is loaded again and
-`org-deletion` deletes the org. The permission-filtered leg over a mirror is
+again, then `namespace-erasure`, which `postgres-bytes` needs: each point is measured alone
+in the stores. Once every point ran, the largest is loaded again and `org-deletion` deletes
+the org; where the deployment has no org directory (the Postgres authority with no
+router), the leg is recorded as not run and nothing is loaded again. The
+permission-filtered leg over a mirror is
 `documents_scale --leg permissioned`, which measures the ClickHouse authority: it loads the
 mirror's documents into ClickHouse alone, and the Postgres authority serves a document from
 its head.
@@ -72,7 +86,15 @@ from typing import Any
 import httpx
 
 from bench import documents_scale_fit as fits
-from bench.documents_scale import _WORD_SQL, VOCABULARY, WORDS_PER_CHUNK, query_text
+from bench.documents_scale import (
+    _WORD_SQL,
+    TOKEN_TTL_S,
+    VOCABULARY,
+    WORDS_PER_CHUNK,
+    Tokens,
+    auth_on,
+    query_text,
+)
 from bench.scale_load import (
     BASE_TS,
     EMBED_DIM,
@@ -82,6 +104,7 @@ from bench.scale_load import (
     _error_code,
     _pct,
     _save,
+    call_outcome,
     flush_logs,
     harness_env,
 )
@@ -95,6 +118,10 @@ CLUSTERS = 4096
 NOISE = 0.05
 QUERIES = 100  # the distinct queries a leg cycles through: clusters 0 to 99
 TOP_K = 10
+# Chunk 0 of document d < NEAR_DOCS is a near member of cluster d % QUERIES, at 0.997
+# cosine from its centre: each query's TOP_K true neighbours.
+NEAR_DOCS = QUERIES * TOP_K
+NEAR_NOISE = NOISE / 10
 RATES = (1.0, 10.0)
 MAX_IN_FLIGHT = 64
 # The chunk counts: the log-normal of median 4 and mean 8 (sigma sqrt(2 ln 2)), as 1,000
@@ -118,18 +145,19 @@ INGEST_IN_FLIGHT = 4
 POLL_S = 5.0
 INDEX_WAIT_S = 3 * 3600
 SEARCH = "knowledge.search"
-LEGS = (
-    "postgres-bytes",
-    "method-exact",
-    "method-codes-first",
-    "method-hnsw",
-    "method-ivf",
-    "ingest",
-    "namespace-erasure",
-    "org-deletion",
-)
+# The `ivf` build completes the namespace's coded copy, which the server's back-fill
+# reaches only once it reads its order of namespaces again, daily: its leg runs first, so
+# the other methods read the copy a namespace has in steady state.
+METHOD_LEGS = tuple(fits.leg_of(m) for m in ("ivf", "exact", "codes_first", "hnsw"))
+LEGS = ("postgres-bytes", *METHOD_LEGS, "ingest", "namespace-erasure", "org-deletion")
 METHOD_OF = {fits.leg_of(m): m for m in fits.METHODS}
-IVF = fits.leg_of("ivf")
+# The refusals of `knowledge.vector_search_set` a method leg records rather than fails, by
+# their `reason`: an index past the memory budget or the org's share of it, and for `ivf`
+# also a namespace it does not accept (a graph still in place, say).
+BUDGET_REASONS = ("budget_exceeded", "org_share_exceeded")
+IVF_REASONS = ("not_eligible", "method_unavailable", *BUDGET_REASONS)
+# What `org.*` answers under the Postgres authority with no router: no org directory.
+NO_DIRECTORY = "ORG_REGISTRY_UNAVAILABLE"
 
 
 @dataclass(frozen=True)
@@ -338,18 +366,25 @@ CHUNK_COLUMNS = {
 }
 
 
+_NEAR = f"c = 0 AND d < {NEAR_DOCS}"
+
+
 def chunk_rows_sql(first: int, count: int, db: str = SCRATCH_DB) -> str:
     """Every chunk of documents `first` to `first + count - 1`: `d`, `c`, its `text` and its
-    vector `vec`, its cluster's centre plus noise, normalised."""
+    vector `vec`, its cluster's centre plus noise, normalised. A near member (`_NEAR`) takes
+    a query's cluster and a tenth of the noise."""
     return f"""
         SELECT d, c, text, arrayMap(x -> toBFloat16(x / nrm), raw) AS vec FROM (
             SELECT d, c, text, raw, sqrt(arraySum(arrayMap(y -> y * y, raw))) AS nrm FROM (
                 SELECT g.d AS d, g.c AS c, g.text AS text,
-                    arrayMap((v, j) -> v + {NOISE} *
+                    arrayMap((v, j) -> v + g.width *
                         (cityHash64('{SEED}', g.d, g.c, j) % 65536 / 65536 - 0.5),
                         z.v, range({EMBED_DIM})) AS raw
                 FROM (
-                    SELECT d, c, cityHash64('{SEED}', d, c) % {CLUSTERS} AS cluster,
+                    SELECT d, c,
+                        if({_NEAR}, d % {QUERIES}, cityHash64('{SEED}', d, c) % {CLUSTERS})
+                            AS cluster,
+                        if({_NEAR}, {NEAR_NOISE}, {NOISE}) AS width,
                         {_TEXT} AS text
                     FROM (SELECT number AS d, {K_SQL} AS k FROM numbers({first}, {count}))
                     ARRAY JOIN range(k) AS c
@@ -400,19 +435,28 @@ def pg_heads_sql() -> str:
         "hidden_visible_at": "NULL",
         "protected_at": "NULL",
     }
-    for col in ("format", "artifact_sha256", "parser", "coverage", "ingestion_id", "access_json"):
-        fields[col] = "''"
-    for col in ("hidden_visible_by", "protected_by", "protected_channel", "published_by"):
-        fields[col] = "''"
-    for col in ("author_kind", "evidence_class"):
-        fields[col] = "''"
-    for col in ("auto_anchors_off", "hidden_checked", "check_off"):
-        fields[col] = "0"
+    empty_text = (
+        "format",
+        "artifact_sha256",
+        "parser",
+        "coverage",
+        "ingestion_id",
+        "access_json",
+        "hidden_visible_by",
+        "protected_by",
+        "protected_channel",
+        "published_by",
+        "author_kind",
+        "evidence_class",
+    )
+    fields.update(dict.fromkeys(empty_text, "''"))
+    fields.update(dict.fromkeys(("auto_anchors_off", "hidden_checked", "check_off"), "0"))
     for col, default in label_scope.HEAD_COLUMNS.items():
         fields[col] = (
             "'[]'::jsonb" if isinstance(default, tuple) else repr(default).replace('"', "'")
         )
-    # jsonb_build_object takes at most 100 arguments: two objects, joined.
+    # jsonb_build_object takes at most 100 arguments, two a field, and a head has more
+    # than 50 fields: two objects of half the fields each, joined.
     pairs = [f"'{k}', {v}" for k, v in fields.items()]
     half = len(pairs) // 2
     row = " || ".join(f"jsonb_build_object({', '.join(p)})" for p in (pairs[:half], pairs[half:]))
@@ -456,9 +500,10 @@ def peak_bytes(point: Point) -> float:
 
 @dataclass
 class Guard:
-    """Refuses a run whose largest point does not fit the host's free disk with
+    """Refuses a local run whose largest point does not fit the host's free disk with
     `DISK_STOP_GB` to spare, and stops a load once free disk or available memory falls below
-    its floor. `statvfs` and `meminfo` are the host's, replaceable in a test."""
+    its floor. `statvfs` and `meminfo` are the host's, replaceable in a test. A hosted
+    rung's stores are not on the host: it runs with none."""
 
     path: str
     statvfs: Callable[[str], Any] = os.statvfs
@@ -466,7 +511,7 @@ class Guard:
 
     def free_gb(self) -> float:
         st = self.statvfs(self.path)
-        return st.f_bavail * st.f_frsize / GB
+        return float(st.f_bavail * st.f_frsize / GB)
 
     def start(self, points: Sequence[Point]) -> None:
         need = DISK_STOP_GB + max(peak_bytes(p) for p in points) / GB
@@ -500,15 +545,15 @@ def _available_memory_gb() -> float:
 
 @dataclass
 class Stores:
-    """The run's clients: ClickHouse, the Postgres DSN under the Postgres authority, and the
-    server under test."""
+    """The run's clients: ClickHouse, the Postgres DSN under the Postgres authority, the
+    server under test and the tokens it takes (none with auth off)."""
 
     ch: Any
     pg_dsn: str
     base_url: str
     authority: str
     loom_db: str = "loom"
-    headers: dict[str, str] = field(default_factory=dict)
+    tokens: Tokens = field(default_factory=Tokens)
 
     def pg(self, fn: Callable[[Any], Any]) -> Any:
         import asyncpg
@@ -559,9 +604,20 @@ def _insert(
     )
 
 
-def load(stores: Stores, point: Point, guard: Guard, batch: int = 50_000) -> dict[str, Any]:
-    """`point`'s documents (and heads under the Postgres authority) and chunk rows, then a
-    merge: the seconds of each and the rows written."""
+def _vacuum(stores: Stores, table: str) -> None:
+    stores.pg(lambda c: c.execute(f"VACUUM FULL loom.{table}"))
+
+
+def _insert_heads(stores: Stores, namespace: str, first: int, last: int) -> None:
+    stores.pg(lambda c: c.execute(pg_heads_sql(), ORG, namespace, first, last))
+
+
+def load(
+    stores: Stores, point: Point, guard: Guard | None, *, final: bool, batch: int = 50_000
+) -> dict[str, Any]:
+    """`point`'s documents (and heads under the Postgres authority) and chunk rows, then
+    with `final` a merge (a local rung's: a hosted rung's stores merge as they do): the
+    seconds of each and the rows written."""
     ch, db, ns = stores.ch, stores.loom_db, point.namespace
     stage_centres(ch)
     out: dict[str, Any] = {}
@@ -569,23 +625,25 @@ def load(stores: Stores, point: Point, guard: Guard, batch: int = 50_000) -> dic
         # An earlier point's erased heads leave dead tuples a measure of this point's bytes
         # would count: the tables start compact.
         for table in ("knowledge_heads", "knowledge_deliveries", "knowledge_published"):
-            stores.pg(lambda c, t=table: c.execute(f"VACUUM FULL loom.{t}"))
+            _vacuum(stores, table)
     t0 = time.monotonic()
     for first in range(0, point.docs, batch):
-        guard.check()
+        if guard:
+            guard.check()
         rows = f"SELECT number AS d FROM numbers({first}, {min(batch, point.docs - first)})"
         _insert(ch, "documents", DOCUMENT_COLUMNS, rows, ns, db)
         if stores.authority == "postgres":
-            last = min(point.docs, first + batch) - 1
-            stores.pg(lambda c, a=first, b=last: c.execute(pg_heads_sql(), ORG, ns, a, b))
+            _insert_heads(stores, ns, first, min(point.docs, first + batch) - 1)
     out["documents_s"] = round(time.monotonic() - t0, 1)
     if stores.authority == "postgres":
         check_heads(stores, ns)
     t0 = time.monotonic()
-    carriers = chunked_documents(ch, point.chunks)
+    # A point of more chunk rows than its documents draw holds every document's chunks.
+    carriers = min(point.docs, chunked_documents(ch, point.chunks))
     step = max(1, batch // 10)  # about 40,000 chunk rows an insert
     for first in range(0, carriers, step):
-        guard.check()
+        if guard:
+            guard.check()
         _insert(
             ch, "chunks", CHUNK_COLUMNS, chunk_rows_sql(first, min(step, carriers - first)), ns, db
         )
@@ -593,11 +651,13 @@ def load(stores: Stores, point: Point, guard: Guard, batch: int = 50_000) -> dic
             f"  {ns}: chunks of {min(carriers, first + step):,}/{carriers:,} documents", flush=True
         )
     out["chunks_s"] = round(time.monotonic() - t0, 1)
-    t0 = time.monotonic()
-    for table in ("documents", "chunks"):
-        guard.check()
-        ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
-    out["merge_s"] = round(time.monotonic() - t0, 1)
+    if final:
+        t0 = time.monotonic()
+        for table in ("documents", "chunks"):
+            if guard:
+                guard.check()
+            ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
+        out["merge_s"] = round(time.monotonic() - t0, 1)
     out["chunk_rows"] = int(
         ch.query(
             f"SELECT count() FROM {db}.chunks WHERE org = {{org:String}} "
@@ -634,14 +694,14 @@ def check_heads(stores: Stores, namespace: str) -> None:
 
 
 def post(stores: Stores, op: str, body: dict[str, Any], timeout: float = 300) -> httpx.Response:
-    return httpx.post(
-        f"{stores.base_url}/v1/{op}", json=body, headers=stores.headers, timeout=timeout
-    )
+    """`op` with the org admin's token; the `org.*` ops, a platform admin's, with its."""
+    headers = stores.tokens.admin if op.startswith("org.") else stores.tokens.ops
+    return httpx.post(f"{stores.base_url}/v1/{op}", json=body, headers=headers, timeout=timeout)
 
 
 def admin(stores: Stores, op: str, body: dict[str, Any]) -> httpx.Response:
     return httpx.post(
-        f"{stores.base_url}/v1/admin/{op}", json=body, headers=stores.headers, timeout=60
+        f"{stores.base_url}/v1/admin/{op}", json=body, headers=stores.tokens.admin, timeout=60
     )
 
 
@@ -702,7 +762,7 @@ def send_searches(
 
     async def drive() -> None:
         async with httpx.AsyncClient(
-            base_url=stores.base_url, timeout=120, headers=stores.headers
+            base_url=stores.base_url, timeout=120, headers=stores.tokens.ops
         ) as http:
 
             async def one(i: int) -> None:
@@ -717,7 +777,7 @@ def send_searches(
                     out.failed[type(e).__name__] += 1
                     return
                 if r.status_code != 200:
-                    out.failed[refusal(r)] += 1
+                    out.failed[call_outcome(r)] += 1
                     return
                 out.lat.append((time.perf_counter() - t) * 1000)
                 _note(out, i, r.json())
@@ -730,23 +790,35 @@ def send_searches(
     return out
 
 
-def refusal(r: httpx.Response) -> str:
-    """A refused call's status and code, and the bucket or reason that refused it."""
-    detail = _detail(r)
-    why = detail.get("tier") or detail.get("reason") or ""
-    return f"{r.status_code}:{_error_code(r)}" + (f":{why}" if why else "")
+CLUSTER = "default"  # a hosted service's replicas
+
+
+def query_log(ch: Any) -> str:
+    """The query log the server's statements land in, flushed: every replica's of the
+    cluster `default` where it has more than one (a hosted service's statements land on any
+    of them), else this server's."""
+    replicas = ch.query(
+        "SELECT count() FROM system.clusters WHERE cluster = {c:String}",
+        parameters={"c": CLUSTER},
+    ).result_rows[0][0]
+    if replicas > 1:
+        flush_logs(ch, log="query_log", cluster=CLUSTER)
+        return f"clusterAllReplicas('{CLUSTER}', system.query_log)"
+    flush_logs(ch, log="query_log")
+    return "system.query_log"
 
 
 def statement_costs(ch: Any, prefix: str) -> dict[str, Any]:
-    """What each search's ClickHouse statements cost, from system.query_log by the request
+    """What each search's ClickHouse statements cost, from the query log by the request
     ids `<prefix>-<i>`: CPU, rows, bytes and the most threads one statement ran, a search's
-    statements summed."""
-    flush_logs(ch, log="query_log")
+    statements summed, and how many searches read the quantized codes first (a statement
+    that sent `vector_search_use_quantized_codes = 1`)."""
     rows = ch.query(
         "SELECT splitByChar(' ', log_comment)[2] AS rid, "
         "sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']), "
-        "sum(read_rows), sum(read_bytes), max(peak_threads_usage), count() "
-        "FROM system.query_log WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "sum(read_rows), sum(read_bytes), max(peak_threads_usage), count(), "
+        "countIf(position(query, 'vector_search_use_quantized_codes = 1') > 0) "
+        f"FROM {query_log(ch)} WHERE type = 'QueryFinish' AND event_date >= yesterday() "
         "AND startsWith(log_comment, {p:String}) GROUP BY rid",
         parameters={"p": f"{SEARCH} {prefix}-"},
     ).result_rows
@@ -761,6 +833,7 @@ def statement_costs(ch: Any, prefix: str) -> dict[str, Any]:
         "read_bytes": round(statistics.median(r[3] for r in rows)),
         "peak_threads": int(max(r[4] for r in rows)),
         "statements": round(statistics.median(r[5] for r in rows), 1),
+        "searches_reading_codes": sum(1 for r in rows if r[6]),
     }
 
 
@@ -774,7 +847,7 @@ class Ladder:
     seconds: float
     out: str
     result: dict[str, Any]
-    guard: Guard
+    guard: Guard | None  # None on a hosted rung
     settings: dict[str, Any] = field(default_factory=dict)
     # Each method's hits by query, per namespace: recall is read against the exact one's.
     answers: dict[str, dict[str, dict[int, list[tuple[str, int]]]]] = field(default_factory=dict)
@@ -811,23 +884,31 @@ def scope_status(stores: Stores, namespace: str) -> dict[str, Any]:
         {"org": ORG, "namespace": namespace, "vector_class": "documents"},
     )
     r.raise_for_status()
-    block = next(iter(r.json().get("classes") or []), {})
-    scope = next((s for s in block.get("scopes") or [] if s.get("scope") == ""), {})
+    block: dict[str, Any] = next(iter(r.json().get("classes") or []), {})
+    scope: dict[str, Any] = next((s for s in block.get("scopes") or [] if s.get("scope") == ""), {})
     return {**scope, "vector_copy": block.get("vector_copy")}
+
+
+def recorded_refusal(method: str, r: httpx.Response) -> bool:
+    """Whether `knowledge.vector_search_set`'s refusal of `method` is one the leg records:
+    an index past the memory budget or the org's share, or a namespace `ivf` is not set on."""
+    reasons = IVF_REASONS if method == "ivf" else BUDGET_REASONS if method in fits.INDEXED else ()
+    return r.status_code in (409, 422) and _detail(r).get("reason") in reasons
 
 
 def method_leg(lad: Ladder, point: Point, method: str) -> dict[str, Any]:
     """Set `method`, wait for its index to serve, then the searches at each rate: client p50
     and p99, failures by code, the methods and tiers the answers name, ClickHouse CPU, rows,
     bytes and threads a search, and the state of the namespace's coded copy they read.
-    `run_point` adds recall@10 against the exact method's answers."""
+    `run_point` adds recall@10 against the exact method's answers. A refusal the design
+    names (`recorded_refusal`, a build the budget held) is recorded as `refused`; any other
+    refusal, a failed build and a rate no search answered are an `error`."""
     stores, ns = lad.stores, point.namespace
     leg = fits.leg_of(method)
     r = post(stores, "knowledge.vector_search_set", {"org": ORG, "namespace": ns, "method": method})
     if r.status_code != 200:
-        return lad.row(
-            leg, point, refused=f"{r.status_code}: {r.text[:300]}", refusal_recorded=True
-        )
+        why = f"{call_outcome(r)}: {r.text[:300]}"
+        return lad.row(leg, point, **{"refused" if recorded_refusal(method, r) else "error": why})
     figures: dict[str, Any] = {}
     if method in fits.INDEXED:
         t0 = time.monotonic()
@@ -835,14 +916,16 @@ def method_leg(lad: Ladder, point: Point, method: str) -> dict[str, Any]:
             status = scope_status(stores, ns)
             if status.get("serving") == method and status.get("phase") == "ready":
                 break
-            if status.get("phase") in ("failed", "held") or time.monotonic() - t0 > INDEX_WAIT_S:
-                why = f"{status.get('phase')} {status.get('reason')} {status.get('detail')}"
+            phase = status.get("phase")
+            waited = time.monotonic() - t0 > INDEX_WAIT_S
+            if phase in ("failed", "held") or waited:
+                why = f"{phase} {status.get('reason')} {status.get('detail')}"
+                outcome = "refused" if phase == "held" else "error"
                 return lad.row(
                     leg,
                     point,
-                    refused=f"the index did not serve: {why}",
-                    refusal_recorded=True,
                     status_after=status,
+                    **{outcome: f"the index did not serve{' in time' if waited else ''}: {why}"},
                 )
             time.sleep(POLL_S)
         figures.update(
@@ -853,9 +936,6 @@ def method_leg(lad: Ladder, point: Point, method: str) -> dict[str, Any]:
             budget_limit=status.get("budget_limit") or "",
             status_recall=status.get("recall"),
         )
-    if method == "codes_first":
-        # Hosted cells keep codes-first reads off (deploy/helm/loom/values-cell.yaml).
-        figures["quantized_codes"] = lad.settings.get("vector_search_quantized_codes", True)
     figures["copy"] = (scope_status(stores, ns).get("vector_copy") or {}).get("state")
     rates = []
     answers: dict[int, list[tuple[str, int]]] = {}
@@ -879,6 +959,9 @@ def method_leg(lad: Ladder, point: Point, method: str) -> dict[str, Any]:
             }
         )
     lad.answers.setdefault(ns, {})[method] = answers
+    silent = [f"{x['rate']:g}/s" for x in rates if not x["answered"]]
+    if silent:
+        figures["error"] = f"no search answered at {', '.join(silent)}"
     return lad.row(leg, point, rates=rates, **figures)
 
 
@@ -925,7 +1008,7 @@ def ingest_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     async def drive() -> None:
         gate = asyncio.Semaphore(INGEST_IN_FLIGHT)
         async with httpx.AsyncClient(
-            base_url=stores.base_url, timeout=600, headers=stores.headers
+            base_url=stores.base_url, timeout=600, headers=stores.tokens.ops
         ) as http:
 
             async def one(first: int) -> None:
@@ -938,7 +1021,7 @@ def ingest_leg(lad: Ladder, point: Point) -> dict[str, Any]:
                         failed[type(e).__name__] += 1
                         return
                     if r.status_code != 200:
-                        failed[refusal(r)] += 1
+                        failed[call_outcome(r)] += 1
                         return
                     lat.append((time.perf_counter() - t) * 1000)
 
@@ -956,9 +1039,11 @@ def ingest_leg(lad: Ladder, point: Point) -> dict[str, Any]:
             parameters={"org": ORG, "ns": ns},
         ).result_rows[0][0]
     )
+    figures = {"error": "no document landed"} if not landed else {}
     return lad.row(
         "ingest",
         point,
+        **figures,
         documents=docs,
         failed=dict(failed),
         docs_per_s=round(docs / acked_s, 1) if not failed else None,
@@ -988,34 +1073,51 @@ def _landed(
         time.sleep(1)
 
 
-def store_bytes(stores: Stores, point: Point) -> dict[str, Any]:
-    """The stores' bytes: Postgres's document heads (heap, TOAST and indexes) a head with
+def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any]:
+    """The stores' bytes, read while they hold `namespace` alone (`postgres-bytes` runs with
+    `namespace-erasure`): Postgres's document heads (heap, TOAST and indexes) a head, with
     the percentiles of one head's size, its deliveries and published copies; ClickHouse's
-    documents a document and chunk tables a chunk row."""
+    documents a document and chunk tables a chunk row. The rows an earlier point's erasure
+    masked go first: a local rung merges each table whole (`final`); a hosted rung, whose
+    merge of a whole table could outlast the run, applies the masks of the parts that hold
+    them, which are the earlier point's."""
     db = stores.loom_db
     out: dict[str, Any] = {}
     tables = ("documents", "chunks", "chunk_ivf", "chunk_vectors")
-    # Merged, so the rows an earlier point's erasure masked are gone from the parts.
-    for table in tables:
-        stores.ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
+    if final:
+        for table in tables:
+            stores.ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
+    else:
+        masked = stores.ch.query(
+            f"SELECT DISTINCT table FROM system.parts WHERE database = '{db}' AND active "
+            f"AND has_lightweight_delete AND table IN {tables}"
+        ).result_rows
+        for (table,) in masked:
+            stores.ch.command(
+                f"ALTER TABLE {db}.{table} APPLY DELETED MASK", settings={"mutations_sync": 2}
+            )
     parts = dict(
         stores.ch.query(
             f"SELECT table, sum(bytes_on_disk) FROM system.parts WHERE database = '{db}' "
             f"AND active AND table IN {tables} GROUP BY table"
         ).result_rows
     )
-    counts = dict(
-        stores.ch.query(
-            f"SELECT 'documents', count() FROM {db}.documents "
-            f"UNION ALL SELECT 'chunks', count() FROM {db}.chunks"
-        ).result_rows
-    )
+    counts = {
+        table: int(
+            stores.ch.query(
+                f"SELECT count() FROM {db}.{table} WHERE org = {{org:String}} "
+                "AND namespace = {ns:String}",
+                parameters={"org": ORG, "ns": namespace},
+            ).result_rows[0][0]
+        )
+        for table in ("documents", "chunks")
+    }
     chunk_bytes = sum(int(parts.get(t, 0)) for t in ("chunks", "chunk_ivf", "chunk_vectors"))
     out["clickhouse_bytes"] = {t: int(v) for t, v in parts.items()}
     out["clickhouse_bytes_per_doc"] = round(
-        int(parts.get("documents", 0)) / max(1, counts.get("documents", 0))
+        int(parts.get("documents", 0)) / max(1, counts["documents"])
     )
-    out["clickhouse_bytes_per_chunk"] = round(chunk_bytes / max(1, counts.get("chunks", 0)))
+    out["clickhouse_bytes_per_chunk"] = round(chunk_bytes / max(1, counts["chunks"]))
     if stores.authority != "postgres":
         return out
 
@@ -1034,7 +1136,11 @@ def store_bytes(stores: Stores, point: Point) -> dict[str, Any]:
                 "heap": heap,
                 "toast": toast,
                 "indexes": idx,
-                "rows": await c.fetchval(f"SELECT count(*) FROM loom.{table}"),
+                "rows": await c.fetchval(
+                    f"SELECT count(*) FROM loom.{table} WHERE org = $1 AND namespace = $2",
+                    ORG,
+                    namespace,
+                ),
             }
         heads = got["knowledge_heads"]
         got["head_bytes"] = round(
@@ -1045,7 +1151,10 @@ def store_bytes(stores: Stores, point: Point) -> dict[str, Any]:
         p = await c.fetchrow(
             "SELECT percentile_cont(ARRAY[0.5, 0.9, 0.99, 1.0]) "
             "WITHIN GROUP (ORDER BY pg_column_size(h.*)) "
-            f"FROM loom.knowledge_heads h TABLESAMPLE SYSTEM ({pct})"
+            f"FROM loom.knowledge_heads h TABLESAMPLE SYSTEM ({pct}) "
+            "WHERE org = $1 AND namespace = $2",
+            ORG,
+            namespace,
         )
         got["head_size_percentiles"] = dict(
             zip(("p50", "p90", "p99", "max"), [round(x) for x in p[0] or []], strict=False)
@@ -1057,9 +1166,8 @@ def store_bytes(stores: Stores, point: Point) -> dict[str, Any]:
 
 
 def bytes_leg(lad: Ladder, point: Point, at_rest: dict[str, Any]) -> dict[str, Any]:
-    return lad.row(
-        "postgres-bytes", point, at_rest=at_rest, after_ingest=store_bytes(lad.stores, point)
-    )
+    after = store_bytes(lad.stores, point.namespace, final=not lad.rung.hosted)
+    return lad.row("postgres-bytes", point, at_rest=at_rest, after_ingest=after)
 
 
 def erasure_leg(lad: Ladder, point: Point) -> dict[str, Any]:
@@ -1076,13 +1184,18 @@ def erasure_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     t0 = time.monotonic()
     r = post(stores, "erasure.request", body)
     if r.status_code != 200:
-        return lad.row("namespace-erasure", point, error=f"{r.status_code}: {r.text[:300]}")
+        return lad.row("namespace-erasure", point, error=f"{call_outcome(r)}: {r.text[:300]}")
     answer = r.json()
     status: dict[str, Any] = {}
     while time.monotonic() - t0 < 4 * 3600:
-        status = post(stores, "erasure.status", {"erasure_id": answer.get("erasure_id")}).json()
-        if status.get("status") in ("completed", "failed"):
-            break
+        got = post(stores, "erasure.status", {"erasure_id": answer.get("erasure_id")})
+        if got.status_code == 200:
+            status = got.json()
+            if status.get("status") in ("completed", "failed"):
+                break
+        elif got.status_code != 503:  # a store that is briefly unavailable is read again
+            error = f"erasure.status answered {call_outcome(got)}: {got.text[:300]}"
+            return lad.row("namespace-erasure", point, error=error)
         time.sleep(POLL_S)
     seconds = round(time.monotonic() - t0, 1)
     return lad.row(
@@ -1173,29 +1286,64 @@ def org_residue(stores: Stores) -> dict[str, int]:
     return out
 
 
+NOT_RUN = (
+    "org.delete needs an org directory, which a Postgres deployment has only on the first "
+    "cell of a router (LOOM_CELL)"
+)
+
+
+def org_row(stores: Stores) -> dict[str, Any] | None:
+    """The org's directory row, created where it has none; None where the deployment has
+    no org directory (the Postgres authority with no router: every `org.*` answers 503).
+    Raises RuntimeError on any other refusal."""
+    got = post(stores, "org.get", {"name": ORG})
+    if got.status_code == 404:
+        got = post(stores, "org.create", {"name": ORG})
+    no_directory = got.status_code == 503 and _error_code(got) == NO_DIRECTORY
+    if stores.authority == "postgres" and no_directory:
+        return None
+    if got.status_code != 200:
+        raise RuntimeError(f"org.get of {ORG} answered {call_outcome(got)}: {got.text[:300]}")
+    row: dict[str, Any] = got.json()
+    return row
+
+
+def prepare_org(stores: Stores, namespace: str) -> bool:
+    """Make the org ready before any of its rows is written: in the deployment's org
+    directory where it has one, then named once with its own token, which places it on a
+    cell (a cell's Postgres refuses a row of an org the cell does not hold). Whether the
+    deployment has the directory, which `org-deletion` needs."""
+    try:
+        row = org_row(stores)
+    except RuntimeError as e:
+        raise SystemExit(f"{e}: the org ops need a server with auth on") from e
+    if row is not None and row.get("state") != "active":
+        raise SystemExit(
+            f"the org {ORG} is {row.get('state')}: a rung deletes its org, so run on stores "
+            "where it was never deleted"
+        )
+    scope_status(stores, namespace)
+    return row is not None
+
+
 def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
     """The deletion of the org, which holds the point's namespace loaded again: suspended,
     deleted at once, and read until the org_delete job has deleted it; seconds from the
     delete, and the org's rows left in both stores."""
     stores = lad.stores
-    got = post(stores, "org.get", {"name": ORG})
-    if got.status_code == 404:
-        got = post(stores, "org.create", {"name": ORG})
-    if got.status_code != 200:
-        return lad.row(
-            "org-deletion", point, not_run=f"org.get answered {got.status_code}: {got.text[:300]}"
-        )
-    row = got.json()
+    try:
+        row = org_row(stores)
+    except RuntimeError as e:
+        return lad.row("org-deletion", point, error=str(e))
+    if row is None:
+        return lad.row("org-deletion", point, error=f"the org directory went away: {NOT_RUN}")
     if row.get("state") == "active":
         upd = post(
             stores, "org.update", {"name": ORG, "version": row["version"], "state": "suspended"}
         )
         if upd.status_code != 200:
-            return lad.row(
-                "org-deletion",
-                point,
-                not_run=f"org.update answered {upd.status_code}: {upd.text[:300]}",
-            )
+            error = f"org.update answered {call_outcome(upd)}: {upd.text[:300]}"
+            return lad.row("org-deletion", point, error=error)
     t0 = time.monotonic()
     r = post(
         stores,
@@ -1203,9 +1351,8 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
         {"name": ORG, "immediate": True, "reason": "the documents scale ladder"},
     )
     if r.status_code != 200:
-        return lad.row(
-            "org-deletion", point, not_run=f"org.delete answered {r.status_code}: {r.text[:300]}"
-        )
+        error = f"org.delete answered {call_outcome(r)}: {r.text[:300]}"
+        return lad.row("org-deletion", point, error=error)
     state = r.json().get("state")
     while state != "deleted" and time.monotonic() - t0 < 6 * 3600:
         time.sleep(POLL_S * 6)
@@ -1230,14 +1377,11 @@ def deletion_leg(lad: Ladder, point: Point) -> dict[str, Any]:
 
 
 def run_point(lad: Ladder, point: Point, legs: Sequence[str]) -> None:
-    lad.keep(lad.row("load", point, **load(lad.stores, point, lad.guard)))
-    at_rest = store_bytes(lad.stores, point)
-    # The `ivf` build completes the namespace's coded copy, which the server's back-fill
-    # reaches only once it reads its order of namespaces again, daily: its leg runs first,
-    # so the other methods read the copy a namespace has in steady state.
+    final = not lad.rung.hosted
+    lad.keep(lad.row("load", point, **load(lad.stores, point, lad.guard, final=final)))
+    at_rest = store_bytes(lad.stores, point.namespace, final=final)
     measured = [
-        lad.keep(method_leg(lad, point, METHOD_OF[leg]))
-        for leg in sorted((leg for leg in legs if leg in METHOD_OF), key=lambda leg: leg != IVF)
+        lad.keep(method_leg(lad, point, METHOD_OF[leg])) for leg in METHOD_LEGS if leg in legs
     ]
     found = lad.answers.get(point.namespace, {})
     for row in measured:
@@ -1259,42 +1403,60 @@ def run_point(lad: Ladder, point: Point, legs: Sequence[str]) -> None:
 
 
 def run_rung(lad: Ladder, legs: Sequence[str]) -> None:
-    allow_rates(lad.stores, [p.namespace for p in lad.rung.points])
-    for point in lad.rung.points:
+    points = lad.rung.points
+    directory = prepare_org(lad.stores, points[0].namespace)
+    allow_rates(lad.stores, [p.namespace for p in points])
+    for point in points:
         run_point(lad, point, legs)
-    if "org-deletion" in legs:
-        largest = lad.rung.points[-1]
-        lad.keep(lad.row("load", largest, reload=True, **load(lad.stores, largest, lad.guard)))
-        lad.keep(deletion_leg(lad, largest))
+    if "org-deletion" not in legs:
+        return
+    if not directory:
+        # Known before the reload: the largest point is not loaded again for nothing.
+        lad.keep(lad.row("org-deletion", points[-1], not_run=NOT_RUN))
+        return
+    loaded = load(lad.stores, points[-1], lad.guard, final=not lad.rung.hosted)
+    lad.keep(lad.row("load", points[-1], reload=True, **loaded))
+    lad.keep(deletion_leg(lad, points[-1]))
 
 
 def describe(f: fits.Fit) -> str:
     """One line of a fit: its exponent, interval, residual, target value, bar and flag."""
     ci = f.ci95 or (math.nan, math.nan)
+    target = "past a float" if f.at_target is None else f"{f.at_target:,.4g}"
     line = (
         f"{f.figure}: b {f.b} [{ci[0]}, {ci[1]}] (largest residual {f.max_residual}), "
-        f"{f.at_target:,.4g} at the target"
+        f"{target} at the target"
     )
     if f.crosses_bar_at:
         line += f", crosses its bar at {f.crosses_bar_at:,.3g}"
     return line + (f"; FLAG {f.flag}" if f.flag else "")
 
 
+def measured_rows(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if r["leg"] != "load"]
+
+
 def conclude(
-    result: dict[str, Any], rung: Rung, legs: Sequence[str], predictions: Path | None
+    result: dict[str, Any], rung: Rung, legs: Sequence[str], earlier: Sequence[dict[str, Any]]
 ) -> int:
     """Fit every figure of each authority, judge the rung, and print both: the failed
-    verdicts."""
-    rows = [r for r in result["rows"] if r["leg"] != "load"]
-    by_authority = {a: fits.figures(rows, a) for a in sorted({r["authority"] for r in rows})}
-    checks = fits.verdicts(rung.name, rows, by_authority, legs=legs)
-    if predictions is not None:
-        earlier = json.loads(predictions.read_text())["fits"]
-        for a, later in by_authority.items():
-            checks += fits.predictions(fits.from_json(earlier.get(a, [])), later)
-    result["fits"] = {a: fits.as_json(f) for a, f in by_authority.items()}
+    verdicts. `earlier`: the rows of the earlier rungs' outputs (`--predictions`), whose
+    fits this rung's points are tested against and whose points the judged fits pool."""
+    rows = measured_rows(result["rows"])
+    before = measured_rows(earlier)
+    authorities = sorted({r["authority"] for r in rows})
+    own = {a: fits.figures(rows, a) for a in authorities}
+    judged = {a: fits.figures([*before, *rows], a) for a in authorities} if before else own
+    checks = fits.verdicts(
+        rung.name, rows, judged, legs=legs, hosted=rung.hosted, points=len(rung.points)
+    )
+    result["fits"] = {a: fits.as_json(f) for a, f in own.items()}
+    if before:
+        for a in authorities:
+            checks += fits.predictions(fits.figures(before, a), own[a])
+        result["pooled_fits"] = {a: fits.as_json(f) for a, f in judged.items()}
     result["verdicts"] = [vars(c) for c in checks]
-    for a, fs in by_authority.items():
+    for a, fs in judged.items():
         for f in fs:
             if f.status == "fit":
                 print(f"{a} {describe(f)}", flush=True)
@@ -1319,14 +1481,26 @@ def with_chunks(rung: Rung, chunks: str) -> Rung:
     )
 
 
-def server_settings(base_url: str) -> dict[str, Any]:
-    health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
-    return {
+def server_settings(stores: Stores) -> dict[str, Any]:
+    """The server's build, authority and embedder, refused unless they are the run's."""
+    health = httpx.get(f"{stores.base_url}/v1/health", timeout=30).json()
+    settings = {
         "build": health.get("build_commit"),
         "storage_authority": health.get("storage_authority"),
         "embedding_model": health.get("embedding_model"),
         "embedding_dim": health.get("embedding_dim_configured"),
     }
+    if (settings["embedding_model"], settings["embedding_dim"]) != (EMBED_MODEL, EMBED_DIM):
+        raise SystemExit(
+            f"{stores.base_url} embeds with {settings['embedding_model']} at "
+            f"{settings['embedding_dim']}: start it with {EMBED_MODEL}"
+        )
+    if settings["storage_authority"] != stores.authority:
+        raise SystemExit(
+            f"{stores.base_url} runs the {settings['storage_authority']} authority, not "
+            f"{stores.authority}: give each authority its own --env"
+        )
+    return settings
 
 
 def run_on(
@@ -1336,17 +1510,9 @@ def run_on(
     result: dict[str, Any],
     extra: dict[str, Any],
 ) -> None:
-    settings = {**server_settings(stores.base_url), **extra}
-    if (settings["embedding_model"], settings["embedding_dim"]) != (EMBED_MODEL, EMBED_DIM):
-        raise SystemExit(
-            f"the server embeds with {settings['embedding_model']} at "
-            f"{settings['embedding_dim']}: start it with {EMBED_MODEL}"
-        )
-    if settings["storage_authority"] != stores.authority:
-        raise SystemExit(
-            f"the server runs the {settings['storage_authority']} authority, not {stores.authority}"
-        )
-    lad = Ladder(rung, stores, args.seconds, args.out, result, Guard(args.disk_path), settings)
+    settings = {**server_settings(stores), **extra}
+    guard = None if rung.hosted else Guard(args.disk_path)
+    lad = Ladder(rung, stores, args.seconds, args.out, result, guard, settings)
     try:
         run_rung(lad, args.leg or list(LEGS))
     finally:
@@ -1369,12 +1535,22 @@ def main(argv: list[str] | None = None) -> int:
         "--local", action="store_true", help="start a stack of its own for each authority"
     )
     p.add_argument(
-        "--env", default=".env", help="without --local: the stores and server's settings"
+        "--env",
+        action="append",
+        metavar="[AUTHORITY=]PATH",
+        help="without --local: the dotenv of an authority's stores and server "
+        "(postgres=pg.env); a bare path serves every authority; default: .env",
     )
-    p.add_argument("--disk-path", default="/var/lib/docker", help="the disk the stores write to")
+    p.add_argument(
+        "--disk-path", default="/var/lib/docker", help="a local rung's disk the stores write to"
+    )
     p.add_argument("--out", help="default: bench/out/documents_ladder/<rung>.json")
     p.add_argument(
-        "--predictions", type=Path, help="an earlier rung's output whose fits this one tests"
+        "--predictions",
+        type=Path,
+        action="append",
+        help="an earlier rung's output, once each: its points pool with this rung's in the "
+        "judged fits, and its fits predict this rung's points (H2 and H3 need them)",
     )
     p.add_argument(
         "--spend-approved", action="store_true", help="a hosted rung's spend is approved"
@@ -1393,11 +1569,27 @@ def main(argv: list[str] | None = None) -> int:
             f"{rung.name} runs on a hosted service and spends money: pass --spend-approved, "
             "without --local"
         )
+    legs = args.leg or list(LEGS)
+    if "postgres-bytes" in legs and "namespace-erasure" not in legs:
+        raise SystemExit("postgres-bytes reads a point alone in the stores: add namespace-erasure")
+    if rung.name in ("H2", "H3") and not args.predictions:
+        raise SystemExit(
+            f"{rung.name} tests the earlier rungs' fits and pools their points: pass their "
+            "outputs with --predictions"
+        )
+    earlier = [r for path in args.predictions or [] for r in json.loads(path.read_text())["rows"]]
     authorities = tuple(args.authority or rung.authorities)
     args.out = args.out or f"bench/out/documents_ladder/{rung.name}.json"
-    if not Path(args.disk_path).exists():
-        args.disk_path = "/"
-    Guard(args.disk_path).start(rung.points)
+    remote: dict[str, Stores] = {}
+    if not args.local:
+        envs = env_paths(args.env)
+        remote = {a: remote_stores(env_for(envs, a), a) for a in authorities}
+        for stores in remote.values():
+            server_settings(stores)  # every server is the run's before any spend
+    if not rung.hosted:
+        if not Path(args.disk_path).exists():
+            args.disk_path = "/"
+        Guard(args.disk_path).start(rung.points)
     result: dict[str, Any] = {
         "rung": rung.name,
         "points": [p.as_json() for p in rung.points],
@@ -1407,7 +1599,6 @@ def main(argv: list[str] | None = None) -> int:
         },
         "rows": [],
     }
-    legs = args.leg or list(LEGS)
     for authority in authorities:
         if args.local:
             from bench.documents_scale_ladder_local import LocalStack
@@ -1415,15 +1606,59 @@ def main(argv: list[str] | None = None) -> int:
             with LocalStack(authority, args) as stack:
                 run_on(stack.stores(), rung, args, result, stack.settings)
         else:
-            run_on(remote_stores(args.env, authority), rung, args, result, {})
-    failed = conclude(result, rung, legs, args.predictions)
+            run_on(remote[authority], rung, args, result, {})
+    failed = conclude(result, rung, legs, earlier)
     _save(args.out, result)
     print(f"--rung {rung.name}: {failed} verdicts failed; wrote {args.out}")
     return 1 if failed else 0
 
 
+def env_paths(values: Sequence[str] | None) -> dict[str, str]:
+    """`--env` by authority: `postgres=pg.env` for one, a bare path ('') for every other."""
+    out = {}
+    for value in values or [".env"]:
+        name, sep, path = value.partition("=")
+        if sep and name in BOTH:
+            out[name] = path
+        else:
+            out[""] = value
+    return out
+
+
+def env_for(envs: dict[str, str], authority: str) -> str:
+    path = envs.get(authority) or envs.get("")
+    if path is None:
+        raise SystemExit(f"no --env for the {authority} authority: pass {authority}=<path>")
+    return path
+
+
+def signed_bearer(secret: str, org: str, role: str) -> dict[str, str]:
+    """The header of a `role` of `org` over every namespace, signed with the server's root
+    secret as the kid `default`, which a server verifies unless its operator retired it."""
+    import jwt
+
+    from server.auth.jwt import mint_token
+
+    raw = mint_token(f"ladder-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S, secret=secret)
+    claims = jwt.decode(raw, secret, algorithms=["HS256"], options={"verify_aud": False})
+    token = jwt.encode(claims, secret, algorithm="HS256", headers={"kid": "default"})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def server_tokens(base_url: str, secret: str) -> Tokens:
+    """None with auth off; else an admin of the org, for its ops, and a platform admin, for
+    `org.*` and the admin routes, signed with `secret`, the server's LOOM_JWT_SECRET."""
+    if not auth_on(base_url):
+        return Tokens()
+    if not secret:
+        raise SystemExit(f"{base_url} has auth on: give its LOOM_JWT_SECRET in --env")
+    return Tokens(
+        ops=signed_bearer(secret, ORG, "admin"), admin=signed_bearer(secret, "*", "platform_admin")
+    )
+
+
 def remote_stores(env_path: str, authority: str) -> Stores:
-    """The stores and server `--env` names, refused unless they hold no other org's
+    """The stores and server `env_path` names, refused unless they hold no other org's
     documents."""
     from bench.scale_load import ch_client
 
@@ -1442,7 +1677,12 @@ def remote_stores(env_path: str, authority: str) -> Stores:
             "stores of its own"
         )
     return Stores(
-        ch, env.get("LOOM_PG_DSN", "") if authority == "postgres" else "", base_url, authority, db
+        ch,
+        env.get("LOOM_PG_DSN", "") if authority == "postgres" else "",
+        base_url,
+        authority,
+        db,
+        server_tokens(base_url, env.get("LOOM_JWT_SECRET", "")),
     )
 
 

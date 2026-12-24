@@ -1,19 +1,24 @@
 """bench/documents_scale_ladder.py, its fits and its local stack: the corpus generators
 against their reference rows, the chunk count draw, the power-law fit, the verdicts, the
-disk guard and the stack's cleanup. No server, no store and no spend; the SQL cases run on
-clickhouse-local and skip without it."""
+legs' refusals, the disk guard and the stack's cleanup. No server, no store and no spend;
+the SQL cases run on clickhouse-local and skip without it."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import random
+import signal
 import statistics
 import subprocess
+import time
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from bench import documents_scale_fit as fits
@@ -42,9 +47,11 @@ def _insert(table: str, columns: dict[str, str], rows: str) -> str:
 
 
 def test_the_reference_rows_are_a_function_of_the_row_number() -> None:
-    assert ladder.document(7, NS) == ladder.document(7, NS)
-    assert [ladder.chunk_count(d) for d in range(50)] == [ladder.chunk_count(d) for d in range(50)]
-    assert ladder.doc_id(1) != ladder.doc_id(2)
+    # pinned: a change of the seed or the hash changes every stored corpus
+    assert ladder.doc_id(1) == "c1064711-4c6c-9fa4-c461-93fc8f7ad84c"
+    assert [ladder.chunk_count(d) for d in range(10)] == [22, 3, 1, 5, 7, 3, 17, 2, 66, 8]
+    assert ladder.document(7, NS)["blob_path"] == ""
+    assert ladder.document(10, NS)["blob_size"] == 4096 + 79190
     # every column a ClickHouse read of a document returns
     assert list(ladder.document(0, NS)) == list(DOCUMENT_COLUMNS)
 
@@ -90,10 +97,11 @@ def test_the_documents_load_writes_the_reference_rows() -> None:
 
 
 @needs_clickhouse
-def test_a_chunk_vector_is_its_clusters_centre_plus_noise() -> None:
-    # every centre the same unit vector: a chunk's cosine to it is its vector's sum over the
-    # root of the dimension
-    centre = f"arrayMap(j -> toFloat32(1 / sqrt({ladder.EMBED_DIM})), range({ladder.EMBED_DIM}))"
+def test_a_chunk_vector_is_its_clusters_centre_plus_noise_and_a_near_member_is_tight() -> None:
+    # centre k is the unit vector of axis k mod the dimension: a chunk's cosine to its
+    # centre is its largest element, at its centre's axis
+    dim = ladder.EMBED_DIM
+    centre = f"arrayMap(j -> toFloat32(j = number % {dim}), range({dim}))"
     setup = [
         f"CREATE DATABASE {ladder.SCRATCH_DB}",
         f"CREATE TABLE {ladder.SCRATCH_DB}.centres (k UInt32, v Array(Float32)) "
@@ -103,21 +111,29 @@ def test_a_chunk_vector_is_its_clusters_centre_plus_noise() -> None:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         _insert("chunks", ladder.CHUNK_COLUMNS, ladder.chunk_rows_sql(0, 3)),
+        _insert("chunks", ladder.CHUNK_COLUMNS, ladder.chunk_rows_sql(ladder.NEAR_DOCS, 1)),
     ]
     got = run(
         setup,
-        "SELECT length(embedding) AS dim, "
-        "sqrt(arraySum(arrayMap(x -> toFloat64(x) * x, embedding))) AS norm, "
-        f"arraySum(arrayMap(x -> toFloat64(x), embedding)) / sqrt({ladder.EMBED_DIM}) AS cos, "
-        "length(content) AS chars FROM loom.chunks",
+        "SELECT toUInt64(substring(source_uri, 11)) AS d, chunk_idx AS c, "
+        "length(embedding) AS dim, arrayMap(x -> toFloat64(x), embedding) AS v, "
+        "sqrt(arraySum(arrayMap(x -> x * x, v))) AS norm, arrayMax(v) AS cos, "
+        "indexOf(v, arrayMax(v)) - 1 AS axis, length(content) AS chars FROM loom.chunks",
         {"org": ladder.ORG, "ns": NS},
     )
-    assert len(got) == sum(ladder.chunk_count(d) for d in range(3))
+    near = [r for r in got if r["c"] == 0 and r["d"] < ladder.NEAR_DOCS]
+    assert sorted(r["d"] for r in near) == [0, 1, 2]
+    assert len(got) == sum(ladder.chunk_count(d) for d in (0, 1, 2, ladder.NEAR_DOCS))
     for r in got:
-        assert r["dim"] == ladder.EMBED_DIM
+        assert r["dim"] == dim
         assert abs(r["norm"] - 1) < 0.01
-        assert 0.74 < r["cos"] < 0.82
         assert r["chars"] > 1000
+        if r in near:
+            # a query's true neighbour: in the query's cluster, far above any member
+            assert r["axis"] == r["d"] % ladder.QUERIES
+            assert r["cos"] > 0.99
+        else:
+            assert 0.74 < r["cos"] < 0.82
 
 
 # --- the fit ------------------------------------------------------------------------------
@@ -157,6 +173,16 @@ def test_the_fit_names_where_it_crosses_its_bar_and_flags_a_steep_cost() -> None
     assert flat.crosses_bar_at is None
 
 
+def test_a_nearly_flat_figure_or_a_steep_one_fits_without_overflowing() -> None:
+    heads = fits.fit("x", "documents", [(1e5, 700), (3e5, 700.3), (1e6, 700.6)], bar=2300)
+    assert heads.status == "fit" and heads.crosses_bar_at is None
+    p99 = fits.fit("x", "chunk_rows", [(1e5, 90), (3e5, 91), (1e6, 90.2)], bar=250)
+    assert p99.status == "fit" and p99.crosses_bar_at is None
+    steep = fits.fit("x", "documents", [(1e1, 1.0), (1e2, 1e40), (1e3, 1e80)])
+    assert steep.at_target is None
+    assert "past a float at the target" in ladder.describe(steep)
+
+
 def test_a_later_point_outside_the_earlier_fit_is_a_finding() -> None:
     earlier = fits.fit("x", "documents", [(1e5, 1e5 * 1.01), (1e6, 1e6 * 0.99), (1e7, 1e7)])
     again = fits.from_json(_as_json(fits.as_json([earlier])))
@@ -189,7 +215,7 @@ def test_a_leg_fails_on_an_error_or_a_missing_row_and_records_what_it_could_not_
         _row("org-deletion", 3000, not_run="org.delete needs a cell's directory"),
     ]
     legs = ["postgres-bytes", "method-exact", "ingest", "org-deletion"]
-    got = _by_name(fits.verdicts("L", rows, {"postgres": []}, legs=legs))
+    got = _by_name(fits.verdicts("L", rows, {"postgres": []}, legs=legs, hosted=False, points=3))
     assert got["postgres postgres-bytes answers"].verdict == "pass"
     assert got["postgres method-exact answers"].verdict == "fail"
     assert got["postgres method-exact answers"].detail == "docs-1000: 502: upstream"
@@ -212,20 +238,30 @@ def test_a_hosted_rung_judges_the_methods_against_the_search_bars() -> None:
     rows = [
         _row("method-hnsw", 1000, "clickhouse", rates=rates(fast, fast), recall_at_10=0.97),
         _row("method-ivf", 1000, "clickhouse", rates=rates({**fast, "p99_ms": 300}, fast)),
-        _row("method-hnsw", 3000, "clickhouse", refused="over budget", refusal_recorded=True),
+        _row("method-hnsw", 3000, "clickhouse", refused="422:org_share_exceeded"),
+        _row("method-ivf", 3000, "clickhouse", error="500:INTERNAL"),
         _row(
             "method-exact",
             1000,
             "clickhouse",
-            rates=rates({**fast, "failed": {"504:TIMEOUT": 2}}, fast),
+            rates=rates({**fast, "failed": {fits.TIMEOUT: 2}}, fast),
         ),
         _row("method-codes-first", 1000, "clickhouse", rates=rates(fast, fast)),
+        # a client's timeout or the embedder's is not the server's deadline
+        _row(
+            "method-exact",
+            3000,
+            "clickhouse",
+            rates=rates({**fast, "failed": {"ReadTimeout": 1, "503:EMBED_TIMEOUT": 1}}, fast),
+        ),
     ]
-    got = _by_name(fits.verdicts("H1", rows, {}, legs=[]))
+    got = _by_name(fits.verdicts("H1", rows, {}, legs=[], hosted=True, points=2))
     assert got["clickhouse hnsw docs-1000"].verdict == "pass"
     assert got["clickhouse ivf docs-1000"].detail == "p99 300 ms at 1/s; recall@10 None"
     assert got["clickhouse hnsw docs-3000"].verdict == "recorded"
+    assert got["clickhouse ivf docs-3000"].verdict == "fail"
     assert got["clickhouse exact docs-1000"].verdict == "pass"
+    assert got["clickhouse exact docs-3000"].verdict == "fail"
     assert got["clickhouse codes_first docs-1000"].verdict == "pass"
     assert got["clickhouse ingest at the largest base"].verdict == "fail"
 
@@ -237,11 +273,291 @@ def test_postgres_ingest_is_held_to_clickhouse_only_at_the_same_base() -> None:
         _row("ingest", 1000, docs_per_s=90),
         _row("ingest", 3000, docs_per_s=70),
     ]
-    got = _by_name(fits.verdicts("H1", rows, {}, legs=[]))
+    got = _by_name(fits.verdicts("H1", rows, {}, legs=[], hosted=True, points=2))
     assert got["clickhouse ingest at the largest base"].verdict == "pass"
     assert got["postgres ingest at the largest base"].verdict == "fail"
     assert got["postgres ingest docs-1000 against clickhouse-only"].verdict == "pass"
     assert got["postgres ingest docs-3000 against clickhouse-only"].verdict == "fail"
+
+
+EARLIER = {"H2": ("L", "H1"), "H3": ("L", "H1", "H2")}
+
+
+def _good_rows(rung: ladder.Rung) -> list[dict[str, Any]]:
+    """Rows of every leg of `rung` answering well, each figure a power law of its axis:
+    what a rung with nothing wrong records. The rungs whose fits predict later ones spread
+    their points by 1%, and the later rungs' points lie on the law."""
+    out: list[dict[str, Any]] = []
+    done = {"status": "completed", "residue": {"documents": 0}}
+    for authority in rung.authorities:
+        for i, p in enumerate(rung.points):
+            spread = 1.0 if rung.name in EARLIER else 1 + 0.01 * (i % 3 - 1)
+            stored = {"head_bytes": 700 * spread, "clickhouse_bytes_per_chunk": 8500 * spread}
+            legs: list[tuple[str, dict[str, Any]]] = [
+                ("postgres-bytes", {"at_rest": stored, "after_ingest": stored})
+            ]
+            for method in fits.METHODS:
+                at = {
+                    "p50_ms": 40 * spread,
+                    "p99_ms": 90 * spread,
+                    "failed": {},
+                    "cpu_ms": p.chunks / 1000 * spread,
+                    "read_rows": p.chunks * spread,
+                }
+                figures: dict[str, Any] = {"rates": [{"rate": 1.0, **at}, {"rate": 10.0, **at}]}
+                if method != "exact":
+                    figures["recall_at_10"] = 0.99
+                if method in fits.INDEXED:
+                    graph = p.chunks * 700 * spread
+                    figures.update(build_s=p.chunks / 1000 * spread, graph_bytes=graph)
+                legs.append((fits.leg_of(method), figures))
+            legs += [
+                ("ingest", {"docs_per_s": 100 * spread, "wal_bytes_per_doc": 3000}),
+                ("namespace-erasure", {"seconds": p.docs / 1000 * spread, **done}),
+            ]
+            if p == rung.points[-1] and authority == "postgres" and not rung.hosted:
+                # a local Postgres deployment has no org directory
+                legs.append(("org-deletion", {"not_run": ladder.NOT_RUN}))
+            elif p == rung.points[-1]:
+                legs.append(("org-deletion", {"seconds": p.docs / 1000, **done}))
+            for leg, figures in legs:
+                row = {"leg": leg, "rung": rung.name, "authority": authority}
+                out.append({**row, "point": p.as_json(), **figures})
+    return out
+
+
+@pytest.mark.parametrize("name", list(ladder.RUNGS))
+def test_a_rung_whose_every_leg_answers_well_passes(name: str) -> None:
+    rung = ladder.RUNGS[name]
+    earlier = [r for e in EARLIER.get(name, ()) for r in _good_rows(ladder.RUNGS[e])]
+    result: dict[str, Any] = {"rows": _good_rows(rung)}
+    failed = ladder.conclude(result, rung, list(ladder.LEGS), earlier)
+    assert failed == 0, [c for c in result["verdicts"] if c["verdict"] == "fail"]
+    verdicts = {c["criterion"]: c for c in result["verdicts"]}
+    # a fit needs three points: only L's own make one
+    assert ("postgres fits produced" in verdicts) == (name == "L")
+    if name == "H2":
+        # one org deletion a rung: two rungs' points are recorded, not judged
+        assert verdicts["postgres org-deletion seconds exponent"]["verdict"] == "recorded"
+        assert verdicts["postgres namespace-erasure seconds exponent"]["verdict"] == "pass"
+    if name == "H3":
+        assert verdicts["postgres org-deletion seconds exponent"]["verdict"] == "pass"
+        assert verdicts["postgres ingest at the largest base"]["verdict"] == "recorded"
+        assert any(c.endswith(" at 1,000,000,000") for c in verdicts)
+    if name == "smoke":
+        assert verdicts["clickhouse latencies"]["verdict"] == "recorded"
+        assert "clickhouse hnsw docs-1000" not in verdicts  # goal 7 is a hosted bar
+
+
+def test_a_hosted_rung_with_a_figure_past_its_exponent_bar_fails() -> None:
+    rung = ladder.RUNGS["H2"]
+    rows = _good_rows(rung)
+    for r in rows:
+        if r["leg"] == "postgres-bytes":
+            # a head that grows with the corpus, still under its 2,300-byte bound
+            r["at_rest"] = {**r["at_rest"], "head_bytes": 700 * (r["point"]["docs"] / 1e6) ** 0.2}
+    result: dict[str, Any] = {"rows": rows}
+    earlier = [r for e in EARLIER["H2"] for r in _good_rows(ladder.RUNGS[e])]
+    assert ladder.conclude(result, rung, list(ladder.LEGS), earlier) > 0
+    verdicts = {c["criterion"]: c for c in result["verdicts"]}
+    assert verdicts["postgres postgres bytes a document exponent"]["verdict"] == "fail"
+
+
+def _answer(status: int, reason: str = "", code: str = "") -> httpx.Response:
+    return httpx.Response(status, json={"detail": {"code": code, "reason": reason}})
+
+
+def test_only_the_refusals_the_design_names_are_recorded() -> None:
+    assert ladder.recorded_refusal("ivf", _answer(409, "not_eligible"))
+    assert ladder.recorded_refusal("ivf", _answer(422, "budget_exceeded"))
+    assert ladder.recorded_refusal("hnsw", _answer(422, "org_share_exceeded"))
+    assert not ladder.recorded_refusal("hnsw", _answer(409, "not_eligible"))
+    assert not ladder.recorded_refusal("exact", _answer(422, "budget_exceeded"))
+    assert not ladder.recorded_refusal("ivf", _answer(422, "invalid_scope"))
+    for status in (401, 500):
+        assert not ladder.recorded_refusal("ivf", _answer(status, "not_eligible"))
+
+
+def _lad(tmp_path: Any, authority: str = "clickhouse", rung: str = "smoke") -> ladder.Ladder:
+    version = SimpleNamespace(result_rows=[["26.1"]])
+    ch = SimpleNamespace(query=lambda sql, **kw: version, command=lambda sql, **kw: None)
+    stores = ladder.Stores(ch, "", "http://x", authority)
+    out = str(tmp_path / "out.json")
+    return ladder.Ladder(ladder.RUNGS[rung], stores, 1.0, out, {"rows": []}, ladder.Guard("/"))
+
+
+def test_a_method_leg_fails_on_a_refusal_a_failed_build_or_no_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    lad, point = _lad(tmp_path), ladder.Point(1000, 1000)
+    answers = {"knowledge.vector_search_set": httpx.Response(200, json={})}
+    monkeypatch.setattr(ladder, "post", lambda stores, op, body: answers[op])
+    monkeypatch.setattr(ladder, "time", SimpleNamespace(monotonic=time.monotonic, sleep=print))
+    status: dict[str, Any] = {"phase": "failed", "reason": "build_failed"}
+    monkeypatch.setattr(ladder, "scope_status", lambda stores, ns: status)
+    nothing = ladder.Answered(failed=Counter({"500:INTERNAL": 5}))
+    monkeypatch.setattr(ladder, "send_searches", lambda *a: nothing)
+    monkeypatch.setattr(ladder, "statement_costs", lambda ch, prefix: {"searches_logged": 0})
+
+    assert ladder.method_leg(lad, point, "exact")["error"] == "no search answered at 1/s, 10/s"
+    failed = ladder.method_leg(lad, point, "hnsw")
+    assert "build_failed" in failed["error"] and "refused" not in failed
+    status["phase"] = "held"
+    assert "held" in ladder.method_leg(lad, point, "hnsw")["refused"]
+    answers["knowledge.vector_search_set"] = _answer(500, code="INTERNAL")
+    assert ladder.method_leg(lad, point, "ivf")["error"].startswith("500:INTERNAL")
+    answers["knowledge.vector_search_set"] = _answer(409, "not_eligible", "PRECONDITION_FAILED")
+    assert ladder.method_leg(lad, point, "ivf")["refused"].startswith("409:PRECONDITION_FAILED")
+
+
+def test_only_a_postgres_deployment_with_no_org_directory_does_not_delete_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: dict[str, httpx.Response] = {}
+    monkeypatch.setattr(ladder, "post", lambda stores, op, body: answers[op])
+    postgres = ladder.Stores(None, "", "http://x", "postgres")
+    clickhouse = ladder.Stores(None, "", "http://x", "clickhouse")
+    answers["org.get"] = _answer(503, code=ladder.NO_DIRECTORY)
+    assert ladder.org_row(postgres) is None
+    with pytest.raises(RuntimeError, match="503"):
+        ladder.org_row(clickhouse)
+    answers["org.get"] = _answer(403, code="AUTH_INSUFFICIENT")
+    with pytest.raises(RuntimeError, match="403"):
+        ladder.org_row(postgres)
+    answers["org.get"] = _answer(404, code="NOT_FOUND")
+    answers["org.create"] = httpx.Response(200, json={"state": "active", "version": 1})
+    assert ladder.org_row(clickhouse) == {"state": "active", "version": 1}
+
+
+def test_with_no_org_directory_the_largest_point_is_not_loaded_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    loads: list[Any] = []
+    monkeypatch.setattr(ladder, "prepare_org", lambda stores, ns: False)
+    monkeypatch.setattr(ladder, "allow_rates", lambda stores, namespaces: None)
+    monkeypatch.setattr(ladder, "run_point", lambda lad, point, legs: None)
+
+    def load(*a: Any, **k: Any) -> dict[str, Any]:
+        loads.append(a)
+        return {}
+
+    monkeypatch.setattr(ladder, "load", load)
+    lad = _lad(tmp_path, "postgres")
+    ladder.run_rung(lad, ["org-deletion"])
+    assert loads == []
+    [row] = lad.result["rows"]
+    assert (row["leg"], row["not_run"]) == ("org-deletion", ladder.NOT_RUN)
+
+
+def test_the_tokens_are_signed_as_the_root_key_with_the_servers_issuer() -> None:
+    import jwt
+
+    from server.settings import settings
+
+    secret = "s" * 64
+    token = ladder.signed_bearer(secret, ladder.ORG, "admin")["Authorization"].split()[1]
+    assert jwt.get_unverified_header(token)["kid"] == "default"
+    claims = jwt.decode(
+        token,
+        secret,
+        algorithms=["HS256"],
+        audience=settings.jwt_audience,
+        issuer=settings.jwt_issuer,
+    )
+    assert (claims["org"], claims["roles"], claims["namespaces"]) == (ladder.ORG, ["admin"], ["*"])
+
+
+# --- the command --------------------------------------------------------------------------
+
+
+def test_the_command_refuses_what_it_could_not_judge() -> None:
+    with pytest.raises(SystemExit, match="--predictions"):
+        ladder.main(["--rung", "H2", "--spend-approved"])
+    with pytest.raises(SystemExit, match="namespace-erasure"):
+        ladder.main(["--rung", "smoke", "--leg", "postgres-bytes"])
+    with pytest.raises(SystemExit, match="spends money"):
+        ladder.main(["--rung", "H1"])
+
+
+def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    guarded: list[Any] = []
+    monkeypatch.setattr(ladder.Guard, "start", lambda self, points: guarded.append(points))
+    ran: dict[str, Any] = {}
+
+    def remote(path: str, authority: str) -> ladder.Stores:
+        return ladder.Stores(None, "", f"http://{path}", authority)
+
+    def run_on(stores: ladder.Stores, rung: ladder.Rung, *_: Any) -> None:
+        ran[stores.authority] = stores.base_url
+
+    monkeypatch.setattr(ladder, "remote_stores", remote)
+    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(ladder, "run_on", run_on)
+    monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
+    out = str(tmp_path / "h1.json")
+    argv = ["--rung", "H1", "--spend-approved", "--out", out]
+    assert ladder.main([*argv, "--env", "postgres=pg.env", "--env", "ch.env"]) == 0
+    assert ran == {"clickhouse": "http://ch.env", "postgres": "http://pg.env"}
+    assert guarded == []
+    with pytest.raises(SystemExit, match="no --env for the clickhouse"):
+        ladder.main([*argv, "--env", "postgres=pg.env"])
+
+
+class _CH:
+    """A ClickHouse client that answers by the statement's text and records each one."""
+
+    def __init__(self, answers: dict[str, list[Any]]) -> None:
+        self.answers = answers
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    def command(self, sql: str, **kw: Any) -> None:
+        self.sent.append((sql, kw))
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.sent.append((sql, parameters or {}))
+        rows = next(v for k, v in self.answers.items() if k in sql)
+        return SimpleNamespace(result_rows=rows)
+
+
+@pytest.mark.parametrize("replicas", [1, 3])
+def test_search_costs_read_the_query_log_of_every_replica(replicas: int) -> None:
+    ch = _CH(
+        {
+            "system.clusters": [[replicas]],
+            "query_log": [("a", 2000, 10, 100, 2, 3, 1), ("b", 4000, 30, 300, 4, 5, 0)],
+        }
+    )
+    got = ladder.statement_costs(ch, "p")
+    assert (got["searches_logged"], got["searches_reading_codes"], got["cpu_ms"]) == (2, 1, 3.0)
+    flush = next(sql for sql, _ in ch.sent if "FLUSH LOGS" in sql)
+    read = next(sql for sql, _ in ch.sent if "GROUP BY rid" in sql)
+    if replicas > 1:
+        assert "ON CLUSTER 'default'" in flush
+        assert "clusterAllReplicas('default', system.query_log)" in read
+    else:
+        assert "ON CLUSTER" not in flush
+        assert "FROM system.query_log" in read
+
+
+def test_a_hosted_rung_measures_bytes_with_no_final_merge_and_counts_its_namespace() -> None:
+    ch = _CH(
+        {
+            "has_lightweight_delete": [("chunks",)],
+            "sum(bytes_on_disk)": [("documents", 2000), ("chunks", 85_000)],
+            "count()": [[10]],
+        }
+    )
+    stores = ladder.Stores(ch, "", "http://x", "clickhouse")
+    got = ladder.store_bytes(stores, NS, final=False)
+    assert (got["clickhouse_bytes_per_doc"], got["clickhouse_bytes_per_chunk"]) == (200, 8500)
+    assert not any("OPTIMIZE" in sql for sql, _ in ch.sent)
+    assert [sql for sql, _ in ch.sent if "APPLY DELETED MASK" in sql] == [
+        "ALTER TABLE loom.chunks APPLY DELETED MASK"
+    ]
+    counted = [kw for sql, kw in ch.sent if sql.startswith("SELECT count()")]
+    assert counted and all(kw == {"org": ladder.ORG, "ns": NS} for kw in counted)
 
 
 # --- a point ------------------------------------------------------------------------------
@@ -263,19 +579,13 @@ def test_the_ivf_leg_runs_first_and_recall_is_read_against_the_exact_answers(
         return lad.row(fits.leg_of(method), point, rates=[])
 
     monkeypatch.setattr(ladder, "method_leg", method_leg)
-    monkeypatch.setattr(ladder, "load", lambda stores, point, guard: {})
-    monkeypatch.setattr(ladder, "store_bytes", lambda stores, point: {})
+    monkeypatch.setattr(ladder, "load", lambda *a, **k: {})
+    monkeypatch.setattr(ladder, "store_bytes", lambda *a, **k: {})
     monkeypatch.setattr(ladder, "post", lambda stores, op, body: None)
-    version = SimpleNamespace(result_rows=[["26.1"]])
-    ch = SimpleNamespace(query=lambda sql, **kw: version)
-    stores = ladder.Stores(ch, "", "http://x", "clickhouse")
-    out = tmp_path / "smoke.json"
-    lad = ladder.Ladder(
-        ladder.RUNGS["smoke"], stores, 1.0, str(out), {"rows": []}, ladder.Guard("/")
-    )
+    lad = _lad(tmp_path)
     ladder.run_point(lad, ladder.Point(1000, 1000), ["method-exact", "method-hnsw", "method-ivf"])
     assert order == ["ivf", "exact", "hnsw"]
-    saved = {r["leg"]: r for r in json.loads(out.read_text())["rows"]}
+    saved = {r["leg"]: r for r in json.loads((tmp_path / "out.json").read_text())["rows"]}
     assert saved["method-ivf"]["recall_at_10"] == 0.5
     assert saved["method-hnsw"]["recall_at_10"] == 1.0
     assert "recall_at_10" not in saved["method-exact"]
@@ -362,6 +672,62 @@ def test_a_server_that_never_serves_still_leaves_no_container(
         pass
     assert calls[-1] == ["docker", "rm", "-f", "-v", stack.ch_name]
     assert not any("network" in c for c in calls)
+
+
+def _started_stack(tmp_path: Any, calls: list[list[str]]) -> local.LocalStack:
+    args = _args()
+    args.server_log_dir = str(tmp_path)
+
+    def fake_run(cmd: list[str], **kw: Any) -> Any:
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0)
+
+    exited = SimpleNamespace(poll=lambda: 0, pid=0)  # nothing left to stop
+    return local.LocalStack(
+        "postgres",
+        args,
+        run=fake_run,
+        spawn=lambda *a, **k: exited,
+        healthy=lambda url, label: True,
+    )
+
+
+def test_a_failure_midway_removes_everything_and_closes_the_log(tmp_path: Any) -> None:
+    calls: list[list[str]] = []
+    stack = _started_stack(tmp_path, calls)
+    with pytest.raises(RuntimeError, match="midway"), stack:
+        assert stack.log is not None
+        raise RuntimeError("a leg failed midway")
+    assert calls[-3:] == [
+        ["docker", "rm", "-f", "-v", stack.pg_name],
+        ["docker", "network", "rm", f"{stack.pg_name}-net"],
+        ["docker", "rm", "-f", "-v", stack.ch_name],
+    ]
+    assert stack.log is None
+
+
+def test_a_sigterm_midway_still_removes_everything(tmp_path: Any) -> None:
+    calls: list[list[str]] = []
+    before = signal.getsignal(signal.SIGTERM)
+    stack = _started_stack(tmp_path, calls)
+    with pytest.raises(SystemExit, match="signal"), stack:
+        # the handler is the stack's, so the signal below cannot end the test process
+        assert signal.getsignal(signal.SIGTERM) is local._stopped
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(5)
+    assert calls[-1] == ["docker", "rm", "-f", "-v", stack.ch_name]
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_the_server_runs_with_auth_on_and_the_issuer_the_harness_signs_with() -> None:
+    from server.settings import settings
+
+    env = local.LocalStack("clickhouse", _args()).server_env()
+    assert env["LOOM_AUTH_REQUIRED"] == "true"
+    assert (env["LOOM_JWT_ISSUER"], env["LOOM_JWT_AUDIENCE"]) == (
+        settings.jwt_issuer,
+        settings.jwt_audience,
+    )
 
 
 def test_the_server_gets_none_of_the_callers_loom_settings(

@@ -53,9 +53,10 @@ its cluster `default` (a server with no such cluster takes one URL per node):
         --leg analyst-isolation --serving-ch-url https://loom:<password>@<serving>:8443 \\
         --analyst-ch-url https://loom:<password>@<analyst>:8443
 
-How these costs grow with the corpus, under either storage authority, is measured by
-`bench/documents_scale_ladder.py`: the same reads at rising document and chunk counts,
-with an exponent fitted to each figure.
+How the document costs grow with the corpus, under either storage authority, is measured
+by `bench/documents_scale_ladder.py`, which runs legs of its own (search by each vector
+method, ingestion, store bytes, erasure and org deletion) at rising document and chunk
+counts and fits an exponent to each figure; the permissioned leg stays here.
 """
 
 from __future__ import annotations

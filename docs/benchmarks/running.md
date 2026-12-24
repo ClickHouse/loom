@@ -1549,6 +1549,32 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+### Documents scale ladder
+
+`bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
+growing sizes, measures search by each vector method, ingestion, store bytes, namespace
+erasure and org deletion through a running server, and fits each figure as a power law of
+the documents or chunk rows that drive it. Its servers embed with `fake-ngram-3072`, so a
+run calls no provider. The local rungs start a stack of their own for each authority
+(`--local`: a ClickHouse and a Postgres in containers, and a server from this checkout)
+and remove it when they end, failed or stopped:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung smoke --local
+PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale_ladder --rung L --local \
+    --server-wrapper "<a command that caps the server>"
+```
+
+A local rung refuses to start when its largest point does not fit the free disk with 35 GB
+to spare, and stops a load below that or below 8 GB of available memory; `--chunks` lowers
+each point's chunk rows on a smaller disk. The hosted rungs `H1`, `H2` and `H3` spend
+money: they run only with `--spend-approved`, on a server and stores of each authority the
+operator started (`--env postgres=pg.env --env clickhouse=ch.env`, each env naming the
+server's `LOOM_BASE_URL`, its ClickHouse, its Postgres and its `LOOM_JWT_SECRET`). `H2` and
+`H3` also take the earlier rungs' outputs (`--predictions`, once each), whose fits they
+test. The rows, fits and verdicts are written to `bench/out/documents_ladder/<rung>.json`
+unless `--out` names another file, and a failed verdict exits 1.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how

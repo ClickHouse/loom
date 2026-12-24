@@ -7,7 +7,8 @@ least-squares line of log(figure) on log(N); it needs at least three points span
 least a decade, else the figure is reported as not fit. Each fit records its exponent `b`,
 the exponent's 95% interval, the largest residual, the figure extrapolated to 10^10
 documents (8×10^10 chunk rows), and the N at which the extrapolation crosses the figure's
-bar, when it has one.
+bar, when it has one. A rung of fewer than three points is fit together with the earlier
+rungs' points (`--predictions`).
 
 `verdicts` maps a rung's rows to its pass criteria: pass, fail or recorded (a figure the
 rung measures and does not judge). A figure a criterion needs and no row holds fails.
@@ -28,6 +29,8 @@ MIN_SPAN = 10.0  # the points span at least a decade
 # latency an index serves, which should barely grow.
 COST_FLAG = 1.05
 INDEX_FLAG = 0.3
+# math.exp overflows a float past about 709: a value beyond this log is reported as None.
+LOG_LIMIT = 700.0
 # Student's t at 0.975 for 1 to 30 degrees of freedom; 1.96 past them.
 _T975 = (
     12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
@@ -46,6 +49,11 @@ def t975(df: int) -> float:
     return _T975[df - 1] if df <= len(_T975) else 1.96
 
 
+def _exp(x: float) -> float | None:
+    """e**x, or None past what a float holds."""
+    return math.exp(x) if x < LOG_LIMIT else None
+
+
 @dataclass(frozen=True)
 class Fit:
     figure: str
@@ -55,9 +63,9 @@ class Fit:
     b: float | None = None
     ci95: tuple[float, float] | None = None
     max_residual: float | None = None  # the largest |log residual|
-    at_target: float | None = None
+    at_target: float | None = None  # None past what a float holds
     bar: float | None = None
-    crosses_bar_at: float | None = None  # N; None when it never does
+    crosses_bar_at: float | None = None  # N; None when it never does, or past a float
     flag: str = ""
 
     def predicts(self, n: float, value: float) -> bool:
@@ -103,7 +111,8 @@ def fit(
     target = TARGET_DOCUMENTS if axis == "documents" else TARGET_CHUNKS
     crosses = None
     if bar is not None and b > 0:
-        crosses = math.exp((math.log(bar) - a) / b)
+        # A nearly flat figure crosses its bar far past any N a float holds.
+        crosses = _exp((math.log(bar) - a) / b)
     flag = ""
     if kind == "cost" and b > COST_FLAG:
         flag = f"b {b:.2f} is above {COST_FLAG} for a cost that should grow linearly"
@@ -117,7 +126,7 @@ def fit(
         b=round(b, 4),
         ci95=(round(b - half, 4), round(b + half, 4)),
         max_residual=round(max(abs(r) for r in residuals), 4),
-        at_target=math.exp(a + b * math.log(target)),
+        at_target=_exp(a + b * math.log(target)),
         bar=bar,
         crosses_bar_at=crosses,
         flag=flag,
@@ -162,6 +171,7 @@ DEADLINE_MS = 30_000.0  # ch_timeout_read_s
 RECALL_BAR = 0.95
 HEAD_BYTES_BAR = 2300.0  # knowledge-heads-no-text's bound on a slim head
 INGEST_RATIO_BAR = 0.8  # within 20%
+TIMEOUT = "504:BACKEND_TIMEOUT"  # a statement past its read deadline, as the server names it
 HEAD_BYTES_B_BAR = 0.05
 ERASURE_B_BAR = 1.1
 
@@ -181,19 +191,20 @@ def figures(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Fit]:
     for method in METHODS:
         legs = [r for r in _rows(rows, leg_of(method), authority) if r.get("rates")]
         kind: Kind = "index" if method in INDEXED else "cost"
-        bar = SEARCH_P99_BAR_MS if method in INDEXED else DEADLINE_MS
-        for name, key, rate, figure_bar in (
+        p99_bar = SEARCH_P99_BAR_MS if method in INDEXED else DEADLINE_MS
+        searched: tuple[tuple[str, str, float, float | None], ...] = (
             ("p50_ms", "p50_ms", 1.0, None),
-            ("p99_ms", "p99_ms", 1.0, bar),
+            ("p99_ms", "p99_ms", 1.0, p99_bar),
             (
                 "p99_ms at 10/s",
                 "p99_ms",
                 10.0,
-                SEARCH_P99_BAR_AT_TEN_MS if kind == "index" else bar,
+                SEARCH_P99_BAR_AT_TEN_MS if kind == "index" else p99_bar,
             ),
             ("cpu_ms per search", "cpu_ms", 1.0, None),
             ("rows read per search", "read_rows", 1.0, None),
-        ):
+        )
+        for name, key, rate, figure_bar in searched:
             pts = [
                 (r["point"]["chunks"], at[key])
                 for r in legs
@@ -205,25 +216,26 @@ def figures(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Fit]:
                 pts = [(r["point"]["chunks"], r[key]) for r in legs if r.get(key)]
                 out.append(fit(f"{method} {name}", "chunk_rows", pts, kind="cost"))
     bytes_rows = _rows(rows, "postgres-bytes", authority)
-    for name, key, axis in (
-        ("postgres bytes a document", "head_bytes", "documents"),
-        ("clickhouse bytes a chunk row", "clickhouse_bytes_per_chunk", "chunk_rows"),
-    ):
+    stored: tuple[tuple[str, str, Axis, float | None], ...] = (
+        ("postgres bytes a document", "head_bytes", "documents", HEAD_BYTES_BAR),
+        ("clickhouse bytes a chunk row", "clickhouse_bytes_per_chunk", "chunk_rows", None),
+    )
+    for name, key, axis, bytes_bar in stored:
         pts = [
             (r["point"]["docs" if axis == "documents" else "chunks"], r["at_rest"][key])
             for r in bytes_rows
             if (r.get("at_rest") or {}).get(key)
         ]
-        bar = HEAD_BYTES_BAR if key == "head_bytes" else None
-        out.append(fit(name, axis, pts, kind="plain", bar=bar))  # type: ignore[arg-type]
+        out.append(fit(name, axis, pts, kind="plain", bar=bytes_bar))
     ingest = _rows(rows, "ingest", authority)
-    for name, key, kind in (
+    ingested: tuple[tuple[str, str, Kind], ...] = (
         ("ingest documents a second", "docs_per_s", "plain"),
         ("ingest WAL bytes a document", "wal_bytes_per_doc", "plain"),
         ("ingest commit p99_ms", "commit_p99_ms", "cost"),
-    ):
+    )
+    for name, key, ingest_kind in ingested:
         pts = [(r["point"]["docs"], r[key]) for r in ingest if r.get(key)]
-        out.append(fit(name, "documents", pts, kind=kind))  # type: ignore[arg-type]
+        out.append(fit(name, "documents", pts, kind=ingest_kind))
     for leg in ("namespace-erasure", "org-deletion"):
         pts = [
             (r["point"]["docs"], r["seconds"])
@@ -245,9 +257,10 @@ class Check:
 
 
 def _answered(row: Mapping[str, Any]) -> Verdict:
-    """A leg row's verdict: fail for an error or a refusal the leg does not record, recorded
-    for a leg the stack could not run (with its reason), else pass."""
-    if "error" in row or ("refused" in row and not row.get("refusal_recorded")):
+    """A leg row's verdict: fail for an error, recorded for a leg the stack could not run
+    (with its reason), else pass. A refusal the design names (`refused`: ivf not accepted,
+    an index past the memory budget) is an answer."""
+    if "error" in row:
         return "fail"
     return "recorded" if "not_run" in row else "pass"
 
@@ -269,9 +282,13 @@ def verdicts(
     fits: Mapping[str, Sequence[Fit]],
     *,
     legs: Sequence[str],
+    hosted: bool,
+    points: int,
 ) -> list[Check]:
-    """The rung's criteria over its rows and each authority's fits. `legs`: the legs the
-    rung runs, each of which every point and authority must answer."""
+    """The rung's criteria over its rows and each authority's fits, which hold the earlier
+    rungs' points too where they were given. `legs`: the legs the rung runs, each of which
+    every point and authority must answer; `hosted`: the rung is judged against the search
+    and ingest bars, which a shared host only records; `points`: the rung's own points."""
     out: list[Check] = []
     authorities = sorted({str(r["authority"]) for r in rows})
     for authority in authorities:
@@ -283,9 +300,10 @@ def verdicts(
                 continue
             found = {r["point"]["namespace"]: _answered(r) for r in got}
             verdict: Verdict = "pass"
-            for worse in ("recorded", "fail"):
-                if worse in found.values():
-                    verdict = worse  # type: ignore[assignment]
+            if "fail" in found.values():
+                verdict = "fail"
+            elif "recorded" in found.values():
+                verdict = "recorded"
             notes = [
                 f"{r['point']['namespace']}: {_why(r)}"
                 for r in got
@@ -304,18 +322,14 @@ def verdicts(
                 )
         if authority == "postgres":
             out += _head_bytes(mine)
-        out.append(
-            Check(
-                f"{authority} fits produced",
-                "pass" if any(f.status == "fit" for f in fits.get(authority, [])) else "fail",
-                "",
-            )
-        )
-        if rung == "L":
+        if points >= MIN_POINTS:
+            produced = any(f.status == "fit" for f in fits.get(authority, []))
+            out.append(Check(f"{authority} fits produced", "pass" if produced else "fail"))
+        if not hosted:
             out.append(Check(f"{authority} latencies", "recorded", "the host is shared"))
             continue
         out += _goal_7(mine, authority)
-        out += _ingest(rows, mine, authority)
+        out += _ingest(rows, mine, authority, points)
         if rung in ("H2", "H3"):
             out += _exponent_bars(fits.get(authority, []), authority)
     return out
@@ -354,6 +368,9 @@ def _goal_7(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Check]:
     for method in METHODS:
         for r in (r for r in rows if r["leg"] == leg_of(method)):
             name = f"{authority} {method} {r['point']['namespace']}"
+            if "error" in r:
+                out.append(Check(name, "fail", str(r["error"])))
+                continue
             if "refused" in r:
                 out.append(Check(name, "recorded", f"refused: {r['refused']}"))
                 continue
@@ -375,12 +392,12 @@ def _goal_7(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Check]:
                 out.append(Check(name, "fail" if misses else "pass", "; ".join(misses)))
             else:
                 # Exact and codes-first pass by answering within the deadline or by naming
-                # the timeout.
+                # the timeout: the server's own, not a client's or the embedder's.
                 other = {
                     code: n
                     for at in (one, ten)
                     for code, n in (at.get("failed") or {}).items()
-                    if "TIMEOUT" not in code.upper()
+                    if code != TIMEOUT
                 }
                 out.append(
                     Check(name, "fail" if other else "pass", f"failures {other}" if other else "")
@@ -389,26 +406,30 @@ def _goal_7(rows: Sequence[Mapping[str, Any]], authority: str) -> list[Check]:
 
 
 def _ingest(
-    rows: Sequence[Mapping[str, Any]], mine: Sequence[Mapping[str, Any]], authority: str
+    rows: Sequence[Mapping[str, Any]],
+    mine: Sequence[Mapping[str, Any]],
+    authority: str,
+    points: int,
 ) -> list[Check]:
     out = []
     got = sorted(
         (r for r in mine if r["leg"] == "ingest" and r.get("docs_per_s")),
         key=lambda r: r["point"]["docs"],
     )
-    if len(got) < 2:
-        return [
-            Check(f"{authority} ingest at the largest base", "fail", "fewer than two ingest rows")
-        ]
-    small, large = got[0], got[-1]
-    ratio = large["docs_per_s"] / small["docs_per_s"]
-    out.append(
-        Check(
-            f"{authority} ingest at the largest base",
-            "pass" if ratio >= INGEST_RATIO_BAR else "fail",
-            f"{ratio:.2f} of the smallest base's documents a second",
+    name = f"{authority} ingest at the largest base"
+    if points < 2:
+        out.append(Check(name, "recorded", "the rung has one base"))
+    elif len(got) < 2:
+        out.append(Check(name, "fail", "fewer than two ingest rows"))
+    else:
+        ratio = got[-1]["docs_per_s"] / got[0]["docs_per_s"]
+        out.append(
+            Check(
+                name,
+                "pass" if ratio >= INGEST_RATIO_BAR else "fail",
+                f"{ratio:.2f} of the smallest base's documents a second",
+            )
         )
-    )
     if authority == "postgres":
         ch = {
             r["point"]["docs"]: r
@@ -438,6 +459,9 @@ def _ingest(
 
 
 def _exponent_bars(fits: Sequence[Fit], authority: str) -> list[Check]:
+    """The exponent bars, over the points of this rung and the earlier rungs. A figure with
+    fewer than three of them is recorded: org-deletion measures one point a rung, so its
+    exponent is judged from the third rung that measures it on."""
     out = []
     by_name = {f.figure: f for f in fits}
     for figure, bar in (
@@ -445,19 +469,18 @@ def _exponent_bars(fits: Sequence[Fit], authority: str) -> list[Check]:
         ("namespace-erasure seconds", ERASURE_B_BAR),
         ("org-deletion seconds", ERASURE_B_BAR),
     ):
-        f = by_name.get(figure)
         if authority != "postgres" and figure.startswith("postgres"):
             continue
-        if f is None or f.b is None:
-            out.append(Check(f"{authority} {figure} exponent", "fail", "not fit"))
-            continue
-        out.append(
-            Check(
-                f"{authority} {figure} exponent",
-                "pass" if f.b <= bar else "fail",
-                f"b {f.b} against {bar}",
-            )
-        )
+        name = f"{authority} {figure} exponent"
+        f = by_name.get(figure)
+        if f is None:
+            out.append(Check(name, "fail", "no figure"))
+        elif f.b is not None:
+            out.append(Check(name, "pass" if f.b <= bar else "fail", f"b {f.b} against {bar}"))
+        elif len(f.points) < MIN_POINTS:
+            out.append(Check(name, "recorded", f.status))
+        else:
+            out.append(Check(name, "fail", f.status))
     return out
 
 

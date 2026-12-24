@@ -6,8 +6,10 @@ The stores start through the scripts CI starts them with (`dev/ci_start_clickhou
 take their caps (`docker update`): ClickHouse 12 GB and 6 CPUs, Postgres 3 GB and 2 CPUs by
 default. Their data is on the disk, in each container's own volume. The server runs under
 `--server-wrapper` (a host's command that caps a process, say), migrates at boot and serves
-on a free port. Leaving the stack, failed or not, stops the server and removes every
-container, volume and network it started, by its exact name.
+on a free port, with auth on: the `org.*` ops serve a platform admin alone, and the harness
+signs its tokens with the server's root secret. Leaving the stack, failed, interrupted or
+stopped by SIGTERM or not, stops the server and removes every container, volume and network
+it started, by its exact name.
 """
 
 from __future__ import annotations
@@ -82,10 +84,14 @@ class LocalStack:
         self.ch_port, self.ch_native, self.pg_port, self.port = (free_port() for _ in range(4))
         self.started: list[tuple[str, str]] = []  # (kind, exact name), in start order
         self.server: Any = None
+        self.log: Any = None
         self.env: dict[str, str] = {}
         self.settings: dict[str, Any] = {}
+        self.on_term: Any = signal.getsignal(signal.SIGTERM)
 
     def __enter__(self) -> LocalStack:
+        # A `kill`, a `timeout` or a stopped session ends the run through `close` too.
+        self.on_term = signal.signal(signal.SIGTERM, _stopped)
         try:
             self._start()
         except BaseException:
@@ -129,7 +135,7 @@ class LocalStack:
         self._sh([sys.executable, "-m", "server.cli", "migrate"], self.env)
         log_dir = Path(a.server_log_dir)
         log_dir.mkdir(parents=True, exist_ok=True)
-        log = open(log_dir / f"server-{self.authority}.log", "ab")
+        self.log = open(log_dir / f"server-{self.authority}.log", "ab")
         cmd = [
             *shlex.split(a.server_wrapper),
             sys.executable,
@@ -149,7 +155,7 @@ class LocalStack:
             cmd,
             cwd=ROOT,
             env=child_env(self.env),
-            stdout=log,
+            stdout=self.log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
@@ -157,7 +163,7 @@ class LocalStack:
         deadline = time.monotonic() + (WRAPPED_WAIT_S if a.server_wrapper else HEALTH_WAIT_S)
         while not self.healthy(self.base_url, self.env["LOOM_INSTANCE_LABEL"]):
             if self.server.poll() is not None or time.monotonic() > deadline:
-                raise SystemExit(f"the {self.authority} server did not serve; see {log.name}")
+                raise SystemExit(f"the {self.authority} server did not serve; see {self.log.name}")
             time.sleep(2)
         self.settings = {
             "stack": {
@@ -169,7 +175,6 @@ class LocalStack:
                 ),
                 "server_wrapper": a.server_wrapper,
             },
-            "vector_search_quantized_codes": True,
         }
 
     def _cap(self, name: str, memory: str, cpus: str) -> None:
@@ -182,9 +187,11 @@ class LocalStack:
         return f"http://127.0.0.1:{self.port}"
 
     def server_env(self) -> dict[str, str]:
-        """The server's settings: these stores, the fake 3,072-dimension embedder, auth off,
-        the workers on, and an org deletion with no grace."""
+        """The server's settings: these stores, the fake 3,072-dimension embedder, auth on
+        with the token issuer and audience this process signs with, the workers on, and an
+        org deletion with no grace."""
         from bench.scale_load import EMBED_DIM, EMBED_MODEL
+        from server.settings import settings
 
         env = {
             "LOOM_ENV_FILE": "",
@@ -194,8 +201,10 @@ class LocalStack:
             "LOOM_CH_PASSWORD": "loomdev",
             "LOOM_CH_DATABASE": "loom",
             "LOOM_CH_SECURE": "false",
-            "LOOM_AUTH_REQUIRED": "false",
-            "LOOM_JWT_SECRET": secrets.token_hex(16),
+            "LOOM_AUTH_REQUIRED": "true",
+            "LOOM_JWT_SECRET": secrets.token_hex(32),
+            "LOOM_JWT_ISSUER": settings.jwt_issuer,
+            "LOOM_JWT_AUDIENCE": settings.jwt_audience,
             "LOOM_SEALING_SECRET": secrets.token_hex(32),
             "LOOM_EMBEDDING_MODEL": EMBED_MODEL,
             "LOOM_EMBEDDING_DIM": str(EMBED_DIM),
@@ -212,7 +221,7 @@ class LocalStack:
     def stores(self) -> Any:
         import clickhouse_connect
 
-        from bench.documents_scale_ladder import Stores
+        from bench.documents_scale_ladder import Stores, server_tokens
 
         ch = clickhouse_connect.get_client(
             host="127.0.0.1",
@@ -223,17 +232,22 @@ class LocalStack:
             settings={"max_execution_time": 0},
             send_receive_timeout=3600,
         )
-        return Stores(ch, self.env.get("LOOM_PG_DSN", ""), self.base_url, self.authority)
+        tokens = server_tokens(self.base_url, self.env["LOOM_JWT_SECRET"])
+        return Stores(
+            ch, self.env.get("LOOM_PG_DSN", ""), self.base_url, self.authority, tokens=tokens
+        )
 
     def close(self) -> None:
         """Stop the server and remove what the stack started, by exact name, newest first; a
-        removal that fails is printed, and the others still run. An interrupt waits for the
-        removals: a second Ctrl-C would leave a container behind."""
+        removal that fails is printed, and the others still run. An interrupt or a SIGTERM
+        waits for the removals: a second one would leave a container behind."""
         held = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             self._remove()
         finally:
             signal.signal(signal.SIGINT, held)
+            signal.signal(signal.SIGTERM, self.on_term)
 
     def _remove(self) -> None:
         if self.server is not None and self.server.poll() is None:
@@ -253,6 +267,13 @@ class LocalStack:
             except OSError as e:
                 print(f"could not remove {kind} {name}: {e}", flush=True)
         self.started.clear()
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+
+
+def _stopped(signum: int, _frame: object) -> None:
+    raise SystemExit(f"stopped by signal {signum}")
 
 
 def child_env(env: dict[str, str]) -> dict[str, str]:
