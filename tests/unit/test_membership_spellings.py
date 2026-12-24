@@ -89,6 +89,7 @@ def _row(role: str, by: str, **kw: Any) -> dict[str, Any]:
         "status": "active",
         "pending_role": None,
         "pending_since": None,
+        "field_classes": [],
         "written": False,
         **kw,
     }
