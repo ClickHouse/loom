@@ -7,9 +7,8 @@ code, a token, a pending challenge, a source worker's work or budget share, a re
 the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
 or a status that asks the caller to retry, and the admin reads and the audited viewer
 read that are idempotent but keep no replay for the same reasons. An op whose answer is
-such a read only when it is
-sent with `dry_run` declares `dry_run_replays=False`: its dry run runs again and its
-other calls keep their replay.
+such a read only when it is sent with `dry_run` declares `dry_run_replays=False`: its dry
+run runs again and its other calls keep their replay.
 """
 
 from __future__ import annotations

@@ -258,9 +258,9 @@ async def _readable(
     publish: bool = False,
 ) -> set[str]:
     """The addresses among `uris` the caller may read now. On a mirror, a check that
-    could not run refuses: nothing is listed or changed on an unverified read. With
-    `publish`, the read of an answer that serves the copies, their proof is retained
-    for the check before the answer is sent; a write's read retains none."""
+    could not run refuses: nothing is listed or changed on an unverified read. `publish`
+    is set by a read whose answer serves the copies: their proof is retained for the
+    check before the answer is sent. A write's read retains none."""
     if plan is None:
         return set(uris)
     if not uris:

@@ -69,13 +69,13 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   every op but a read-only one or one declared `replays=False`, and on every call but a
   dry run of an op declared `dry_run_replays=False`; a store that cannot answer refuses
   the call (503 BACKEND_UNAVAILABLE). A call that kept a publication proof stores no
-  answer (`post_rows.post_handler_rows`), so its repeat finds none and runs. It is
-  served to a caller who holds each role the answer records its handler was admitted at
-  on a namespace. The answer of a call addressed by a row's id is served to a caller who
-  also holds the op's role on the namespace it records, and leaves that namespace's
-  restricted-access audit row. Any other caller's call runs as one sent with no key. A
-  content answer replayed is recorded as the resend's run's reads first, as `handled`
-  records one.
+  answer (`post_rows.post_handler_rows`), so its repeat finds none and runs. A stored
+  answer is served to a caller who holds each role the answer records its handler was
+  admitted at on a namespace. The answer of a call addressed by a row's id is served to
+  a caller who also holds the op's role on the namespace it records, and leaves that
+  namespace's restricted-access audit row. Any other caller's call runs as one sent with
+  no key. A content answer replayed is recorded as the resend's run's reads first, as
+  `handled` records one.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check, with the agent, user and session the call's ledger row is filed
