@@ -217,11 +217,12 @@ async def own_pg_stores(pg: Any) -> None:
 
 
 # A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
-# last argument is ignored: naming the key's number `n` and the element there makes
-# ClickHouse draw for each of them, where `range` alone is one constant array, drawn once
-# for a whole block. The key's number, not its name: the lambda copies what it names once
-# per element. Two columns drawn by the same expression are drawn once, so a second random
-# vector of the key needs an expression of its own.
+# last argument is ignored, but what it names decides how often ClickHouse draws: naming
+# nothing draws one value a row, repeated in every element; naming the element alone draws
+# one vector for a whole block, as `range` is a constant array; naming the key's number `n`
+# and the element draws each element of each key. The key's number, not its name: the lambda
+# copies what it names once per element. Two columns drawn by the same expression are drawn
+# once, so a second random vector of the key needs an expression of its own.
 RANDOM_VECTOR = f"arrayMap(j -> toBFloat16(randNormal(0, 1, (n, j))), range({EMBED_DIM}))"
 # Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
 # With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
