@@ -223,6 +223,8 @@ class Replay:
         self.git_dir = str(Path(args.git_dir).resolve())
         self.code, self.notes = f"code-{args.run}", f"notes-{args.run}"
         self.tag = reference_tag(args.remote)
+        if not self.tag:
+            raise SystemExit("--remote names no repository: give its URL")
         self.prefixes = tuple(args.prefix) or ("",)
         # of the memories written so far, by id: `memory.set` merges notes of much the same text
         self.heads: dict[str, Json] = {}
