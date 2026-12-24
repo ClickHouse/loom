@@ -396,6 +396,15 @@ before. A build before it serves the field unread and names it in `ignored_args`
 answer without the echo was not narrowed. `loom.read.audience` counts by outcome each
 narrowed request its op answered or its audience cut, alike over HTTP and MCP.
 
+### Rows derived from other namespaces
+
+A write built from reads of namespaces its target's readers may not hold is stored in the
+target's derived shadow, `<namespace>~derived`, with a label naming those namespaces. A
+read that names the target serves such a row only when the request, and under an audience
+the audience too, reads every namespace the label names, and answers it under the target's
+name; an org-wide read never serves one. Under an audience the caller alone could read it
+through, the row is withheld, never served ([labels](labels.md#storing-a-labelled-write)).
+
 ## Field classes
 
 A facet field can carry a class, and its values then read as `masked` to a reader whose
@@ -487,7 +496,12 @@ refusal names a field and a class the caller sees in the namespace's facet rules
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
-served on a hidden field, since they keep the items its `count` counts.
+served on a hidden field, since they keep the items its `count` counts. A count or a
+group-by over a person field, a hidden one too, is refused 422 `person_grouping_denied`
+while a namespace the request reads denies
+[person grouping](../features/namespaces-and-sharing.md#person-grouping), so masking
+applies only to the grouping the namespaces allow. A refused filter on a hidden field is
+checked first: its 403 leaves no `knowledge.person_grouping_refused` audit row.
 `knowledge.source.list` marks a declared field hidden from the caller `masked`, so a
 client can offer no filter on it. Counts whose masking cannot be read are not served: the
 search answers its hits with the counts `unavailable`, as for any failed count.

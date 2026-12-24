@@ -16,6 +16,7 @@ from server.core.diagnostics import public_diagnostics
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.operations.base import Role
+from tests.unit._group_read import answered
 
 SID = "22222222-2222-4222-8222-222222222222"
 MIRROR = "acl-" + "2" * 24
@@ -40,11 +41,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     )
     seen: list[tuple[bool, bool, bool]] = []
 
-    async def groups(*_: Any, **__: Any) -> list[dict[str, Any]]:
+    async def groups(_org: str, _asked: Any, emails: frozenset[str]) -> list[dict[str, Any]]:
         seen.append(
             (ch.decision_reads_var.get(), ch.sequential_reads_active(), public_diagnostics())
         )
-        return list(mocks["group_rows"])
+        return answered(mocks["group_rows"], emails)
 
     mocks: dict[str, Any] = {
         "sources": AsyncMock(return_value=[{"namespace": "docs", "source_id": SID}]),

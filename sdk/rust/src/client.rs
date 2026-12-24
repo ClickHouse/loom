@@ -93,6 +93,20 @@ pub struct Client {
     declare_protection: bool,
     /// Calls of this client count as sent by the application on its own.
     automatic: bool,
+    /// The server's `write_labels` as last read, when the builder required labelled
+    /// writes; every clone shares it.
+    write_labels: Option<Arc<Mutex<Option<WriteLabelsReading>>>>,
+}
+
+/// How long a client built with [`ClientBuilder::require_write_labels`] keeps a `pending`
+/// answer before it reads `ops.capabilities` again; `enforced` is kept for its life.
+pub const WRITE_LABELS_PENDING_FOR: Duration = Duration::from_secs(30);
+
+/// The server's `write_labels` as a client read it: whether it was `enforced`, and when.
+#[derive(Clone, Copy)]
+struct WriteLabelsReading {
+    enforced: bool,
+    at: tokio::time::Instant,
 }
 
 /// Explicit endpoints and nonempty tokens override LOOM_BASE_URL and LOOM_API_KEY.
@@ -109,6 +123,7 @@ pub struct ClientBuilder {
     ratelimit_max_wait: Duration,
     protection: Option<Arc<dyn crate::SessionProtectionStore + UnwindSafe + RefUnwindSafe>>,
     declare_protection: bool,
+    require_write_labels: bool,
 }
 
 impl Client {
@@ -217,6 +232,7 @@ impl Client {
             ratelimit_max_wait: Duration::from_secs(15),
             protection: None,
             declare_protection: false,
+            require_write_labels: false,
         }
     }
 
@@ -499,6 +515,47 @@ impl Client {
         }
     }
 
+    /// `Error::NotApplied` for `op`, naming `write_labels` with nothing stored, unless the
+    /// server reports `write_labels` `enforced`, read from `ops.capabilities` once the kept
+    /// answer lapsed. A server that answers no such key, or another value, reads as
+    /// `pending`.
+    async fn require_labelled_writes(
+        &self,
+        op: &str,
+        reading: &Mutex<Option<WriteLabelsReading>>,
+    ) -> Result<(), CallFailure> {
+        let kept = *reading.lock().await;
+        let enforced =
+            match kept.filter(|r| r.enforced || r.at.elapsed() < WRITE_LABELS_PENDING_FOR) {
+                Some(kept) => kept.enforced,
+                None => {
+                    // Boxed: the read is itself a call, and so a future of this one.
+                    let answer: CallResult<Value> = Box::pin(self.call(
+                        "ops.capabilities",
+                        &crate::OpsCapabilitiesInput::new(),
+                        CallOptions::default(),
+                    ))
+                    .await?;
+                    let enforced =
+                        answer.data.get("write_labels").and_then(Value::as_str) == Some("enforced");
+                    *reading.lock().await = Some(WriteLabelsReading {
+                        enforced,
+                        at: tokio::time::Instant::now(),
+                    });
+                    enforced
+                }
+            };
+        if enforced {
+            return Ok(());
+        }
+        Err(Error::NotApplied {
+            op: op.into(),
+            fields: vec![crate::not_applied::WRITE_LABELS.into()],
+            stored: false,
+        }
+        .into())
+    }
+
     /// Call any dotted wire operation, decoding its response as `T`.
     ///
     /// Known operations use generated identity and retry policies. Unknown operations
@@ -550,6 +607,11 @@ impl Client {
         let _permit = self.run_permit()?;
         if !valid_operation(op) {
             return Err(Error::Input("operation must be a dotted identifier".into()).into());
+        }
+        if let Some(reading) = &self.write_labels {
+            if crate::wire_models::STORES_CONTENT.contains(&op) {
+                self.require_labelled_writes(op, reading).await?;
+            }
         }
         let policy = crate::wire_models::OP_POLICIES
             .iter()
@@ -1059,6 +1121,16 @@ impl ClientBuilder {
         self
     }
 
+    /// Send an operation that stores content (`memory.set`, `memory.pin`,
+    /// `knowledge.upsert`) only once `ops.capabilities` reads `write_labels` `enforced`
+    /// (default: false). Until then such a call fails with [`Error::NotApplied`] naming
+    /// `write_labels`, with `stored` false, and sends nothing. `enforced` is kept for the
+    /// client's life and `pending` for [`WRITE_LABELS_PENDING_FOR`].
+    pub fn require_write_labels(mut self, require: bool) -> Self {
+        self.require_write_labels = require;
+        self
+    }
+
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = Some(base_url.into());
         self
@@ -1241,6 +1313,9 @@ impl ClientBuilder {
             }),
             declare_protection: self.declare_protection,
             automatic: false,
+            write_labels: self
+                .require_write_labels
+                .then(|| Arc::new(Mutex::new(None))),
         })
     }
 }

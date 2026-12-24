@@ -19,7 +19,7 @@ from datetime import datetime
 from itertools import batched
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, governance_journal, label_scope
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import to_naive_utc
@@ -510,19 +510,26 @@ async def delete_owned_keys(
     """Delete every version of each of the owner's `keys`, live or a tombstone, a form
     field's worth of keys at a time: their end rows, both orientations, then their link
     rows, so a run stopped between the two finds the keys again by the owner's link rows.
-    Each statement waits for its delete on every replica."""
+    Each statement waits for its delete on every replica. The deletes go inside
+    `store.derived`: they finish replacing a decision's lineage set, whatever path the
+    caller holds."""
     client = ch or _default_client()
     whole = sorted({(namespace, owner_uri, *k) for k in keys})
-    for part in ch_params.chunks(whole):
-        params = {
-            "org": org,
-            "ns": namespace,
-            "owner": owner_uri,
-            "keys": part,
-            "ends": link_ends(part),
-        }
-        await client.execute(f"DELETE FROM {ENDS_TABLE} WHERE {_OWNED_ENDS}{_DELETE_SYNC}", params)
-        await client.execute(f"DELETE FROM {LINK_TABLE} WHERE {_OWNED_LINKS}{_DELETE_SYNC}", params)
+    with governance_journal.not_journalled("store.derived"):
+        for part in ch_params.chunks(whole):
+            params = {
+                "org": org,
+                "ns": namespace,
+                "owner": owner_uri,
+                "keys": part,
+                "ends": link_ends(part),
+            }
+            await client.execute(
+                f"DELETE FROM {ENDS_TABLE} WHERE {_OWNED_ENDS}{_DELETE_SYNC}", params
+            )
+            await client.execute(
+                f"DELETE FROM {LINK_TABLE} WHERE {_OWNED_LINKS}{_DELETE_SYNC}", params
+            )
 
 
 async def insert_aliases(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:

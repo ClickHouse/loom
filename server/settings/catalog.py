@@ -3921,7 +3921,10 @@ class KnowledgeSettings(BaseModel):
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Groups of one person counted for an audience that names them; past it no group grant
-    # counts, only what the person's own grants and everyone's admit.
+    # counts, only what the person's own grants and everyone's admit. Also the groups of one
+    # mirrored source that admit one reader: past it no listed group of that source admits
+    # the reader, only an entry that names them, from the end of the source's next crawl
+    # publication or identity turn.
     knowledge_identity_max_groups_per_reader: Annotated[int, LIVE] = Field(
         default=2000, ge=1, le=100_000
     )
@@ -10136,6 +10139,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each a read and a write of the upstream budget's row, up to 1 s of store wait at
     # most.
     "knowledge.source.worker.put": 3000,
+    # One page of an identity turn: the turn's proof, one entity record write and one
+    # membership insert, then the state write under the namespace's sources lease. The
+    # last page of a turn of a mirrored source has its own shape below.
+    "knowledge.source.worker.put_identities": 3000,
     # The turn's proof (three reads), then the rate-limit answers it reports taught to
     # the upstream budget in one report and one reservation on it: each a read and a
     # write of the budget's row, up to 1 s of store wait at most.
@@ -11026,6 +11033,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.
     "knowledge.source.worker.commit": {"revoked": 12000},
+    # "last": the last page of an identity turn of a mirrored source, which also counts
+    # the readers past the per-reader group cap, a statement bounded at 60 s, and for a
+    # whole turn first retires the groups the turn did not send, in pages of 1,000. Not
+    # measured.
+    "knowledge.source.worker.put_identities": {"last": 65000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
@@ -11151,7 +11163,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
     # a page at another time reads no link. "private": the caller's own private notes were
-    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
+    # its link read, which the private read runs beside. Not measured.
     "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},

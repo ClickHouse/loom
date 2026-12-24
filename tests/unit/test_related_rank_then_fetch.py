@@ -44,9 +44,10 @@ class _CH:
         self.sqls.append(sql)
         self.params.append(params)
         if "value_preview" in sql:
+            # The stored preview: JSON with every non-ASCII character escaped.
             return [
-                {"memory_id": "m2", "version": 5, "content_excerpt": "second"},
-                {"memory_id": "m1", "version": 9, "content_excerpt": "first"},
+                {"memory_id": "m2", "version": 5, "value_preview": '"second"'},
+                {"memory_id": "m1", "version": 9, "value_preview": '"first, caf\\u00e9"'},
             ]
         return [
             {
@@ -75,9 +76,10 @@ async def test_related_ranks_without_the_value_then_fetches_the_winners_previews
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ents == ["lane-1", "exporter"]
+    # each excerpt is cut from its preview as a search excerpt is, escapes read back
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
-        ("k1", "first", 2),
-        ("k2", "second", 1),
+        ("k1", '"first, café"', 2),
+        ("k2", '"second"', 1),
     ]
     source, rank, fetch = ch.sqls
     assert "SELECT entities" in source
@@ -151,8 +153,8 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excer
             self.params.append(params)
             if "value_preview" in sql:
                 return [
-                    {"memory_id": "mb", "version": 7, "content_excerpt": "agent b"},
-                    {"memory_id": "ma", "version": 7, "content_excerpt": "agent a"},
+                    {"memory_id": "mb", "version": 7, "value_preview": '"agent b"'},
+                    {"memory_id": "ma", "version": 7, "value_preview": '"agent a"'},
                 ]
             return [
                 {
@@ -171,7 +173,7 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_excer
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     assert ch.params[2] is not None and ch.params[2]["pairs"] == [("ma", 7), ("mb", 7)]
-    assert [r["content_excerpt"] for r in rows] == ["agent a", "agent b"]
+    assert [r["content_excerpt"] for r in rows] == ['"agent a"', '"agent b"']
 
 
 @pytest.mark.asyncio
@@ -188,8 +190,8 @@ async def test_a_hit_whose_excerpt_the_fetch_did_not_return_is_left_out() -> Non
             self.params.append(params)
             if "value_preview" in sql:
                 return [
-                    {"memory_id": "m3", "version": 3, "content_excerpt": "third"},
-                    {"memory_id": "m1", "version": 9, "content_excerpt": "first"},
+                    {"memory_id": "m3", "version": 3, "value_preview": '"third"'},
+                    {"memory_id": "m1", "version": 9, "value_preview": '"first"'},
                 ]
             return [
                 {
@@ -214,9 +216,42 @@ async def test_a_hit_whose_excerpt_the_fetch_did_not_return_is_left_out() -> Non
     assert ents == ["lane-1", "exporter"]
     assert ch.params[2] is not None and len(ch.params[2]["pairs"]) == 3
     assert [(r["memory_key"], r["content_excerpt"], r["overlap_count"]) for r in rows] == [
-        ("k1", "first", 3),
-        ("k3", "third", 1),
+        ("k1", '"first"', 3),
+        ("k3", '"third"', 1),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_long_preview_is_cut_to_1200_characters_once_its_escapes_read_back() -> None:
+    """The fetch reads the stored preview whole and `build_excerpt` cuts it: 1200
+    characters as a reader sees them, each escape one. Fails when the stored text is cut,
+    which keeps fewer characters of a preview that holds escapes."""
+    preview = '"' + "\\u00e9" * 100 + "x" * 1400 + '"'
+
+    class _Long(_CH):
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            self.sqls.append(sql)
+            self.params.append(params)
+            if "value_preview" in sql:
+                return [{"memory_id": "m1", "version": 9, "value_preview": preview}]
+            return [
+                {
+                    "memory_id": "m1",
+                    "memory_key": "k1",
+                    "memory_type": "semantic",
+                    "version": 9,
+                    "shared_entities": ["lane-1"],
+                    "overlap_count": 1,
+                }
+            ]
+
+    _, rows = await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=_Long(), scope=WHOLE_NAMESPACE
+    )
+    (excerpt,) = [r["content_excerpt"] for r in rows]
+    assert excerpt == '"' + "é" * 100 + "x" * 1099 and len(excerpt) == 1200
 
 
 @pytest.mark.asyncio

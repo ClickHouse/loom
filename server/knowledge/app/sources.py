@@ -109,6 +109,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceEntry,
     KnowledgeSourceExclusion,
+    KnowledgeSourceIdentities,
     KnowledgeSourceInspectInput,
     KnowledgeSourceInspectOutput,
     KnowledgeSourceKindOptions,
@@ -1264,7 +1265,25 @@ def _assigned_sync(
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
     if counted:
         shown.update(domain.checks_held_shown(detail))
+    if src.identity_stream:
+        shown["identities"] = _identities_shown(detail, bound_s=assigned_bound_s(config), now=now)
     return KnowledgeSourceSync(**_held_as_read(shown))
+
+
+def _identities_shown(
+    detail: dict[str, Any], *, bound_s: int, now: datetime
+) -> KnowledgeSourceIdentities:
+    """The identity clock of a source whose worker reads its users and groups."""
+    state = schedule.identity_state(detail)
+    due = schedule.identities_due_at(state, bound_s=bound_s, now=now)
+    return KnowledgeSourceIdentities(
+        read_at=state.read_at,
+        status=state.status,
+        users=state.users,
+        groups=state.groups,
+        users_status=state.users_status,
+        due_at=due.replace(microsecond=0).isoformat(),
+    )
 
 
 def _exclusions(
@@ -2267,6 +2286,8 @@ async def handle_knowledge_source_inspect(
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
             reads_as_unchecked=mapped.unchecked,
+            identity_stream=src.identity_stream,
+            identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
             worker=registration.worker,

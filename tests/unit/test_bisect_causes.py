@@ -87,13 +87,7 @@ class Tracker:
 def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
     w = LinkWorld()
     w.doc(TICKET)
-    w.install(monkeypatch)
-    monkeypatch.setattr(bisect_causes, "load_relations", w.load_relations)
-
-    async def every_replica(_migration: int) -> bool:
-        return True
-
-    monkeypatch.setattr(bisect_causes, "fleet_at_cached", every_replica)
+    w.install_cause_read(monkeypatch)
     return w
 
 
