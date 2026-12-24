@@ -121,6 +121,31 @@ async def test_a_card_write_waits_for_the_fleet_and_fails_closed(world: CardWorl
     assert world.written() == []
 
 
+@pytest.mark.parametrize(
+    ("item_tags", "gate"),
+    [
+        ({"team:T1": ["topic:billing"]}, domain.LINEAR_LIFECYCLE_MIGRATION),
+        ({"team:T1": []}, catalog_admin.CATALOG_CARDS_MIGRATION),
+        ({"channel:C1": ["topic:billing"]}, catalog_admin.CATALOG_CARDS_MIGRATION),
+    ],
+)
+async def test_a_tracker_team_s_item_tags_wait_for_every_replica_to_key_copies_by_team(
+    world: CardWorld, item_tags: dict[str, list[str]], gate: int
+) -> None:
+    """Fails when a card write or an add gives a team's item tags before every replica
+    keys a tracker copy by its team: an older one would stamp the copies without them under
+    the card's digest, and a newer one would never retag them."""
+    world.fleet_ready = False
+    with pytest.raises(OverloadedError) as e:
+        await catalog_admin.update_card(world.sources["team-chat"], update(item_tags=item_tags))
+    assert e.value.extra["reason"] == "rollout_incomplete"
+    with pytest.raises(OverloadedError):
+        await catalog_admin.check_add_card(
+            ORG, NS, "tracker", "linear", {"item_tags": item_tags}, dry_run=False
+        )
+    assert world.fleet_asked == [gate, gate] and world.written() == []
+
+
 # ---- origins ----
 
 

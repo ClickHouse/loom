@@ -54,7 +54,7 @@ from server.code.app.index.compiler_tier import (
     run_harness,
     run_tier,
 )
-from server.code.app.index.gitrepo import auth_env, communicate_or_kill, git_config_env
+from server.code.app.index.gitrepo import auth_env, communicate_or_kill, git_args, git_config_env
 from server.code.app.index.sandbox import tool_mounts
 from server.code.app.index.typescript_dependencies import (
     LOCKFILES,
@@ -240,7 +240,7 @@ async def _lockfile_changed(checkout: Path, base: str, head: str) -> bool:
         "git",
         "-C",
         str(checkout),
-        "diff",
+        *git_args("diff"),
         "--name-only",
         "--no-renames",
         base,

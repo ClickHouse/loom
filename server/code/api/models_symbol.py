@@ -291,7 +291,7 @@ class CodeEditContextTarget(BaseModel):
         data: dict[str, Any] = handler(self)
         if not data.get("picked_by"):
             data.pop("picked_by", None)
-        return data
+        return _drop_no_registrations(data)
 
     name: str
     status: Literal["resolved", "ambiguous", "dependency", "not_found"]
@@ -308,6 +308,11 @@ class CodeEditContextTarget(BaseModel):
     # same_file | same_dir when the files of the batch's other names placed this bare
     # name on one of several definitions. "" and off the wire otherwise.
     picked_by: str = ""
+    # As on the answer of a single name: where the definition is registered, when its
+    # `callers` counts none.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed; off the wire when 0.
+    registrations_more: int = 0
 
 
 class CodeEditReadSite(BaseModel):
@@ -382,13 +387,14 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # tier, confidence, path, line}. Absent for functions and when the seed has no hierarchy
     # edge.
     hierarchy: Annotated[dict[str, list[dict[str, Any]]], CONTENT] = Field(default_factory=dict)
-    # code.symbol only (code.edit_context never reads it): where the first definition, a
-    # function, is put in a table, an event emitter or a list, at most 20: what calls through
-    # those can call it, so it is not dead code when it has no caller. In no count and no
-    # verdict. Absent when it is registered nowhere the index knows of.
+    # Where the first definition, a function, is put in a table, an event emitter or a list,
+    # at most 20: what calls through those can call it, so it is not dead code when it has no
+    # caller. In no count and no verdict. Absent when it is registered nowhere the index
+    # knows of. code.edit_context lists them for a name that resolved to one definition whose
+    # `callers` counts none; in a batch they are on the name's `edit_targets` entry.
     registrations: list[RegistrationWire] = Field(default_factory=list)
-    # code.symbol only: how many registrations were read and not listed, a floor when more
-    # than 200 rows have the name; off the wire when 0.
+    # How many registrations were read and not listed, a floor when more than 200 rows have
+    # the name; off the wire when 0.
     registrations_more: int = 0
     # Source pointers when nothing resolved, or other hits outside a file-clue target. With
     # `working_files`, first the definition that stands where the edits removed the one asked.
@@ -836,7 +842,10 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
         data: dict[str, Any] = handler(self)
         if data.get("cross_repo") is None:
             data.pop("cross_repo", None)
-        return _drop_empty_lessons(_drop_unset_overlay(_drop_unset_resolved_by(data)))
+        if not data.get("note"):
+            data.pop("note", None)
+        data = _drop_no_registrations(_drop_unset_resolved_by(data))
+        return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # Each row {qualified_name, path, hop, tier}; a row whose function is a
     # registration function (`REGISTER_FUNCTION(X)`, `registerStorageFoo`)
@@ -943,8 +952,9 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # functions for — test-only / data-file diffs; the graph is untouched),
     # `no_seeds_in_hunks` (indexed source, but every hunk falls outside every
     # function), `no_static_callers` (the touched functions resolved and
-    # nothing in either tier calls, inherits or overrides them — treat it as
-    # the answer; `epistemic`/`causes` say whether it is exact or a floor).
+    # nothing in either tier calls, inherits or overrides them — the answer
+    # about static calls; `epistemic`/`causes` say whether it is exact or a
+    # floor; read `registrations` before you delete).
     # Abstains (`abstain: true`): `not_covered` (a source path the index does
     # not hold), `no_match` (the diff parsed to no path — or a request that
     # named no symbol, no files and no diff — a verdict rather than a 404).
@@ -956,6 +966,19 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # the gap analyst), and that verdict is `epistemic: exact` whenever no path is
     # `src`. Empty for the symbol shape.
     paths_seen: Annotated[list[dict[str, str]], CONTENT] = Field(default_factory=list)
+    # With the verdict `no_static_callers`: where the symbol's definitions, or the functions
+    # the change touches, the first 5 of them, are put in a table, an event emitter or a list,
+    # at most 20: what calls through those can call them, so they are not dead code. In no
+    # count, verdict or test selection. Absent when none of them is registered anywhere the
+    # index knows of, and with any other verdict.
+    registrations: list[RegistrationWire] = Field(default_factory=list)
+    # How many registrations were read and not listed, a floor when more than 200 rows have
+    # the name; off the wire when 0.
+    registrations_more: int = 0
+    # Says that a function without a direct call is registered, so it can be called
+    # indirectly; "" and off the wire when no entry of `registrations` is surely about one
+    # of the functions.
+    note: str = ""
     # On the wire only when `pr_number` was given — see CodeCallersOutput.
     # `overlay_added` counts the functions the PR adds in its parsed post-image files;
     # each is a `touched_symbols` seed.

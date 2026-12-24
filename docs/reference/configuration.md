@@ -1339,6 +1339,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_IDENTITY_ALIAS_MAX_PER_PERSON` | `int` | `10` | live | Most aliases (extra email addresses an org admin enters for a person) one person holds, pending and verified together; an alias past it is refused. |
 | `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER` | `int` | `2000` | live | Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
+| `LOOM_KNOWLEDGE_SOURCE_LINEAR_COMMENT_RECONCILE_DAYS` | `int` | `7` | live | Days between whole comment listings of a tracker team: a comment deleted upstream with no other change to its issue leaves the issue's copy within this many days. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between bounded channel-renewal pages; channels renew a day before expiry. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S` | `float` | `40.0` |  | Seconds one push setup or Drive renewal may spend on provider work, before cleanup. |

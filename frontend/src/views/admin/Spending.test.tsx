@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { BudgetStatus, CostRow, NamespaceInfo } from "../../api";
 import { ApiError } from "../../lib/errors";
+import { readBackLabel } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { invalidateShared } from "../../lib/sharedReads";
 import { Spending } from "./Spending";
 import { COST_CAP_EFFECT } from "../../lib/costCap";
+import { axeViolations } from "../../test/axe";
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -908,6 +910,8 @@ describe("Spending by turn, run and session", () => {
     expect(row("t-alpha")).toHaveTextContent("450");
     expect(row("t-alpha")).toHaveTextContent("memory.search ×3, memory.get ×1");
     expect(row("t-alpha")).toHaveTextContent("$0.0200");
+    expect(within(table).getByRole("columnheader", { name: "$" })).toBeInTheDocument();
+    expect(within(table).queryByRole("link")).toBeNull();
     // The prompt tokens read from the provider's cache; a dash from a server that sums none.
     expect(["t-alpha", "t-beta", "undeclared"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "0", "—"]);
     // No zero-cost switch: a turn with free calls is still a turn.
@@ -937,6 +941,38 @@ describe("Spending by turn, run and session", () => {
     ]);
     // Any other run keeps its calls' sum.
     expect(["assistant-a1", "agent-r1"].map((id) => cacheRead(table, id))).toEqual(["4.2k", "3.0k"]);
+  });
+
+  // Fails when a session's cost is a dead end, or reads as the whole cost of the session.
+  it("links a session's id to its timeline and says the cost is Loom's part", async () => {
+    const session = (session_id: string) => turn("", { prompt_id: null, session_id, cost_usd: 0.04 });
+    vi.mocked(api.listCostRollup)
+      .mockResolvedValueOnce({ ...read([cost("memory.ask", 0.25)]), group_by_values: SERVED })
+      .mockResolvedValueOnce({ ...read(["s-1", "no session", "-", ""].map(session)), group_by_values: SERVED });
+    render(<Spending />);
+    await screen.findByText("memory.ask");
+    await pick("session");
+    const table = await screen.findByRole("table", { name: "Usage by session" });
+    // An id the timeline refuses and the row of no session are text.
+    for (const text of ["no session", "-", "undeclared"]) expect(within(table).getByText(text)).toBeInTheDocument();
+    expect(within(table).getAllByRole("link")).toHaveLength(1);
+    const link = within(table).getByRole("link", { name: "Open session s-1" });
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(to.searchParams.get("session")).toBe("s-1");
+    // The seven days the table reads.
+    expect(to.searchParams.get("hours")).toBe("168");
+    const heading = within(within(table).getByRole("columnheader", { name: "Loom $" })).getByText("Loom $");
+    expect(await axeViolations(table)).toEqual([]);
+    act(() => heading.focus());
+    expect(
+      await screen.findByRole("tooltip", {
+        name: "What Loom's own model calls for this session cost. The agent's own model cost is on its timeline.",
+      }),
+    ).toBeInTheDocument();
+    await userEvent.click(link);
+    expect(useStore.getState().view).toBe("code");
+    expect(readBackLabel()).toBe("Usage");
+    window.history.replaceState(null, "", "/");
   });
 
   it("finds a turn by part of its id, and the undeclared group by its name", async () => {

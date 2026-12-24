@@ -3898,6 +3898,11 @@ class KnowledgeSettings(BaseModel):
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
+    # Days between whole comment listings of a tracker team: a comment deleted upstream with
+    # no other change to its issue leaves the issue's copy within this many days.
+    knowledge_source_linear_comment_reconcile_days: Annotated[int, LIVE] = Field(
+        default=7, ge=1, le=30
+    )
     # Enable optional source push setup, callbacks and Drive renewal; false keeps polling only.
     knowledge_source_push_enabled: bool = False
     # Seconds between bounded channel-renewal pages; channels renew a day before expiry.

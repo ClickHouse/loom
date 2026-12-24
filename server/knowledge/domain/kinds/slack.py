@@ -14,8 +14,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core.datetimes import parse_iso_aware, utc_now
-from server.core.hashing import sha256_text
+from server.core.datetimes import parse_iso_aware
 from server.knowledge.domain import slack
 from server.knowledge.domain.kinds.base import (
     AUTHOR_TAGS,
@@ -24,7 +23,9 @@ from server.knowledge.domain.kinds.base import (
     KindSpec,
     OptionSpec,
     answer_attested,
+    attestation_parser,
     capabilities,
+    parse_private_access,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.sources import ITEM_FIELDS, SLACK_PRIVATE_MIGRATION
@@ -62,9 +63,6 @@ def synced_at(detail: Mapping[str, Any], source_uri: str) -> datetime | None:
     return parse_iso_aware(entry.get("walked_at"))
 
 
-# Who reads a private channel's copies: its current members, or every reader of the
-# namespace.
-PRIVATE_ACCESS = ("members", "namespace")
 # The statement a person attests for `access: namespace`; the stored attestation holds
 # its SHA-256, so a later change of the words is told apart.
 AUDIENCE_ATTESTATION = (
@@ -73,29 +71,12 @@ AUDIENCE_ATTESTATION = (
 )
 
 
-def parse_private_channels(value: Any) -> dict[str, str]:
-    """`{"access": "members" | "namespace"}` as sent; ValueError for any other value."""
-    if not isinstance(value, Mapping) or set(value) != {"access"}:
-        raise ValueError
-    if value["access"] not in PRIVATE_ACCESS:
-        raise ValueError
-    return {"access": str(value["access"])}
-
-
-def parse_attested(value: Any) -> dict[str, str]:
-    """An attestation as stored: when it was given and the SHA-256 of the statement;
-    ValueError for any value but true."""
-    if value is not True:
-        raise ValueError
-    return {"at": utc_now().isoformat(), "sha256": sha256_text(AUDIENCE_ATTESTATION)}
-
-
 # Who reads the copies of the private channels the source reads; absent reads public
 # channels only. Set when the source is added.
 PRIVATE_CHANNELS = OptionSpec(
     key="private_channels",
     default=None,
-    parse=parse_private_channels,
+    parse=parse_private_access,
     expects='{"access": "members"} or {"access": "namespace"}',
     gate=SLACK_PRIVATE_MIGRATION,
 )
@@ -104,7 +85,7 @@ PRIVATE_CHANNELS = OptionSpec(
 AUDIENCE_ATTESTED = OptionSpec(
     key="audience_attested",
     default=None,
-    parse=parse_attested,
+    parse=attestation_parser(AUDIENCE_ATTESTATION),
     expects="true",
     person_only=True,
     gate=SLACK_PRIVATE_MIGRATION,
@@ -144,11 +125,8 @@ SPEC = KindSpec(
 __all__ = [
     "AUDIENCE_ATTESTATION",
     "AUDIENCE_ATTESTED",
-    "PRIVATE_ACCESS",
     "PRIVATE_CHANNELS",
     "SPEC",
     "document_id",
-    "parse_attested",
-    "parse_private_channels",
     "synced_at",
 ]

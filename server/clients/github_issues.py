@@ -744,17 +744,19 @@ async def pull_detail(
         return pull
     first = _nodes(found)
     reviews = pull.get("reviews")
-    read = _body_bytes(first) + _body_bytes(_nodes(reviews) if isinstance(reviews, dict) else [])
+    read_bytes = _body_bytes(first) + _body_bytes(
+        _nodes(reviews) if isinstance(reviews, dict) else []
+    )
     before = _earlier(found)
     pages: list[list[dict[str, Any]]] = []
-    if before is not None and read < max_bytes:
+    if before is not None and read_bytes < max_bytes:
         pages, _ = await _comment_pages(
             inst,
             full_name,
             number,
             "pullRequest",
             before=before,
-            read_bytes=read,
+            read_bytes=read_bytes,
             max_bytes=max_bytes,
             policy=policy,
             # A query that answered only smaller is not counted against the page bound.

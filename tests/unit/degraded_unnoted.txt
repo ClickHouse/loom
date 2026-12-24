@@ -356,7 +356,7 @@ server/knowledge/app/source_sync_github.py::_write::1                           
 server/knowledge/app/source_sync_github.py::_write_pull::1                             logged_only_nonanswer  # the sync worker's pull request write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_fetch_and_write::1                        logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear.py::_project_turn::timeout::1                  logged_only_nonanswer  # the sync worker's Linear project turn; recorded as credential_invalid
-server/knowledge/app/source_sync_linear_teams.py::_deferred::1                         logged_only_nonanswer  # the sync worker's read of the source's hold deferrals: unread, the turn hands no copy to the privacy removal, and a later turn hands them again
+server/knowledge/app/source_sync_linear_teams.py::_deferred::1                         logged_only_nonanswer  # the sync worker's read of the source's hold deferrals: unread, the turn hands no copy to the privacy removal and widens no list, and a later turn does both
 server/knowledge/app/source_sync_linear_teams.py::_remove_for_privacy::1               logged_only_nonanswer  # the sync worker's read of the heads it hands to the privacy removal: unread, it removes nothing, and a later turn hands them again
 server/knowledge/app/source_sync_linear_teams.py::_write::1                            logged_only_nonanswer  # the sync worker's document write; it waits for a later pass
 server/knowledge/app/source_sync_linear_teams.py::turn::timeout::1                     logged_only_nonanswer  # the sync worker's Linear team turn; recorded as credential_invalid
@@ -473,6 +473,7 @@ server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1        
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
 server/memory/app/bulk_set.py::_close_overtaken_edges::1                               write
+server/memory/app/bulk_set.py::_evidence_due::1                                        write
 server/memory/app/bulk_set.py::_record_evidence::1                                     write
 server/memory/app/bulk_set.py::_type_floor::1                                          cache_fallback
 server/memory/app/capacity.py::_count::1                                               telemetry

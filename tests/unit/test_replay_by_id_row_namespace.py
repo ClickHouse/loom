@@ -489,9 +489,10 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     six; when the handler of one finds the row's namespace by no lookup of the id and no
     check that passes `files_row=True`, or by one that asks another role than the op's
     own, which is the role a repeat is checked at; or when one is served to a token
-    narrowed below the namespace. `memory.instructions_sync` admits its caller on each
-    namespace it lists and notes none, so it keeps no stored answer. Whoever adds an op
-    addressed by a row's id that stores an answer decides what its repeat is checked on."""
+    narrowed below the namespace. `memory.instructions_sync`, `credentials.list` and
+    `delegation.revoke` admit their caller on each namespace a row names and note none, so
+    they keep no stored answer. Whoever adds an op addressed by a row's id that stores an
+    answer decides what its repeat is checked on."""
     keeps = [
         op
         for op in ALL_OPERATIONS
@@ -518,8 +519,9 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
             }
             assert roles == {op.required_role.name}, (op.name, ast.unparse(call))
         assert not honours_read_scope(op.name), op.name
-    sync = OPERATIONS_BY_NAME["memory.instructions_sync"]
-    assert (sync.row_scoped, sync.idempotent, sync.replays) == (True, True, False)
+    for name in ("memory.instructions_sync", "credentials.list", "delegation.revoke"):
+        unkept = OPERATIONS_BY_NAME[name]
+        assert (unkept.row_scoped, unkept.idempotent, unkept.replays) == (True, True, False), name
 
 
 def _stored_with(op: Any, monkeypatch: pytest.MonkeyPatch, note: Any) -> list[str]:
