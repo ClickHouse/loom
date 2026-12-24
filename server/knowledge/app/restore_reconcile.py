@@ -4,9 +4,9 @@ the erasures ran, then released for publication. After a Postgres restore, each 
 person changed past the point is asked for a full listing, and the head of each document
 whose privacy removal record reads `purged` is deleted; the holds after a ClickHouse
 restore leave such a head out, and its publication parks a delivery of such a document
-unsent (`pg_delivery.publish_due`). A delivery parked with
-`pg_documents.PURGED_NOT_PUBLISHED` is left as it is by the holds, and the publication
-parks it again. After a restore of either store, every document
+unsent (`pg_delivery.publish_due`). A delivery that carries
+`pg_documents.PURGED_NOT_PUBLISHED` is left as it is by the holds, and a publication
+that claims it parks it again. After a restore of either store, every document
 vector index is built again."""
 
 from __future__ import annotations

@@ -793,8 +793,8 @@ in ClickHouse as before.
     a delivery parked with that text is removed, not retried
     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
     N's publication also parks again, whatever the records hold, a delivery that carries
-    that text, and the holds of N's reconcile leave it as it is; an N-1 process does
-    neither, so the reconcile of a ClickHouse restore runs with N too.
+    that text, and the holds of N's reconcile leave it as it is, so the reconcile of a
+    ClickHouse restore runs with N too.
     N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on

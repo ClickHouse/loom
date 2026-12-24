@@ -37,7 +37,7 @@ def _key(d: pg_documents.Delivery) -> _Claim:
     return d.org, d.namespace, d.source_uri, d.version
 
 
-async def _of_purged_documents(claims: Sequence[pg_documents.Delivery]) -> set[_Claim]:
+async def _withheld(claims: Sequence[pg_documents.Delivery]) -> set[_Claim]:
     """The claims the publication withholds, each by its key: one whose row carries the
     text a withheld delivery is parked with (`Delivery.withheld`), whatever the records
     hold, and one of a document whose privacy removal record reads `purged`
@@ -85,7 +85,7 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
     claim is sent only when its address was read and its org still takes work.
     A delivery of a document whose privacy removal record reads `purged`, and one whose
     row carries `pg_documents.PURGED_NOT_PUBLISHED` whatever the records hold
-    (`_of_purged_documents`, one read before the first send), sends nothing: it is parked
+    (`_withheld`, one read before the first send), sends nothing: it is parked
     with that text and counts as refused. Records that cannot be read release the claims
     unsent and raise."""
     refused = await org_registry.work_refused()
@@ -93,7 +93,7 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
         return 0, 0, 0
     claims, deadline = await pg_documents.claim_due(limit, refused=refused)
     working = [d for d in claims if org_registry.takes_work(d.org, refused)]
-    withheld = await _of_purged_documents(working)
+    withheld = await _withheld(working)
     published = failed = 0
     delivered: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for i, d in enumerate(working):
