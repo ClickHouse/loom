@@ -335,6 +335,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from loom.agent import Agent
+    from loom.memory import MemorySearchHit
     from loom.questions import Question
 
 
@@ -980,9 +981,19 @@ class RunClient:
         )
 
 
-def _key(item: str | Mapping[str, Any]) -> str:
-    """The memory key an item names: the item itself, or a hit's `memory_key`."""
-    return str(item.get("memory_key") or "") if isinstance(item, Mapping) else item
+def _named(item: str | Mapping[str, Any] | MemorySearchHit) -> tuple[str, Any]:
+    """The memory key an item names and the version it prints, None for a key alone: the
+    item itself, or the `memory_key` and `version` of a hit, as the mapping an op answers
+    or as the object `memory.search` returns. Anything else is refused where it is named:
+    kept as a key, it would fail the close of the run instead."""
+    if isinstance(item, str):
+        return item, None
+    if isinstance(item, Mapping):
+        return str(item.get("memory_key") or ""), item.get("version")
+    key = getattr(item, "memory_key", None)
+    if not isinstance(key, str):
+        raise TypeError(f"a run names a memory by its key or by a hit, not by {item!r:.80}")
+    return key, getattr(item, "version_text", "") or getattr(item, "version", None)
 
 
 class RunScope:
@@ -1041,21 +1052,21 @@ class RunScope:
         # The report that opens the run's turn, while it may still be in flight.
         self._turn: asyncio.Future[Any] | Future[Any] | None = None
 
-    def used(self, *items: str | Mapping[str, Any]) -> None:
+    def used(self, *items: str | Mapping[str, Any] | MemorySearchHit) -> None:
         """Name memories the run used (in addition to what recall cited): each a
-        memory key, or a hit (a mapping with `memory_key` and `version`), which also
-        names the version used."""
+        memory key, or a hit (a mapping with `memory_key` and `version`, or the hit
+        `memory.search` returns), which also names the version used."""
         for item in items:
-            self._use(_key(item), item.get("version") if isinstance(item, Mapping) else None)
+            self._use(*_named(item))
 
-    def misled(self, *items: str | Mapping[str, Any]) -> None:
+    def misled(self, *items: str | Mapping[str, Any] | MemorySearchHit) -> None:
         """Name memories that sent the run the wrong way, each a memory key or a hit as
         `used()` takes them. Each is charged whatever the run's outcome, whether or not
         `delivered()` names it, and earns no credit when it was also used. A server that
         predates the field closes the run without them: `run.completed` then has no
         `misled_applied`."""
         for item in items:
-            key = _key(item)
+            key, _ = _named(item)
             if key and key not in self.misled_keys:
                 self.misled_keys.append(key)
 

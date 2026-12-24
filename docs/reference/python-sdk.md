@@ -621,7 +621,8 @@ What an agent framework holds between turns:
   non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
   version of each key where it knows one: the one the answer named for a cited key
   (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
-  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
+  key or a hit (a mapping with `memory_key` and `version`, or the hit `memory.search`
+  returns). The first version recorded
   for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
   no version, and leaves the field out when no key has one. `misled()` takes the same items

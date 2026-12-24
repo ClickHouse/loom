@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from loom import Agent
 from loom.errors import from_response
+from loom.memory import MemorySearchHit
 from loom.run import current_run, current_run_id
 
 
@@ -286,6 +287,42 @@ async def test_used_takes_a_key_or_a_hit(agent: Agent) -> None:
     done = t.payload("/v1/run.complete")
     assert done["memories_used"] == ["plain", "hit", "text", "no-version"]
     assert done["used_versions"] == ["0", str(V), str(V + 1), "0"]
+
+
+async def test_used_and_misled_take_the_hit_a_search_returns(agent: Agent) -> None:
+    """Fails when the scope keeps the hit object as a key: the close of the run then
+    raises, and `run.complete` is never sent."""
+    t: Any = agent.transport
+    exact = MemorySearchHit("exact", "semantic", "x", version=7, version_text=str(V))
+    plain = MemorySearchHit("plain", "semantic", "x", version=V + 1)
+    unknown = MemorySearchHit("unknown", "semantic", "x")
+    async with agent.run_scope(goal="g") as run:
+        run.used(exact, plain, unknown)
+        run.misled(MemorySearchHit("wrong", "semantic", "x", version=V + 2))
+    done = t.payload("/v1/run.complete")
+    assert done["memories_used"] == ["exact", "plain", "unknown"]
+    # The exact decimal text where the server sent it, else the hit's number.
+    assert done["used_versions"] == [str(V), str(V + 1), "0"]
+    assert done["memories_misled"] == ["wrong"]
+
+
+@pytest.mark.parametrize("item", [7, None, ["k"], object()])
+async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
+    agent: Agent, item: Any
+) -> None:
+    """Fails when such an item is kept as a key: the run would fail at its close, far
+    from the line that named it."""
+    t: Any = agent.transport
+    with pytest.raises(TypeError, match="by its key or by a hit"):
+        async with agent.run_scope(goal="g") as run:
+            run.used("k")
+            run.used(item)
+    # The block raised, so the run closed as failed, with the key named before.
+    done = t.payload("/v1/run.complete")
+    assert (done["status"], done["memories_used"]) == ("failed", ["k"])
+    with pytest.raises(TypeError, match="by its key or by a hit"):
+        async with agent.run_scope(goal="g") as run:
+            run.misled(item)
 
 
 async def test_a_zero_version_is_sent_as_unknown(agent: Agent) -> None:
