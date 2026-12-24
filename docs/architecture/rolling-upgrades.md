@@ -18915,8 +18915,14 @@ in ClickHouse as before.
      listing row there; N-1 reads mirrored copies by their access lists, as it does any
      other mirror's. Rolled back to N-1, the source stops syncing; its copies stay
      readable to the people their lists name until the listing row is older than
-     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, then to nobody. An account row read by
-     N-1 is a recording source whose config names no meeting id, as rule 620 says.
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, then to nobody. N hides a source's
+     `audience_groups` from a reader below namespace admin, as it hides `users` and
+     `exclude_users`, since a person's email may stand there; N-1's
+     `knowledge.source.list` and `knowledge.source.inspect` hide only those two, so rolled
+     back they answer the groups to every reader shown the source's details until the
+     source is removed. The fleet gate keeps any config with groups from being written
+     while N-1 serves, so only a rollback opens this. An account row read by N-1 is a
+     recording source whose config names no meeting id, as rule 620 says.
      `tests/unit/test_recording_scope.py`, `tests/unit/test_recording_audience.py` and
      `tests/unit/test_knowledge_sources.py` check N's side; the mixed-version gate does
      not check this rule.

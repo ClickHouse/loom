@@ -3031,6 +3031,15 @@ export function syncBadge(
               ? "The delegated access was refused. Check the source and its delegation; a key that no longer works is replaced with knowledge.source.rotate."
               : "The stored credential no longer works: rotate it.",
       };
+    case "too_many_users":
+      // A source shown only by its codes (only attendees read its copies) has no error.
+      return {
+        text: "Account over the user limit",
+        tone: "danger",
+        tip:
+          sync.error ||
+          "The meeting store account has more active users than a source may read, so nothing is read: ask a platform admin to raise the limit, or name the people the source reads.",
+      };
     case "failed":
       // An assigned source's failure carries its reason, and its worker subject retries
       // it. A reason of a later server is shown as it was sent.
@@ -4208,6 +4217,12 @@ export function recordingRefusal(error: unknown, f: Pick<SourceForm, "kind" | "a
   if (!error || typeof error !== "object" || !("detail" in error)) return null;
   const detail = (error as { detail: unknown }).detail;
   return detail && typeof detail === "object" ? recordingRefusalText(detail as Record<string, unknown>, f) : null;
+}
+
+/** Whether a recording config reads people's meetings (a users or account scope) rather
+ *  than the meeting ids it lists. */
+function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
 }
 
 /** The walk's progress a recording source read by scope shows in its row, from its sync

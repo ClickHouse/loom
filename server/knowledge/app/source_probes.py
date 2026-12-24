@@ -687,8 +687,9 @@ def users_scope_refusal(found: Probe) -> BadConfigError | None:
 def too_many_users_refusal(found: Probe) -> BadConfigError | None:
     """The refusal of a probe that found an account scope with more active users than
     `knowledge_recording_account_max_users`, which every turn of it would end on; None
-    when it found none. An add and an update refuse with it and a check answers it as
-    unreachable, before anything is stored or listed."""
+    when it found none. An add and an update refuse with it, a check answers it as
+    unreachable and a scheduled probe records it unreachable, before anything is stored
+    or listed."""
     if found.over_bound is None:
         return None
     return BadConfigError(

@@ -41,6 +41,7 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context, registry
 from tests.unit import clickhouse_local
 
@@ -104,8 +105,10 @@ class World:
     answers: dict[str, Any] = field(default_factory=dict)  # uuid -> state, or an error
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
     people: dict[str, Any] = field(default_factory=dict)  # user -> known, or an error
-    # The account's active users an account scope lists, or the error the listing raises.
+    # The account's active users an account scope lists, or the error the listing raises,
+    # `users_page` a page.
     account: Any = field(default_factory=list)
+    users_page: int = 300
     token_error: Exception | None = None
     inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
     busy: set[str] = field(default_factory=set)  # lease names another holder keeps
@@ -297,11 +300,22 @@ class World:
                 raise found
             return recording.RecordingUser("id-" + user, user, "active") if found else None
 
-        async def list_users(token: str, *, max_users: int) -> recording.UserListing:
-            w.requests.append((w.clock.now, token.removeprefix("tok:"), "users"))
-            if isinstance(w.account, Exception):
-                raise w.account
-            return recording.UserListing(list(w.account), len(w.account), complete=True)
+        async def list_users(
+            token: str, *, max_users: int, before_page: Callable[[], Awaitable[None]]
+        ) -> recording.UserListing:
+            """A page at a time as the store answers, the first page's total `max_users` or
+            more ending the listing there, as `recording.list_users` does."""
+            users: list[recording.RecordingUser] = []
+            while True:
+                await before_page()
+                w.requests.append((w.clock.now, token.removeprefix("tok:"), "users"))
+                if isinstance(w.account, Exception):
+                    raise w.account
+                users += w.account[len(users) : len(users) + w.users_page]
+                if len(users) == len(w.account):
+                    return recording.UserListing(users, len(w.account), complete=True)
+                if len(w.account) >= max_users:
+                    return recording.UserListing(users, len(w.account), complete=False)
 
         async def recording_state(token: str, uuid: str, what: str = "recording:") -> str:
             w.requests.append((w.clock.now, token.removeprefix("tok:"), what + uuid))
@@ -692,6 +706,69 @@ def test_an_account_check_whose_listing_names_no_one_fails(world: World) -> None
     world.running(src)
     state, tally = world.check_slice(src)
     assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+
+
+# Fails when the check lists the account only up to the bound: the store's total then
+# equals it, the listing stops after its first page, and a user on a later page is judged
+# by a meeting the store no longer shows.
+def test_an_account_of_exactly_the_bound_is_listed_whole(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 3)
+    world.users_page = 2
+    src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"] and state.state == "done"
+    assert [r[2] for r in world.requests].count("users") == 2
+
+
+# Fails when the users listing sends its pages back to back, past the credential's pace.
+def test_an_account_listing_is_paced_a_page_at_a_time(world: World) -> None:
+    world.users_page = 1
+    src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="present")
+    world.running(src)
+    # The token, then a page every PACE_S: the third page's turn comes past the slice.
+    state, _ = world.check_slice(src, seconds=2.5 * PACE_S)
+    times = [t for t, *_ in world.requests]
+    assert [r[2] for r in world.requests] == ["token", "users", "users"]
+    assert all(b - a >= PACE_S for a, b in zip(times, times[1:], strict=False))
+    assert state.state == "running" and state.next_attempt_at is None and state.checked == 0
+    world.put(src, state)
+    resumed, _ = world.check_slice(src)
+    assert resumed.state == "done" and resumed.checked == 1
+
+
+@pytest.mark.parametrize(
+    "error", [recording.RateLimited("slow", status=429), recording.VendorError("down", status=500)]
+)
+def test_a_rate_limit_or_server_error_on_the_account_listing_ends_the_slice_with_a_wait(
+    world: World, error: Exception
+) -> None:
+    src = _account_source(world, "ada@example.com")
+    world.account = error
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 0
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_account_listing_fails_the_check_as_a_refused_credential(
+    world: World, status: int
+) -> None:
+    """A 403 here is a credential without the users scope, never one meeting hidden from it."""
+    src = _account_source(world, "ada@example.com")
+    world.account = recording.CredentialRefused("no users scope", status=status)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.CREDENTIAL_REFUSED)
     assert world.asked() == [] and world.candidates == [] and tally.failed == 1
 
 

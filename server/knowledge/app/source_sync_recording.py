@@ -434,6 +434,9 @@ class ZoomDiscussionSource:
         self.listed: dict[str, dict[str, Any]] = {}  # the listing's raw items, by id
         self.lost: list[str] = []  # the configured ids the account cannot read
         self.files_skipped = 0  # instances written from their first file alone
+        # The copies of an attendees audience written whose participants the store did not
+        # answer: their lists name the host and the groups alone.
+        self.participants_unknown = 0
         # The map each instance written this turn was rendered from, before the speaker
         # suppression and the opt-out relabel, until its summary step (`summary_step`).
         self.written_maps: dict[str, TurnMap] = {}
@@ -648,7 +651,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         return (await _turn(src, detail, state.get("state_value", ""), run))[0]
     async with source_sync_mirror.in_mirror(src, state) as (src, detail, stamp):
         started = datetime.now(UTC)
-        vouched = await _groups_vouched(src, detail)
+        vouched = await _vouched_or_cleared(src, detail)
         result, rs = await _turn(src, detail, stamp, run)
         result.mirror = src.mirror
         # A turn that opened the store on the source's credential vouches for its start,
@@ -662,7 +665,7 @@ def _groups_digest(groups: Sequence[str]) -> str:
     return hashlib.sha256("\n".join(groups).encode()).hexdigest()
 
 
-async def _groups_vouched(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+async def _vouched_or_cleared(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
     """The digest of the groups every stored copy's list names, from the turn's own state
     `detail`; '' when no rewrite of every list vouches for them. One that is not of the
     source's groups now is cleared in the stored state before the turn writes a copy with
@@ -688,7 +691,7 @@ async def _vouch(
     attendees, read when the copy is written, which no later read changes: the groups are
     the one part of its list that can go stale, so a listing never vouches for a group the
     source no longer names. The copies are read only when `vouched`, the digest of the
-    groups the last rewrite of every list left (`_groups_vouched`), is not of `groups`:
+    groups the last rewrite of every list left (`_vouched_or_cleared`), is not of `groups`:
     otherwise every list names them already, those this turn wrote included. A list left
     unwritten, or a publication owed, holds the listing back
     (`source_sync_mirror.write_listing`)."""
@@ -781,9 +784,13 @@ async def _turn(
     await record_store_deleted(src, source)
     result.kind_state |= _store_deleted(detail, source)
     # This turn's counts: the instances written from their first transcript file alone,
-    # and those with no transcript (yet), waiting or given up.
+    # those with no transcript (yet), waiting or given up, and for an attendees audience
+    # the copies written for their host and groups alone: a count, not a reason, since
+    # each was written.
     result.kind_state["transcript_files_skipped"] = source.files_skipped
     result.kind_state["no_transcript"] = result.reasons.get("no_transcript", 0)
+    if rs.audience == "participants":
+        result.kind_state["participants_unknown"] = source.participants_unknown
     if result.status == "too_many_users":
         return result, rs  # an account over the bound retires and writes nothing
     # The summaries whose transcript a person's delete, a retirement or an erasure took.
@@ -934,7 +941,7 @@ def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> d
     """The sync state's `store_deleted`: the meetings recorded since the last full listing
     began (`_STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
     The first turn of a full listing counts again from 0, and a turn outside one adds to
-    the count; 0 once the source no longer follows the source_store."""
+    the count; 0 once the source no longer follows the store."""
     if not source.follows_store:
         return {"store_deleted": 0, _STORE_DELETED_IN: None}
     counted, listing = detail.get("store_deleted"), detail.get(_STORE_DELETED_IN)
@@ -1052,6 +1059,8 @@ async def fetch_and_write(
         source.written_maps[f["id"]] = item.turn_map
         if rec.access is not None:
             source.written_access[f["id"]] = rec.access
+    if written and rec.access is not None and not described.participants_known:
+        source.participants_unknown += 1
     return sync.counted(result, written)
 
 

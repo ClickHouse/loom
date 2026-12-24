@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import functools
 import hashlib
 import itertools
 import logging
@@ -506,13 +507,19 @@ class _Series:
         return bool(self.ids) and all(self.visible[i] for i in self.ids)
 
 
+async def _paced(lane: Lane, until: float) -> None:
+    """Wait for the lane's next request; _Stop(TIME) when the pass is stopping or the turn
+    comes at or past `until`."""
+    if pass_context.stop_requested() or not await lane.pacer.wait(until):
+        raise _Stop(TIME)
+
+
 async def _listing(lane: Lane, token: str, mid: str, until: float) -> list[dict[str, Any]] | None:
     """The instances of meeting `mid` the store lists to the credential; None when it does
     not show the meeting (404, or a 403 for that meeting). _Stop when the slice ends
     first, the store limited the rate, refused the credential, or did not answer: with no
     answer about the series no recording answer is evidence."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    await _paced(lane, until)
     try:
         return await recording.zoom_instances(token, mid)
     except recording.NotFound:
@@ -547,8 +554,7 @@ async def _token(credential: str, lane: Lane, until: float) -> str:
 async def _user_known(lane: Lane, token: str, user: str, until: float) -> bool:
     """Whether the store still knows a user a scope reads (a 403 for that user is not);
     _Stop as for `_listing`."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    await _paced(lane, until)
     try:
         return await recording.get_user(token, user) is not None
     except recording.RateLimited:
@@ -596,16 +602,16 @@ async def _user_series(
 async def _account_series(
     src: KnowledgeSource, rs: RecordingScope, lane: Lane, token: str, until: float
 ) -> _Series:
-    """The account's active users, listed when a slice opens up to the walk's bound, each
-    known to the store, the excluded ones left out as the walk leaves them; none →
-    NOTHING. A transcript of a user the listing does not name (one who left the account,
-    or past the bound) is asked about by its meeting, as an id list's other meetings are.
-    _Stop as for `_listing`."""
-    if pass_context.stop_requested() or not await lane.pacer.wait(until):
-        raise _Stop(TIME)
+    """The account's active users, listed when a slice opens with each page paced as any
+    request, each known to the store, the excluded ones left out as the walk leaves them;
+    none → NOTHING. The listing reads up to one user past the walk's bound, as the turn's
+    does, so an account within the bound is read whole. A transcript of a user the
+    listing does not name (one who left the account, or past the bound) is asked about by
+    its meeting, as an id list's other meetings are. _Stop as for `_listing`."""
+    bound = int(settings.knowledge_recording_account_max_users)
     try:
         listing = await recording.list_users(
-            token, max_users=int(settings.knowledge_recording_account_max_users)
+            token, max_users=bound + 1, before_page=functools.partial(_paced, lane, until)
         )
     except recording.RateLimited:
         raise _Stop(RATE) from None
@@ -687,8 +693,7 @@ class _Run:
         assert self.series is not None  # opened
         if not recording.valid_uuid(t.uuid):
             return "unknown"  # no instance to ask about: no evidence
-        if pass_context.stop_requested() or not await self.lane.pacer.wait(self.until):
-            raise _Stop(TIME)
+        await _paced(self.lane, self.until)
         read = recording.meeting_transcript_state if t.meeting else recording.recording_state
         try:
             answer = await read(self.token, t.uuid)

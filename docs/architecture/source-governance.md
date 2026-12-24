@@ -1055,9 +1055,12 @@ configures; with none, its verdict is unknown.
 
 A source that reads the whole account (`config.scope: "account"`) stands each person for
 the series the same way, but reads them from one listing of the account's active users
-(`GET /users`, `recording.list_users`) when a slice opens, up to
-`knowledge_recording_account_max_users`, with the excluded people left out as the walk
-leaves them: a listed person is visible with no lookup. A transcript of a person the
+(`GET /users`, `recording.list_users`) when a slice opens, with the excluded people left
+out as the walk leaves them: a listed person is visible with no lookup. The listing reads
+up to one person past `knowledge_recording_account_max_users`, as the turn's does, so an
+account within the bound is read whole, and each of its pages waits its turn on the
+credential's pace as any other request does: a slice whose time ends mid-listing stops
+there, and the next slice lists again from the first page. A transcript of a person the
 listing does not name (one who left the account, an excluded one, or one past the bound)
 is judged by its meeting id, as above. A listing that names no one fails the check as
 above. A 429 or a server error on it ends the slice as for an instance listing, and a 401

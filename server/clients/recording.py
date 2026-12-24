@@ -23,7 +23,7 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -219,19 +219,28 @@ def _user(data: dict[str, Any]) -> RecordingUser:
     )
 
 
-async def list_users(token: str, *, max_users: int, count_only: bool = False) -> UserListing:
+async def list_users(
+    token: str,
+    *,
+    max_users: int,
+    count_only: bool = False,
+    before_page: Callable[[], Awaitable[None]] | None = None,
+) -> UserListing:
     """The account's active users, USERS_PAGE a page, with the first page's total. Reads
     the first page alone when its total is `max_users` or more, or with `count_only` when
     the store answers a total; else follows the chain until it ends, a page names no one,
-    or `max_users` users were read. PageTokenExpired for a 400 on a request that carried a
-    page token; every other answer raises as the vendor client does. The tokens live only
-    in this call."""
+    or `max_users` users were read. `before_page`, when given, is awaited before each
+    page's request: a caller's pacing, whose exception ends the listing. PageTokenExpired
+    for a 400 on a request that carried a page token; every other answer raises as the
+    vendor client does. The tokens live only in this call."""
     params: dict[str, Any] = {"status": "active", "page_size": USERS_PAGE}
     users: list[RecordingUser] = []
     total: int | None = None
     # Each page read either ends the listing or names someone, so at most `max_users` pages.
     while True:
         paged = "next_page_token" in params
+        if before_page is not None:
+            await before_page()
         try:
             data = await bearer_get(
                 get_client(), _USERS_URL, token, "users", params=params, span_url=_USERS_URL

@@ -4824,10 +4824,12 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   `credential_invalid` with the same sentence, before it lists anything.
 - **The bound.** An account with more active users than
   `LOOM_KNOWLEDGE_RECORDING_ACCOUNT_MAX_USERS` (10,000 by default) is refused
-  `BAD_CONFIG` reason `too_many_users` at add, and `check` answers it as unreachable.
-  A turn of such an account ends `too_many_users` before it lists, writes or retires
-  anything, and keeps its place. Name the people with `scope: users` instead, or ask a
-  platform admin to raise the bound.
+  `BAD_CONFIG` reason `too_many_users` at add and at an update of the config, `check`
+  answers it as unreachable, and a scheduled probe records it `failed` with the reason
+  `unreachable`. A turn of such an account ends `too_many_users` before it lists, writes
+  or retires anything, and keeps its place; a namespace-audience source then reads
+  `not_syncing` in search coverage and in `health`. Name the people with `scope: users`
+  instead, or ask a platform admin to raise the bound.
 - **What it costs.** The add and the check read the token, one page of the account's
   users, whose total is the count, and the newest month of the first user read; the dry
   run's `users` may then count an excluded person past that first page, and
@@ -4847,8 +4849,10 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   own copy of a meeting, each read by its own audience. A meeting whose participants the
   store does not answer, such as one past the store's report window, gets a list of its
   host and the source's groups alone: the host is the user a scope found the meeting
-  for, while an `ids` scope looks up no host, so its copy is read by nobody. An `ids`
-  scope lists the instances started since its last complete listing, as a
+  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
+  counts such copies in `participants_unknown`, kept with its other counts under the
+  mirror, since a namespace reader is shown no count of copies they may not read. An
+  `ids` scope lists the instances started since its last complete listing, as a
   namespace-audience one does. A person the attribution opt-out covers leaves the
   transcript's turn map, while their email stays on the copy's access list: the list
   says who may read the copy, not who is named in it. A meeting's summary

@@ -469,8 +469,11 @@ def test_a_meeting_s_copy_is_written_in_the_mirror_for_its_attendees_alone(
     shown = json.loads(world.states[NAME]["detail"])
     assert "window_cursor" not in shown and shown["window_phase"] == "incremental"
     assert shown["users_total"] == 3
+    assert own["participants_unknown"] == 0
 
 
+# Fails when a copy whose participants the store did not answer is counted nowhere, or its
+# count reaches the namespace row, where a reader may not read the copies.
 def test_a_meeting_whose_attendees_are_unknown_is_read_by_its_host_and_the_groups(
     world: _World,
     store: RecordingStore,
@@ -483,6 +486,9 @@ def test_a_meeting_whose_attendees_are_unknown_is_read_by_its_host_and_the_group
     (copy,) = _copies(world).values()
     found = access_list.from_json(copy["access_json"])
     assert found.emails == (USERS[1],) and found.groups == tuple(GROUPS)
+    own = json.loads(world.states[SOURCE_ID]["detail"])
+    assert own["participants_unknown"] == 1 and own["changed"] == 1 and own["unconverted"] == 0
+    assert "participants_unknown" not in json.loads(world.states[NAME]["detail"])
 
 
 def test_a_meeting_s_summary_takes_its_transcript_s_list_beside_it_in_the_mirror(

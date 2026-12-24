@@ -15,6 +15,7 @@ import {
   sourceAddBody,
   sourceFormFingerprint,
   sourceFormProblems,
+  syncBadge,
   unconvertedDetail,
   type SourceForm,
 } from "./knowledgeSources";
@@ -144,6 +145,16 @@ describe("a recording refusal", () => {
 
   it("labels every reason a recording turn records", () => {
     for (const reason of RECORDING_REASONS) expect(unconvertedDetail({ [reason]: 1 })).not.toContain(reason);
+  });
+
+  // Fails when the badge of an account over the user bound falls to the raw status code.
+  it("words a turn that ended on an account over the user bound", () => {
+    const over = "The account has more than 10 active users";
+    const badge = syncBadge({ ...BLANK_SYNC, status: "too_many_users", error: over });
+    expect(badge).toEqual({ text: "Account over the user limit", tone: "danger", tip: over });
+    // An attendees source's row holds no error: the tip says what to do.
+    const shown = syncBadge({ ...BLANK_SYNC, status: "too_many_users" });
+    expect(shown.tip).toContain("raise the limit");
   });
 });
 
