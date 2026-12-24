@@ -984,22 +984,28 @@ class RunClient:
 def _named(item: str | Mapping[str, Any] | MemorySearchHit | None) -> tuple[str, Any]:
     """The memory key an item names and the version it prints, None for a key alone: the
     item itself, or the `memory_key` and `version` of a hit, as the mapping an op answers
-    or as the object `memory.search` returns. A hit on a passage names the memory the
-    passage is of (`parent_memory_key`), whose version it does not carry: a run reports
-    memories, and a passage id is none. An empty item names nothing. Any other is refused
-    where it is named: kept as a key, it would fail the close of the run instead."""
-    if not item:
+    or as the object `memory.search` returns. A hit on a passage (`source` is `chunk`)
+    names the memory the passage is of (`parent_memory_key`) with no version, and nothing
+    when it is of none: a run reports memories, and a passage id is none.
+
+    None, an empty key, an empty mapping and a mapping with no `memory_key` name nothing.
+    Any other item that is neither a key, a mapping nor a hit is refused where it is
+    named: kept as a key, it would fail the close of the run instead."""
+    if item is None or (isinstance(item, (str, Mapping)) and not item):
         return "", None
     if isinstance(item, str):
         return item, None
+    fields = ("memory_key", "parent_memory_key", "version", "source")
     if isinstance(item, Mapping):
-        key, parent, version = (item.get(f) for f in ("memory_key", "parent_memory_key", "version"))
+        key, parent, version, source = (item.get(f) for f in fields)
     else:
-        key = getattr(item, "memory_key", None)
+        key, parent, version, source = (getattr(item, f, None) for f in fields)
         if not isinstance(key, str):
-            raise TypeError(f"a run names a memory by its key or by a hit, not by {item!r:.80}")
-        parent, version = getattr(item, "parent_memory_key", ""), getattr(item, "version", None)
-    return (str(parent), None) if parent else (str(key or ""), version)
+            kind = type(item).__name__
+            raise TypeError(f"a run names a memory by its key or by a hit, not by a {kind}")
+    if parent or source == "chunk":
+        return str(parent or ""), None
+    return str(key or ""), version
 
 
 class RunScope:
@@ -1086,15 +1092,16 @@ class RunScope:
         if named:
             self.used_versions.setdefault(key, named)
 
-    def delivered(self, *keys: str) -> None:
-        """Name memories the client put in front of the model. Once called, only the
-        used keys among them and the keys an answer cited earn credit (a prompt that
-        trimmed recall to fit credits what it kept), and run.complete carries only those,
-        however many were shown."""
+    def delivered(self, *keys: str | Mapping[str, Any] | MemorySearchHit | None) -> None:
+        """Name memories the client put in front of the model, each a key or a hit as
+        `used()` takes it. Once called, only the used keys among them and the keys an
+        answer cited earn credit (a prompt that trimmed recall to fit credits what it
+        kept), and run.complete carries only those, however many were shown."""
         self.delivered_keys = self.delivered_keys or []
-        for k in keys:
-            if k and k not in self.delivered_keys:
-                self.delivered_keys.append(k)
+        for item in keys:
+            key, _ = _named(item)
+            if key and key not in self.delivered_keys:
+                self.delivered_keys.append(key)
 
     async def note(self, content: str, *, block_key: str = "scratchpad") -> dict[str, Any]:
         """Write the run's scratchpad block: the task's current

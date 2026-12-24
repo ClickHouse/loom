@@ -62,7 +62,7 @@ async def run_task(
             hits = await agent.memory.search("when do we deploy?", top_k=5)
             # What the task relied on: the hits it read. (`memory.ask` does
             # this step itself for the keys its answer cites.)
-            run.used(*[h.memory_key for h in hits])
+            run.used(*hits)
             if DEPLOY_KEY not in run.used_keys:
                 # Retrieval on a toy corpus can miss; the task still read
                 # the fact by key, so it still counts as relied on.

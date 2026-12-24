@@ -309,40 +309,62 @@ async def test_a_hit_on_a_passage_names_the_memory_the_passage_is_of(agent: Agen
     run would close with that hit uncredited and say nothing."""
     t: Any = agent.transport
     passage = MemorySearchHit(
-        "chunk:s1:3", "episodic", "x", version=V, source="chunk", parent_memory_key="notes/s1"
+        "chunk:s1:3", "episodic", "x", source="chunk", parent_memory_key="notes/s1"
     )
+    of_no_memory = MemorySearchHit("chunk:s9:0", "episodic", "x", source="chunk")
     async with agent.run_scope(goal="g") as run:
         run.used(passage, {"memory_key": "chunk:s2:0", "parent_memory_key": "notes/s2"})
+        run.used(of_no_memory, {"memory_key": "chunk:s9:1", "source": "chunk"})
         run.misled({"memory_key": "chunk:s3:1", "version": V, "parent_memory_key": "notes/s3"})
     done = t.payload("/v1/run.complete")
-    # The hit's version is the passage's, so the memory is named with none.
+    # A passage carries no version of its memory, so the memory is named with none.
     assert done["memories_used"] == ["notes/s1", "notes/s2"]
     assert "used_versions" not in done
     assert done["memories_misled"] == ["notes/s3"]
 
 
-@pytest.mark.parametrize("item", [7, ["k"], object(), MemorySearchHit])
+async def test_delivered_takes_what_used_takes(agent: Agent) -> None:
+    """Fails when `delivered()` keeps a hit whole, which fails the close of the run, or
+    names a passage by its id, which drops the credit of the memory `used()` named."""
+    t: Any = agent.transport
+    hits = [
+        MemorySearchHit("known", "semantic", "x", version=V),
+        MemorySearchHit("chunk:s1:3", "episodic", "x", source="chunk", parent_memory_key="n/s1"),
+        MemorySearchHit("shown-only", "semantic", "x"),
+    ]
+    async with agent.run_scope(goal="g") as run:
+        run.used(*hits[:2], "not-shown")
+        run.delivered(*hits, None)
+    done = t.payload("/v1/run.complete")
+    assert done["memories_used"] == ["known", "n/s1"]
+    assert done["used_versions"] == [str(V), "0"]
+    assert run.completed["undelivered"] == 1
+
+
+@pytest.mark.parametrize("item", [7, 0, False, [], ["k"], object(), MemorySearchHit])
 async def test_an_item_that_names_no_memory_is_refused_where_it_is_named(
     agent: Agent, item: Any
 ) -> None:
     """Fails when such an item is kept as a key: the run would fail at its close, far
-    from the line that named it."""
+    from the line that named it. An empty list is refused as a full one is, so a result
+    passed without its star fails whether or not the search found anything."""
     t: Any = agent.transport
-    with pytest.raises(TypeError, match="by its key or by a hit"):
+    with pytest.raises(TypeError, match="by its key or by a hit, not by a "):
         async with agent.run_scope(goal="g") as run:
             run.used("k")
             run.used(item)
     # The block raised, so the run closed as failed, with the key named before.
     done = t.payload("/v1/run.complete")
     assert (done["status"], done["memories_used"]) == ("failed", ["k"])
-    with pytest.raises(TypeError, match="by its key or by a hit"):
-        async with agent.run_scope(goal="g") as run:
-            run.misled(item)
+    for name in (run.misled, run.delivered):
+        with pytest.raises(TypeError, match="by its key or by a hit"):
+            name(item)
 
 
-@pytest.mark.parametrize("item", [None, "", 0, False, [], {}])
-async def test_an_empty_item_names_nothing(agent: Agent, item: Any) -> None:
-    """Fails when an empty item, such as a key a row did not hold, fails the run."""
+@pytest.mark.parametrize("item", [None, "", {}, {"key": "k"}])
+async def test_an_item_with_no_key_names_nothing(agent: Agent, item: Any) -> None:
+    """Fails when an item with no key, such as the key a row did not hold, fails the
+    run."""
     t: Any = agent.transport
     async with agent.run_scope(goal="g") as run:
         run.used("k", item)

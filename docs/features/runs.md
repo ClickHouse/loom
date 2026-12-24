@@ -2941,8 +2941,8 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
         answer = await agent.memory.ask("what is the refund policy for annual plans?")
         run.used("policy/refunds/annual")  # used beyond what the answer cited
         hits = await agent.memory.search("refund exceptions for annual plans")
-        run.used(hits[0])  # a hit: its key, with the version it prints
-        run.delivered("policy/refunds/annual", "policy/refunds/monthly")  # what the prompt showed
+        run.used(*hits[:1])  # a hit: its key, with the version it prints
+        run.delivered("policy/refunds/annual", *hits)  # what the prompt showed
         run.misled("policy/refunds/2023")  # sent the run the wrong way
         run.final_response = answer["answer"]
 
