@@ -998,7 +998,7 @@ source that follows the store (`follow_store` on its controls row) asks Zoom abo
 stored transcript and removes those Zoom answers it deleted. Other kinds follow their
 store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by
 the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). A
-recording source that reads people's meetings (`config.scope: "users"`) follows the store
+recording source that reads people's meetings (`config.scope: "users"` or `"account"`) follows the store
 as one of meeting ids does: the check judges its transcripts by the person each was listed
 for ([evidence](#evidence-of-deletion)), and its sync records the meetings it finds
 deleted ([from the sync](#evidence-from-the-sync)). An update moves a source between the
@@ -1052,6 +1052,17 @@ at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check f
 above. A transcript that names no person (written while the source listed meeting ids) is
 judged by its meeting id, as a source of meeting ids judges a meeting it no longer
 configures; with none, its verdict is unknown.
+
+A source that reads the whole account (`config.scope: "account"`) stands each person for
+the series the same way, but reads them from one listing of the account's active users
+(`GET /users`, `recording.list_users`) when a slice opens, up to
+`knowledge_recording_account_max_users`, with the excluded people left out as the walk
+leaves them: a listed person is visible with no lookup. A transcript of a person the
+listing does not name (one who left the account, an excluded one, or one past the bound)
+is judged by its meeting id, as above. A listing that names no one fails the check as
+above. A 429 or a server error on it ends the slice as for an instance listing, and a 401
+or a 403 (a credential without the users scope) fails the check as a refused credential
+does.
 
 #### A recording in Zoom's trash
 

@@ -104,6 +104,8 @@ class World:
     answers: dict[str, Any] = field(default_factory=dict)  # uuid -> state, or an error
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
     people: dict[str, Any] = field(default_factory=dict)  # user -> known, or an error
+    # The account's active users an account scope lists, or the error the listing raises.
+    account: Any = field(default_factory=list)
     token_error: Exception | None = None
     inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
     busy: set[str] = field(default_factory=set)  # lease names another holder keeps
@@ -295,6 +297,12 @@ class World:
                 raise found
             return recording.RecordingUser("id-" + user, user, "active") if found else None
 
+        async def list_users(token: str, *, max_users: int) -> recording.UserListing:
+            w.requests.append((w.clock.now, token.removeprefix("tok:"), "users"))
+            if isinstance(w.account, Exception):
+                raise w.account
+            return recording.UserListing(list(w.account), len(w.account), complete=True)
+
         async def recording_state(token: str, uuid: str, what: str = "recording:") -> str:
             w.requests.append((w.clock.now, token.removeprefix("tok:"), what + uuid))
             hook = w.before.pop(uuid, None)
@@ -349,6 +357,7 @@ class World:
             (recording, "recording_state", recording_state),
             (recording, "meeting_transcript_state", meeting_transcript_state),
             (recording, "get_user", get_user),
+            (recording, "list_users", list_users),
             (document_removals, "record_candidates", record_candidates),
             (document_removals, "cancel_candidates", cancel_candidates),
             (leases, "cluster_lease", cluster_lease),
@@ -634,6 +643,56 @@ def test_a_meeting_transcript_copy_is_judged_by_its_meeting_transcript(world: Wo
     assert world.verdicts == [("check", "missing"), ("check", "present"), ("check", "unknown")]
     assert (state.state, state.missing_at_store) == ("done", 1)
     assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 3
+
+
+def _account_source(world: World, *people: str, exclude: tuple[str, ...] = ()) -> KnowledgeSource:
+    """A source that reads the account's meetings, whose active users are `people` (each
+    as the store user id 'id-<email>')."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="calls",
+        kind="recording",
+        source_id=sid(1),
+        config={
+            "provider": "zoom",
+            "scope": "account",
+            "audience": "namespace",
+            "exclude_users": list(exclude),
+        },
+    )
+    world.sources.append(src)
+    world.creds[src.name] = "cred-a"
+    world.account = [recording.RecordingUser("id-" + p, p, "active") for p in people]
+    return src
+
+
+# Fails when an account scope has no series of its own (the check fails on every account
+# source), lists the users per transcript, or judges an excluded or departed user's copy
+# by its user.
+def test_an_account_check_judges_each_copy_by_the_user_the_listing_names(world: World) -> None:
+    src = _account_source(world, "ada@example.com", "bo@example.com", exclude=("bo@example.com",))
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/2", host="id-bo@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/3", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    # ada is listed; bo is excluded and cy left the account, so their copies are judged by
+    # a meeting the store no longer shows: no evidence.
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+    assert [r[2] for r in world.requests].count("users") == 1 and world.users_asked() == []
+
+
+def test_an_account_check_whose_listing_names_no_one_fails(world: World) -> None:
+    src = _account_source(world)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
 
 
 def test_a_rate_limit_on_a_user_lookup_ends_the_slice_with_a_wait(world: World) -> None:
