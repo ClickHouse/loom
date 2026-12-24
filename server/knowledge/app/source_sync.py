@@ -851,8 +851,9 @@ class Pass:
     # Each source's link profile, read once a pass (`source_profile.pass_profiles`).
     profiles: dict[tuple[str, str, str], StoredProfile] = field(default_factory=dict)
     # The archive import leg time the pass's turns share (`archive_leg.run_leg`):
-    # ARCHIVE_LEG_MAX_S for the sync pass, ARCHIVE_PROMPT_LEG_MAX_S for a request worker
-    # pass, none for any other pass, which runs no leg.
+    # ARCHIVE_LEG_MAX_S for the sync pass, its mirrored phase included,
+    # ARCHIVE_PROMPT_LEG_MAX_S for a request worker pass, none for any other pass, which
+    # runs no leg.
     leg_time: LegTime = field(default_factory=LegTime)
 
     def cut_by(self) -> str:
@@ -953,7 +954,7 @@ async def run_sync(
     if mirrored:
         # Until a third of the pass's start window; the namespace sources then have the
         # rest of the pass's own budget, and their document bound is their own.
-        await _sync_mirrored(mirrored, details, run.budget, result)
+        await _sync_mirrored(mirrored, details, run, result)
     order, rest, lately = _queue([s for s in usable if not _mirrored(s)], details)
     result.left_to_others |= lately
     result.sources = len(order) + len(mirrored)
@@ -1116,7 +1117,7 @@ def _after(order: list[KnowledgeSource], i: int, rest: list[KnowledgeSource]) ->
 async def _sync_mirrored(
     mirrored: list[KnowledgeSource],
     details: dict[str, dict[str, Any]],
-    whole: PassBudget,
+    whole: Pass,
     result: PassResult,
 ) -> None:
     """The mirrored sources start work in the first quarter of the pass under their own
@@ -1125,10 +1126,12 @@ async def _sync_mirrored(
     too: a source whose turns keep ending incomplete (one with more changed files than
     the bound) keeps its request, and going first on it would starve the rest. Up to
     `knowledge_source_worker_turn_concurrency` worker copy turns run at once; a native
-    mirrored source's turn runs alone, once those in flight finish."""
+    mirrored source's turn runs alone, once those in flight finish. Their archive import
+    legs spend the pass's leg time, as the namespace sources' do."""
     run = Pass(
-        budget=whole.phase(1 - _MIRROR_SHARE),
+        budget=whole.budget.phase(1 - _MIRROR_SHARE),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
+        leg_time=whole.leg_time,
     )
 
     def synced_at(src: KnowledgeSource) -> str:

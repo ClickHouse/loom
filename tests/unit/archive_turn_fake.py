@@ -4,7 +4,8 @@ memory, for leg tests that need no chat turn.
 `ArchiveTurnFake` admits every channel `skips` does not name, answers each channel's live
 status from `live` (`not_held` by default) and its read floor from `floors` (`FLOOR` by
 default), and holds the stored copies in `copies` (address -> the import job of the copy,
-'' for a live one). `room_left` is how many documents the source takes (None: no bound).
+'' for a live one), each address as the source stores it: with `suffix` appended.
+`room_left` is how many documents the source takes (None: no bound).
 The pass gives `leg_s` of leg time, and `stop_after` spends it at that many member
 boundaries of each leg; `lost` raises from every boundary, as a turn's own error does. The
 judge keeps every message unless `verdicts` answers the item's address, and `pause` makes
@@ -41,6 +42,7 @@ class ArchiveTurnFake:
     live: dict[str, str] = field(default_factory=dict)
     floors: dict[str, datetime] = field(default_factory=dict)
     copies: dict[str, str] = field(default_factory=dict)
+    suffix: str = ""
     room_left: int | None = None
     leg_s: float = 300.0
     stop_after: int | None = None
@@ -64,6 +66,9 @@ class ArchiveTurnFake:
 
     def floor(self, channel_id: str) -> datetime:
         return self.floors.get(channel_id, FLOOR)
+
+    def uri(self, address: str) -> str:
+        return address + self.suffix
 
     def held(self, uri: str) -> tuple[Literal["", "live", "imported"], str]:
         job = self.copies.get(uri)

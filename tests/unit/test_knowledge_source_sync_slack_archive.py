@@ -3,9 +3,10 @@
 rows held in memory: channels are admitted by the statuses the turn probed, the floor is
 the channel's own, live sync's rules judge with nothing written or recorded in the gate
 (the exclusion list, the message bound, the opt-out reaction, retention, the source's
-rules and its secret policy), the leg asks Slack nothing a rule does not need, and a leg
-cut short by its pass's leg time asks for the next turn, in a sync turn of its own and in
-a request worker pass. The export's names stand in for a member lookup that turn alone."""
+rules, the authors it excludes and its secret policy), the leg asks Slack nothing a rule
+does not need, and a leg cut short by its pass's leg time asks for the next turn, in a
+sync turn of its own and in a request worker pass. The export's names stand in for a
+member lookup that turn alone."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import httpx
 import pytest
@@ -44,7 +45,7 @@ from server.knowledge.domain import screen
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.archive_jobs import JobRow, new_job_id
 from server.knowledge.domain.slack import Person
-from server.knowledge.domain.slack_archive import ArchiveCounts
+from server.knowledge.domain.slack_archive import ArchiveCounts, SkipReason
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import Exclusion, ExclusionsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
@@ -67,7 +68,7 @@ from tests.unit.test_knowledge_source_slack import (
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_slack_gate import _rule
-from tests.unit.test_knowledge_source_sync_slack import BEN, _Docs, _msg, _thread
+from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _msg, _thread
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
 
@@ -617,6 +618,85 @@ def test_an_old_day_past_the_message_bound_is_too_large(
     _, counts = _preview(world, leg, src, monkeypatch)
 
     assert (counts.skipped, counts.documents, counts.messages) == ({"too_large": 3}, 1, 4)
+
+
+def _excluding(monkeypatch: pytest.MonkeyPatch, *, ready: bool = True) -> None:
+    """Whether every live process leaves the excluded authors out (`_excluded_authors`)."""
+
+    async def fleet(migration: int) -> bool:
+        return ready
+
+    monkeypatch.setattr(source_sync_slack, "fleet_at_cached", fleet)
+
+
+@pytest.mark.parametrize(
+    ("ready", "skipped", "documents"),
+    [(True, {"answer_app_post": 2}, 1), (False, {}, 2)],
+    ids=["excluded", "older_build_copies"],
+)
+def test_an_answer_app_post_is_left_out_and_its_thread_keeps_the_replies_people_wrote(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    ready: bool,
+    skipped: dict[str, int],
+    documents: int,
+) -> None:
+    # The default list leaves the app's posts out of every copy once each live process
+    # does: a day of its posts alone plans nothing, and a thread it started keeps the
+    # reply a person wrote. Before that, live sync still copies them, and so does the plan.
+    _excluding(monkeypatch, ready=ready)
+    src = _added(world, links=LINKS)
+    world.slack.messages[DESIGN] = [_answer(OLD, "Refunds take five days.")]
+    ts = _thread(world, DESIGN, OLD + timedelta(hours=2), [OLD + timedelta(hours=3)])
+    root = world.slack.threads[(DESIGN, ts)][0]  # the listed parent too
+    root.update(_answer(OLD + timedelta(hours=2), "Returns too."))
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == skipped
+    assert (counts.documents, counts.messages, counts.threads) == (documents, 3, 1)
+
+
+HELPER, HELPER_BOT = "U0000BOT1", "B0000BOT1"  # a bot member the source may exclude
+
+
+@pytest.mark.parametrize("entry", [HELPER, HELPER_BOT], ids=["member", "bot"])
+def test_an_author_the_source_excludes_by_id_never_reaches_the_screen(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    # The author's messages are left out before the refuse policy reads the render, as a
+    # write leaves them out: a day of theirs alone plans nothing, and the credential they
+    # posted keeps no other message out.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"exclude_authors": [entry], "secret_policy": "refuse"}
+    leaked = f"the key is {CLOUD}"
+    world.slack.messages[DESIGN] = [
+        _msg(OLD, leaked, HELPER, bot_id=HELPER_BOT),
+        _msg(OLD + timedelta(days=1), "kickoff"),
+        _msg(OLD + timedelta(days=1, hours=1), leaked, HELPER, bot_id=HELPER_BOT),
+    ]
+    ts = _thread(world, DESIGN, OLD + timedelta(days=2), [OLD + timedelta(days=2, hours=1)])
+    world.slack.threads[(DESIGN, ts)][1].update(user=HELPER, bot_id=HELPER_BOT, text=leaked)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == {"answer_app_post": 3}
+    assert (counts.documents, counts.messages, counts.threads) == (2, 5, 1)
+
+
+@pytest.mark.parametrize("status", [s for s in slack_domain.CHANNEL_STATUSES if s != "ok"])
+def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
+    status: str,
+) -> None:
+    # A private source's channel that turned public or is a group direct message is
+    # settled, as a public source's that turned private is: never `state_unreadable`,
+    # which a walk stopped there would wait on until it stalls.
+    t = SimpleNamespace(unreadable=set(), entries={ENG: {"status": status}}, items={ENG: {}})
+    side = source_sync_slack._ArchiveSide(cast(Any, t), cast(Any, None), TEAM)
+
+    assert status in get_args(SkipReason) and side.admission(ENG) == status
 
 
 def test_a_name_a_rule_compares_that_cannot_be_read_pauses_the_job_unadvanced(

@@ -77,6 +77,8 @@ SkipReason = Literal[
     "channel_not_found",
     "archived",
     "not_in_channel",
+    "channel_public",
+    "not_a_channel",
     "state_unreadable",
     "conversation_not_read",
     "excluded",
@@ -118,6 +120,7 @@ KEEP_KEYS: Final = frozenset(
         "hidden",
         "edited",
         "parent_user_id",
+        "metadata",
     }
 )
 # The keys kept of each nested object.
@@ -125,6 +128,7 @@ _FILE_KEYS = ("name", "title")
 _BOT_KEYS = ("name", "app_id", "id")
 _EDITED_KEYS = ("user", "ts")
 _REACTION_KEYS = ("name", "users", "count")
+_METADATA_KEYS = ("event_type",)  # marks an answer app's post (`slack.excluding_entries`)
 _NAME_MAX = 80  # not a setting: the platform's channel name bound
 
 
@@ -490,8 +494,9 @@ def layout(plan: MemberPlan, channels: Sequence[ArchiveChannel]) -> ArchiveLayou
 
 def parse_day(raw: bytes) -> list[dict[str, Any]]:
     """A day file's messages with only `KEEP_KEYS`, each nested object reduced to the keys
-    the renderer reads. An entry that is no object or has no valid `ts` is left out. The
-    text is kept as written: the renderer escapes it as it does a live message's."""
+    the renderer and the sync's checks read. An entry that is no object or has no valid
+    `ts` is left out. The text is kept as written: the renderer escapes it as it does a
+    live message's."""
     entries = _json_list(raw)
     if entries is None:
         raise ArchiveFormatError("day_not_a_list")
@@ -504,6 +509,7 @@ def parse_day(raw: bytes) -> list[dict[str, Any]]:
         _reduce_list(kept, "reactions", _REACTION_KEYS)
         _reduce_object(kept, "bot_profile", _BOT_KEYS)
         _reduce_object(kept, "edited", _EDITED_KEYS)
+        _reduce_object(kept, "metadata", _METADATA_KEYS)
         out.append(kept)
     return out
 

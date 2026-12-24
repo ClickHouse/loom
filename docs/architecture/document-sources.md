@@ -4131,7 +4131,9 @@ Each channel of `channels.json` is admitted by the turn's statuses:
 - one the source does not read live now (not held, or followed and waiting for its
   notice) is `not_read_live`, with its `live_status`;
 - one the turn could not settle is `state_unreadable`;
-- a private, shared, deleted or archived one, or one without the app, takes its status.
+- a private, shared, deleted or archived one, or one without the app, takes its status,
+  and so does a public channel a private source holds (`channel_public`) or a group
+  direct message (`not_a_channel`).
 
 Those, the channels the request leaves out (`outside_request`) and every direct, group and
 multi-person conversation (`conversation_not_read`) are counted as day files from the
@@ -4153,18 +4155,19 @@ Each planned document meets, in order:
 - the held address: a copy there is `exists_live` or `already_imported`;
 - live sync's rules, with nothing recorded: the exclusion list (`excluded`), the bound on
   one item's messages (`too_large`), the opt-out reaction (`opted_out`, a thread whole or
-  a day's message), retention (`retention`, by the message for a thread) and the source's
-  rules (`rule`);
+  a day's message), retention (`retention`, by the message for a thread), the source's
+  rules (`rule`) and the authors it excludes (`answer_app_post`, each message, so a
+  thread such an author started keeps the replies others wrote);
 - the source's refuse policy on its render (`secret_refused`); a detector failure holds
   the text, as a write's screen does, so the item stays planned;
 - the room the source's document bound and the org's documents limit leave
   (`source_full`), the org's count read once a leg.
 
-A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on
-another day than a root in a day file past the reader's bounds. A name a rule compares
-that cannot be looked up pauses the job (`participants_unreadable`). Messages count as live
-sync writes them, so the figures add up: `messages` is the messages skipped plus those
-planned, and `not_read` the day files never read.
+A reply whose root the export lacks is `root_not_in_archive`, and so is a reply on another
+day than a root in a day file past the reader's bounds. A name a rule compares that cannot
+be looked up pauses the job (`participants_unreadable`). Messages count as live sync
+writes them, so the figures add up: `messages` is the messages skipped plus those planned,
+and `not_read` the day files never read.
 
 The leg saves its counts and position on the job row at most every 10 seconds and at each
 stop. A channel's index goes on the job's `index` row, so a later turn resumes without
@@ -4180,23 +4183,24 @@ and an expiry 24 hours later, while the job holds its parts. Other endings and s
 - a new pause asks for one more turn, so an error that passes costs a request gap.
 
 One leg runs in a process at a time, whichever concurrent sync or request worker turns
-ask, so a process holds one leg's memory at most: two upload parts, one day file and its parse
-tree, the channel's thread index and 64 MiB of parsed day files kept to gather replies. A
-sync pass gives its turns 300 seconds of leg time in all, which they spend in common
-(`source_sync.ARCHIVE_LEG_MAX_S`), and a request worker pass 30
-(`ARCHIVE_PROMPT_LEG_MAX_S`), so a sync request's turn still starts within a minute behind
-an import; the pass's own end stops a leg too. A leg that finds the process's slot taken,
-its pass's leg time spent or the pass ended does no work and asks for a later turn. A leg
-that stops with work left asks for the next turn once it leaves the slot, and a request
-that turn settles leaves no idle hold (`TurnResult.continues`), so the request worker
-starts it after the request gap. A request the namespace's sources lease refuses is
-logged and leaves the job, its position saved, to the next sync pass.
+ask, so a process holds one leg's memory at most: two upload parts, one day file and its
+parse tree, the channel's thread index and 64 MiB of parsed day files kept to gather
+replies. A sync pass gives its turns, the mirrored sources' among them, 300 seconds of leg
+time in all, which they spend in common (`source_sync.ARCHIVE_LEG_MAX_S`), and a request
+worker pass 30 (`ARCHIVE_PROMPT_LEG_MAX_S`), so a sync request's turn still starts within
+a minute behind an import; the pass's own end stops a leg too. A leg that finds the
+process's slot taken, its pass's leg time spent or the pass ended does no work and asks
+for a later turn. A leg that stops with work left asks for the next turn once it leaves
+the slot, and a request that turn settles leaves no idle hold (`TurnResult.continues`), so
+the request worker starts it after the request gap. A request the namespace's sources
+lease refuses is logged and leaves the job, its position saved, to the next sync pass.
 
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
 decision a person makes on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`),
 and an `index` row with the thread index of the channel the import reads and its day
-files holding another UTC day, which no job read returns. Each row key has one writer, so a progress write never replaces a decision.
+files holding another UTC day, which no job read returns. Each row key has one writer, so
+a progress write never replaces a decision.
 One rule reads a job's state from these rows (`archive_jobs.effective_state`): it folds in
 the decisions the worker has not acted on (a confirm on a preview reads `queued`, a cancel
 of a run `cancelling`, an undo `undo_queued`), expires an unconfirmed preview 24 hours

@@ -144,6 +144,11 @@ class ArchiveTurn(Protocol):
 
     def floor(self, channel_id: str) -> datetime: ...
 
+    def uri(self, address: str) -> str:
+        """`address` as the source's copy of it is stored, which the held-address rule
+        and the judge read it by: a member-access source's with its source's suffix."""
+        ...
+
     def held(self, uri: str) -> tuple[Literal["", "live", "imported"], str]:
         """Whether a copy is stored at the address, and the import job of one an import
         wrote."""
@@ -294,11 +299,13 @@ async def _settle(views: Sequence[JobView], now: datetime) -> None:
 async def _restore(job: _Job, how: str) -> None:
     """A stalled undo's job back in the ended state it had: the stored one when the undo
     never started, else the one the undo recorded. The undo is marked taken up, so no
-    undo is pending, and the counts so far stay."""
+    undo is pending, and the counts so far stay. A job with no ended state to go back to
+    is left as it is, as one in a state this build does not know is."""
     row = job.row
     cp = json_object(row.checkpoint)
-    before = row.state if how == "undo_queued" else cp.get("undo_from")
-    state = before if isinstance(before, str) and before in ENDED else "cancelled"
+    state = row.state if how == "undo_queued" else cp.get("undo_from")
+    if not (isinstance(state, str) and state in ENDED):
+        return
     undo = job.view.decisions.get("undo")
     if undo is not None:
         cp["undo_of"] = undo.created_at.isoformat()
@@ -725,7 +732,7 @@ class _Walk:
             self.counts.threads += 1
             # A thread is decided by its root, never by its replies.
             reason = plan_message(root, floor=floor, since=since, until=until)
-            uri = thread_address(self.team, cid, ts)
+            uri = self.turn.uri(thread_address(self.team, cid, ts))
             await self._item(cid, ArchiveItem(uri, "thread", day, ts, thread), reason)
         self._add(cid, "root_not_in_archive", len(orphans_of(parsed.messages, self.index)))
 
@@ -742,7 +749,7 @@ class _Walk:
             for why, n in Counter(why for _, why in verdicts if why).items():
                 self._add(cid, why, n)
             if keep := tuple(m for m, why in verdicts if why is None):
-                uri = day_address(self.team, cid, utc)
+                uri = self.turn.uri(day_address(self.team, cid, utc))
                 await self._item(cid, ArchiveItem(uri, "day", utc, "", keep), None)
 
     async def _file(self, file_day: date, day: date, parsed: _DayFile | None) -> _DayFile | None:

@@ -308,7 +308,7 @@ def test_an_export_s_name_is_the_one_a_member_lookup_shows(
     looked_up = asyncio.run(slack.user_info("xoxb-test", ANA)).name
     user = parse_users(json.dumps([entry]).encode())[ANA]
 
-    assert slack.member_name(user.display_name, user.name) == looked_up
+    assert slack.member_name(user.display_name) == looked_up
 
 
 def test_parse_users_refuses_anything_but_a_list() -> None:
@@ -360,6 +360,7 @@ def test_parse_day_keeps_only_the_fields_the_renderer_reads() -> None:
                 "bot_profile": {"name": "helper", "app_id": "A1", "id": "B1", "icons": {}},
                 "edited": {"user": ANA, "ts": "1772355600.000000", "extra": 1},
                 "reactions": [{"name": "eyes", "users": [BEN], "count": 1, "url": "x"}],
+                "metadata": {"event_type": "loom_answer", "event_payload": {"q": "x"}},
             },
             {"type": "message", "text": "no ts"},
             {"type": "message", "ts": "not-a-ts", "text": "bad ts"},
@@ -379,6 +380,7 @@ def test_parse_day_keeps_only_the_fields_the_renderer_reads() -> None:
         "bot_profile": {"name": "helper", "app_id": "A1", "id": "B1"},
         "edited": {"user": ANA, "ts": "1772355600.000000"},
         "reactions": [{"name": "eyes", "users": [BEN], "count": 1}],
+        "metadata": {"event_type": "loom_answer"},
     }
     assert second == _msg(_at(DAY1, 10))
 

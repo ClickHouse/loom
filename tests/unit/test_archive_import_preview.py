@@ -511,6 +511,23 @@ async def test_a_stored_copy_holds_its_address(w: World) -> None:
     assert counts.messages == 6 and _planned(counts) == 2
 
 
+async def test_each_address_is_planned_as_the_source_stores_its_copy(w: World) -> None:
+    # A member-access source's copies carry its suffix: the leg holds and judges each item
+    # at the stored form, so its live copy wins there and nowhere else.
+    job = w.job()
+    w.turn.suffix = "#acme"
+    w.turn.copies = {THREAD + "#acme": "", DESIGN_DAY1: ""}
+    await _leg(w)
+
+    counts = w.counts(job)
+    assert counts.skipped == {"exists_live": 3}
+    assert {i.uri for i in w.turn.judged} == {
+        DESIGN_DAY1 + "#acme",
+        DESIGN_DAY3 + "#acme",
+        RANDOM_DAY2 + "#acme",
+    }
+
+
 async def test_the_judge_s_reasons_count_every_message_once(w: World) -> None:
     job = w.job()
     w.turn.verdicts = {
@@ -942,8 +959,10 @@ STALE = NOW - JOB_STALL - timedelta(hours=1)
         ("running", "cancel", {}, ("cancelled", "")),
         ("done", "undo", {}, ("done", "")),
         ("undoing", "", {"undo_from": "failed"}, ("failed", "")),
+        # No ended state recorded to go back to: left as it is.
+        ("undoing", "", {}, ("undoing", "")),
     ],
-    ids=["preview", "run", "cancel", "undo_queued", "undoing"],
+    ids=["preview", "run", "cancel", "undo_queued", "undoing", "undoing_unrecorded"],
 )
 async def test_a_stalled_job_is_settled_by_how_it_stalled(
     w: World,

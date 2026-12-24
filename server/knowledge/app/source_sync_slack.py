@@ -3827,6 +3827,8 @@ _STATUS_SKIPS: dict[str, SkipReason] = {
     "channel_not_found": "channel_not_found",
     "archived": "archived",
     "not_in_channel": "not_in_channel",
+    "channel_public": "channel_public",
+    "not_a_channel": "not_a_channel",
 }
 
 
@@ -3883,6 +3885,9 @@ class _ArchiveSide:
     def floor(self, channel_id: str) -> datetime:
         return self.t.floor(channel_id)
 
+    def uri(self, address: str) -> str:
+        return self.t.uri(address)
+
     def held(self, uri: str) -> tuple[Literal["", "live", "imported"], str]:
         if self.copies is None:
             self.copies = {c["source_uri"]: c.get("import_job", "") for c in self.t.all}
@@ -3893,7 +3898,8 @@ class _ArchiveSide:
 
     async def room(self, planned: int) -> bool:
         room = self.t.result.room
-        if not isinstance(room, int) or room - planned <= 0:
+        assert isinstance(room, int), "_read_channels reads the source's room before the leg"
+        if room - planned <= 0:
             return False
         if self.org_room is sync._Unread.UNREAD:
             # Read whether or not this process saw the org at its limit: a preview writes
@@ -3923,16 +3929,16 @@ class _ArchiveSide:
         if self.t.users.names:
             self.t.users.seed(
                 {
-                    u: Person(u, slack.member_name(a.display_name, a.name) or u, non_human=a.is_bot)
+                    u: Person(u, slack.member_name(a.display_name) or u, non_human=a.is_bot)
                     for u, a in users.items()
                 }
             )
 
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """What live sync would write of an item at an address with no copy: the exclusion
-        list, the message bound, the opt-out reaction, retention and the source's rules,
-        then the secret screen on its render. Nothing is written and nothing recorded in
-        the gate's state."""
+        list, the message bound, the opt-out reaction, retention, the source's rules and
+        the authors it excludes, then the secret screen on its render. Nothing is written
+        and nothing recorded in the gate's state."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
@@ -3956,7 +3962,8 @@ class _ArchiveSide:
 
     def _thread(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
         """A thread, decided by its root: the opt-out reaction on it keeps the thread out;
-        a thread written past retention loses its older messages, as a live write does."""
+        a thread written past retention loses its older messages, and then those of the
+        authors the source excludes, as a live write does."""
         t, root = self.t, item.messages[0]
         if t.optout and root.get("ts") == item.thread_ts:
             if t.optout in slack_domain.reaction_names(root):
@@ -3967,8 +3974,9 @@ class _ArchiveSide:
         dropped: dict[SkipReason, int] = {}
         if lost := len(item.messages) - len(kept):
             dropped["retention"] = lost
+        kept = self._without_excluded(kept, dropped)
         if not kept:
-            return Judged("retention", dropped=dropped)
+            return Judged(_first(dropped), dropped=dropped)
         listed = slack_domain.listing_meta(
             root,
             item_id=f"{cid}/{item.thread_ts}",
@@ -3990,8 +3998,9 @@ class _ArchiveSide:
         return Judged(None, kept=kept, dropped=dropped)
 
     def _day(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
-        """A channel-day: retention and a document rule judge it whole, and the opt-out
-        reaction and the rules judge each message."""
+        """A channel-day: retention and a document rule judge it whole, the opt-out
+        reaction and the rules each message, and then the authors the source excludes
+        lose theirs, as a live write leaves them out."""
         t = self.t
         meta = slack_domain.day_meta(
             item_id=f"{cid}/day/{item.day.isoformat()}",
@@ -4004,10 +4013,25 @@ class _ArchiveSide:
         if reason := t.gate.check(meta, final=False):
             return Judged(_gate_reason(reason))
         drops = _Drops(t, cid, meta.item_time, people, None, record=False)
-        kept = tuple(m for m in item.messages if not drops(m))
+        dropped = drops.counts
+        kept = self._without_excluded(tuple(m for m in item.messages if not drops(m)), dropped)
         if not kept:
-            return Judged(_first(drops.counts), dropped=drops.counts)
-        return Judged(None, kept=kept, dropped=drops.counts)
+            return Judged(_first(dropped), dropped=dropped)
+        return Judged(None, kept=kept, dropped=dropped)
+
+    def _without_excluded(
+        self, messages: tuple[Mapping[str, Any], ...], dropped: dict[SkipReason, int]
+    ) -> tuple[Mapping[str, Any], ...]:
+        """`messages` without those of the authors the source excludes, as `_render` leaves
+        them out of a live write (a thread such an author started keeps the replies others
+        wrote), each counted under `answer_app_post`."""
+        entries = self.t.exclude_authors
+        if not entries:
+            return messages
+        kept = tuple(m for m in messages if not slack_domain.excluded_author(m, entries))
+        if lost := len(messages) - len(kept):
+            dropped["answer_app_post"] = lost
+        return kept
 
     async def _refused(
         self, cid: str, item: ArchiveItem, kept: tuple[Mapping[str, Any], ...]
@@ -4029,10 +4053,11 @@ class _ArchiveSide:
         item: ArchiveItem,
         kept: tuple[Mapping[str, Any], ...],
     ) -> bool:
-        """Whether `policy` refuses the render of `kept`, in a worker thread. Members are
-        shown by id: no name holds a credential, so the verdict is the one the write
-        reaches. A detector failure holds a write's text (`screening`), never refuses
-        it, so the item stays planned."""
+        """Whether `policy` refuses the render of `kept`, in a worker thread. `kept` holds
+        no message of an excluded author (`_without_excluded`), so the render leaves out
+        what `_render` does. Members are shown by id: no name holds a credential, so the
+        verdict is the one the write reaches. A detector failure holds a write's text
+        (`screening`), never refuses it, so the item stays planned."""
         rendered = slack_domain.render(
             kept,
             item_type="slack_thread" if item.kind == "thread" else "slack_channel_day",
