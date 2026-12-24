@@ -644,17 +644,25 @@ async def _branch_claimed(
 
 
 def _require_name_confirmed(org: str, repo: str, git_remote: str, confirm: str) -> None:
-    """CONFIRM_REQUIRED for an add that gives a remote a second name in the org, until
-    `confirm` is that name. An operator's configuration may give one too and is not asked.
-    The other name and its namespace are not told: they may be restricted."""
+    """CONFIRM_REQUIRED for an add, or a branch add from another remote, that gives a remote
+    a second name in the org, until `confirm` is that name. An operator's configuration may
+    give one too and is not asked. The other name and its namespace are not told: they may
+    be restricted."""
     want = repo_key(repo, git_remote)
-    names = {
-        c.repo
-        for c in code_repos.configured_repos()
-        if c.org == org and repo_key(c.repo, c.git_remote) == want
-    }
+    listed = [c for c in code_repos.configured_repos() if c.org == org]
+    names = {c.repo for c in listed if repo_key(c.repo, c.git_remote) == want}
     if not names or repo in names or confirm.strip() == repo:
         return
+    if any(c.repo == repo for c in listed):  # a repository here, so far from other remotes
+        raise ValidationError(
+            "this remote is already indexed here under another name. The branch would join "
+            f"{quoted_name(repo)} and not the repository the remote has here. Both go by the "
+            "remote's id (repo:<id>): a memory tagged with it counts as about either, and a "
+            "lookup by it answers only one of them. To add the branch to the remote's own "
+            "repository, add it from an index of that one; to go on, send "
+            f"{quoted_name(repo)} in `confirm`",
+            code="CONFIRM_REQUIRED",
+        )
     raise ValidationError(
         f"this remote is already indexed here under another name. {quoted_name(repo)} would "
         "be a repository of its own: its documents and decisions are kept in its own "
@@ -689,8 +697,8 @@ async def _register(
     `entry`: the other keywords of `_store_entry`. A plain add gives them. A branch added
     from an entry gives where they are read (`_AddedFrom`): under that entry's account
     claim, held beside the branch's own. `directories`: those the add names, held before
-    the account claims (`_directories_held`). `confirm`: what a `code.repo.add` sent, for a
-    second name of a remote (`_require_name_confirmed`); None asks nothing."""
+    the account claims (`_directories_held`). `confirm`: what the call sent, for a second
+    name of a remote (`_require_name_confirmed`); None asks nothing."""
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import sync_maintainers
@@ -2451,6 +2459,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         entry=_AddedFrom(input.namespace, _under_claim),
         by_path=by_path,
         directories=directories,
+        # The index's own remote has the index's name.
+        confirm=input.confirm if input.git_remote.strip() else None,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

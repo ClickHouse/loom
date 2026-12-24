@@ -4966,6 +4966,51 @@ async def test_a_second_name_for_a_remote_is_added_once_confirmed(
 
 
 @pytest.mark.asyncio
+async def test_a_branch_from_a_remote_with_another_name_here_is_added_once_confirmed(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fork/widgets is indexed as itself, and a branch of it is added to acme/widgets. Fails
+    where that asks for no confirmation or names the fork's index. A further branch of the
+    fork, one from a remote nobody indexes and one from the index's own remote ask nothing."""
+    from server.code.app import repo_scope
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 9)
+    listed = [
+        {"org": ORG, "namespace": "code-kept-back", "repo": "fork/widgets", "git_branch": "main"}
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(listed))
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main"))
+    plane.ch.heads["code-widgets"] = "b" * 40
+
+    async def _branch(branch: str, **given: str) -> Any:
+        return await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch=branch, **given)
+        )
+
+    for confirm in ("", "fork/widgets"):
+        with pytest.raises(ValidationError) as refused:
+            await _branch("dev", git_remote="fork/widgets", confirm=confirm)
+        assert refused.value.to_detail()["code"] == "CONFIRM_REQUIRED"
+        said = refused.value.message
+        assert "would join 'acme/widgets'" in said and "code-kept-back" not in said
+        assert "fork/widgets" not in said and "add_branch" not in said
+        assert len(_page_rows(plane)) == 1
+    out = await _branch("dev", git_remote="fork/widgets", confirm="acme/widgets")
+    assert out.repo == "acme/widgets"
+    # what the refusal says of the two: one tag, and a lookup by it answers one of them
+    tag = repo_scope.namespace_repo_tag(ORG, "code-kept-back")
+    assert tag and tag == repo_scope.namespace_repo_tag(ORG, out.namespace)
+    found = repo_scope.resolve_repository(ORG, tag)
+    assert found is not None and found.code_namespace == "code-kept-back"
+    await _branch("26.8", git_remote="fork/widgets")
+    await _branch("27.1", git_remote="third/widgets")
+    await _branch("27.2")
+    assert {r["repo"] for r in _page_rows(plane)} == {"acme/widgets"}
+    assert len(_page_rows(plane)) == 5
+
+
+@pytest.mark.asyncio
 async def test_a_branch_already_indexed_is_refused_before_a_name_is_asked_about(
     plane, monkeypatch: pytest.MonkeyPatch
 ) -> None:

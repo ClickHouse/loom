@@ -475,6 +475,9 @@ that remote, with a mirror of its own:
   refused (`REPO_EXISTS`).
 - It takes `forge`, `depends_on` and the tier fields as any added branch does; name the
   `forge` where the other remote's host is not the index's.
+- Where the org already indexes that remote under another name, the call asks first, as an
+  add does ([A repository's name](#a-repositorys-name)): `CONFIRM_REQUIRED`, until
+  `confirm` equals the name of the repository the branch joins.
 
 The branch behaves as the equivalent operator entry does. A trunk is chosen among the
 entries of one remote, so the branch takes none of the readers of the index's trunk (a

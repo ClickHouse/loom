@@ -586,6 +586,9 @@ class CodeRepoAddBranchInput(BaseModel):
     # The namespace whose vectors the branch's first index copies (one the caller reads);
     # None: the index it is added from.
     embed_reuse_from: str | None = None
+    # Must equal the index's repository when `git_remote` is one the org already indexes under
+    # another name, or the call is refused with CONFIRM_REQUIRED; else unused.
+    confirm: str = ""
     git_remote: str = Field(
         "",
         description=(

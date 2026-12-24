@@ -3922,6 +3922,7 @@ type CodeRepoAddBranchInput struct {
 	ScipCheckoutDir     *string            `json:"scip_checkout_dir,omitempty"`
 	Trunk               *bool              `json:"trunk,omitempty"`
 	EmbedReuseFrom      Optional[string]   `json:"embed_reuse_from,omitempty"`
+	Confirm             *string            `json:"confirm,omitempty"`
 	GitRemote           *string            `json:"git_remote,omitempty"`
 	AccessToken         *string            `json:"access_token,omitempty"`
 	Name                *string            `json:"name,omitempty"`

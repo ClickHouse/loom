@@ -30146,6 +30146,12 @@ pub struct CodeRepoAddBranchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub confirm: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub git_remote: Option<String>,
     #[serde(
         default,
@@ -30176,6 +30182,7 @@ impl CodeRepoAddBranchInput {
             scip_checkout_dir: None,
             trunk: None,
             embed_reuse_from: None,
+            confirm: None,
             git_remote: None,
             access_token: None,
             name: None,
@@ -30253,6 +30260,10 @@ impl CodeRepoAddBranchInput {
     }
     pub fn embed_reuse_from_null(mut self) -> Self {
         self.embed_reuse_from = Some(None);
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
         self
     }
     pub fn git_remote(mut self, git_remote: impl Into<String>) -> Self {

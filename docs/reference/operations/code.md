@@ -2003,6 +2003,7 @@ Index another branch of a repository the caller maintains.
 | `scip_checkout_dir` | `str` | `''` |  |
 | `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`. |
 | `embed_reuse_from` | `str \| None` | `None` | The namespace whose vectors the branch's first index copies (one the caller reads); None: the index it is added from. |
+| `confirm` | `str` | `''` | Must equal the index's repository when `git_remote` is one the org already indexes under another name, or the call is refused with CONFIRM_REQUIRED; else unused. |
 | `git_remote` | `str` | `''` | Another remote the branch is fetched from (a fork's, a mirror's): GitHub owner/name or an HTTPS/SSH Git URL, never a path, and not the index's own. |
 | `access_token` | `str` | `''` | Token for a private HTTPS `git_remote`; stored encrypted, never returned. |
 | `name` | `str` | `''` | The stem of the branch's namespace, as `code.repo.add` takes it: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other. |
