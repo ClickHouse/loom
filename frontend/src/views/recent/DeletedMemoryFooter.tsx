@@ -100,9 +100,11 @@ export function useDocumentsOfDecisions(
 }
 
 /** The memory id of each decision the cascade retired under one of `traces`, by its row id
- *  (`rowIdOf`), read while `enabled`: null until read. The list names no `memory_id`, which
- *  a replica a release behind refuses by name, so this read names no field: a replica that
- *  answers no id, or a failed read, leaves each decision its own restore. */
+ *  (`rowIdOf`), read with the list's `identity` while `enabled`: null until read. A replica a
+ *  release behind refuses `memory_id` by name, so no list of the page names it and this
+ *  read, which names no field, reads it apart: once `WITH_RESTORE_FIELDS` names it, this hook
+ *  and the footer's `memoryId` go. A replica that answers no id, or a failed read, leaves
+ *  each decision its own restore. */
 export function useRetiredDecisionIds(
   identity: Identity,
   traces: readonly string[],

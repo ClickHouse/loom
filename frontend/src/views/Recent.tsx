@@ -834,7 +834,8 @@ function MemoryList({
     memoriesVersion,
   );
   // Their ids, by which those documents name them, read once one of the documents can bring
-  // a decision back: one read for each trace the retired decisions on the page carry.
+  // a decision back: one read for each trace the retired decisions on the page carry, over
+  // the writers the list reads.
   const retiredTraces = useMemo(
     () =>
       showDeleted
@@ -846,7 +847,12 @@ function MemoryList({
         : [],
     [showDeleted, teamPage],
   );
-  const decisionIds = useRetiredDecisionIds(identity, retiredTraces, (decisionDocs?.size ?? 0) > 0, memoriesVersion);
+  const decisionIds = useRetiredDecisionIds(
+    listIdentity,
+    retiredTraces,
+    (decisionDocs?.size ?? 0) > 0,
+    memoriesVersion,
+  );
   // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
   // A search's chunk preview has no writer or revision to act on, so it has no box, and a
   // bulk action is the namespace's, so a private note has none.

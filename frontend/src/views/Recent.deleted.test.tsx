@@ -51,6 +51,28 @@ function projected(rows: MemoryListEntry[], fields: string[] | undefined): Memor
   return rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => keep.has(k))) as MemoryListEntry);
 }
 
+/** Whether a read with `id` covers a row: `*` spans every user or session, and an unnamed
+ *  one is `-`, as the server reads them. */
+function covers(id: { user_id?: string; session_id?: string }, row: MemoryListEntry): boolean {
+  const spans = (asked: string | undefined, filed: string | undefined) =>
+    asked === "*" || (asked || "-") === (filed || "-");
+  return spans(id.user_id, row.user_id) && spans(id.session_id, row.session_id);
+}
+
+/** A deleted document whose restore brings back the decisions `ids`. */
+function deletedDoc(ids: string[]): KnowledgeEntry {
+  return {
+    source_uri: "docs/q4.md",
+    title: "Q4 review",
+    tags: [],
+    ingested_at: "2026-11-01T10:00:00Z",
+    chunk_count: 0,
+    superseded: true,
+    deleted_at: new Date().toISOString(),
+    decisions_restorable_ids: ids,
+  } as KnowledgeEntry;
+}
+
 // Click UI's Select items carry no option role; they are addressed by value.
 const item = (value: string) => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
 
@@ -215,18 +237,8 @@ describe("Recently deleted status", () => {
         : [entry("live/key")];
       return { entries: projected(rows, opts?.fields), total: rows.length, truncated: false, today: 0 };
     });
-    const doc = {
-      source_uri: "docs/q4.md",
-      title: "Q4 review",
-      tags: [],
-      ingested_at: "2026-11-01T10:00:00Z",
-      chunk_count: 0,
-      superseded: true,
-      deleted_at: new Date().toISOString(),
-      decisions_restorable_ids: ["m-r"],
-    } as KnowledgeEntry;
     vi.mocked(listMemories).mockClear();
-    vi.mocked(listKnowledge).mockResolvedValue({ rows: [doc], next_cursor: null });
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
     render(<Recent />);
     await screen.findByText("live/key");
     await userEvent.click(screen.getByRole("button", { name: "Status" }));
@@ -243,6 +255,35 @@ describe("Recently deleted status", () => {
     ).toBeInTheDocument();
     const idRead = vi.mocked(listMemories).mock.calls.find(([, , o]) => o?.source_trace === "decision_cascade:deleted");
     expect(idRead?.[2]?.fields).toBeUndefined();
+  });
+
+  // Fails when the id read covers fewer writers than the list it fills: a decision filed
+  // under a person's own user and session maps to its document too.
+  it("reads the id of a retired decision another writer filed", async () => {
+    const retired: MemoryListEntry = {
+      ...entry("dec/retired", true),
+      agent: "claude",
+      user_id: "ada",
+      session_id: "s-1",
+      source_trace: "decision_cascade:deleted",
+      memory_id: "m-r",
+    };
+    vi.mocked(listMemories).mockClear();
+    vi.mocked(listMemories).mockImplementation(async (id, _limit, opts) => {
+      const all = opts?.include_tombstoned
+        ? [retired].filter((r) => !opts.source_trace || r.source_trace === opts.source_trace)
+        : [entry("live/key")];
+      const rows = all.filter((r) => covers(id, r));
+      return { entries: projected(rows, opts?.fields), total: rows.length, truncated: false, today: 0 };
+    });
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [deletedDoc(["m-r"])], next_cursor: null });
+    render(<Recent />);
+    await screen.findByText("live/key");
+    await userEvent.click(screen.getByRole("button", { name: "Status" }));
+    await waitFor(() => expect(item("deleted")).not.toBeNull());
+    await userEvent.click(item("deleted") as HTMLElement);
+    const row = (await screen.findByText("dec/retired")).closest<HTMLElement>(".list-row") as HTMLElement;
+    expect(await within(row).findByRole("button", { name: "Restore its document…" })).toBeInTheDocument();
   });
 
   // The UTC rule itself is daysLeftToRestore's (lib/format.test.ts). The row's trace does
