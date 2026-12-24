@@ -17838,7 +17838,7 @@ in ClickHouse as before.
      `tests/unit/test_alias_proof.py` and `tests/unit/test_ledger_keyed_args.py` check N's
      side; the mixed-version gate does not check this rule.
 
-759. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
+760. **The top-level Terraform module is named `/`** (no migration; the HCL lane is
      outside the extractor stamp). N names the definitions of a `.tf` or `.hcl` file at
      the top of a repository `/::<name>`, and N-1 names them `root::<name>`, the scope a
      `root/` directory's files have on both builds, so such a definition has another
