@@ -423,7 +423,7 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
-## Batched uploads from source workers
+## Source worker settings
 
 A source worker sends a turn's uploads in batches of up to 500
 (`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,

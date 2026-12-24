@@ -730,11 +730,15 @@ document id that is already queued sends the queue first. The queue is also sent
 the turn's first upload to an id with no copy, so `over_cap` and `over_budget` stop the
 fetches of such documents as early as when each went by `put`. When the queued uploads
 reach the turn's upload bound, the queue is sent and the bound read again, so a mirrored
-refresh answered `unchanged` spends none of it. A reader failure that ends the turn
-sends the queue too, except `reconnect_required`. A call's key is the first 32 hex
-digits of the SHA-256 of the claim and the call's number in the turn, so a key names no
-claim. The service waits 180 s for a batch's answer, the op's own bound. A call whose
-connection failed goes again once under its key, and one answered
+refresh answered `unchanged` spends none of it. A turn that sends batches stops listing
+and fetching sooner than a turn of puts, by the 180 s a batch may take or by half its
+reading time when that is less, so the batch its deadline cuts is answered before the
+last commit's 30 s; the absence check after a completed listing reads until those 30 s.
+A reader failure that ends the turn sends the queue too, except `reconnect_required` and
+`access_revoked`, whose last commit retires every copy of the source. A call's key is
+the first 32 hex digits of the SHA-256 of the claim and the call's number in the turn,
+so a key names no claim. The service waits 180 s for a batch's answer, the op's own
+bound. A call whose connection failed goes again once under its key, and one answered
 `IDEMPOTENT_IN_PROGRESS` while its first copy still runs asks again at doubling waits
 for 180 s in all. A call refused whole with 413 or 422, or an entry answered
 `BATCH_SPLIT`, is sent again in halves until the entry at fault goes alone and is
@@ -763,11 +767,14 @@ addresses of a call reach every granule of it. The answer keeps the page bounds,
 `next` continues it among the same ids.
 
 The worker asks for the ids of each listing page before it decides what to upload and
-what to report removed, so a turn's `stored` calls follow what it lists: over a first
-import of N documents, 40 a turn, about N / 40 calls. It pages every copy once, in the
-turn that ends a full listing of a `listed` source, to find the copies the listing no
-longer names. That read stops 30 seconds before the claim ends: the turn then ends
-`partial` and reports no copy absent, so its last commit lands inside the claim. An
+what to report removed, so a turn's `stored` calls follow what it lists: one for every
+500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
+the service and 40 beside an account host, and the page its bound cuts is listed again
+by the next turn, so a first import of N documents, in pages of up to 500 ids, takes
+about N divided by the smaller of a page and that bound calls. It pages every copy once,
+in the turn that ends a full listing of a `listed` source, to find the copies the
+listing no longer names. That read stops 30 seconds before the claim ends: the turn then
+ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
 answer that holds a copy the call did not name came from a build that does not read
 `document_ids`: the worker then pages every copy once and keeps the list for the rest of
 the turn.

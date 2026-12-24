@@ -133,10 +133,13 @@ class _Fleet:
             self.turns[claim] = TurnBudget(KEY, f"turn-{n}", self.declared)
             self.asked[claim] = self.clock.t
             ends_in = math.ceil(min(TURN_S, self.end - self.clock.t))
+            # The claim lists `put_batch`, so the turn also keeps the time its last batch
+            # may take, the op's bound or half its reading time: it reads for `ends_in`.
+            last_batch_s = min(ends_in, int(self.worker.client.BATCH_TIMEOUT_S))
             answer = {
                 "status": "claimed",
                 "claim": claim,
-                "turn_ends_in_s": ends_in + self.worker.sync.COMMIT_RESERVE_S,
+                "turn_ends_in_s": ends_in + self.worker.sync.COMMIT_RESERVE_S + last_batch_s,
                 "source": _SOURCE,
                 "server_features": list(WORKER_FEATURES),
             }

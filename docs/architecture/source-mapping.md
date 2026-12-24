@@ -761,46 +761,50 @@ A turn, in order:
    revision, whether it is searchable and when its access list was read.
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
    whose copy is searchable and has the listed revision is skipped, unless a mirrored
-   source's list is due again ([access lists](#access-lists)). Any other is
-   fetched, and uploaded unless its copy is searchable and has the fetched revision:
-   in the next `put_batch` when the claim answer lists `put_batch`, and with `put`
-   otherwise or once the server answered `put_batch` 404. A document the reader
-   fetched under another id, a page that redirected, is compared with the copy at
-   that id and never with the listed id's; once the source holds it at its revision,
-   the listed id's copy is reported `gone`, and the full listing's absence check
-   counts the new id as listed. A new id on the exclusion list is not uploaded, and
-   the listed id's copy is reported `gone` at once. A text over 64 KiB is sent as one
-   gzip member. An upload declares the document's `mime_type`, `text/plain` unless
-   the reader set `text/markdown`, and carries the document's `tags`. An upload the
-   server refuses for the one document, as for a tag it does not store, is counted
-   `failed`. Before each upload the engine asks `backend.still_bound`; `false` ends
-   the turn with `reconnect_required`. After each page, the uploads still waiting for
-   a batch are sent, then one `commit` carries the next `seq`, the page's checkpoint
-   and the counts so far, so no checkpoint passes a document whose upload was not
-   answered. A batch holds `SyncLimits.batch_entries` uploads (500) and 16 MiB at
-   most, and goes under the `Idempotency-Key` `<claim digest>:<n>`, the first 32 hex
-   digits of the claim's SHA-256 and the batch's number in the turn, so neither the
-   key nor the replay cache names the claim. A batch refused whole for its size or
-   its input, or answered `BATCH_SPLIT`, is sent again in halves until the entry at
-   fault goes alone. The batch is also sent with the turn's first upload to an id
-   with no copy: its answer says whether the source is at its cap or its namespace
-   over its budget before the turn fetches more such documents. A reader failure
-   that ends the turn sends the batch before the last commit, so the next turn
-   fetches none of it again, except `reconnect_required`: nothing more goes under a
-   binding that is gone. After a 404 for `put_batch` no `put` is sent past the
-   turn's deadline; the page is not committed, and the next turn reads what was not
-   sent.
+   source's list is due again ([access lists](#access-lists)). Any other is fetched, and
+   uploaded unless its copy is searchable and has the fetched revision: in the next
+   `put_batch` when the claim answer lists `put_batch`, and with `put` otherwise or once
+   the server answered `put_batch` 404. A document the reader fetched under another id,
+   a page that redirected, is compared with the copy at that id and never with the
+   listed id's; once the source holds it at its revision, the listed id's copy is
+   reported `gone`, and the full listing's absence check counts the new id as listed. A
+   new id on the exclusion list is not uploaded, and the listed id's copy is reported
+   `gone` at once. A text over 64 KiB is sent as one gzip member. An upload declares the
+   document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
+   carries the document's `tags`. An upload the server refuses for the one document, as
+   for a tag it does not store, is counted `failed`. Before each upload the engine asks
+   `backend.still_bound`; `false` ends the turn with `reconnect_required`. After each
+   page, the uploads still waiting for a batch are sent, then one `commit` carries the
+   next `seq`, the page's checkpoint and the counts so far, so no checkpoint passes a
+   document whose upload was not answered. A batch holds `SyncLimits.batch_entries`
+   uploads (500) and 16 MiB at most, and goes under the `Idempotency-Key`
+   `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
+   number in the turn, so neither the key nor the replay cache names the claim. A batch
+   refused whole for its size or its input, or answered `BATCH_SPLIT`, is sent again in
+   halves until the entry at fault goes alone. The batch is also sent with the turn's
+   first upload to an id with no copy: its answer says whether the source is at its cap
+   or its namespace over its budget before the turn fetches more such documents. A
+   reader failure that ends the turn sends the batch before the last commit, so the next
+   turn fetches none of it again, except `reconnect_required`, as nothing more goes
+   under a binding that is gone, and `access_revoked`, whose last commit retires every
+   copy of the source. After a 404 for `put_batch` no `put` is sent past the turn's
+   deadline; the page is not committed, and the next turn reads what was not sent.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads
    (500), or 30 seconds before the claim ends, also when that time cuts a reader's
-   request after a commit of the turn landed. When the uploads reach the bound while a
-   batch holds some of them, the batch is sent and the bound read again, so a mirrored
-   refresh answered `unchanged` spends none of it. The page that was cut is not
-   committed, so the next turn lists it again, and the turn ends with
-   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
-   last page. That page is committed, and the turn ends with `listing: partial` too, so
-   the source is due again at once and the next turn goes on from the cursor. Time that
-   ends once the listing's last page is committed cuts no page: the listing is complete,
-   and only the absence check that follows it is cut.
+   request after a commit of the turn landed. A turn whose claim answer lists
+   `put_batch` stops listing and fetching sooner, by the 180 seconds a batch may take to
+   answer (`BATCH_TIMEOUT_S`) or by half its reading time when that is less, so the
+   batch its deadline cuts, and the one a reader failure sends, are answered before the
+   last commit's 30 seconds. When the uploads reach the bound while a batch holds some
+   of them, the batch is sent and the bound read again, so a mirrored refresh answered
+   `unchanged` spends none of it. The page that was cut is not committed, so the next
+   turn lists it again, and the turn ends with `listing: partial`. A reader that stops
+   at its own bound leaves `more` true on its last page. That page is committed, and the
+   turn ends with `listing: partial` too, so the source is due again at once and the
+   next turn goes on from the cursor. Time that ends once the listing's last page is
+   committed cuts no page: the listing is complete, and only the absence check that
+   follows it is cut. That check sends no batch, so it reads until the last commit's 30
+   seconds in every turn.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the

@@ -38,14 +38,17 @@ of it alone. The batch is also sent with the turn's first upload to an id with n
 whose answer says whether the source is at its cap or its namespace over its budget
 before the turn fetches more such documents. When the uploads reach the turn's bound
 while the batch holds some of them, it is sent and the bound read again, so a mirrored
-refresh answered `unchanged` spends none of it. A reader failure that ends the turn
-sends the batch too, except when the binding is gone: what the turn read is stored as
-its puts would have stored it. A batch is sent under its own idempotency key, a digest
-of the claim and the batch's number in the turn: a call whose answer was lost is sent
-again with the same key and answered as the first was, and what an answer left
-unanswered goes in the next batch, under the next key. A server that answers the op as
-unknown, a replica of an older build while builds are replaced, takes the batch and the
-rest of the turn's uploads by put, none past the turn's deadline.
+refresh answered `unchanged` spends none of it. Such a turn stops listing and fetching
+earlier, by the op's own bound (BATCH_TIMEOUT_S) or half its reading time, so the batch
+its deadline cuts is answered before the last commit's reserve; the absence check after
+a listing that completed sends no batch and keeps that time. A reader failure that ends
+the turn sends the batch too, except when the binding is gone or its access revoked:
+what the turn read is stored as its puts would have stored it. A batch is sent under its
+own idempotency key, a digest of the claim and the batch's number in the turn: a call
+whose answer was lost is sent again with the same key and answered as the first was, and
+what an answer left unanswered goes in the next batch, under the next key. A server that
+answers the op as unknown, a replica of an older build while builds are replaced, takes
+the batch and the rest of the turn's uploads by put, none past the turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
@@ -93,6 +96,7 @@ from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import (
+    BATCH_TIMEOUT_S,
     MAX_RATE_WAIT_S,
     ClaimLost,
     LoomError,
@@ -513,7 +517,6 @@ class _Turn:
         self._excluded = frozenset(
             one for one in _read(source, "excluded", list) if isinstance(one, str)
         )
-        self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
         self._puts = 0
@@ -565,6 +568,12 @@ class _Turn:
         # Whether the uploads go in batches: true until a server answers put_batch as an
         # op it does not serve.
         self._batching = PUT_BATCH in features
+        # When the turn stops reading: its last commit's reserve before the claim ends,
+        # and in batches the time the batch its cut sends may take to answer before that,
+        # the op's own bound or half the reading time of a shorter turn.
+        read_s: int = _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
+        self._last_batch_s = min(BATCH_TIMEOUT_S, read_s / 2) if self._batching else 0.0
+        self._deadline = now() + read_s - self._last_batch_s
         # The uploads waiting for the next batch, the document ids they carry, and the
         # length of their puts' JSON.
         self._pending: list[_Upload] = []
@@ -634,10 +643,12 @@ class _Turn:
                     # The upstream's rate limit: the last commit reports it before the
                     # share is released.
                     self.pacer.report(e.observation)
-                if e.code != "reconnect_required":
+                if e.code not in ("reconnect_required", "access_revoked"):
                     # What the turn read under its binding is stored, as its puts would
                     # have stored it, and the checkpoint stays: the next turn fetches
-                    # none of it again. A binding that is gone sends nothing more.
+                    # none of it again. A binding that is gone sends nothing more, and
+                    # neither does one whose access the upstream revoked, as the last
+                    # commit retires every copy of the source.
                     with contextlib.suppress(_Spent):
                         await self._flush()
         except ClaimLost:
@@ -943,8 +954,9 @@ class _Turn:
                     asks = more
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
-            # not committed, what its documents showed is. Its uploads are sent, but
-            # those the deadline leaves unsent by put after a 404 (`_flush`).
+            # not committed, what its documents showed is. Its uploads are sent, in the
+            # time a batching turn keeps for its last batch, but those the deadline
+            # leaves unsent by put after a 404 (`_flush`).
             with contextlib.suppress(_Spent):
                 await self._flush()
             if self._observed:
@@ -957,6 +969,9 @@ class _Turn:
         if more:
             # The reader stopped at its own bound: the next turn goes on from the cursor.
             return "partial"
+        # The last page is committed and no batch is left to send: the absence check,
+        # which uploads nothing, reads until the commit reserve, as in a turn of puts.
+        self._deadline += self._last_batch_s
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
         # every copy the source holds, once, and asks a mover where the documents it
