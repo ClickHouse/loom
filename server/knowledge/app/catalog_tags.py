@@ -31,7 +31,7 @@ from typing import Any
 
 from server.code.app.index.pass_budget import PassBudget
 from server.code.domain.index.remote import entry_tag
-from server.code.domain.index.repos import configured_repos, repo_members
+from server.code.domain.index.repos import configured_repos, repo_host
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -173,8 +173,8 @@ def trunk_repo_tag(src: KnowledgeSource) -> str:
     cfg = next((c for c in entries if (c.org, c.namespace) == (src.org, src.namespace)), None)
     if cfg is None:
         return ""
-    members = repo_members(cfg.org, cfg.repo, entries)
-    if members[0].namespace != src.namespace:
+    host = repo_host(cfg, entries)
+    if host is None or host.namespace != src.namespace:
         return ""
     return entry_tag(cfg.git_remote, cfg.repo)
 

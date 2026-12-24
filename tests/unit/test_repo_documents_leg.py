@@ -35,7 +35,7 @@ pytestmark = pytest.mark.asyncio
 
 COL = "col-handbook"
 # The namespace of a branch that becomes the repository's trunk.
-NEXT = "code-handbook-next"
+NEXT = "code-a-handbook"
 SITE = "https://docs.example.com/{doc_path}"
 _MARKDOWN = sorted(p for p in _TREE if p.endswith(".md"))
 _ADDRESSES = [_uri(p) for p in _MARKDOWN]

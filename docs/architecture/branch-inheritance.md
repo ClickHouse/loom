@@ -46,9 +46,9 @@ JSON and its scalar entry. A lookup builds that scalar entry from the settings, 
 and reads a dictionary, with no JSON parse and no `stat` of a clone directory.
 
 This trunk is not always the entry whose namespace holds the repository's documents. That
-one is the first `repo_members` lists in the Repositories page's order: the entry on
-`master` or `main` first by namespace, else the newest release branch, else the first by
-name ([repositories with several branches](repository-branches.md)).
+one is `repo_host`'s, the first of the remote's entries in the Repositories page's order:
+the entry on `master` or `main` first by namespace, else the newest release branch, else
+the first by name ([repositories with several branches](repository-branches.md)).
 
 ## When a branch takes its trunk's readers
 

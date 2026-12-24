@@ -475,6 +475,7 @@ def test_the_journal_files() -> None:
         "388_github_links_gate.sql",
         "389_memory_schema_link.sql",
         "390_namespace_facet_person_grouping.sql",
+        "391_repo_host_per_remote_gate.sql",
     ]
 
 

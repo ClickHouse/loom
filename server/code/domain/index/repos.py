@@ -63,6 +63,7 @@ from server.code.domain.audience import AudienceGrantsError, parse_audience_gran
 from server.code.domain.index.remote import (
     AmbiguousHost,
     CredentialInUrl,
+    entry_tag,
     parse_remote,
     public_provider,
     repo_key,
@@ -1347,12 +1348,10 @@ def repo_members(
 ) -> list[RepoConfig]:
     """Every configured entry of `org` whose `repo` is `repo` as written, in the
     Repositories page's branch order: the trunk first, then the release branches newest
-    first, then the rest by name. The first is the repository's trunk, whose namespace
-    holds its documents, so every branch reads the same docs under the repository's own
-    access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries. The
-    trunk whose readers its branches take is chosen by who configured it instead
-    (`entry_index`), and may be another entry."""
+    first, then the rest by name. An entry that fetches the repository from another
+    remote (a fork) is one of them; the namespace that holds an entry's documents and
+    decision memories is `repo_host`'s. `entries` is one snapshot to read, default the
+    configured entries."""
     return sorted(
         (
             c
@@ -1361,3 +1360,15 @@ def repo_members(
         ),
         key=lambda c: (_trunk_rank(str(c.git_branch or "")), c.namespace),
     )
+
+
+def repo_host(cfg: RepoConfig, entries: Iterable[RepoConfig] | None = None) -> RepoConfig | None:
+    """The entry whose namespace holds the documents and decision memories of `cfg`'s
+    repository: the first of its `repo_members` whose remote has `cfg`'s repository id
+    (`entry_tag`), so its branches read one set under the repository's own access rules.
+    A fork under its original's name has another id, and so a host of its own. None when
+    no configured entry is of that remote. The trunk whose readers a branch takes is
+    chosen by who configured it instead (`entry_index`), and may be another entry."""
+    tag = entry_tag(cfg.git_remote, cfg.repo)
+    members = repo_members(cfg.org, cfg.repo, entries)
+    return next((c for c in members if entry_tag(c.git_remote, c.repo) == tag), None)

@@ -18,13 +18,14 @@ from typing import TYPE_CHECKING, Final, Literal
 from server.auth import reach
 from server.auth.authz import reads_for_wording
 from server.auth.fail_closed import note_answered_unverified
-from server.code.app.repo_scope import namespace_repo_tag, repo_names, trunk_namespace_of
+from server.code.app.repo_scope import namespace_repo_tag, repo_names
 from server.code.app.repos import known_readable_namespaces, repo_slug
 from server.code.domain.index.repos import (
     configured_repos,
     default_code_namespace,
     derived_once,
     repo_for_namespace,
+    repo_members,
 )
 from server.code.domain.scope import current_code_scope
 from server.core import limiter_errors, request_work
@@ -207,7 +208,7 @@ def _repositories(org: str, namespaces: Sequence[str]) -> tuple[ReadableRepo, ..
         names = repo_names(org)
         for ns in namespaces:
             _, trunk = names.get(namespace_repo_tag(org, ns), ("", ""))
-            trunk = trunk or trunk_namespace_of(org, ns)
+            trunk = _first_entry(org, trunk or ns)
             named[trunk] = trunk if trunk in readable else named.get(trunk, ns)
         found = [
             ReadableRepo(_repo_name(org, ns), ns, namespace_repo_tag(org, ns), _branch(org, ns))
@@ -266,7 +267,14 @@ async def _is_another(auth: AuthInfo | None, org: str, checkout: str, scoped: st
     if checkout == namespace_repo_tag(org, scoped):
         return False
     _, trunk = await _checkout_repo(auth, org, checkout)
-    return bool(trunk) and trunk != trunk_namespace_of(org, scoped)
+    return bool(trunk) and _first_entry(org, trunk) != _first_entry(org, scoped)
+
+
+def _first_entry(org: str, namespace: str) -> str:
+    """The namespace that stands for every entry of `namespace`'s `repo`, a fork's under
+    that name included; "" for no repository."""
+    cfg = repo_for_namespace(org, namespace)
+    return repo_members(org, cfg.repo)[0].namespace if cfg is not None else ""
 
 
 def _repo_name(org: str, namespace: str) -> str:

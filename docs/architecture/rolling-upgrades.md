@@ -18209,6 +18209,29 @@ in ClickHouse as before.
      `tests/unit/test_request_metrics.py` checks N's text; the mixed-version gate does
      not check this rule.
 
+771. **Each remote under one `repo` name hosts its own documents and decision memories**
+     (`391_repo_host_per_remote_gate.sql`, a gate with no statement;
+     `HOST_PER_REMOTE_MIGRATION` in `server/code/domain/index/repo_documents.py`): N takes
+     the host of an entry from the entries of its own remote (`repos.repo_host`), where
+     N-1 takes the first entry of the name for every remote. Every host of N-1 is a host
+     of N too. At a host N-1 does not know, N-1's ingest pass retires the documents the
+     pass wrote, so N's pass writes and retires nothing there until `machines.fleet_at`
+     says every live process runs the migration, whether the option was stored before the
+     rollout or by a `code.repo.set_documents` N answered during it. The first pass after
+     it brings the documents over. An unread fleet waits too. An entry N-1 takes for the
+     host asks nothing of the fleet. Nothing is moved: a decision N-1 wrote for one remote
+     in another's namespace stays and is read there, and the option stays with the entry
+     that holds it. While both builds serve, each reads and writes the decisions and file
+     rules of a remote N-1 does not host at its own host, `code.repo.set_documents` and
+     `code.repo.set_pr_decisions` are refused there by N-1, and the code links of that
+     remote's memories, whose `inputs_hash` holds the host, are made again by the build
+     that leads the link pass; a link the other build made is not served. PR decisions are
+     read back at such a host only for the merges N's PR history pass syncs, so turn
+     read-back on there after the rollout. After a rollback N-1's pass retires the
+     documents of such a host, and N brings them over again. `tests/unit/test_repo_documents.py`
+     checks the gate, `tests/integration/test_repo_documents.py` both orders of the two
+     namespaces; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
