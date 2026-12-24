@@ -515,7 +515,9 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     def receipts_count() -> tuple[str, dict[str, Any]]:
         ch = _StubCH(count=0)
         asyncio.run(
-            erasure_census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])
+            erasure_census.table_residue(
+                "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+            )
         )
         (sql, params), private = [c for c in ch.counts if "loom.read_receipts" in c[0]]
         assert private[1] == params and "loom.read_receipts_private" in private[0]
@@ -576,7 +578,7 @@ def test_a_users_census_counts_their_code_calls_up_to_the_second_the_erasure_was
     with erasure_mutations.recorded_scope(second.replace(microsecond=890000, tzinfo=UTC)):
         out = asyncio.run(
             erasure_census.table_residue(
-                "o", "user_id", "alice", ch=_Local(count=0), spellings=["alice"]
+                "o", "user_id", "alice", ch=_Local(count=0), contact_keys=[], spellings=["alice"]
             )
         )
     assert {t: out[t] for t in tables} == dict.fromkeys(tables, 2)
@@ -627,7 +629,12 @@ def test_a_users_receipt_counts_run_under_the_ddl_deadline(
     def by_user() -> tuple[set[float], set[float], set[float]]:
         step = deadlines(ledger_steps.delete_read_receipts_by_user, "o", ["alice"])
         census = deadlines(
-            erasure_census.table_residue, "o", "user_id", "alice", spellings=["alice"]
+            erasure_census.table_residue,
+            "o",
+            "user_id",
+            "alice",
+            spellings=["alice"],
+            contact_keys=[],
         )
         assert set(step) == tables and tables <= set(census)
         counted = late("user_id", "alice")

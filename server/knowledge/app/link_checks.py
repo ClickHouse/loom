@@ -310,7 +310,7 @@ async def _namespace_turn(
     fence: Cursor[list[list[Any]]] = Cursor(fence_key(org, ns), [], namespace=CURSOR_NS)
     await _finish_fence(org, ns, fence, counts)
     now_s = _now_s()
-    if await gaps.erasure_since(org, ns, int(now_s), None):
+    if await gaps.erasure_since(org, ns, int(now_s), None, links=True):
         counts.erasure_waits += 1
         return
     try:
@@ -589,24 +589,25 @@ def _rewrite(row: Mapping[str, Any], **change: Any) -> dict[str, Any]:
 async def _commit(t: _Turn, rows: Sequence[dict[str, Any]], started: int) -> None:
     """Insert `rows`, read by a page that started at `started`, behind the erasure fence,
     before the page's step writes its cursor. When an erasure that may have removed what
-    the page read began or ended since `started`, its step may have run before the
-    insert, so the rows whose link `item_links` no longer holds are deleted by key and
-    `_Fenced` ends the turn, each step's cursor where it was. The keys of the page's rows
-    are in the fence before its first insert, in one write (`fence_value`), so a turn cut
-    before a check has the namespace's next turn finish it (`_finish_fence`). A key whose
-    insert passed its check is withdrawn there only when its link is gone, and the
-    erasure that removed the link deletes its row too. A page with no rows asks too: no
-    cursor, which names the keys the page read, is written while an erasure that deletes
-    it may run."""
+    the page read began or ended since `started` (the namespace's, any user erasure of
+    the org, a speaker erasure whose entity step reaches the namespace), its step may
+    have run before the insert, so the rows whose link `item_links` no longer holds are
+    deleted by key and `_Fenced` ends the turn, each step's cursor where it was. The keys
+    of the page's rows are in the fence before its first insert, in one write
+    (`fence_value`), so a turn cut before a check has the namespace's next turn finish it
+    (`_finish_fence`). A key whose insert passed its check is withdrawn there only when
+    its link is gone, and the erasure that removed the link deletes its row too. A page
+    with no rows asks too: no cursor, which names the keys the page read, is written
+    while an erasure that deletes it may run."""
     if rows:
         await t.fence.write(fence_value(check_key(r) for r in rows))
         t.fence_written = True
     for part in batched(rows, CHECK_PAGE):
         await store.insert(part)
-        if await gaps.erasure_since(t.org, t.ns, started, None):
+        if await gaps.erasure_since(t.org, t.ns, started, None, links=True):
             await _withdraw(t.org, t.ns, [check_key(r) for r in part], t.counts)
             raise _Fenced
-    if not rows and await gaps.erasure_since(t.org, t.ns, started, None):
+    if not rows and await gaps.erasure_since(t.org, t.ns, started, None, links=True):
         raise _Fenced
 
 
