@@ -1158,15 +1158,15 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             draft_id=input.draft_id,
         )
     )
-    # Beside the mirrors' plan, which marks the call whatever answers; only a missing own
-    # document reads a copy from it. Under the Postgres authority both take a pooled
-    # connection, so the own document is read after the plan rather than hold a second one.
+    # Beside the plan, which is still awaited first: it marks the call whichever document
+    # answers. Under the Postgres authority both reads take a pooled connection, so they run
+    # in turn.
     own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     held_task: asyncio.Task[dict[str, HeldSet]] | None = None
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row = await (own_task or _ordinary_get_row(input))
-        row, output, mirrored = await _fetched(input, plan, row)
+        own = await own_task if own_task is not None else await _ordinary_get_row(input)
+        row, output, mirrored = await _fetched(input, plan, own)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
@@ -1341,9 +1341,9 @@ def _graph_room(
 
 
 async def _fetched(
-    input: KnowledgeGetInput, plan: ReadPlan, row: DocumentRow | None
+    input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
-    """The row `knowledge.get` answers and its output: `row`, the namespace's own document
+    """The row `knowledge.get` answers and its output: `own`, the namespace's own document
     (`_ordinary_get_row`), else, where a mirror is marked, the source's admitted copy; and
     whether it is a copy. With `fresh`, a copy is read from its source before it is retained
     or receipted, and one the source no longer lets its reader open answers as no document
@@ -1352,13 +1352,13 @@ async def _fetched(
     (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
-    if row is not None or not plan.marked:
-        if row is not None:
+    if own is not None or not plan.marked:
+        if own is not None:
             note_document(
-                input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
+                input.namespace, input.source_uri, revision=own.revision, doc_version=own.version
             )
-        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
-        return row, output, False
+        output = _get_output(own, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        return own, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
         return None, _get_output(None, input.source_uri), False

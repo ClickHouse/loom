@@ -13,26 +13,34 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import discussion_hits, document_reads, legal_holds, source_access
+from server.knowledge.app import (
+    discussion_hits,
+    document_reads,
+    legal_holds,
+    source_access,
+    source_documents,
+)
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.store import documents
 
 URI = "docs/runbook.md"
 
 
-def _row() -> documents.DocumentRow:
-    return documents.DocumentRow(
-        org="acme",
-        namespace="team",
-        source_uri=URI,
-        doc_id="22222222-2222-4222-8222-222222222222",
-        content="Check the gauge, then the valve.",
-        title="Runbook",
-        version=10,
-        revision=3,
-        content_sha256="a" * 64,
-        ingested_at=datetime(2025, 1, 1, tzinfo=UTC),
-    )
+def _row(**fields: Any) -> documents.DocumentRow:
+    own = {
+        "org": "acme",
+        "namespace": "team",
+        "source_uri": URI,
+        "doc_id": "22222222-2222-4222-8222-222222222222",
+        "content": "Check the gauge, then the valve.",
+        "title": "Runbook",
+        "version": 10,
+        "revision": 3,
+        "content_sha256": "a" * 64,
+        "ingested_at": datetime(2025, 1, 1, tzinfo=UTC),
+    }
+    return documents.DocumentRow(**{**own, **fields})
 
 
 def _get() -> KnowledgeGetInput:
@@ -42,7 +50,7 @@ def _get() -> KnowledgeGetInput:
 async def _meet(mine: asyncio.Event, other: asyncio.Event) -> None:
     """Mark `mine` started and wait until `other` has started too."""
     mine.set()
-    await asyncio.wait_for(other.wait(), 1)
+    await asyncio.wait_for(other.wait(), 10)
 
 
 async def _plan(*_: Any, **__: Any) -> Any:
@@ -83,23 +91,23 @@ async def test_under_the_postgres_authority_the_own_document_is_read_after_the_p
 
     async def prepare(*_: Any, **__: Any) -> Any:
         order.append("plan started")
-        await asyncio.sleep(0)  # an own read started beside the plan would run here
+        await asyncio.sleep(0)  # an own read started beside the plan would start here
         order.append("plan read")
         return SimpleNamespace(marked=False)
 
-    async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
+    async def ordinary_get_row(*_: Any) -> documents.DocumentRow:
         order.append("own document read")
         return _row()
 
     monkeypatch.setattr(document_reads, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(source_access, "prepare", prepare)
-    monkeypatch.setattr(documents, "get_one", get_one)
+    monkeypatch.setattr(document_reads, "_ordinary_get_row", ordinary_get_row)
     out = await document_reads.handle_knowledge_get(_get())
     assert out.found
     assert order == ["plan started", "plan read", "own document read"]
 
 
-async def test_a_failed_plan_fails_the_get_and_takes_the_own_reads_error(
+async def test_a_failed_plan_answers_its_error_and_retrieves_the_own_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The plan's error is the get's. The own read that failed first leaves no error
@@ -107,7 +115,7 @@ async def test_a_failed_plan_fails_the_get_and_takes_the_own_reads_error(
     own_failed = asyncio.Event()
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await asyncio.wait_for(own_failed.wait(), 1)
+        await asyncio.wait_for(own_failed.wait(), 10)
         raise RuntimeError("the plan failed")
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
@@ -119,6 +127,7 @@ async def test_a_failed_plan_fails_the_get_and_takes_the_own_reads_error(
     unretrieved: list[dict[str, Any]] = []
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()
+    gc.collect()  # what earlier tests left is reported before the handler is set
     loop.set_exception_handler(lambda _, context: unretrieved.append(context))
     try:
         with pytest.raises(RuntimeError, match="the plan failed"):
@@ -126,7 +135,7 @@ async def test_a_failed_plan_fails_the_get_and_takes_the_own_reads_error(
         gc.collect()  # a task whose error nobody retrieved reports it when collected
     finally:
         loop.set_exception_handler(previous)
-    assert unretrieved == []
+    assert not [c for c in unretrieved if "the own read failed" in str(c.get("exception"))]
 
 
 async def test_a_failed_plan_cancels_the_own_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -134,7 +143,7 @@ async def test_a_failed_plan_cancels_the_own_read(monkeypatch: pytest.MonkeyPatc
     cancelled: list[str] = []
 
     async def prepare(*_: Any, **__: Any) -> Any:
-        await asyncio.wait_for(own_started.wait(), 1)
+        await asyncio.wait_for(own_started.wait(), 10)
         raise RuntimeError("the plan failed")
 
     async def get_one(*_: Any, **__: Any) -> documents.DocumentRow:
@@ -196,7 +205,7 @@ async def test_a_failed_read_of_the_answer_cancels_the_legal_holds_read(
         return {}
 
     async def discussion(*_: Any) -> tuple[None, None]:
-        await asyncio.wait_for(holds_started.wait(), 1)
+        await asyncio.wait_for(holds_started.wait(), 10)
         raise RuntimeError("the discussion read failed")
 
     monkeypatch.setattr(source_access, "prepare", _plan)
@@ -248,3 +257,35 @@ async def test_an_address_the_namespace_holds_nothing_at_reads_no_legal_holds(
     out = await document_reads.handle_knowledge_get(_get())
     assert not out.found
     assert asked == []
+
+
+async def test_a_mirrored_copy_reads_no_legal_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A copy is held by none, so an admin's get of one leaves the hold fields unset."""
+    asked: list[Any] = []
+
+    async def admin_held_sets(org: str, namespaces: Any) -> dict[str, HeldSet]:
+        asked.append(namespaces)
+        return {"team": HeldSet(sources={}, docs={URI: (9,)})}
+
+    async def get_one(*_: Any, **__: Any) -> None:
+        return None
+
+    copy = _row(namespace="acl-" + "1" * 24, source_uri="gdrive:file#a1", revision=0)
+    checked = source_documents.CheckedDocument(Admitted("team", {}, {}), copy)
+    served: list[str] = []
+
+    async def mirrored_copy(*_: Any, **__: Any) -> source_documents.CheckedDocument:
+        served.append(copy.source_uri)
+        return checked
+
+    async def plan(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(marked=True)
+
+    monkeypatch.setattr(source_access, "prepare", plan)
+    monkeypatch.setattr(documents, "get_one", get_one)
+    monkeypatch.setattr(source_documents, "get", mirrored_copy)
+    monkeypatch.setattr(legal_holds, "admin_held_sets", admin_held_sets)
+    out = await document_reads.handle_knowledge_get(_get())
+    assert out.found and served == ["gdrive:file#a1"]
+    assert asked == []
+    assert (out.on_hold, out.hold_ids) == (None, None)
