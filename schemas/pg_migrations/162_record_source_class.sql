@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/404_record_turn_source_class.sql under the
+-- The Postgres half of schemas/migrations/405_record_turn_source_class.sql under the
 -- Postgres memory authority: the class of a head's record text, as
 -- loom.memory_records stores it; '' for a head a build before it wrote, which a read
 -- names `imported` (server/memory/store/pg_records.py).

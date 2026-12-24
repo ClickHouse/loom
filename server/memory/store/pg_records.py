@@ -375,7 +375,7 @@ async def writer_head_keys(
 PER_WRITER = frozenset(KINDS[kind].schema for kind in NON_DECISION_KINDS)
 
 # A head's columns, as a write binds them and a read selects them; `source_class` is ''
-# on a head a build before schemas/pg_migrations/161_record_source_class.sql wrote.
+# on a head a build before schemas/pg_migrations/162_record_source_class.sql wrote.
 _HEAD = (
     "org",
     "namespace",
