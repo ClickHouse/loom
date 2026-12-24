@@ -101,14 +101,14 @@ async function session(t, serve) {
   return { dir, tmp, env, entry, sha, seed, index, requests, answered, ask, compact: () => run("PreCompact", {}) };
 }
 
-/** The environment of a git that runs `first` before each `git status`, `search` before each
- *  `git grep` and `remote` before each `git remote`, and the file that lists what it was
- *  called with. */
-function slowGit(t, first, search = ":", remote = ":") {
+/** The environment of a git that runs the shell command `status` before each `git status`,
+ *  `grep` before each `git grep` and `branch` before each `git symbolic-ref`, and the file
+ *  that lists what it was called with. */
+function slowGit(t, { status = ":", grep = ":", branch = ":" } = {}) {
   const bin = temp(t, "loom-note-bin-");
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const calls = path.join(bin, "calls");
-  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${first} ;; *" grep "*) ${search} ;; *" remote "*) ${remote} ;; esac\nexec "${real}" "$@"\n`;
+  const script = `#!/bin/sh\necho "$*" >> "${calls}"\ncase " $* " in *" status "*) ${status} ;; *" grep "*) ${grep} ;; *" symbolic-ref "*) ${branch} ;; esac\nexec "${real}" "$@"\n`;
   fs.writeFileSync(path.join(bin, "git"), script, { mode: 0o755 });
   return { env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` }, calls };
 }
@@ -236,7 +236,7 @@ test("a git status that does not end gives the compare line once, and after two 
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, tmp, ask, compact } = await session(t);
-  const { env, calls } = slowGit(t, "exec sleep 20");
+  const { env, calls } = slowGit(t, { status: "exec sleep 20" });
   write(dir, "a.py", "a = 2\n");
   assert.equal(await ask(["a.py"], { env }), CANNOT_COMPARE);
   await compact();
@@ -466,10 +466,13 @@ test("an older server, a refusal and a slow server leave the note, inside 2.5 se
 test("the git calls for a request's headers count as its time, so a slow server leaves the note", {
   skip: process.platform === "win32",
 }, async (t) => {
-  const { dir, ask } = await session(t, () => new Promise(() => {}));
+  const { dir, requests, ask } = await session(t, () => new Promise(() => {}));
+  git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, ":", ":", "sleep 0.6").env };
+  // The headers alone name the branch.
+  const env = { ...SEND, ...slowGit(t, { branch: "sleep 0.6" }).env };
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
+  assert.equal(requests.length, 1, "the server was asked");
 });
 
 test("a server slow to list what changed takes no line that git alone gives, and does not count as a slow git", {
@@ -482,7 +485,8 @@ test("a server slow to list what changed takes no line that git alone gives, and
     return as_of ? new Promise(() => {}) : { as_of: NOWHERE };
   });
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, `[ ! -e "${path.join(tmp, "asked")}" ] || exec sleep 20`).env };
+  const status = `[ ! -e "${path.join(tmp, "asked")}" ] || exec sleep 20`;
+  const env = { ...SEND, ...slowGit(t, { status }).env };
   const body = { as_of: { commit: NOWHERE.slice(0, 9) } };
   assert.equal(await ask(["a.py"], { body, env }), `${NEWER("a.py")}\n${CANNOT_COMPARE}`);
   assert.deepEqual(
@@ -500,7 +504,7 @@ test("a search for consent that does not end takes no line that git alone gives"
 }, async (t) => {
   const { dir, tmp, requests, ask } = await session(t, () => UNCHANGED);
   write(dir, "a.py", "a = 2\n");
-  const env = { ...SEND, ...slowGit(t, "sleep 1", "exec sleep 20").env };
+  const env = { ...SEND, ...slowGit(t, { status: "sleep 1", grep: "exec sleep 20" }).env };
   assert.equal(await ask(["a.py"], { env }), NEWER("a.py"));
   assert.equal(keptState(tmp).state.slow, 0);
   assert.deepEqual(requests, []);
@@ -510,7 +514,7 @@ test("the settings of the repository are searched only where a changed file coul
   skip: process.platform === "win32",
 }, async (t) => {
   const { dir, requests, ask } = await session(t, () => UNCHANGED);
-  const { env: slow, calls } = slowGit(t, ":");
+  const { env: slow, calls } = slowGit(t);
   const env = { ...SEND, ...slow };
   const searched = () => / grep /.test(` ${fs.readFileSync(calls, "utf8").replaceAll("\n", " \n ")}`);
   const outline = (file) => ask([], { tool: "outline", input: { path: file }, body: { path: file }, env });
