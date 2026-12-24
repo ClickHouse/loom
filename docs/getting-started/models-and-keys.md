@@ -89,7 +89,8 @@ Choose your LLM and embedding provider, enter their model IDs and API keys, then
 **Test & apply**. With a local LLM, a blank list of verification models disables capture
 verification. The [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) runs on
 its own model, not on the LLM you save, and over an environment that names no real LLM, as
-the stock `.env` does, a save leaves it off and health says so.
+the stock `.env` does, a save leaves it off, and health says so unless the LLM you save
+is local.
 Saved dashboard settings override the environment and are encrypted in ClickHouse.
 **No Docker restart or Compose command is needed.** Key and LLM updates apply live;
 embedding changes start the rebuild described below. **Use environment
@@ -462,7 +463,7 @@ model, `gpt-6.1-sol`:
   say so. `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` turns it off.
 - **With the LLM saved in Models & keys over the stock `LOOM_LLM_PROVIDER=fake`**, it is
   off until `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=true` is in the environment and the
-  server is restarted.
+  server is [recreated](#environment-changes-on-one-server) (a native server: restarted).
 
 To try another judge, first set `default_conflict_policy` to `manual_review`, and keep
 `captured_conflict_policy` at `manual_review`, in **every** namespace whose memories

@@ -49,6 +49,9 @@ VERIFIER_MESSAGE = (
 CHECK_FIRST = ", so check another model on your own memories first."
 NOT_A_LOCAL_JUDGE = ": a small local model is not a safe judge of that."
 
+# The two environments that name no real LLM: the stock `fake`, and one that names none.
+NO_REAL_LLM = pytest.mark.parametrize("environment", [{"llm_provider": "fake"}, {}])
+
 
 def _environment(keys: tuple[str, ...] = (), **settings: Any) -> list[JobProblem]:
     """The problems of a server whose environment sets `settings` and the keys of `keys`."""
@@ -216,7 +219,7 @@ def test_under_a_local_llm_the_jobs_that_remove_memories_are_turned_off_not_move
     assert "small" not in resolver.fix + verifier.fix
 
 
-@pytest.mark.parametrize("environment", [{"llm_provider": "fake"}, {}])
+@NO_REAL_LLM
 def test_an_llm_saved_over_no_real_one_names_the_resolver_it_leaves_off(
     saved: Callable[..., Settings], environment: dict[str, Any]
 ) -> None:
@@ -238,24 +241,25 @@ def test_an_llm_saved_over_no_real_one_names_the_resolver_it_leaves_off(
     )
 
 
+@NO_REAL_LLM
 def test_the_resolvers_switch_set_by_hand_is_never_named_left_off(
-    saved: Callable[..., Settings],
+    saved: Callable[..., Settings], environment: dict[str, Any]
 ) -> None:
-    fake = {"llm_provider": "fake"}
-    off = {**fake, "memory_conflict_resolver_enabled": False}
-    on = {**fake, "memory_conflict_resolver_enabled": True}
+    off = {**environment, "memory_conflict_resolver_enabled": False}
+    on = {**environment, "memory_conflict_resolver_enabled": True}
     assert _graded(saved("anthropic", ("anthropic",), **off)) == []
     assert _named(_graded(saved("anthropic", ("anthropic",), **on))) == {RESOLVER: "warn"}
     assert _graded(saved("openai", ("openai",), **on)) == []
 
 
-def test_over_fake_a_local_llm_an_embedder_alone_and_a_reset_name_nothing(
-    saved: Callable[..., Settings],
+@NO_REAL_LLM
+def test_a_local_llm_an_embedder_alone_and_a_reset_name_nothing_over_no_real_llm(
+    saved: Callable[..., Settings], environment: dict[str, Any]
 ) -> None:
     # A local LLM is no judge for the resolver, an OpenAI key saved for the embedder or not.
-    assert _graded(saved("local", ("openai",), llm_provider="fake")) == []
-    assert _graded(saved(keys=("openai",), llm_provider="fake")) == []
-    reset = saved("anthropic", ("anthropic",), llm_provider="fake")
+    assert _graded(saved("local", ("openai",), **environment)) == []
+    assert _graded(saved(keys=("openai",), **environment)) == []
+    reset = saved("anthropic", ("anthropic",), **environment)
     assert _named(_graded(reset)) == {LEFT_OFF: "warn"}
     runtime.apply_environment_configuration()
     assert _graded(reset) == []

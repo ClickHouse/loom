@@ -662,8 +662,8 @@ With `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED` on (the default wherever neither
 `LOOM_LLM_PROVIDER` nor the provider of `LOOM_CONFLICT_RESOLVER_MODEL` is `fake` or
 `none`, and over `none` by the same rule once an LLM saved in Models & keys is in force,
 which does not set `LOOM_CONFLICT_RESOLVER_MODEL`; over any other environment that names
-no real LLM a saved one leaves it off, and health lists `conflict_resolver_off`), a
-leader-only worker judges each write
+no real LLM a saved one leaves it off, and health lists `conflict_resolver_off` unless
+the saved one is local), a leader-only worker judges each write
 but a `definition` that has a live peer of its type at cosine 0.60 or more, or was flagged
 `conflicted`, against up to eight such peers in one call to `LOOM_CONFLICT_RESOLVER_MODEL`
 (`gpt-6.1-sol`). Per pair:

@@ -1334,8 +1334,9 @@ sets `none`, the switch follows the LLM a Models & keys configuration applies
 (`Settings.follow_llm_configuration`) and goes back with a reset to the environment or a
 save that keeps the environment's LLM (**No LLM (server environment)**), which leaves
 `none` in force; over any other environment it keeps the answer it had at load. Over `fake`
-that is off, where health lists it (`Settings.conflict_resolver_left_off`): a save does
-not turn it on, since billed calls and automatic retirement would start unasked. The
+that is off, where health lists it once a hosted LLM is saved
+(`Settings.conflict_resolver_left_off`): a save does not turn it on, since billed calls
+and automatic retirement would start unasked. The
 switch over `none` follows by the load's rule, which reads the providers of the LLM and
 of `LOOM_CONFLICT_RESOLVER_MODEL` and no key, and the judge stays that model, which a
 configuration does not set: once a saved LLM is in force over `none`, writes are marked
