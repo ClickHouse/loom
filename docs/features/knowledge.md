@@ -1650,10 +1650,9 @@ Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
 [`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
 source worker's own registration takes only `paused`, its card and its secret policy and
-allow patterns. Any other change is refused: with the field's
-own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
-example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
-refuse the source. The design is in
+allow patterns. Any other change is refused: with the field's own refusal where one
+answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
+`SOURCE_WORKER_OWNED`, as the other source operations refuse the source. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -3533,8 +3532,10 @@ server of the deployment reads it (503 `rollout_incomplete` until then).
   another record lists the address now.
 - A mirrored source reads that evidence for its group entries once its admin declares
   `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
-  dashboard shows it under Group evidence. A dry run (`dry_run=true`) lists the 100 most
-  named of the matches between the group entries the source's copies name and the
+  dashboard shows it under Group evidence. A source assigned to a worker changes only for
+  the subject that assigned it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own
+  registration answers `SOURCE_WORKER_OWNED`. A dry run (`dry_run=true`) lists the 100
+  most named of the matches between the group entries the source's copies name and the
   directory's groups, the copies naming each entry and the members the directory adds
   beyond the source's own evidence, and counts every match in `groups_matched`, since the
   confirm admits them all; an entry that matches two groups counts twice. The confirm
