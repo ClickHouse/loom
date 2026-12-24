@@ -830,6 +830,8 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "valid_at": datetime(2026, 9, 12),
         "valid_to": None,
         "expires_at": None,
+        "recheck_at": None,
+        "recheck_after_seconds": 0,
         "tombstoned_at": None,
         "invalid_at": None,
         "redacted_at": None,
