@@ -114,7 +114,7 @@ _UNDO_STALE = (
     "the undo preview expired or no longer matches; run the undo dry run again and confirm "
     "its preview_sha256"
 )
-# Not a setting: publication to ClickHouse runs within seconds of a write.
+# not a setting: publication to ClickHouse runs within seconds of a write
 PUBLICATION_RETRY_S: Final = 30
 # The org's claim, which serializes the cap check and a new job's insert across the org's
 # namespaces.

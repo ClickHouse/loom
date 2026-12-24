@@ -2422,6 +2422,22 @@ administrator and a platform administrator, and stays off until both fields hold
 never shows the item's title or text, and changing either field clears the answer. A
 server that does not explain access yet says so and shows no answer.
 
+In **Jobs**, a Slack source's history imports show under **History import of** the
+source's name. The newest one's state is a status line, followed by the error it ended on
+and what to do about it, or why it waits. Below come its job id with **Copy job id**, its
+figures and who confirmed it. The figures are the preview's before the import starts
+("Will write 120 documents"), and the written count against the preview's as it rises; a
+job that ended before its import started, such as one stopped while queued, shows what its
+preview would have written. Skipped messages and day files never read are listed per
+reason, with the channels the source does not read live and those that changed since the
+preview. A preview waiting for its confirmation shows its **Confirm by** time and the
+command that confirms it, with **Copy the confirm command**: the dashboard does not import
+or confirm one, the command line that uploaded the export does. **Stop import**
+(**Discard preview** for a preview) asks first; **Undo import**, on the newest import that
+wrote documents while no job is open, counts what an undo would remove and then asks for
+the source's name. Up to four earlier jobs follow, one line each, and the details are read
+again every 15 seconds while a job is open.
+
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Assigned to me** filters, and a marked document opens on its text with a
 callout above each marked section. A row a live document replaces names it (**Replaced

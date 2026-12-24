@@ -68,9 +68,11 @@ from server.tracker.domain.store_loom import EDGE_TYPE, ITEM_TABLE, Family, Stor
 
 logger = logging.getLogger(__name__)
 
-# Refs one link read starts from, and the edges a reader call answers at most. Not
-# settings: the edge readers' own caps.
+# Refs one link read starts from.
 REFS_PER_READ: Final = 64
+# The edges a reader call answers at most.
+# not a setting: an external binding's `edges_from` answers at most as many (its
+# statement's LIMIT), and a binding on Loom's store serves the same contract
 EDGES_MAX: Final = 2000
 # The characters of the query a similar search sends: the item's title and body, the
 # caller's text and frames. Not a setting: the delegation's own bound.

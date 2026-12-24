@@ -18987,6 +18987,27 @@ in ClickHouse as before.
      `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+794. **The byte step of a user's erasure keeps each original that an open ingestion job
+     of another writer names as its file, its transcript or its artifact**
+     (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
+     N's byte step, in a user's erasure and in a user's release runner under its filter,
+     reads for each open ingestion job of another writer in the org the file it was
+     uploaded with, the transcript it reads and the artifact it stored: under the
+     ClickHouse authority in the statement that reads the user's own originals, under
+     the Postgres authority in the one Postgres statement of each batch. An original
+     such a job names in its namespace is in no batch: its objects, its catalog rows and
+     its bytes rows stay. The user's upload record of it goes in an erasure with no hold,
+     as every upload record of the user's does, and under a filter where the filter takes
+     it. A server of N-1 reads the file alone. Both builds read columns and JSON keys both
+     write, and a job row with no transcript or artifact key names none of that kind. A
+     rollback needs no step of its own.
+     `tests/unit/test_legal_holds_local_ch.py`,
+     `tests/unit/test_document_object_store.py`,
+     `tests/integration/test_knowledge_pg_jobs.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

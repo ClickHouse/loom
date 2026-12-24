@@ -13370,7 +13370,7 @@ export interface ArchiveChannelCountOut {
   name?: string;
   /** Why the channel imports nothing (a skip reason); '' when it imports. */
   reason?: string;
-  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, stopped, capped, overlap); '' othe */
+  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, reading, stopped, follow_capped, o */
   live_status?: string;
   /** Messages read in the channel's day files. */
   messages?: number;
