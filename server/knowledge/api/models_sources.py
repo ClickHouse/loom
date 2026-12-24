@@ -654,6 +654,11 @@ def _reason(default: str) -> Any:
     return Field(None, description=f"Why: privacy, legal, quality or other; default {default}.")
 
 
+# A requester the audit row holds as a keyed hash when it is an email address
+# (`removal_audit.requester_hmac`), so the ledger keeps nothing of it.
+_KeyedRequester = Annotated[str, LEDGER_HIDDEN]
+
+
 def _requester() -> Any:
     return Field(
         "",
@@ -807,7 +812,9 @@ class KnowledgeSourceSetRulesInput(PerItemInput, AudienceInput):
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
     name: str = Field(..., description="The source name.")
-    add: list[RuleInput] = Field(
+    # A document rule's requester address the audit row holds as a keyed hash
+    # (`removal_audit.requester_hmac`): the ledger keeps nothing of the rules.
+    add: Annotated[list[RuleInput], LEDGER_HIDDEN] = Field(
         default_factory=list,
         max_length=MAX_RULE_CHANGES,
         description="Rules to add, at most 20; default none.",
@@ -3718,7 +3725,7 @@ class KnowledgeSourceRemoveInput(BaseModel):
     )
     # With `delete_documents` alone (`needs_delete_documents` otherwise).
     reason: Reason | None = _reason("privacy, with delete_documents only")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceRemoveOutput(BaseModel):
@@ -3780,7 +3787,7 @@ class KnowledgeSourceExcludeInput(BaseModel):
         "document rule (knowledge.source.set_rules) with its dry run and confirm.",
     )
     reason: Reason | None = _reason("other")
-    requester: str = _requester()
+    requester: _KeyedRequester = _requester()
 
 
 class KnowledgeSourceExcludeOutput(BaseModel):

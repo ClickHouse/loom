@@ -282,8 +282,8 @@ _NAMING_SUFFIXES = (
     "_by",
 )
 # Parts of a field name that mark a credential, which can end in a naming suffix
-# (`refresh_token_id`, `db_password_id`): such a field is hashed whatever its suffix. A
-# bare `key` is not one (memory ops address rows by `key`), nor `tokens` (`*_tokens`
+# (`refresh_token_id`, `db_password_id`): such a field keeps its length alone whatever its
+# suffix. A bare `key` is not one (memory ops address rows by `key`), nor `tokens` (`*_tokens`
 # count model tokens); `_CREDENTIAL_KEYS` names the `*_key` compounds that are.
 _CREDENTIAL_WORDS = frozenset(
     {
@@ -351,7 +351,7 @@ def is_vocabulary(annotation: Any) -> bool:
 def _is_number_or_time(annotation: Any) -> bool:
     """True for an int, float, bool, datetime or date annotation, alone or inside
     Optional/Union (a lock's `until`, a `valid_at`). A number in a field typed `Any` (a
-    memory value) is content, and is hashed."""
+    memory value) is content, and keeps its length alone."""
     if annotation in (int, float, bool, datetime, date):
         return True
     if get_origin(annotation) in (Union, UnionType):
@@ -454,11 +454,8 @@ def named_url(value: Any) -> Any:
     return _kept(urlunsplit((scheme, host_port, parts.path, "", "")))
 
 
-def _shape(
-    model: type[BaseModel], dumped: dict[str, Any], *, hashed: bool = True
-) -> dict[str, Any]:
-    """`dumped`, a dump of `model`, as `input_subject` keeps it; with `hashed` False, a
-    value it would hash is kept as its length alone."""
+def _shape(model: type[BaseModel], dumped: dict[str, Any]) -> dict[str, Any]:
+    """`dumped`, a dump of `model`, as `input_subject` keeps it."""
     fields = model.model_fields
     subject: dict[str, Any] = {}
     for name, value in dumped.items():
@@ -467,11 +464,11 @@ def _shape(
         # A field named for a SHA-256 (`if_match_sha256`, `approved_sha256`) holds a hash
         # of a stored text, which a reader who guesses the text computes too.
         withheld = names_a_hash(name) or (field is not None and _withholds(field))
-        # A nested model is shaped field by field, a withheld one with no hash; a free-form
-        # dict (a record's fields) has no model and is hashed whole below.
+        # A nested model is shaped field by field; a free-form dict (a record's fields) has
+        # no model and keeps its length below.
         nested = _nested_model(annotation)
         if nested is not None and isinstance(value, dict):
-            subject[name] = _shape(nested, value, hashed=hashed and not withheld)
+            subject[name] = _shape(nested, value)
             continue
         keep = value in (None, "", [], {}) or (
             not withheld
@@ -484,14 +481,7 @@ def _shape(
                 or (annotation is not None and is_vocabulary(annotation))
             )
         )
-        if keep:
-            subject[name] = value
-        elif hashed and not withheld:
-            # An entry's hash (`conflicts.bulk_accept`'s `items[].memory_sha256`) would
-            # stay inside the digest of the list that holds it.
-            subject[name] = digest(hashes_as_lengths(value))
-        else:
-            subject[name] = {"chars": _chars(value)}
+        subject[name] = value if keep else {"chars": _chars(value)}
     return subject
 
 
@@ -506,7 +496,7 @@ def names_a_hash(name: Any) -> bool:
 def hashes_as_lengths(value: Any) -> Any:
     """`value` with what each key that `names_a_hash` holds, at any depth of its objects
     and lists, as its length alone when not empty: for a subject an op builds from its
-    input itself, and for a value `input_subject` hashes."""
+    input itself."""
     if isinstance(value, dict):
         return {
             key: {"chars": _chars(item)}
@@ -528,12 +518,13 @@ def _withholds(field: FieldInfo) -> bool:
 def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     """The audit subject of a validated op input that declares no `audit_subject`. Kept as
     sent: empty values, numbers, booleans, dates and times, Literal or Enum values, and
-    naming fields not named as a credential. A nested model is shaped by the same rule.
-    Every other value (a free-form dict included) becomes its SHA-256 and length, but in a
-    field marked `LedgerWithheld`, whatever was sent: there it becomes its length alone,
-    and so does the field itself unless it holds a model, since an unkeyed hash of a short
-    secret confirms a guess of it. A field named for a SHA-256 (`names_a_hash`) keeps its
-    length alone too, at any depth: it holds such a hash already."""
+    naming fields not named as a credential, except in a field marked `LedgerWithheld`
+    that holds no model. A nested model, in a marked field too, is shaped field by field
+    by the same rule. Every other value (a text, a list, a free-form dict, a credential)
+    keeps its length alone, never a hash: any viewer of the namespace reads the row
+    (`audit.list`), and an unkeyed hash of a short text confirms a guess of it, such as a
+    `high` memory's text a writer searched for. A field named for a SHA-256
+    (`names_a_hash`), which holds such a hash already, keeps its length alone too."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 

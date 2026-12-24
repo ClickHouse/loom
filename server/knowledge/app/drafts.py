@@ -16,7 +16,6 @@ row is written before the store.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -1407,7 +1406,8 @@ async def _record(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> None:
     """The decision's audit row, written before the store: a decision without its record
-    does not happen. Names, numbers and hashes: the note as its hash and length."""
+    does not happen. Names, numbers and the draft's hash: the note as its length alone,
+    since a hash of a short note confirms a guess of it."""
     await audit.emit_strict(
         "knowledge.draft_decide",
         org=input.org,
@@ -1423,7 +1423,6 @@ async def _record(
             "author_session": draft.session_id,
             "token_creator": draft.token_creator,
             "channel": channel,
-            "note_sha256": hashlib.sha256(input.note.encode()).hexdigest() if input.note else "",
             "note_chars": len(input.note),
             "single_user": bool(single_user_person()),
         },

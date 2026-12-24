@@ -25220,7 +25220,7 @@ class QueryGroup(TypedDict, total=False):
 
 
 class QueryAggregate(TypedDict, total=False):
-    fn: Required[Literal["count", "count_distinct", "sum", "avg", "min", "max"]]
+    fn: Required[Literal["count", "count_distinct", "sum", "avg", "min", "max", "p50", "p95"]]
     column: NotRequired[Optional["QueryColumn"]]
     name: Required[str]
 
@@ -25272,6 +25272,8 @@ class QueryReceipt(TypedDict, total=False):
     plan: Required[dict[str, Any]]
     sql: Required[str]
     params: Required[dict[str, str]]
+    coverage: NotRequired[Optional[dict[str, float]]]
+    items: NotRequired[Optional[int]]
 
 
 class QuerySnapshot(TypedDict, total=False):

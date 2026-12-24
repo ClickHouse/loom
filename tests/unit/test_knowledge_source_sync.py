@@ -6178,6 +6178,31 @@ def test_a_hold_placed_during_a_rolling_turn_keeps_the_versions_below_and_leaves
     assert r.purges == [] and _detail(world)["rolling_purge_below"] == {}
 
 
+def test_a_hold_placed_on_one_address_of_a_rolling_purge_leaves_the_other_purged(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read before a rolling turn's purge takes the addresses a hold covers out of it,
+    and the rest of the purge goes on: the purge names the other address alone, below its
+    own head, and both leave the queue."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.revisions[DOC2] = 2  # its head one revision past doc1's: each floor is its own
+    turn_holds = source_sync.turn_holds
+
+    async def _then_held(src: KnowledgeSource, turn: Any) -> HeldSet | None:
+        held = await turn_holds(src, turn)
+        r.held = {DOC1}  # placed once the turn has its own set
+        return held
+
+    monkeypatch.setattr(source_sync, "turn_holds", _then_held)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.held == {DOC1} and r.revisions == {DOC1: 2, DOC2: 3}
+    assert r.purges == [{"uris": [DOC2], "below": {DOC2: 3}, "vectors": "window"}]
+    assert _detail(world)["rolling_purge_below"] == {}
+
+
 def test_holds_unread_beside_a_rolling_purge_keep_the_queue(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

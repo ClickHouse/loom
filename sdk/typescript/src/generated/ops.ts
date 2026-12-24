@@ -11411,7 +11411,7 @@ export interface QueryGroup {
 }
 
 export interface QueryAggregate {
-  fn: "count" | "count_distinct" | "sum" | "avg" | "min" | "max";
+  fn: "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "p50" | "p95";
   column?: QueryColumn | null;
   name: string;
 }
@@ -11451,6 +11451,8 @@ export interface QueryReceipt {
   plan: Record<string, unknown>;
   sql: string;
   params: Record<string, string>;
+  coverage?: Record<string, number> | null;
+  items?: number | null;
 }
 
 export interface QuerySnapshot {

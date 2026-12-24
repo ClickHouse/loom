@@ -1161,7 +1161,8 @@ _CENSUS: tuple[Substrate, ...] = (
 #                                       namespace-axis census tables, whose user rows
 #                                       the step counts again itself before the user's
 #                                       rows go.
-#   agent_events.scrub               — identity scrubbed, rows kept for cost;
+#   agent_events.scrub               — identity and what each call addressed
+#                                       rewritten, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
@@ -1578,8 +1579,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
-        "principals and vocabulary values, and holds other text only as a SHA-256 and "
-        "length (`audit.input_subject`)."
+        "principals and vocabulary values, and a row built from an op's input holds other "
+        "text as its length alone (`audit.input_subject`)."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

@@ -21,14 +21,16 @@ from server.memory.app import write as write_mod
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.handlers import handle_memory_pin
 from server.memory.app.move import handle_memory_move
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import PROPOSED_TAG
+from server.memory.domain.protection import PEOPLE
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_lineage,
     set_request_repo,
 )
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_candidates import PinnedHolder
 from server.observability import invocation
@@ -302,11 +304,12 @@ async def test_a_restatement_narrows_and_never_widens(store: MemoryStore) -> Non
 
 
 @pytest.fixture
-def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Another agent's pinned memory holds `KEY` with another text in one scope."""
 
-    def hold(scope_id: str) -> None:
-        pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha256_value("Run it once."), own=False)
+    def hold(scope_id: str, **held: Any) -> None:
+        sha = sha256_value("Run it once.")
+        pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha, own=False, **held)
 
         async def holders(
             _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str], **_: Any
@@ -321,7 +324,7 @@ def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
 @pytest.mark.pinned_holders
 @pytest.mark.usefixtures("on_branch")
 async def test_a_repeat_meets_the_pin_of_the_scope_it_keeps(
-    store: MemoryStore, pin_elsewhere: Callable[[str], None]
+    store: MemoryStore, pin_elsewhere: Callable[..., None]
 ) -> None:
     pin_elsewhere("everywhere")
     await _set(only_for="branch")
@@ -477,6 +480,8 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
 
 
 @pytest.mark.pinned_holders
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize("say", [{}, {"only_for": "branch"}], ids=["no-scope", "no-branch-named"])
 @pytest.mark.parametrize(
     ("status", "scope_id", "written"),
     [
@@ -487,16 +492,31 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
 )
 async def test_a_bulk_repeat_meets_the_pin_of_the_scope_it_keeps(
     bulk_ch: StubCH,
-    pin_elsewhere: Callable[[str], None],
+    pin_elsewhere: Callable[..., None],
+    say: dict[str, Any],
     status: str,
     scope_id: str,
     written: list[list[str]],
 ) -> None:
     pin_elsewhere(scope_id)
     _store_row(bulk_ch, BRANCH, status=status)
-    out = await handle_memory_bulk_set(_bulk(_entry(sensitivity="medium")))
+    out = await handle_memory_bulk_set(_bulk(_entry(sensitivity="medium", **say)))
     assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == written
     assert out.skipped_pinned == ([] if written else [KEY])
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize("say", [{}, {"only_for": "branch"}], ids=["no-scope", "no-branch-named"])
+async def test_a_bulk_pin_stands_beside_no_persons_pin_of_the_scope_it_keeps(
+    bulk_ch: StubCH, pin_elsewhere: Callable[..., None], say: dict[str, Any]
+) -> None:
+    pin_elsewhere(fact_scope.scope_id(BRANCH, "s"), held_by="pin")
+    _store_row(bulk_ch, BRANCH)
+    with review_policy.known({("test", "personal"): NamespaceRules("", PEOPLE)}):
+        out = await handle_memory_bulk_set(_bulk(_entry(pinned=True, **say)))
+    assert bulk_ch.rows_for("loom.memory") == []
+    assert out.skipped_protected == [KEY]
 
 
 @pytest.mark.usefixtures("on_branch")

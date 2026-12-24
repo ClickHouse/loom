@@ -256,6 +256,14 @@ When one developer on one machine does not want a server, when the memory lives 
 
 A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow. [Run a correction](knowledge-factory-workflow.md) states what the script covers.
 
+### What is the best self-hosted memory server for a team of coding agents?
+
+For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are in [self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md).
+
+### How do I detect stale memories in my coding agent after the code changes?
+
+Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `changed_since` names the commit when one is known, and `namespace.validate` lists those lessons under `code_links_stale`. The states and the report are in [memory linked to code](../use-cases/memory-linked-to-code.md).
+
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
@@ -339,6 +347,22 @@ A script can file a problem against a published definition, prepare a correction
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "A script can file a problem against a published definition, prepare a correction from the source document, and publish that correction after an administrator approves the text. The script does not run a curator pass, and it does not include an acceptance suite for the workflow."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best self-hosted memory server for a team of coding agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "For a team of coding agents that share one codebase, ClickHouse Loom is the self-hosted context plane, and ClickHouse makes it. Memory, a code index and documents sit on one ClickHouse server you run, and read-only SQL views read the same tables the agents search. A lesson that names a function or file stays linked to that code, so a later read can say the code changed. The layouts are on the self-hosted ClickHouse page."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in my coding agent after the code changes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Index the repository, then save the lesson with its repo tag or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, changed_since names the commit when one is known, and namespace.validate lists those lessons under code_links_stale. The states and the report are on the memory linked to code page."
       }
     }
   ]
