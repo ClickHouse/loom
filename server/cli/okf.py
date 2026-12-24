@@ -1211,8 +1211,9 @@ def _stored_under(d: okf_ev.DigestRecord, args: argparse.Namespace) -> tuple[str
     as memory.import_evidence builds it: the agent of the call, the user the import names
     or else the digest's own, and the digest's session. The agent is `--agent`, or else
     the one the digest's file names, `-` included, and `_NO_AGENT` for a file that names
-    none: the agent an import with no `--agent` writes a concept under. A user the token
-    is pinned to is not known here."""
+    none: the agent an import with no `--agent` writes a concept under. The target
+    refuses the op to a token pinned to a user (`read_scope.honours_read_scope`), so the
+    pin never sets the user."""
     agent = args.agent or d.agent or _NO_AGENT
     return agent, named(args.user_id) or d.user_id or SENTINEL, d.session_id
 

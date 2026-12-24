@@ -378,7 +378,7 @@ The export reads every row of the namespace, the copies too, before it leaves th
 out, so it costs what an export of every row costs
 ([what a run costs](#what-a-run-costs)). The import sends every raw chunk of the folder
 on every run, and of its session digests the one of the default session, `-`, of rows
-with no user: the server embeds each of them again, and writes the chunks again, and
+with no user: the server embeds each of them again, writes the chunks again, and writes
 that digest when it accepts it. `--no-evidence` on the import skips them.
 
 The digest of a named session does not travel in this flow, and neither does a digest
@@ -394,8 +394,8 @@ such as a copy rewritten here ([an edit of a copy](#an-edit-of-a-copy)).
 
 A machine that stores the other machine's digest of the default session no longer
 exports its own. The evidence export reads one digest for each session id, the one
-written last. That is the copy, which every import writes again, and the own export
-leaves a copy's digest out.
+written last. That is the copy, which each import that stores it writes again, and
+the own export leaves a copy's digest out.
 
 ### A delete
 

@@ -813,11 +813,6 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   that merge into the row within a second of each other can both record it, and with
   `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` set a run records it again once the earlier
   event has left the [usage window](../memory/retention-and-erasure.md#the-usage-ledger).
-- **Under a token pinned to a user, an import can send a digest into a session that user
-  wrote in.** The target stores every digest under the pinned user
-  ([read scope](../../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)),
-  and `loom import` does not know that user: it decides which digests to send from the
-  user `--user-id` names, or else the digest's own. Pass the pinned user as `--user-id`.
 - **High-sensitivity rows stay home** unless you pass `--include-high`: a row is high by
   its `sensitivity` field or its `sensitivity:high` tag. A row whose sensitivity the export
   could not read, or read as a level it does not know, stays home too. So do the raw chunks
