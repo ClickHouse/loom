@@ -541,6 +541,31 @@ async def test_the_child_freezes_its_heap_once_its_workers_are_built_and_before_
     assert counts["first pass"] >= bound
 
 
+@pytest.mark.asyncio
+async def test_the_child_starts_its_services_before_its_supervisor_starts_a_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the child's supervisor starts a worker before `_start_services` returned:
+    a pass judges on the snapshots and the settings that step reads."""
+    from server import boot, worker_main
+    from server.insights.app import provider_barrier
+
+    events: list[str] = []
+
+    async def _start_services(_ch: object) -> list[asyncio.Task[None]]:
+        await asyncio.sleep(0)  # a read gives the loop a turn before it returns
+        events.append("services")
+        return []
+
+    monkeypatch.setattr(boot, "build_embedder", lambda: None)
+    monkeypatch.setattr(boot, "freeze_startup_heap", lambda: None)
+    monkeypatch.setattr(worker_main, "_drain", AsyncMock())
+    monkeypatch.setattr(provider_barrier, "retire_process", AsyncMock())
+    workers = _Sup(events, on_start=lambda: events.append("workers"))
+    await _start_and_stop_child(monkeypatch, _start_services, workers)
+    assert events[:2] == ["services", "workers"]
+
+
 @pytest.fixture
 def child_stubs(monkeypatch) -> SimpleNamespace:
     """The child's services stubbed to start without ClickHouse. `tags` holds the
@@ -599,18 +624,20 @@ async def _stop(tasks: list[asyncio.Task[None]]) -> None:
 
 
 class _KeyringStore:
-    """The store a keyring read reaches: it holds no row, so the root secret signs as
-    kid `default`, or it cannot answer. `reads` counts the reads it was sent."""
+    """The store a keyring read reaches: it holds `rows` (none unless given, so the root
+    secret signs as kid `default`), or it cannot answer. `reads` counts the reads it was
+    sent."""
 
-    def __init__(self, *, fails: bool = False) -> None:
+    def __init__(self, *, fails: bool = False, rows: list[dict[str, Any]] | None = None) -> None:
         self.fails = fails
+        self.rows = rows or []
         self.reads = 0
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.reads += 1
         if self.fails:
             raise ConnectionError("the store did not answer")
-        return []
+        return self.rows
 
 
 def _unread_keyring(monkeypatch, store: _KeyringStore) -> None:
