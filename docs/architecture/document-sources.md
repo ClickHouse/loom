@@ -3263,7 +3263,11 @@ next turn. An alias the turn holds out is not proved again, so the turn retires 
 directory group it did not list keeps no address or held group, so it matches no group
 entry. That retirement, and the count of readers past the per-reader cap, run after the
 turn is proved again but outside the sources lease, whose hold is bounded for a few
-statements: they admit no one, and remove only what the turn did not list.
+statements: they admit no one, and remove only what the turn did not list. The
+retirement's directory alias pages hold the org's alias lease, as every alias change does,
+so a user erasure's alias delete lands wholly before or after each page. When another
+change holds the lease past 10 s, the page's call answers 503 `GRANT_BUSY`: the turn ends
+unfinished, and the next turn reads the whole directory again.
 
 Each write of the turn holds its source's sources lease from its proof that the source is
 still designated and active, and its read of two keep-out lists, to its insert: the
