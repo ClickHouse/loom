@@ -18711,6 +18711,7 @@ class RestingDocumentOut(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
 
 
 class DecisionPrBlockInput(TypedDict, total=False):
@@ -32210,6 +32211,7 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+    source_class: NotRequired[str]
 
 
 class OntologyNote(TypedDict, total=False):
@@ -32926,6 +32928,7 @@ class BacklinkEdge(TypedDict, total=False):
 class BacklinkRelated(TypedDict, total=False):
     memory_key: Required[str]
     shared_entities: NotRequired[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryBriefInput(TypedDict, total=False):
@@ -34517,6 +34520,7 @@ class DigestRow(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: NotRequired[Optional[str]]
     version: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class MemoryEvidenceInput(TypedDict, total=False):
@@ -36043,6 +36047,7 @@ class MemoryLineageOutput(TypedDict, total=False):
     rationale: NotRequired[str]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     mechanism: NotRequired[Literal["auto", "review", "import", "unknown"]]
     supporters: NotRequired[list["LineageSupporter"]]
     candidate: NotRequired[Optional["LineageCandidate"]]
@@ -36601,11 +36606,13 @@ class OutlineSession(TypedDict, total=False):
     headline: NotRequired[str]
     key_facts: NotRequired[int]
     rows: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class OutlineHub(TypedDict, total=False):
     entity: Required[str]
     degree: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class OutlineCommunity(TypedDict, total=False):
@@ -36613,6 +36620,7 @@ class OutlineCommunity(TypedDict, total=False):
     label: NotRequired[str]
     size: NotRequired[int]
     computed_at: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryOwnerReportInput(TypedDict, total=False):
@@ -37518,6 +37526,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     results: Required[list["MemoryRelatedHit"]]
     source_entities: Required[list[str]]
+    source_class: NotRequired[str]
     reason: NotRequired[str]
     identity: NotRequired[Optional[list["IdentityEntry"]]]
 
@@ -37531,6 +37540,7 @@ class MemoryRelatedHit(TypedDict, total=False):
     content_excerpt: Required[str]
     overlap_count: Required[int]
     shared_entities: Required[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryResolveOrphanDuplicatesInput(TypedDict, total=False):
@@ -38130,6 +38140,7 @@ class SearchTraceHit(TypedDict, total=False):
     rank: Required[int]
     source: NotRequired[str]
     parent_memory_key: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemorySearchTraceLogInput(TypedDict, total=False):
@@ -38176,6 +38187,7 @@ class SearchTraceLogRow(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     agent: Required[str]
     query: Required[str]
+    source_class: NotRequired[str]
     returned_keys: Required[list[str]]
     returned_scores: Required[list[float]]
     top_k: Required[int]
@@ -38737,6 +38749,7 @@ class MemoryTimelineEntry(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: Required[str]  # date-time as ISO-8601 text
     namespace: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryTouchInput(TypedDict, total=False):

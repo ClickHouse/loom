@@ -96,8 +96,10 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
             ],
             "memory_type = 'profile'": [{"chars": 512}],
             "GROUP BY memory_type": [
-                {"memory_type": "semantic", "c": 120},
-                {"memory_type": "preference", "c": 6},
+                {"memory_type": "semantic", "c": 120, "classes": ["asserted", "imported"]},
+                {"memory_type": "preference", "c": 6, "classes": ["asserted"]},
+                # every row of the type deleted: no count, its class still counts
+                {"memory_type": "episodic", "c": 0, "classes": ["external"]},
             ],
         }
     )
@@ -113,6 +115,14 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
     assert [h.entity for h in out.hubs] == ["parish", "ottawa"]
     assert out.communities[0].label == "parish" and out.communities[0].size == 9
     assert out.profile_chars == 512
+    # an entity name is drawn from the namespace's rows, the graph keeps no class: the
+    # hubs and communities take the strictest class of every row, a deleted one included
+    assert {h.source_class for h in out.hubs} == {"imported"}
+    assert out.communities[0].source_class == "imported"
+    # a digest the source check named no class for reads as copied
+    assert s0.source_class == "imported"
+    [(by_type_sql, _)] = [(sql, p) for sql, p in ch.calls if "GROUP BY memory_type" in sql]
+    assert "groupUniqArray(source_class)" in by_type_sql
     # the digest page asked for one more row than the limit, to know it was cut
     digest_call = next(p for sql, p in ch.calls if "summary_text" in sql)
     assert digest_call["lim"] == 2
@@ -169,7 +179,13 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
             ],
             "loom.memory_belief_sources": [{"c": 4}],
             "loom.entity_edge_memories": [
-                {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]}
+                {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
+                {"memory_key": "user_retreat", "shared": ["parish"]},
+                {"memory_key": "user_gone", "shared": ["ottawa"]},
+            ],
+            "memory_key IN {keys:Array(String)}": [
+                {"memory_key": "user_parish_role", "classes": ["asserted", "external"]},
+                {"memory_key": "user_retreat", "classes": ["asserted", "derived"]},
             ],
         }
     )
@@ -185,7 +201,12 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     assert out.links_out[0].relation == "derived_from"
     assert out.evidence_count == 4
     assert out.related[0].shared_entities == ["parish", "ottawa"]
-    assert all(p.get("k") == "user_pref" for _, p in ch.calls)
+    # each related key names the strictest class of its rows, one with no row reads as copied
+    assert [r.source_class for r in out.related] == ["external", "", "imported"]
+    [(keys_sql, keys_params)] = [(sql, p) for sql, p in ch.calls if "{keys:" in sql]
+    assert keys_params["keys"] == ["user_gone", "user_parish_role", "user_retreat"]
+    assert "FINAL" not in keys_sql
+    assert all(p.get("k") == "user_pref" for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]

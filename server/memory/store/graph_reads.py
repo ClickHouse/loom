@@ -458,3 +458,17 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
           AND ent IN (SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
         """
+
+
+# The classes of the rows under each key of `{keys:Array(String)}` in the namespace, the
+# memories `sharing_memories_sql` lists: a shared entity is a name their rows hold, and
+# the graph keeps no class. Every version counts, a deleted or replaced one too, since the
+# graph can still hold a name an older version held; with no `FINAL`, which an extra
+# class only makes stricter.
+KEY_CLASSES_SQL = """
+        SELECT memory_key, groupUniqArray(source_class) AS classes
+        FROM loom.memory
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_key IN {keys:Array(String)}
+        GROUP BY memory_key
+        """

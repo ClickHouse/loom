@@ -45,6 +45,9 @@ class _DigestRow(BaseModel):
     valid_at: datetime | None = None
     created_at: datetime | None = None
     version: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its text and key facts are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryDigestsOutput(AudienceEcho):
@@ -75,11 +78,18 @@ class _OutlineSession(BaseModel):
     headline: Annotated[str, CONTENT] = ""
     key_facts: int = 0
     rows: int = 0
+    # `imported` or `external` when a memory the digest repeats was copied from outside
+    # Loom, so over MCP its headline is fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class _OutlineHub(BaseModel):
     entity: Annotated[str, CONTENT]
     degree: int = 0
+    # `imported` or `external` when a row of the namespace was copied from outside Loom,
+    # deleted or not: an entity's name is drawn from the rows that name it and the graph
+    # keeps no class, so over MCP the name is fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class _OutlineCommunity(BaseModel):
@@ -87,6 +97,8 @@ class _OutlineCommunity(BaseModel):
     label: Annotated[str, CONTENT] = ""
     size: int = 0
     computed_at: str = ""
+    # As a hub's (`_OutlineHub.source_class`): the label is its highest-degree entity.
+    source_class: str = ""
 
 
 class MemoryOutlineOutput(AudienceEcho):
@@ -138,6 +150,10 @@ class _BacklinkEdge(BaseModel):
 class _BacklinkRelated(BaseModel):
     memory_key: str
     shared_entities: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # `imported` or `external` when a row under the key was copied from outside Loom, or
+    # none is left: the shared names are its rows' names, so over MCP they are fenced as
+    # data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryBacklinksOutput(AudienceEcho):
@@ -421,6 +437,9 @@ class _MemoryTimelineEntry(DecisionTrustOptional):
     valid_at: datetime | None = None
     created_at: datetime
     namespace: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryTimelineOutput(OmitsEmptyIdentity, AudienceEcho):

@@ -58,6 +58,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
+from server.memory.domain.provenance import copied_from
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -354,6 +355,7 @@ async def _widen_by_question(
     if is_chain_question(question):
         chain_question = True
         pooled = PooledRows(run.ranked, str(search_input.namespace))
+        pooled_classes = [str(getattr(h, "source_class", "") or "") for h in run.ranked]
         for _bridge in bridge_entities(
             run.ranked,
             question,
@@ -373,6 +375,9 @@ async def _widen_by_question(
                             search_input,
                             query=f"{_bridge}: {question}",
                             top_k=_ftop,
+                            # The name is drawn from the pool's hits: its trace row
+                            # stores their class, copied when any of them is.
+                            _query_class=copied_from(*pooled_classes) or "derived",
                         )
                     )
                     _sub_hits = list(_sub.results or [])

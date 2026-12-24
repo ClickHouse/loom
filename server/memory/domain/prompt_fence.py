@@ -143,9 +143,12 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "span",
     "locator",
     "tags",
-    # a memory's entity names, the files a file read matched it by, the files it names
-    # and the tags a person's decision of it keeps
+    # a memory's entity names, the ones it shares with another memory and those of the
+    # memory a related read starts from, the files a file read matched it by, the files it
+    # names and the tags a person's decision of it keeps
     "entities",
+    "shared_entities",
+    "source_entities",
     "matched_files",
     "files",
     "kept_tags",
@@ -159,8 +162,10 @@ UNTRUSTED_TEXT_FIELDS: Final = (
     "expire_reason",
     "memory_type",
     # the provenance's words for a trace, which are the trace as written for a convention
-    # Loom does not know (`evidence_reads._source_label`)
+    # Loom does not know (`evidence_reads._source_label`), and a lineage's note on a
+    # memory's import, which names the `source-kind:` tag its writer chose
     "source_label",
+    "rationale",
     # the reasons a version stores for its redaction, lock and rejection: a restore, an
     # import, writes each as its payload holds it (`snapshot_rows.restore_rows`), and the
     # expiry sweep's anonymize marker repeats the expiry reason (`expiry.plan`)
@@ -280,7 +285,9 @@ _DECISION_TEXT: Final = frozenset(
 # row and the outcome an erasure preview's decisions quote, and of a question's answer a
 # copied decision settled or wrote (`QuestionAnswer`: its label, note and decision maker;
 # its `text` is one of `UNTRUSTED_TEXT_FIELDS`); the start of a copied row's text a chain
-# shows (`ChainRow.excerpt`, under `rows`); and of a copied memory, a model's correction of
+# shows (`ChainRow.excerpt`, under `rows`), and under `rows` too the text and key facts of
+# a session digest drawn from a copied memory (`_DigestRow`) and the query a search's trace
+# row logged (`_SearchTraceLogRow`); and of a copied memory, a model's correction of
 # its claim for the code a link names (`CodeLink.suggestion`, under `code` and a file
 # read's `code_moved`) and a decision's text before and after a review corrected it
 # (`ReviewEntry.before`, `.after`). The entries after `answer` say what each fences.
@@ -300,7 +307,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "decisions": _DECISION_TEXT,
     "precedents": _DECISION_TEXT,
     "seed_decision": _DECISION_TEXT,
-    "rows": frozenset({"scenario", "outcome", "excerpt"}),
+    "rows": frozenset({"scenario", "outcome", "excerpt", "summary_text", "key_facts", "query"}),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
     "reviews": frozenset({"before", "after"}),
@@ -325,6 +332,13 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`DefinitionEntry`, `LostName`), by the class of that source
     "definitions": frozenset({"term", "aliases"}),
     "lost": frozenset({"name"}),
+    # the start of a stored memory a write was compared with (`MemorySetPeer`)
+    "peers": frozenset({"excerpt"}),
+    # a session digest's first sentence on an outline (`_OutlineSession`), and an
+    # outline's hub and community, entity names drawn from the namespace's rows
+    "sessions": frozenset({"headline"}),
+    "hubs": frozenset({"entity"}),
+    "communities": frozenset({"label"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key.
 UNFENCED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {

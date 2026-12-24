@@ -525,6 +525,7 @@ async def vector_search_trace(
             e.agent            AS agent,
             e.user_id          AS user_id,
             e.session_id       AS session_id,
+            e.source_class     AS source_class,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             {entity_boost_select},
             (1.0 - distance) + entity_boost AS rank_score
@@ -546,6 +547,7 @@ async def vector_search_trace(
             rank_score=float(r["rank_score"]),
             version=int(r["version"]),
             content_sha256=hash_text(r.get("content_sha256")),
+            source_class=str(r.get("source_class") or ""),
             identity=row_identity(r),
         )
         for r in rows

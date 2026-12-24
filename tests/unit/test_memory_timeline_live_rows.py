@@ -35,6 +35,8 @@ def test_timeline_reads_only_live_served_rows() -> None:
     assert "tombstoned_at IS NULL" in sql
     assert "(expires_at IS NULL OR expires_at > now())" in sql
     assert "status IN ('active', 'conflicted')" in sql
+    # the class that fences a copied row's excerpt
+    assert "source_class" in sql.split("FROM", 1)[0]
 
 
 def test_timeline_entity_matches_every_spelling_a_row_can_hold() -> None:

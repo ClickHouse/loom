@@ -32,6 +32,7 @@ from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
+from server.memory.domain.provenance import copied_from
 from server.memory.domain.search_sql import reads_whole_namespace
 
 
@@ -118,6 +119,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
                 entity_boost=h.entity_boost,
                 rank_score=h.rank_score,
                 rank=i,
+                source_class=copied_from(h.source_class),
                 **_plane_fields(h),
             )
         )
@@ -230,12 +232,12 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
         f"""
         SELECT ts, agent, query, returned_keys, returned_scores, top_k,
                result_count, abstain, retrieval_risk, embedding_model,
-               latency_ms, run_id, operation
+               latency_ms, run_id, operation, source_class
         FROM loom.search_trace_log
         WHERE {" AND ".join(where)}
         ORDER BY ts DESC, agent, query, returned_keys, returned_scores, top_k,
                  result_count, abstain, retrieval_risk, embedding_model,
-                 latency_ms, run_id, operation
+                 latency_ms, run_id, operation, source_class
         LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -246,6 +248,8 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
                 ts=r["ts"],
                 agent=str(r.get("agent") or ""),
                 query=str(r.get("query") or ""),
+                # A row logged before searches stored a class names none: read as copied.
+                source_class=copied_from(str(r.get("source_class") or "")),
                 returned_keys=list(r.get("returned_keys") or []),
                 returned_scores=[float(x) for x in (r.get("returned_scores") or [])],
                 top_k=int(r.get("top_k") or 0),

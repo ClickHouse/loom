@@ -499,6 +499,7 @@ def test_the_journal_files() -> None:
         "401_org_identity.sql",
         "402_recording_audience_gate.sql",
         "403_speaker_outside_rows.sql",
+        "404_search_trace_query_class.sql",
     ]
 
 

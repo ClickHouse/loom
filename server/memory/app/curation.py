@@ -83,7 +83,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_de
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.provenance import CURATED_DOC_UNNAMED
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_from
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -195,9 +195,16 @@ def _digest_rows(page: list[dict[str, Any]]) -> list[_DigestRow]:
             valid_at=r.get("valid_at"),
             created_at=r.get("created_at"),
             version=int(r.get("version") or 0),
+            source_class=_digest_class(r),
         )
         for r in page
     ]
+
+
+def _digest_class(row: dict[str, Any]) -> str:
+    """The class a digest row of `verified_summary_page` names its text by, which the
+    page draws from its sources; `imported` for a row that names none."""
+    return str(row.get("source_class", "imported"))
 
 
 def _headline(text: Any, limit: int = 160) -> str:
@@ -214,17 +221,24 @@ def _day(v: Any) -> str:
     return str(v or "")[:10]
 
 
-async def _outline_rows_by_type(ch: CHClient, org: str, namespace: str) -> dict[str, int]:
-    """The outline's live rows the request may read, by memory type."""
+async def _outline_rows_by_type(
+    ch: CHClient, org: str, namespace: str
+) -> tuple[dict[str, int], str]:
+    """The outline's live rows the request may read, by memory type, and the class its
+    hubs and communities are listed with (`provenance.copied_from`): copied when any row
+    of the namespace is, a deleted or retired one included. An entity name is drawn from
+    the rows that name it, the graph keeps no class, and its ranking can still hold a name
+    only a deleted row named (`graph_entities`)."""
     params: dict[str, Any] = {"o": org}
     names = await label_scope.where(params, org=org, targets=[namespace])
     counts = await ch.query_all(
-        "SELECT memory_type, count() AS c FROM loom.memory FINAL "
-        f"WHERE org = {{o:String}} AND {names} AND tombstoned_at IS NULL "
-        "AND status = 'active' AND memory_key NOT LIKE 'chunk:%' GROUP BY memory_type",
+        "SELECT memory_type, countIf(tombstoned_at IS NULL AND status = 'active' "
+        "AND memory_key NOT LIKE 'chunk:%') AS c, groupUniqArray(source_class) AS classes "
+        f"FROM loom.memory FINAL WHERE org = {{o:String}} AND {names} GROUP BY memory_type",
         params,
     )
-    return {str(r["memory_type"]): int(r["c"]) for r in counts}
+    by_type = {str(r["memory_type"]): int(r["c"]) for r in counts if int(r["c"])}
+    return by_type, copied_from(*(str(c) for r in counts for c in r["classes"]))
 
 
 async def _outline_profile_chars(ch: CHClient, org: str, namespace: str, user_id: str) -> int:
@@ -249,7 +263,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
     ch = _get_client()
     base = {"o": input.org, "n": input.namespace}
-    rows_by_type = await _outline_rows_by_type(ch, input.org, input.namespace)
+    rows_by_type, names_class = await _outline_rows_by_type(ch, input.org, input.namespace)
     sessions: list[_OutlineSession] = []
     sessions_total = 0
     if int(input.sessions_limit) > 0:
@@ -283,6 +297,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
                     headline=headline,
                     key_facts=int(r.get("kf") or 0),
                     rows=int(r.get("df") or 0),
+                    source_class=_digest_class(r),
                 )
             )
     hubs: list[_OutlineHub] = []
@@ -293,7 +308,14 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
         deg = await graph_entities.hubs(
             ch, org=input.org, namespace=input.namespace, limit=int(input.hubs_limit)
         )
-        hubs = [_OutlineHub(entity=str(r["entity"]), degree=int(r.get("degree") or 0)) for r in deg]
+        hubs = [
+            _OutlineHub(
+                entity=str(r["entity"]),
+                degree=int(r.get("degree") or 0),
+                source_class=names_class,
+            )
+            for r in deg
+        ]
     communities: list[_OutlineCommunity] = []
     if int(input.communities_limit) > 0:
         comms = await ch.query_all(
@@ -311,6 +333,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
                 label=str(r.get("label") or ""),
                 size=int(r.get("size") or 0),
                 computed_at=str(r.get("last_computed") or ""),
+                source_class=names_class,
             )
             for r in comms
         ]
@@ -383,6 +406,9 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ),
         {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
+    classes = await _key_classes(
+        ch, input.org, input.namespace, [str(r.get("memory_key") or "") for r in related]
+    )
     resting = NONE_RESTING
     if is_decision_key(input.memory_key):
         try:
@@ -431,12 +457,29 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
                 shared_entities=[str(e) for e in (r.get("shared") or [])],
+                # A key whose rows are gone is read as copied.
+                source_class=classes.get(str(r.get("memory_key") or ""), "imported"),
             )
             for r in related
         ],
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+    """The class each of `keys` is listed with (`provenance.copied_from`): copied when any
+    version of a row under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key
+    with no row is absent. One keyed read: the graph statement that lists the keys reads
+    no memory row."""
+    if not keys:
+        return {}
+    from server.memory.store import graph_reads
+
+    rows = await ch.query_all(
+        graph_reads.KEY_CLASSES_SQL, {"org": org, "ns": namespace, "keys": sorted(set(keys))}
+    )
+    return {str(r["memory_key"]): copied_from(*map(str, r["classes"])) for r in rows}
 
 
 # The most versions one further reading of a history page takes.
@@ -742,7 +785,7 @@ async def fetch_timeline(
     # so count + page is one round-trip.
     sql = f"""
     SELECT
-        memory_key, memory_type, content_excerpt, version,
+        memory_key, memory_type, content_excerpt, version, source_class,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
         label_set_id, reach_removed,
         count() OVER () AS total_matching
@@ -815,6 +858,7 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             valid_at=r.get("valid_at"),
             created_at=r["created_at"],
             namespace=str(r["namespace"]),
+            source_class=copied_from(str(r.get("source_class") or "")),
         )
         for r in rows
     ]

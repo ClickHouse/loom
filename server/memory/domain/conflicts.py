@@ -83,6 +83,9 @@ class ConflictPeer:
     # Where the peer is stored: the write's namespace, or a derived shadow of it a
     # labelled write is judged beside.
     namespace: str = ""
+    # The peer's class as stored; '' when it was not read, which a write's answer names
+    # `imported` (`provenance.copied_from`).
+    source_class: str = ""
 
 
 def conflict_peer(row: Any) -> ConflictPeer:
@@ -100,6 +103,7 @@ def conflict_peer(row: Any) -> ConflictPeer:
         session_id=str(row.session_id),
         run_id=str(getattr(row, "run_id", "-") or "-"),
         namespace=str(getattr(row, "namespace", "") or ""),
+        source_class=str(getattr(row, "source_class", "") or ""),
     )
 
 

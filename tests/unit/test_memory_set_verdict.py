@@ -558,6 +558,17 @@ def test_refined_peers_are_listed_once() -> None:
     assert [x.memory_id for x in out] == [_PEER_ID]
 
 
+def test_a_peer_names_its_class_when_it_was_copied() -> None:
+    """A copied peer's excerpt is fenced over MCP by the class it names; a peer whose class
+    was not read reads as copied, and one written in Loom names none."""
+    peers = [
+        _peer(memory_id=f"id{i}", similarity=0.9 - i / 100, source_class=cls)
+        for i, cls in enumerate(["external", "asserted", ""])
+    ]
+    out = set_commit.set_peers(NS(verdict="conflict", peers=peers, refined_peers=[]))
+    assert [p.source_class for p in out] == ["external", "", "imported"]
+
+
 def test_excerpt_drops_json_quotes_and_clips() -> None:
     assert set_peer_excerpt('"Tuesday"') == "Tuesday"
     assert set_peer_excerpt("a  b\n c") == "a b c"

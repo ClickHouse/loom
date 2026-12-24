@@ -321,3 +321,14 @@ def test_build_trace_row_takes_the_transport_bound_run_label():
         MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=1), out, emb, 1
     )
     assert row["run_id"] == "-"
+
+
+@pytest.mark.parametrize(("composed", "stored"), [("", "asserted"), ("external", "external")])
+def test_the_trace_row_stores_the_class_of_its_query(composed, stored):
+    """A caller's query is its own; a query Loom composed from records names their class,
+    which memory.search_trace_log fences when it is copied."""
+    inp = MemorySearchInput(org="o", namespace="ns", agent="a", query="q", top_k=2)
+    if composed:
+        inp = inp.model_copy(update={"_query_class": composed})
+    out = SimpleNamespace(results=[], abstain=False, retrieval_risk="low")
+    assert _build_trace_row(inp, out, SimpleNamespace(model_name="m"), 1)["source_class"] == stored

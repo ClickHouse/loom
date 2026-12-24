@@ -14,6 +14,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.provenance import copied_from
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.summary_provenance import render_summary, source_text
 from server.memory.store import blacklist_policy, pg_memory
@@ -120,10 +121,13 @@ async def current_summary_sources(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
+    classed: bool = False,
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
     with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
-    its memories word for word."""
+    its memories word for word. With `classed` each row comes back as a copy that names the
+    class its text is served with (`source_class`): copied when any of its sources is
+    (`provenance.copied_from`), the class of each read from the head it was verified by."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
@@ -140,7 +144,19 @@ async def current_summary_sources(
                 break
         else:
             allowed.append(row)
-    return allowed
+    if not classed:
+        return allowed
+    return [{**row, "source_class": _sources_class(row, heads, org, namespace)} for row in allowed]
+
+
+def _sources_class(
+    row: Mapping[str, Any], heads: Mapping[IdentityKey, MemoryRow], org: str, namespace: str
+) -> str:
+    """The class the text of the verified digest `row` is served with: that of the heads
+    its key facts were checked against (`_verified`), copied when any of them is."""
+    return copied_from(
+        *(heads[(org, namespace, *_identity(row), key)].source_class for key in row["derived_from"])
+    )
 
 
 def _text_values(row: Mapping[str, Any]) -> list[str]:
