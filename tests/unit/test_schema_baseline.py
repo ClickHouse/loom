@@ -461,7 +461,7 @@ def test_the_journal_files() -> None:
         "377_private_notes_gate.sql",
         "378_notion_workspace_gate.sql",
         "379_entity_pairs.sql",
-        "379_served_text_derive_gate.sql",
+        "380_served_text_derive_gate.sql",
     ]
 
 

@@ -3665,7 +3665,7 @@ the text download. A source profile's derive reads the same text, so no link, me
 facet value or chunk key comes from a passage either
 ([writing links](links.md#writing-links)); those an earlier build took from one are
 retracted once every replica runs this build, when every item it derived is derived
-again ([rule 745](rolling-upgrades.md#the-rules)). An agent is
+again ([rule 746](rolling-upgrades.md#the-rules)). An agent is
 refused the original file of a document that holds them. Nothing judges what a passage
 says: a hidden passage is left out whatever it holds, and a visible one is served
 whatever it holds. Only a person's call over HTTP may read them, with `include_hidden` on

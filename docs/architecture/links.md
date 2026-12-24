@@ -1782,7 +1782,7 @@ predates `links` names the field in `ignored_args` and answers no graph.
 
 A build whose derive reads the text a read serves stamps a `text` part on each
 derivation record it writes (`text=served`), and reads a record without one as behind,
-only once every live replica runs migration 379 (`SERVED_TEXT_MIGRATION`), which holds
+only once every live replica runs migration 380 (`SERVED_TEXT_MIGRATION`), which holds
 no statement (`item_links_write.served_open`, whose answer each process keeps 30
 seconds). Until then it digests a profile as an earlier build does, so neither marks the
 other's records behind, and a derive the earlier build runs can still link, mention or
@@ -1798,7 +1798,7 @@ keyed again: the earlier build's key step dropped every match whose span overlap
 passage, so no key holds a passage's text, and an item takes this build's keys at its
 next write. After a rollback below the gate the earlier build ignores the parts already
 stamped, and a record it writes holds none, so its item is derived again once the gate
-reopens ([rule 745](rolling-upgrades.md#the-rules)).
+reopens ([rule 746](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every
