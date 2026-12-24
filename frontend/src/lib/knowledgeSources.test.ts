@@ -2147,13 +2147,16 @@ describe("sourceActions", () => {
     expect(names({ ...team, owned_by_caller: true }, reader)).toEqual([]);
   });
 
-  // Fails when a link the server refuses on a paused source can be chosen, or when the
-  // unlink, which a pause does not stop, carries the reason too.
-  it("a paused team source lists the link with its reason", () => {
-    expect(sourceActions({ ...team, paused: true }, reader)).toEqual([
-      { action: "link", reason: "Paused" },
-      { action: "unlink" },
-    ]);
+  // Fails when a paused team source, whose entry states `unavailable`, is offered a link
+  // or an unlink.
+  it("a paused team source, as the server answers it, lists none of the three", () => {
+    const paused = {
+      ...team,
+      paused: true,
+      access_rule: { reader_policy: "unavailable", reason: "worker_paused", stores_copy: false },
+    };
+    expect(names(paused, reader)).toEqual([]);
+    expect(names(paused, admin)).toEqual(["resume", "retire"]);
   });
 
   // Fails when a place that takes no new source offers a link, or keeps a member or an

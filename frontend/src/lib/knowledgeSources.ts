@@ -5817,8 +5817,9 @@ export function acceptAbsentOnly(managedBy: string): string {
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
- *  source, and for a caller with no standing on a source that holds no retirement. It
- *  decides only what to offer: the server authorizes each call and its refusal is shown.
+ *  source, and for a caller with no standing on a source that holds no retirement and is
+ *  no team source. It decides only what to offer: the server authorizes each call and its
+ *  refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
  *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
  *    that owner alone, Edit selection first, when the entry carries the registration's
@@ -5839,7 +5840,7 @@ export function acceptAbsentOnly(managedBy: string): string {
  *    states `current_team_access`, before Retire: Link and Unlink to every caller the
  *    entry does not name as its owner, and Unlink a reader to the place's administrator,
  *    the owner included. No answer says whether the caller holds a link, so both are
- *    listed; the link of a paused source carries its reason.
+ *    listed. A paused registration states another rule, so its row lists none of them.
  *  - A closed place: Retire, after a team source's two unlinks. */
 export function sourceActions(
   s: Pick<
@@ -5880,7 +5881,7 @@ export function sourceActions(
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...(held ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const] : []),
-    ...(member ? [{ action: "link", ...(s.paused === true ? { reason: "Paused" } : {}) } as const] : []),
+    ...(member ? [{ action: "link" } as const] : []),
     ...last,
   ];
 }

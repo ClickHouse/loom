@@ -655,9 +655,9 @@ without one: no answer says whether a member holds a link, so both are listed. T
 third takes a reader's sign-in subject or email and ends that reader's links, leaving
 the approval, the source and every other reader as they are. A dialog closes only on
 the server's `ok`, and a refusal does not say which check refused. A place that takes
-no new source lists the two unlinks alone. A paused source, and a source where team
-reads are off, state another reader rule, so their rows list none of the three, and
-`loom knowledge source worker-unlink` ends a link there
+no new source leaves out **Read with my account…** and keeps the two unlinks. A paused
+source, and a source where team reads are off, state another reader rule, so their rows
+list none of the three, and `loom knowledge source worker-unlink` ends a link there
 ([team sources](../architecture/mcp-source-worker-boundary.md#team-sources)).
 
 **Add a source** offers a third account, **A worker subject's connection**, listed
