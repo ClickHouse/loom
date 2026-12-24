@@ -137,8 +137,9 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write
   of the namespace's rate each, and sends each batch before the commit that moves the
-  checkpoint past its documents. A Loom that does not serve batches answers the first
-  one 404, and the turn sends its uploads one at a time, one write each
+  checkpoint past its documents. A Loom whose claim answer does not list `put_batch`
+  gets one put a document, one write each; while an upgrade rolls, a replica of the
+  build before answers a batch 404 and the turn goes on by put
   ([sync worker](../../source_worker/README.md#running-the-sync-worker)).
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.

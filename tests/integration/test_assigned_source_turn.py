@@ -675,7 +675,7 @@ class _OlderReplica(_Host):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("host", "batches", "puts"),
-    [(_Host, 1, 0), (_BatchlessServer, 0, 20), (_OlderReplica, 1, 20)],
+    [(_Host, 2, 0), (_BatchlessServer, 0, 20), (_OlderReplica, 1, 20)],
     ids=["batches", "no-feature", "older-replica"],
 )
 async def test_worker_version_skew(
@@ -689,10 +689,11 @@ async def test_worker_version_skew(
     batches: int,
     puts: int,
 ) -> None:
-    """Fails when a worker does not store the twenty documents of a turn: in one batch
-    against a server that serves put_batch, by put against one whose claim lists no
-    `put_batch`, as one before the op answers or a worker before it reads, and by put
-    after a replica of the build before answers its batch as an op it does not serve."""
+    """Fails when a worker does not store the twenty documents of a turn: in two batches
+    against a server that serves put_batch, the first new document's answered before the
+    rest are fetched, by put against one whose claim lists no `put_batch`, as one before
+    the op answers or a worker before it reads, and by put after a replica of the build
+    before answers its batch as an op it does not serve."""
     monkeypatch.setattr(
         "loom_source_worker.host.HostBackend", partial(_PermissionedBackend, _Twenty())
     )

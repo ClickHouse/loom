@@ -3,9 +3,11 @@ the source holds, upload what changed, report what the upstream no longer serves
 commit.
 
 The engine is the only caller of a reader and of the Loom client. It sends one op at a
-time, holds one document in memory, writes no file, keeps no sync state between turns
-and logs no claim, title or text. The server's state row is the truth: a turn that
-stops anywhere is resumed by the next claim from the last committed checkpoint.
+time, holds one document in memory and at most one batch of uploads (`batch_entries`
+documents, 16 MiB of JSON or the channel's cap), writes no file, keeps no sync state
+between turns and logs no claim, title or text. The server's state row is the truth: a
+turn that stops anywhere is resumed by the next claim from the last committed
+checkpoint.
 
 A claim names the documents on the source's exclusion list. The turn drops them from
 each page of the listing before anything else, so one costs no fetch and no upload and
@@ -32,11 +34,18 @@ A server whose claim answer lists `put_batch` takes the turn's uploads in batche
 waits in the batch until it holds `SyncLimits.batch_entries` of them or the next would
 pass its byte bound, and every batch is sent before a commit moves the checkpoint, so a
 checkpoint never passes an upload that was not answered. Each answer is counted as a put
-of it alone. A batch is sent under its own idempotency key, a digest of the claim and the
-batch's number in the turn: a call whose answer was lost is sent again with the same key
-and answered as the first was, and what an answer left unanswered goes in the next batch,
-under the next key. A server that answers the op as unknown, a replica of an older build
-while builds are replaced, takes the batch and the rest of the turn's uploads by put.
+of it alone. The batch is also sent with the turn's first upload to an id with no copy,
+whose answer says whether the source is at its cap or its namespace over its budget
+before the turn fetches more such documents. When the uploads reach the turn's bound
+while the batch holds some of them, it is sent and the bound read again, so a mirrored
+refresh answered `unchanged` spends none of it. A reader failure that ends the turn
+sends the batch too, except when the binding is gone: what the turn read is stored as
+its puts would have stored it. A batch is sent under its own idempotency key, a digest
+of the claim and the batch's number in the turn: a call whose answer was lost is sent
+again with the same key and answered as the first was, and what an answer left
+unanswered goes in the next batch, under the next key. A server that answers the op as
+unknown, a replica of an older build while builds are replaced, takes the batch and the
+rest of the turn's uploads by put, none past the turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
@@ -562,6 +571,8 @@ class _Turn:
         self._pending_ids: set[str] = set()
         self._pending_bytes = 0
         self._batch_bytes = min(BATCH_BYTES, limits.max_put_bytes or BATCH_BYTES)
+        # Whether the turn sent an upload to an id with no copy: the first goes at once.
+        self._sent_new = False
         # A batch's key is `<prefix>:<number>`: the claim is a bearer secret, so the key
         # carries a digest of it, and the batches of the turn are numbered from 1.
         self._key_prefix = hashlib.sha256(self._claim.encode()).hexdigest()[:32]
@@ -615,19 +626,20 @@ class _Turn:
     async def run(self) -> TurnReport:
         listing, error, paced = "partial", "", 0
         try:
-            reader = await self._backend.bind(self._binding)
-            if not reader.budgeted and not self.pacer.declared:
-                # An upstream that answers no rate limit is paced to a declared rate alone.
-                self.pacer.off()
-            self._reports = reader if isinstance(reader, ReportsOptions) else None
-            if isinstance(reader, Profiled) and reader.fields_digest:
-                self._profiled = reader
-            self._fields_digest = self._profiled.fields_digest if self._profiled else ""
-            if isinstance(reader, FollowsMoves) and reader.follows_moves():
-                self._mover = reader
-            if self._qualify:
-                await self._qualify_spec()
-            listing = await self._sync(reader)
+            try:
+                listing = await self._read()
+            except ReaderError as e:
+                error = e.code if e.code in _TURN_ERRORS else "protocol"
+                if e.observation is not None:
+                    # The upstream's rate limit: the last commit reports it before the
+                    # share is released.
+                    self.pacer.report(e.observation)
+                if e.code != "reconnect_required":
+                    # What the turn read under its binding is stored, as its puts would
+                    # have stored it, and the checkpoint stays: the next turn fetches
+                    # none of it again. A binding that is gone sends nothing more.
+                    with contextlib.suppress(_Spent):
+                        await self._flush()
         except ClaimLost:
             return self._report("lost")
         except OpsUnavailable:
@@ -638,14 +650,8 @@ class _Turn:
             # The server paces the source: the next turn goes on from the checkpoint,
             # after the wait the answer asked.
             paced = e.retry_after_s or POLL_INTERVAL_S
-        except ReaderError as e:
-            error = e.code if e.code in _TURN_ERRORS else "protocol"
-            if e.observation is not None:
-                # The upstream's rate limit: the last commit reports it before the share
-                # is released.
-                self.pacer.report(e.observation)
         except LoomError:
-            error = "internal"
+            error = error or "internal"
         try:
             await self._commit(done=True, listing=listing, error=error)
         except ClaimLost:
@@ -653,6 +659,23 @@ class _Turn:
         except LoomError:
             return self._report("stopped")
         return self._report("done", listing, error, paced)
+
+    async def _read(self) -> str:
+        """Bind the reader, qualify the spec when the claim asks, and sync: the last
+        commit's `listing`."""
+        reader = await self._backend.bind(self._binding)
+        if not reader.budgeted and not self.pacer.declared:
+            # An upstream that answers no rate limit is paced to a declared rate alone.
+            self.pacer.off()
+        self._reports = reader if isinstance(reader, ReportsOptions) else None
+        if isinstance(reader, Profiled) and reader.fields_digest:
+            self._profiled = reader
+        self._fields_digest = self._profiled.fields_digest if self._profiled else ""
+        if isinstance(reader, FollowsMoves) and reader.follows_moves():
+            self._mover = reader
+        if self._qualify:
+            await self._qualify_spec()
+        return await self._sync(reader)
 
     async def _qualify_spec(self) -> None:
         """Qualify the spec the turn binds, within the turn's deadline and
@@ -920,8 +943,10 @@ class _Turn:
                     asks = more
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
-            # not committed, what its documents showed is.
-            await self._flush()
+            # not committed, what its documents showed is. Its uploads are sent, but
+            # those the deadline leaves unsent by put after a 404 (`_flush`).
+            with contextlib.suppress(_Spent):
+                await self._flush()
             if self._observed:
                 await self._page(self._observed, self._checkpoint)
             return "partial"
@@ -1062,6 +1087,10 @@ class _Turn:
             if self._mover is not None:
                 self._unlocated.append((item.id, unsent))
             return "", ""
+        if self._puts >= self._limits.documents_per_turn and self._pending:
+            # The bound counts what the server answered: a mirrored refresh answered
+            # `unchanged` spends none of it, as when it went by put.
+            await self._flush()
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
         await self._step()
@@ -1132,8 +1161,10 @@ class _Turn:
         except UnicodeError:  # text that is not UTF-8 is no document
             counts["failed"] += 1
             return
-        size = len(json.dumps({**self._scope(), **entry}))
         most = self._limits.max_put_bytes
+        # The put's JSON, which only a batch's bound and a channel's cap are measured on.
+        measured = self._batching or most is not None
+        size = len(json.dumps({**self._scope(), **entry})) if measured else 0
         if most is not None and size > most:
             counts["too_large"] += 1
             return
@@ -1141,10 +1172,16 @@ class _Turn:
             raise ReaderError("reconnect_required")
         self._puts += 1
         one = _Upload(entry, size, retires)
-        if self._batching:
-            await self._queue(one)
-        else:
+        if not self._batching:
             await self._put_one(one)
+            return
+        await self._queue(one)
+        if held is None and not self._sent_new:
+            # The answer to the turn's first upload to an id with no copy says whether
+            # the source is at its cap or its namespace over its budget, which stop such
+            # uploads before their fetch (`_count_unsent`): it is not left to the page.
+            self._sent_new = True
+            await self._flush()
 
     async def _put_one(self, one: _Upload) -> None:
         """Send `one` by put and count its answer."""
@@ -1189,7 +1226,8 @@ class _Turn:
         call; one answered `failed` with a wait, for a dependency that cannot answer
         now, is waited for once a flush, and a second wait ends the turn as a rate
         limit does. A server that does not serve the op takes these uploads, and the
-        turn's later ones, by put."""
+        turn's later ones, by put, as the put lane sends them: none past the turn's
+        deadline, where `_Spent` drops the rest and the page is read again."""
         pending = self._pending
         self._pending, self._pending_ids, self._pending_bytes = [], set(), 0
         take, waited = len(pending), False
@@ -1204,6 +1242,8 @@ class _Turn:
             except OpsUnavailable:  # a replica of an older build answered
                 self._batching = False
                 for one in pending:
+                    if self._now() >= self._deadline:
+                        raise _Spent from None
                     await self._put_one(one)
                 return
             except LoomError as e:

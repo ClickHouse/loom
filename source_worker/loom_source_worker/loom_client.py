@@ -26,8 +26,14 @@ _OPS = "knowledge.source.worker."
 MAX_RATE_WAIT_S = 60
 # How long `HttpLoom` waits for one answer: a put embeds its document before it answers.
 REQUEST_TIMEOUT_S = 120.0
+# How long a put_batch may take, the op's own bound: up to 500 documents' extractions and
+# embedding run before it answers. `HttpLoom` waits this long for its answer, and a call
+# sent again under its key waits as long for the first copy to finish.
+BATCH_TIMEOUT_S = 180.0
 # How long a keyed call whose channel failed waits before it is sent again.
 RESEND_AFTER_S = 1.0
+# The answer to a call sent again under its key while the first copy still runs.
+_IN_PROGRESS = "IDEMPOTENT_IN_PROGRESS"
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 
 
@@ -63,7 +69,7 @@ _RAISED: dict[str, type[LoomError]] = {"CLAIM_LOST": ClaimLost, "UNKNOWN_OP": Op
 # spent, the server process sheds the worker protocol to keep room for interactive
 # requests, the model gateway paces the embedding call of a put, or a call sent again
 # with its key reached the server while the first one still runs.
-_WAIT = frozenset({"RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED", "IDEMPOTENT_IN_PROGRESS"})
+_WAIT = frozenset({"RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED", _IN_PROGRESS})
 # The code of an HTTP refusal whose body names none: a limiter or a request cap in
 # front of the server, and the transport's own check of a request body.
 _UNCODED = {429: "RATE_LIMITED", 413: "PAYLOAD_TOO_LARGE", 422: "VALIDATION_FAILED"}
@@ -120,7 +126,9 @@ class _Ops(ABC):
     caller to wait is waited out with `sleep` and the op is sent again, once an op. A
     keyed op whose channel failed is sent again with its key after RESEND_AFTER_S, once:
     the answer may be lost and not the write, and the server answers the key's first
-    call again, or runs the op if that call never reached it."""
+    call again, or runs the op if that call never reached it. While that first call
+    still runs, it is asked again, each wait twice the last, for BATCH_TIMEOUT_S in all;
+    past that its answer is a wait as any other."""
 
     def __init__(self, org: str, sleep: Callable[[float], Awaitable[None]]) -> None:
         self._org, self._sleep = org, sleep
@@ -139,6 +147,7 @@ class _Ops(ABC):
     async def _call(self, op: str, arguments: dict[str, Any], key: str = "") -> dict[str, Any]:
         arguments = {"org": self._org, **arguments}
         waited = resent = False
+        running = 0.0  # seconds waited on the key's first call
         while True:
             try:
                 answer, refused = await self._send(op, arguments, key)
@@ -150,6 +159,12 @@ class _Ops(ABC):
                 continue
             if not refused:
                 return answer
+            if key and answer.get("code") == _IN_PROGRESS and running < BATCH_TIMEOUT_S:
+                # Each ask spends a write of the namespace's rate: they double apart.
+                pause = min(max(running, 1.0), BATCH_TIMEOUT_S - running)
+                running += pause
+                await self._sleep(pause)
+                continue
             wait = _wait_asked(answer, waited)
             waited = True
             await self._sleep(wait)
@@ -223,8 +238,9 @@ class HttpLoom(_Ops):
     A 404 is a server without the op, a 429 whose body names no code a rate limit, a
     413 whose body names none a request over a cap, and a 422 whose body names none the
     op's refusal of its input. A call's idempotency key is sent in its
-    `Idempotency-Key` header. `sleep` waits out an answer that asks the caller to wait,
-    once an op."""
+    `Idempotency-Key` header. A put_batch waits BATCH_TIMEOUT_S for its answer, any
+    other op REQUEST_TIMEOUT_S. `sleep` waits out an answer that asks the caller to
+    wait, once an op."""
 
     def __init__(
         self,
@@ -257,7 +273,12 @@ class HttpLoom(_Ops):
             headers = {"Authorization": f"Bearer {self._token()}"}
             if key:
                 headers["Idempotency-Key"] = key
-            response = await self._client.post(f"/v1/{_OPS}{op}", json=arguments, headers=headers)
+            response = await self._client.post(
+                f"/v1/{_OPS}{op}",
+                json=arguments,
+                headers=headers,
+                timeout=BATCH_TIMEOUT_S if op == "put_batch" else REQUEST_TIMEOUT_S,
+            )
         except (OSError, httpx.HTTPError):  # the token file, or the connection
             raise LoomError("UNAVAILABLE") from None
         status = response.status_code

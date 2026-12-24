@@ -78,8 +78,9 @@ mapping and no tool channel.
   answered the same reader before that answer and answers it again after.
 - The engine is the only caller of a reader and of the Loom client, and a reader imports
   neither. The engine acts only on the source its claim answered.
-- The engine sends one op at a time, holds one document in memory, writes no file, keeps
-  no sync state between turns and logs no claim, title or text.
+- The engine sends one op at a time, holds one document in memory and at most one batch
+  of uploads (`batch_entries` documents, 16 MiB of JSON or the channel's cap), writes
+  no file, keeps no sync state between turns and logs no claim, title or text.
 - The engine reports no removal without evidence, and sends no op after a lost claim.
 
 ## The format
@@ -781,16 +782,25 @@ A turn, in order:
    digits of the claim's SHA-256 and the batch's number in the turn, so neither the
    key nor the replay cache names the claim. A batch refused whole for its size or
    its input, or answered `BATCH_SPLIT`, is sent again in halves until the entry at
-   fault goes alone.
+   fault goes alone. The batch is also sent with the turn's first upload to an id
+   with no copy: its answer says whether the source is at its cap or its namespace
+   over its budget before the turn fetches more such documents. A reader failure
+   that ends the turn sends the batch before the last commit, so the next turn
+   fetches none of it again, except `reconnect_required`: nothing more goes under a
+   binding that is gone. After a 404 for `put_batch` no `put` is sent past the
+   turn's deadline; the page is not committed, and the next turn reads what was not
+   sent.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads
    (500), or 30 seconds before the claim ends, also when that time cuts a reader's
-   request after a commit of the turn landed. The page that was cut is not committed,
-   so the next turn lists it again, and the turn ends with `listing: partial`. A
-   reader that stops at its own bound leaves `more` true on its last page. That page
-   is committed, and the turn ends with `listing: partial` too, so the source is due
-   again at once and the next turn goes on from the cursor. Time that ends once the
-   listing's last page is committed cuts no page: the listing is complete, and only
-   the absence check that follows it is cut.
+   request after a commit of the turn landed. When the uploads reach the bound while a
+   batch holds some of them, the batch is sent and the bound read again, so a mirrored
+   refresh answered `unchanged` spends none of it. The page that was cut is not
+   committed, so the next turn lists it again, and the turn ends with
+   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
+   last page. That page is committed, and the turn ends with `listing: partial` too, so
+   the source is due again at once and the next turn goes on from the cursor. Time that
+   ends once the listing's last page is committed cuts no page: the listing is complete,
+   and only the absence check that follows it is cut.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
