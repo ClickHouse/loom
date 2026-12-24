@@ -355,8 +355,9 @@ class SpeakerRun:
     ) -> tuple[str, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         if self.chosen is None or self.chosen[0] != ns:
             shown: dict[str, tuple[str, ...]] = {}
-            # Kept for the run, whichever step reads it first: each step that rewrites,
-            # judges decisions, purges or counts residue decides by it.
+            # Kept until a step reads another namespace, whichever step reads it first:
+            # each later read of it, which rewrites, judges decisions, purges or counts
+            # residue, decides by this answer.
             with decision_reads():
                 async for rows in self.recorded(speaker_items.PREVIEW_DOC, ns):
                     for _kind, _ns, uri, value in rows:
