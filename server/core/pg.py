@@ -1451,8 +1451,9 @@ _LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
 
 class LockSession:
     """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
-    bounds its first statement. The caller sets `dirty` while its own lock statements run: a
-    session cut off in them may hold a lock, so its release terminates it."""
+    bounds its first statement, and each statement that sets the timeouts before a later
+    lock. The caller sets `dirty` while its own lock statements run: a session cut off in
+    them may hold a lock, so its release terminates it."""
 
     def __init__(self, conn: Any, *, reused: bool) -> None:
         self.conn = conn

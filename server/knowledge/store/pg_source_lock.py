@@ -45,9 +45,9 @@ async def exclusive(org: str, *namespaces: str, wait_s: float) -> AsyncIterator[
     the pool, so a write whose body needs pooled connections never waits on a pool its own
     locks fill, and a write of two namespaces holds one short place, not two;
     `pg.lock_session` says how the session is reused. On top of `wait_s`, a new session's
-    place wait and connect are each bounded as a pooled acquire is, and every first
-    statement by `first_timeout_s`; a stale reused session is replaced once (`_locked`),
-    with one more place wait and connect."""
+    place wait and connect are each bounded as a pooled acquire is, and the statement that
+    sets the timeouts before each lock by `first_timeout_s`; a stale reused session is
+    replaced once (`_locked`), with one more place wait and connect."""
     hold = Hold()
     async with AsyncExitStack() as stack:
         try:
