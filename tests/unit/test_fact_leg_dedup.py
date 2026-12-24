@@ -4,15 +4,16 @@ identity's highest version (`fact_sql.head_test_sql`) in place of FINAL."""
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.memory.app.retrieval import fact_sql, vector_search
-from server.memory.domain.search_sql import AGENT_TEST, MODEL_TEST, identity_bounds
 from server.memory.domain.search_types import SearchQuery
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, FACT_READ, RecordedCH, ddl
 
+_SINCE = datetime(2025, 1, 1, tzinfo=UTC)
 # The columns of a row's identity, without the alias.
 _IDENTITY = {c.strip().removeprefix("e.") for c in fact_sql._ROW_IDENTITY.split(",")}
 
@@ -63,6 +64,8 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
     assert "GROUP BY identity_hash)" in sql
     # the set and the read see the same parts
     assert "enable_shared_storage_snapshot_in_query = 1," in sql
+    # its filter holds sets the condition cache would key by part name alone
+    assert "use_query_condition_cache = 0," in sql
 
 
 def _head_set_prewhere(sql: str) -> str:
@@ -89,6 +92,20 @@ _NARROWED = [
     ),
 ]
 _WHOLE = pytest.param({"agent": "*"}, (), id="whole namespace")
+# The read's other filters, none of them of a row's identity
+_FILTERED = pytest.param(
+    {
+        "run_id": "r",
+        "memory_type": "decision",
+        "tags": ["t"],
+        "since": _SINCE,
+        "until": _SINCE,
+        "reviewed_only": True,
+        "category": "c",
+    },
+    ("e.agent = {agent:String}",),
+    id="every other filter",
+)
 
 
 @pytest.mark.asyncio
@@ -106,7 +123,7 @@ async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("narrowed", "tests"), [_WHOLE, *_NARROWED])
+@pytest.mark.parametrize(("narrowed", "tests"), [_WHOLE, *_NARROWED, _FILTERED])
 async def test_the_head_set_tests_identity_columns_alone(
     narrowed: dict[str, Any], tests: tuple[str, ...]
 ) -> None:
@@ -120,15 +137,6 @@ async def test_the_head_set_tests_identity_columns_alone(
     assert columns <= {"org", *_IDENTITY}, columns - {"org", *_IDENTITY}
     if not tests:
         assert "agent" not in columns
-
-
-def test_every_test_the_head_set_takes_is_of_an_identity_column() -> None:
-    """A read's filter the set took that is not of an identity column (a run, a memory type,
-    a tag) would make an older version the head of the rows it leaves in the set."""
-    q = _q(user_id="u", session_id="s", session_ids=["s1"], run_id="r")
-    tests = {AGENT_TEST, MODEL_TEST, *identity_bounds(q, {})}
-    columns = {test.split()[0].removeprefix("e.") for test in tests}
-    assert columns <= _IDENTITY, columns - _IDENTITY
 
 
 def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:

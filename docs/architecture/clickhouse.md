@@ -965,30 +965,28 @@ stays as it is, under a step that builds the set. The statement sends
 `enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
 the table's parts, and a revision written meanwhile is in both or in neither.
 
-The query condition cache can keep the test's granules in which no row is a head, keyed by
-part name. Such a granule gains a head only when a newer version leaves the table. A delete
-leaves the cache right: a lightweight `DELETE` runs as a mutation that renames every part
-(`lightweight_delete_mode` defaults to `alter_update`), and one written as a patch part
-(`lightweight_update`) keeps the names, but a read that applies patch parts does not use the
-cache. On 26.12, the head test with a warm cache served the older version after the newest
-was deleted, either way. Retention is the limit: a TTL merge drops expired rows and renames
-only the parts it merges. Where it drops a newest version, a warm cache can leave out an
-older version of the row in a part it did not merge, which `FINAL` serves. Each version's
-`created_at` is its own write time, so that older version is past the retention window too.
+The statement sends `use_query_condition_cache = 0`. The cache keeps granules by part name,
+and the filter holds sets a subquery builds (the head test, a hard category, bm25_hybrid's
+neighbour test), whose rows change while the parts the read took do not. On 26.12 the
+statement read the same rows with the cache off as with it on, and its median was at most
+4 ms higher, on every layout of the table below but the 63-part one; the table was measured
+with the cache on.
 
 Two cases differ from `FINAL`:
 
 - Of two identities with one hash, only the one with the higher newest version is read: the
-  other drops out of the leg, and no superseded row passes. No attack is known to find two
-  inputs with one `sipHash128` faster than the generic birthday search of about 2^64 tries.
+  other drops out of the leg, and no superseded row passes. The set holds one namespace's
+  rows, so a writer that writes two such identities hides only a row of its own; to hide
+  another writer's row it needs an identity with that row's hash.
 - Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
   keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
   hit. Two metadata copies of one read row written at once tie, and so can a status mirror
   that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
   is written above any such copy and never ties.
 
-Medians of the read on 3,072-dim vectors, after two warm-up runs, which returned the same
-rows as `FINAL` in each case:
+Medians of the reduced fact read, the 360 nearest active rows of the scope by the bare
+distance, on 3,072-dim vectors after two warm-up runs, which returned the same rows as
+`FINAL` in each case:
 
 | Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
 | ------- | --------------- | --------------------- | ----- | --------- | ------- |

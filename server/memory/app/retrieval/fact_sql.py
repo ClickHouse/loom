@@ -265,15 +265,17 @@ async def _fact_leg_sql(
         LIMIT {{internal_limit:UInt32}}
         {settings_head}
             {main_threads_sql}-- A text index on content_excerpt_lc, if one is declared, fires on
-            -- hasAnyTokens with no per-query setting. On 26.6 its direct-read shortcut (the
-            -- __text_index_*_hasAnyTokens virtual columns) handed back an empty block without
-            -- the PREWHERE columns for some token sets on a FINAL read (code 10). Nothing
-            -- shows the shortcut right without FINAL, so it stays off.
+            -- hasAnyTokens with no per-query setting. Its direct-read shortcut returned an
+            -- empty block without the PREWHERE columns for some token sets (code 10,
+            -- retry.py); it stays off until a read shows it correct.
             query_plan_direct_read_from_text_index = 0,
             -- The head test's set and the read take one snapshot of the table's parts, so a
             -- revision written meanwhile is in both or in neither. The default, sent so a
             -- profile cannot turn it off.
             enable_shared_storage_snapshot_in_query = 1,
+            -- The filter holds sets a subquery builds (the head test, a hard category, the
+            -- neighbour test), whose rows change while the parts it read do not.
+            use_query_condition_cache = 0,
             use_statistics_cache = 1,
             allow_statistics_optimize = 1,
             query_plan_join_swap_table = 'auto',
