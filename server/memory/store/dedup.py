@@ -20,6 +20,7 @@ from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.lock import locked_predicate
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import DUPLICATE_SQL
 from server.memory.store import pg_memory
@@ -286,7 +287,7 @@ async def find_orphan_duplicates(
 
 # Promoting an expired copy would leave the group out of search.
 _HELD = (
-    "(pinned OR lock_mode != '' OR sensitivity = 'high'"
+    f"(pinned OR {locked_predicate(now='now64(3)')} OR sensitivity = 'high'"
     " OR ifNull(expires_at <= now64(3), 0) OR ifNull(valid_to <= now64(3), 0))"
 )
 

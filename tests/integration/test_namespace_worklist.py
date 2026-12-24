@@ -901,6 +901,7 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
         ("expired", {"expires_at": expired}),
         ("ended", {"valid_to": expired}),
         ("locked", {"lock_mode": "no_delete"}),
+        ("unlocked", {"lock_mode": "no_delete", "lock_until": expired}),
         ("sensitive", {"sensitivity": "high"}),
         ("pinned", {"pinned": 1}),
     ):
@@ -911,8 +912,11 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
         original = tenant.row(column, "active", **{column: expired})
         tenant.row(f"{column}/a", "duplicate", duplicate_of=original)
         tenant.row(f"{column}/b", "duplicate", duplicate_of=original)
+    original = tenant.row("unlocked-original", "active", lock_mode="no_delete", lock_until=expired)
+    tenant.row("unlocked-original/a", "duplicate", duplicate_of=original)
+    tenant.row("unlocked-original/b", "duplicate", duplicate_of=original)
     clusters = tenant.call("memory.dedup_list")["clusters"]
-    assert len(clusters) == 8
+    assert len(clusters) == 10
     ids = [c["canonical_id"] for c in clusters]
     assert ids == sorted(ids)
     assert [
@@ -920,7 +924,9 @@ def test_duplicate_group_bulk_review_requires_every_member_to_be_available(tenan
     ] == ids[:2]
     for group in clusters:
         assert group["dup_count"] == len(group["duplicates"]) == 2
-        assert bool(group["bulk_revision"]) == (group["canonical_key"] == "plain")
+        assert bool(group["bulk_revision"]) == (
+            group["canonical_key"] in {"plain", "unlocked", "unlocked-original"}
+        )
 
 
 def test_duplicate_group_bulk_review_preserves_a_redirect_outside_the_page(tenant: _Tenant) -> None:

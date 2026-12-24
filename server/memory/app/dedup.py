@@ -291,7 +291,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
-    from server.core.ch import get_client
+    from server.core.ch import decision_reads, get_client, sequential_reads
     from server.memory.store import conflicts as conflicts_repo
 
     # A pending rewrite can leave a stale original in both reads of the preview.
@@ -301,20 +301,22 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
             input.org, [input.namespace], pg_memory.MEMORY_ROW, parked="history", marked=True
         )
         current = not (seen.behind or seen.parked or seen.marked)
-    rows = await memory_repo.find_duplicate_clusters(
-        input.org,
-        input.namespace,
-        limit=input.limit,
-    )
-    named = await conflicts_repo.ids_in_scope(
-        get_client(),
-        input.org,
-        input.namespace,
-        [r.canonical_id for r in rows if r.canonical_id],
-        WHOLE_NAMESPACE,
-    )
+    # The preview can feed a delete. A lagging replica can return an older version as a hit.
+    with sequential_reads(), decision_reads():
+        rows = await memory_repo.find_duplicate_clusters(
+            input.org,
+            input.namespace,
+            limit=input.limit,
+        )
+        named = await conflicts_repo.ids_in_scope(
+            get_client(),
+            input.org,
+            input.namespace,
+            [r.canonical_id for r in rows if r.canonical_id],
+            WHOLE_NAMESPACE,
+        )
 
-    refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
+        refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
     # Replacing the original would orphan any copies the label filter hid.
     whole = not (await label_scope.scope(input.org, [input.namespace])).narrows
     clusters: list[_DedupCluster] = []

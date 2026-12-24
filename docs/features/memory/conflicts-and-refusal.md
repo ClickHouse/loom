@@ -934,6 +934,7 @@ These have an active canonical with a key the resolver accepts, every copy liste
 no expired, ended, pinned, locked or sensitive member. A copy another memory redirects
 to also needs individual review. Under Postgres, bulk review waits until
 the namespace's memory changes have reached ClickHouse and delivery is confirmed.
+Under that authority, `memory.dedup_list` returns 503 if Postgres is unavailable.
 The preview names each memory to keep and delete. After confirmation, the dashboard
 checks each member’s version and eligibility again and skips changed groups. It settles each pair
 with `memory.dedup_resolve`, replacing the canonical last. A failure

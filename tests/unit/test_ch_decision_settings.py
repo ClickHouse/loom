@@ -1229,7 +1229,28 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
 
 
 # Each decision funnel, driven against the recording client.
+async def _duplicate_preview(client: _SettingsRecorder) -> None:
+    from server.memory.api.models_graph import MemoryDedupListInput
+    from server.memory.app.dedup import handle_memory_dedup_list
+
+    read = client.query_all
+
+    async def rows(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+        assert ch.sequential_reads_active()
+        await read(sql, **kwargs)
+        if "AS dup_count" in sql:
+            return [{"canonical_id": "00000000-0000-0000-0000-000000000001", "dup_count": 1}]
+        return []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", rows)
+        await handle_memory_dedup_list(MemoryDedupListInput(org="acme", namespace="ns"))
+    assert len(client.sent) == 2
+    assert not ch.sequential_reads_active()
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     "erasure residue census": lambda c: census.residue_census(
