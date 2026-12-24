@@ -49155,6 +49155,8 @@
                 "paused",
                 "access",
                 "permission_lag_bound_s",
+                "owner_webhook",
+                "derived",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -49296,7 +49298,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The reader the worker runs",
+               "help": "The reader the worker runs; push for a source the owner's own service sends (PushSession in the SDKs), with the push profile digest, --selection listed and the one --item '*'",
                "metavar": null
               },
               {
@@ -49454,6 +49456,39 @@
                "required": false,
                "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--owner-webhook"
+               ],
+               "dest": "owner_webhook",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: the webhook_id of a webhook of the namespace that takes source.erasure_notice, told when an erasure removes documents of the source; '' clears it. Left out, the source keeps its own",
+               "metavar": "WEBHOOK_ID"
+              },
+              {
+               "option_strings": [
+                "--derived"
+               ],
+               "dest": "derived",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "true",
+                "false"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
               },
               {
                "option_strings": [

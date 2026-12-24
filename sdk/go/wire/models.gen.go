@@ -12045,6 +12045,8 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	OwnerWebhook        Optional[string]              `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                `json:"derived,omitempty"`
 	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
@@ -12079,6 +12081,8 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Access              Optional[string]              `json:"access,omitempty"`
 	PermissionLagBoundS Optional[int64]               `json:"permission_lag_bound_s,omitempty"`
 	DiscoverOrgWide     Optional[bool]                `json:"discover_org_wide,omitempty"`
+	OwnerWebhook        Optional[string]              `json:"owner_webhook,omitempty"`
+	Derived             Optional[bool]                `json:"derived,omitempty"`
 	PreviewSHA256       *string                       `json:"preview_sha256,omitempty"`
 }
 
@@ -12169,6 +12173,8 @@ type KnowledgeSourceWorkerClaimInput struct {
 	Readers        []string          `json:"readers"`
 	ProfileDigests []string          `json:"profile_digests"`
 	BudgetWantRps  Optional[float64] `json:"budget_want_rps,omitempty"`
+	Name           *string           `json:"name,omitempty"`
+	Namespace      *string           `json:"namespace,omitempty"`
 }
 
 // KnowledgeSourceWorkerClaimOutput is the response from knowledge.source.worker.claim.
@@ -23226,6 +23232,8 @@ type SourceCardSummary struct {
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 	Examples         *[]CardExample                `json:"examples,omitempty"`
 	Lifecycle        Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+	OwnerWebhook     Optional[string]              `json:"owner_webhook,omitempty"`
+	Derived          *bool                         `json:"derived,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

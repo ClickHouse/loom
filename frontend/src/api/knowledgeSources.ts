@@ -473,6 +473,13 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the

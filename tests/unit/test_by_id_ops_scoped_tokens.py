@@ -97,6 +97,10 @@ _REPO_DECIDES = {"code.catch_up", "code.why"}
 # the `namespace` it names, which only its handler resolves and authorizes at writer. A
 # scoped token shows the transport no namespace for the trunk.
 _REPO_DRAFTS = {"code.draft_doc", "code.draft_targets"}
+# Row-scoped ops whose `namespace` narrows what the handler offers beside a `name`, and
+# which a transport may fill from the caller's session: the handler offers only rows of a
+# namespace the caller holds the op's role on, so the op skips the transport's check.
+_NAME_NARROWS = {"knowledge.source.worker.claim"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -193,6 +197,9 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
             assert op.skip_namespace_authz and op.read_only, name
         elif name in _REPO_DRAFTS:
             assert "repo" in op.input_model.model_fields and op.skip_namespace_authz, name
+        elif name in _NAME_NARROWS:
+            assert {"name", "namespace"} <= op.input_model.model_fields.keys(), name
+            assert op.skip_namespace_authz and not op.read_only, name
         else:
             assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name

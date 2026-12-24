@@ -43,7 +43,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -1068,7 +1068,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     # diagnostic keeps what a claim was answered with.
     claim_op = OPERATIONS_BY_NAME["knowledge.source.worker.claim"]
     assert claim_op.retains_no_payload and not claim_op.idempotent and not op.idempotent
-    # A claim names no namespace; a commit names one, which the transport gates first.
+    # A claim's namespace only narrows its offers beside a source's name, and the handler
+    # offers a turn only where the caller writes; a commit names one, which the transport
+    # gates first.
     assert (claim_op.row_scoped, op.row_scoped, op.audit, claim_op.audit) == (
         True,
         False,
@@ -1076,7 +1078,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         False,
     )
     assert "namespace" in op.input_model.model_fields
-    assert "namespace" not in claim_op.input_model.model_fields
+    assert claim_op.input_model.model_fields["namespace"].default == ""
+    assert claim_op.skip_namespace_authz and not op.skip_namespace_authz
     for model in (claim_op.input_model, op.input_model):
         assert model.model_config.get("hide_input_in_errors") is True
 
@@ -3533,20 +3536,20 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
 
 
 def test_a_derived_sources_upload_declares_what_it_came_from(
-    world: _World, library: _Library
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an upload of a source whose options say `derived` is stored without
-    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
-    its audit row names the copy's address."""
-    src = world.assign()
-    assert src.worker_history is not None
-    options = json.dumps({"derived": True})
-    world.write(
-        dataclasses.replace(
-            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
-        )
-    )
-    claim = _claim().claim
+    """Fails when an upload of a table source whose card says `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, when its
+    audit row names the copy's address, or when the flag is read for another reader."""
+    src = world.assign(reader="table")
+    cards: list[tuple[str, str, str]] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append((namespace, key, source_id))
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = _claim(readers=["table"]).claim
     with pytest.raises(LoomServerError) as refused:
         _put(claim, _upload("page-1"))
     assert refused.value.status_code == 422
@@ -3559,6 +3562,12 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
     assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+    assert cards == [(HOME, src.name, src.source_id)] * 2
+    # A source of another reader keeps no such flag: its card is not read.
+    world.assign("maps")
+    claim = _claim().claim
+    assert _put(claim, {**_upload("page-1"), "name": "maps"}).status == "stored"
+    assert len(cards) == 2
 
 
 def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(

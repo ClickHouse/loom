@@ -57,6 +57,8 @@ OPTIONAL = {
     "author": "author",
     "created_at": "created_at",
     "body_format": "body_format",
+    "labels": "read_from",
+    "derived_from_run": "run_id",
 }
 # A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
 _KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
@@ -130,6 +132,9 @@ class Row:
     author: str | None = None
     created_at: int | None = None
     body_format: str | None = None
+    # The namespaces the row declares it was produced from, and the run it derives from.
+    labels: list[Any] = field(default_factory=list)
+    run: str | None = ""
     # The row's other columns, by name: only a field profile reads them.
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -299,6 +304,10 @@ class Table(httpx.AsyncBaseTransport):
             answer["body_format"] = row.body_format
         if " AS author" in statement:
             answer["author"] = row.author
+        if " AS labels" in statement:
+            answer["labels"] = row.labels
+        if " AS derived_from_run" in statement:
+            answer["derived_from_run"] = row.run
         if " AS kept_" in statement:
             named = {COLUMNS["id"]: row.id, "title": row.title, "body": row.body, "link": row.link}
             named = {**named, "tags": row.tags, "author": row.author, **row.extra}

@@ -1,0 +1,350 @@
+/**
+ * A push session runs one turn of a push source on the worker turn protocol. A scripted
+ * server behind the injected fetch answers the claim, keeps the source's copies, answers
+ * `stored` from them, stores what `put_batch` sends unless a test scripts its answer, and
+ * retires what a commit's `absent` observations name.
+ */
+import { describe, expect, it } from "vitest";
+import { Agent } from "./agent.js";
+import { LoomClient } from "./client.js";
+import { NotAppliedError } from "./errors.js";
+import {
+  OBSERVATIONS_PER_COMMIT,
+  PUSH_PROFILE_DIGEST,
+  type PushDocument,
+  PushError,
+  PushNotDue,
+  PushSession,
+  type PushSessionOptions,
+  PushTurnExpired,
+} from "./push-session.js";
+import { Transport } from "./transport.js";
+
+type Json = Record<string, unknown>;
+type Sent = { op: string; body: Json; key: string };
+type Copy = { revision: string; searchable: boolean };
+
+class FakeTurn {
+  readonly sent: Sent[] = [];
+  readonly copies = new Map<string, Copy>();
+  features: string[] | undefined = ["put_batch", "push_contract"];
+  claims: Json[] = [];
+  turnEndsInS = 600;
+  fullTurn: boolean | undefined;
+  absentHeld = 0;
+  putBatch: (ids: string[]) => Json[] | undefined = () => undefined;
+  private askedFull = false;
+
+  ops(op: string): Json[] {
+    return this.sent.filter((s) => s.op === op).map((s) => s.body);
+  }
+
+  readonly fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    const op = url.split("/v1/")[1] ?? "";
+    const body = JSON.parse(String(init.body)) as Json;
+    const key = (init.headers as Record<string, string>)["Idempotency-Key"] ?? "";
+    this.sent.push({ op, body, key });
+    if (op === "knowledge.source.sync_now") {
+      this.askedFull = body.full === true;
+      return json({ status: "queued" });
+    }
+    if (op === "knowledge.source.worker.claim") return json(this.claim());
+    if (op === "knowledge.source.worker.stored") return json(this.stored(body));
+    if (op === "knowledge.source.worker.put_batch") return json(this.put(body));
+    if (op === "knowledge.source.worker.commit") return json(this.commit(body));
+    return json({});
+  };
+
+  private claim(): Json {
+    const scripted = this.claims.shift();
+    const answer = scripted ?? {
+      status: "claimed",
+      claim: "claim-1",
+      turn_ends_in_s: this.turnEndsInS,
+      source: { namespace: "docs", name: "pages", full: this.fullTurn ?? this.askedFull },
+    };
+    return this.features === undefined ? answer : { ...answer, server_features: this.features };
+  }
+
+  private stored(body: Json): Json {
+    const asked = body.document_ids as string[] | undefined;
+    const ids = asked ?? [...this.copies.keys()].sort().filter((id) => id > String(body.after ?? ""));
+    const page = asked ? ids : ids.slice(0, 500);
+    const items = page
+      .filter((id) => this.copies.has(id))
+      .map((id) => ({ document_id: id, ...(this.copies.get(id) as Copy) }));
+    return { items, next: !asked && ids.length > 500 ? page[page.length - 1] : "" };
+  }
+
+  private put(body: Json): Json {
+    const entries = body.entries as { document_id: string; revision: string }[];
+    const scripted = this.putBatch(entries.map((e) => e.document_id));
+    if (scripted) {
+      entries.forEach((e, i) => {
+        if (scripted[i]?.status === "stored")
+          this.copies.set(e.document_id, { revision: e.revision, searchable: true });
+      });
+      return { results: scripted };
+    }
+    for (const e of entries) this.copies.set(e.document_id, { revision: e.revision, searchable: true });
+    return { results: entries.map(() => ({ status: "stored" })) };
+  }
+
+  private commit(body: Json): Json {
+    const observed = (body.observations as { document_id: string }[]).map((o) => o.document_id);
+    if (this.absentHeld && observed.length) return { status: "ok", retired: 0, absent_held: this.absentHeld };
+    for (const id of observed) this.copies.delete(id);
+    return { status: "ok", retired: observed.length, absent_held: 0 };
+  }
+}
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "X-Request-Id": "r1" } });
+}
+
+function harness(fake = new FakeTurn()) {
+  const t = new Transport({ baseUrl: "http://x", fetch: fake.fetch, sleep: async () => {}, retry: { maxAttempts: 1 } });
+  return { fake, bot: new Agent("acme", "docs", "svc", new LoomClient(t)) };
+}
+
+function doc(id: string, revision = "r1"): PushDocument {
+  return { id, title: `Page ${id}`, text: `the text of ${id}`, revision };
+}
+
+const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
+const FULL: PushSessionOptions = { ...OPTS, full: true };
+
+function stores(fake: FakeTurn, ids: Iterable<string>, revision = "r1"): void {
+  for (const id of ids) fake.copies.set(id, { revision, searchable: true });
+}
+
+describe("PushSession", () => {
+  it("asks for the turn, claims it by name, sends, commits and retires in commits of 40", async () => {
+    const { fake, bot } = harness();
+    const old = Array.from({ length: 45 }, (_, i) => `old-${String(i).padStart(2, "0")}`);
+    stores(fake, old);
+    const result = await PushSession.run(bot, FULL, async (push) => {
+      await push.put(doc("a"));
+      await push.put(doc("b"));
+      return push.finish();
+    });
+    expect(fake.sent.map((s) => s.op)).toEqual([
+      "knowledge.source.sync_now",
+      "knowledge.source.worker.claim",
+      "knowledge.source.worker.stored",
+      "knowledge.source.worker.put_batch",
+      "knowledge.source.worker.commit",
+      "knowledge.source.worker.stored",
+      "knowledge.source.worker.commit",
+      "knowledge.source.worker.commit",
+      "knowledge.source.worker.commit",
+    ]);
+    const [claim] = fake.ops("knowledge.source.worker.claim");
+    expect(claim).toMatchObject({
+      org: "acme",
+      namespace: "docs",
+      name: "pages",
+      readers: ["push"],
+      profile_digests: [PUSH_PROFILE_DIGEST],
+    });
+    expect(fake.ops("knowledge.source.sync_now")[0]).toMatchObject({ name: "pages", full: true });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    expect(commits.map((c) => (c.observations as unknown[]).length)).toEqual([0, OBSERVATIONS_PER_COMMIT, 5, 0]);
+    expect(commits.map((c) => c.seq)).toEqual([1, 2, 3, 4]);
+    expect(commits[3]).toMatchObject({ done: true, listing: "complete", absence_checked: true, claim: "claim-1" });
+    expect(commits[3]?.counts).toMatchObject({ listed: 2, uploaded: 2, absent: 45 });
+    expect(result).toEqual({ status: "ok", written: 2, unchanged: 0, retired: 45, absentHeld: 0, refused: {} });
+    // A push turn has no upstream to pace: no renew, and no budget asked for.
+    expect(fake.ops("knowledge.source.worker.renew")).toEqual([]);
+    expect(fake.sent.some((s) => "budget_want_rps" in s.body)).toBe(false);
+  });
+
+  it("halves a batch the embedder split until the failing entry goes alone, each call under a new key", async () => {
+    const { fake, bot } = harness();
+    fake.putBatch = (ids) => {
+      if (!ids.includes("e07")) return undefined;
+      if (ids.length === 1) return [{ status: "failed", error_code: "VALIDATION_FAILED" }];
+      return ids.map((_, i) =>
+        i === 0 ? { status: "failed", error_code: "BATCH_SPLIT" } : { status: "not_attempted" },
+      );
+    };
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (let i = 0; i < 16; i++) await push.put(doc(`e${String(i).padStart(2, "0")}`));
+      return push.finish();
+    });
+    const calls = fake.sent.filter((s) => s.op === "knowledge.source.worker.put_batch");
+    // 16; then the failing half of 8, its halves of 4, 2 and 1; then the other 8.
+    expect(calls.map((c) => (c.body.entries as unknown[]).length)).toEqual([16, 8, 4, 4, 2, 2, 1, 1, 8]);
+    expect(new Set(calls.map((c) => c.key)).size).toBe(calls.length);
+    expect(calls.map((c) => c.key.split(":")[1])).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    expect(result.written).toBe(15);
+    expect(result.refused).toEqual({ validation_failed: 1 });
+  });
+
+  it("refuses one entry a derived source needs labels for and sends the rest again under the next key", async () => {
+    const { fake, bot } = harness();
+    let first = true;
+    fake.putBatch = () => {
+      if (!first) return undefined;
+      first = false;
+      return [
+        { status: "stored" },
+        { status: "stored" },
+        { status: "failed", error_code: "DERIVATION_REQUIRED" },
+        { status: "not_attempted" },
+        { status: "not_attempted" },
+      ];
+    };
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (const id of ["d1", "d2", "d3", "d4", "d5"]) await push.put(doc(id));
+      return push.finish();
+    });
+    const calls = fake.sent.filter((s) => s.op === "knowledge.source.worker.put_batch");
+    expect(calls).toHaveLength(2);
+    const resent = (calls[1]?.body.entries ?? []) as { document_id: string }[];
+    expect(resent.map((e) => e.document_id)).toEqual(["d4", "d5"]);
+    expect(calls[1]?.key).not.toBe(calls[0]?.key);
+    expect(result.refused).toEqual({ derivation_required: 1 });
+    expect(result.written).toBe(4);
+  });
+
+  it("ends the turn with an error on a dependency outage and carries its wait", async () => {
+    const { fake, bot } = harness();
+    fake.putBatch = () => [{ status: "failed", error_code: "PROVIDER_UNAVAILABLE", retry_after_s: 30 }];
+    const run = PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      return push.finish();
+    });
+    const err = await run.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ code: "PROVIDER_UNAVAILABLE", retryAfterS: 30, documents: 0, retryable: true });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
+  });
+
+  it("names kept documents without sending them, and a full session retires none of them", async () => {
+    const { fake, bot } = harness();
+    const kept = Array.from({ length: 1000 }, (_, i) => `k${i}`);
+    stores(fake, kept);
+    const changed = Array.from({ length: 10 }, (_, i) => `c${i}`);
+    stores(fake, changed, "r1");
+    const result = await PushSession.run(bot, FULL, async (push) => {
+      await push.keep(kept);
+      for (const id of changed) await push.put(doc(id, "r2"));
+      return push.finish();
+    });
+    const entries = fake
+      .ops("knowledge.source.worker.put_batch")
+      .flatMap((b) => b.entries as { document_id: string }[]);
+    expect(entries.map((e) => e.document_id)).toEqual(changed);
+    const observed = fake.ops("knowledge.source.worker.commit").flatMap((c) => c.observations as unknown[]);
+    expect(observed).toEqual([]);
+    expect(result).toMatchObject({ status: "ok", written: 10, unchanged: 1000, retired: 0 });
+    expect(fake.copies.size).toBe(1010);
+  });
+
+  it("stops sending absent observations once the share guard holds them", async () => {
+    const { fake, bot } = harness();
+    stores(
+      fake,
+      Array.from({ length: 100 }, (_, i) => `p${String(i).padStart(3, "0")}`),
+    );
+    fake.absentHeld = 90;
+    const result = await PushSession.run(bot, FULL, async (push) => {
+      await push.keep(Array.from({ length: 10 }, (_, i) => `p${String(i).padStart(3, "0")}`));
+      return push.finish();
+    });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    expect(commits.filter((c) => (c.observations as unknown[]).length)).toHaveLength(1);
+    expect(result).toMatchObject({ status: "held", absentHeld: 90, retired: 0 });
+  });
+
+  it("does not run against a server without the push contract, after ending the turn it claimed", async () => {
+    const { fake, bot } = harness();
+    fake.features = undefined;
+    const err = await PushSession.open(bot, OPTS).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NotAppliedError);
+    expect((err as NotAppliedError).fields).toEqual(["push_contract"]);
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([
+      expect.objectContaining({ seq: 1, done: true, listing: "partial" }),
+    ]);
+  });
+
+  it("ends the turn with an error when the session's code throws", async () => {
+    const { fake, bot } = harness();
+    const run = PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      throw new Error("the owner's export failed");
+    });
+    await expect(run).rejects.toThrow("the owner's export failed");
+    expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([
+      expect.objectContaining({ done: true, error: "internal" }),
+    ]);
+  });
+
+  it("stops before a call the turn has no time left for, and names the way through", async () => {
+    const { fake, bot } = harness();
+    fake.turnEndsInS = 20;
+    const err = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      return push.finish();
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushTurnExpired);
+    const message = (err as Error).message;
+    expect(message).toContain("a turn lasts 20 s");
+    expect(message).toContain("knowledge_source_sync_max_pass_seconds");
+    expect(message).toContain("keep()");
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([expect.objectContaining({ error: "internal" })]);
+  });
+
+  it("claims again after the answer's wait, then reports the source not due", async () => {
+    const fake = new FakeTurn();
+    fake.claims = Array.from({ length: 4 }, () => ({ status: "none", retry_after_s: 15 }));
+    const { bot } = harness(fake);
+    const waits: number[] = [];
+    const err = await PushSession.open(bot, { ...OPTS, sleep: async (ms) => void waits.push(ms) }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(PushNotDue);
+    expect((err as PushNotDue).retryAfterS).toBe(15);
+    expect(waits).toEqual([15_000, 15_000, 15_000]);
+    expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
+  });
+
+  it("ends a turn that is not full when a full one was asked for", async () => {
+    const { fake, bot } = harness();
+    fake.fullTurn = false;
+    await expect(PushSession.open(bot, FULL)).rejects.toThrow("not full");
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([
+      expect.objectContaining({ done: true, listing: "partial" }),
+    ]);
+  });
+
+  it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {
+    const { fake, bot } = harness();
+    const text = "x".repeat(70 * 1024);
+    await PushSession.run(bot, OPTS, async (push) => {
+      await push.put({
+        ...doc("long"),
+        text,
+        link: "https://docs.example.com/long",
+        author: "Ada",
+        labels: [],
+        access: { emails: ["a@example.com"], checked_at: "2026-01-02T03:04:05Z" },
+      });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect(entry).toMatchObject({
+      payload_encoding: "gzip",
+      source_link: "https://docs.example.com/long",
+      source_author: "Ada",
+      labels: [],
+      access: { emails: ["a@example.com"] },
+    });
+    const zipped = Uint8Array.from(atob(String(entry?.payload)), (c) => c.charCodeAt(0));
+    const stream = new Blob([zipped]).stream().pipeThrough(new DecompressionStream("gzip"));
+    expect(await new Response(stream).text()).toBe(text);
+  });
+});

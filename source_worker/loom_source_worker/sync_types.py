@@ -95,7 +95,10 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `labels` names the namespaces whose Loom reads
+    the document was produced from, `()` for content from outside Loom and None when the
+    reader declares nothing; `derived_from_run` a run whose recorded reads it derives
+    from, '' for none."""
 
     id: str
     title: str
@@ -109,6 +112,8 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    labels: tuple[str, ...] | None = None
+    derived_from_run: str = ""
 
 
 @dataclass(frozen=True)

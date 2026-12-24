@@ -12443,6 +12443,8 @@ class SourceCardSummary(TypedDict, total=False):
     tags_pending: NotRequired[Optional[bool]]
     examples: NotRequired[list["CardExample"]]
     lifecycle: NotRequired[Optional["CardLifecycle"]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[bool]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -24202,6 +24204,8 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    name: NotRequired[str]
+    namespace: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -24211,6 +24215,8 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
+    name: NotRequired[str]
+    namespace: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -24689,6 +24695,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
 
 
@@ -24715,6 +24723,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
 
 
@@ -24745,6 +24755,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
 
 
@@ -24767,6 +24779,8 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    owner_webhook: NotRequired[Optional[str]]
+    derived: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
 
 
@@ -40498,6 +40512,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]
@@ -40521,6 +40536,7 @@ class WebhookRegisterInput(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]
@@ -40542,6 +40558,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                 "memory.restored",
                 "memory.redacted",
                 "memory.erased",
+                "source.erasure_notice",
             ]
         ]
     ]

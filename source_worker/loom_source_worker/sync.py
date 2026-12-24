@@ -1147,8 +1147,8 @@ class _Turn:
 
 def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one, and with `with_dates` its creation time and author
-    when it has them."""
+    its access list when it has one, with `with_dates` its creation time and author when
+    it has them, and what it declares it was produced from when it declares it."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -1171,6 +1171,10 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
+    if document.labels is not None:
+        arguments["labels"] = list(document.labels)
+    if document.derived_from_run:
+        arguments["derived_from_run"] = document.derived_from_run
     access = document.access
     if with_access and access is not None:
         arguments["access"] = {

@@ -6,6 +6,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   DELIVERY_LIMIT,
+  ERASURE_NOTICE,
   WEBHOOK_EVENTS,
   listWebhookDeliveries,
   listWebhooks,
@@ -114,8 +115,7 @@ export function WebhooksSection({ unavailable = null }: { unavailable?: string |
                 <div className="min-w-0 flex-1">
                   <div className="font-mono text-sm truncate">{h.url}</div>
                   <div className="text-xs text-text-muted">
-                    {h.events.length === WEBHOOK_EVENTS.length ? "every event" : h.events.join(", ")} · secret{" "}
-                    <span className="font-mono">{h.secret_ref}</span>
+                    {eventsWords(h.events)} · secret <span className="font-mono">{h.secret_ref}</span>
                   </div>
                 </div>
                 {!h.secret_present && <Badge text="Secret not set" state="warning" size="sm" />}
@@ -182,7 +182,7 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
         identity,
         url.trim(),
         secretRef.trim(),
-        WEBHOOK_EVENTS.filter((e) => events.has(e)),
+        ALL_EVENTS.filter((e) => events.has(e)),
       );
       toast("Webhook added", "ok");
       onClose(true);
@@ -215,9 +215,12 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
           </p>
           <fieldset className="space-y-2">
             <legend className="text-sm text-text mb-1">Events</legend>
-            {WEBHOOK_EVENTS.map((e) => (
+            {ALL_EVENTS.map((e) => (
               <Checkbox key={e} label={e} checked={events.has(e)} onCheckedChange={(c) => toggle(e, c === true)} />
             ))}
+            <p className="m-0 text-xs text-text-muted">
+              {ERASURE_NOTICE} tells the owner of a table or push source that an erasure removed documents of it.
+            </p>
           </fieldset>
           {error && <Alert role="alert" state="danger" text={error} />}
         </div>
@@ -232,6 +235,18 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
       </form>
     </Modal>
   );
+}
+
+// Every event a webhook may take: the memory events, checked by default, then the notice.
+const ALL_EVENTS: readonly WebhookEvent[] = [...WEBHOOK_EVENTS, ERASURE_NOTICE];
+
+/** A webhook's events in words: "every event" for all of them, "every memory event" for
+ *  the memory events alone. */
+function eventsWords(events: WebhookEvent[]): string {
+  const memory = WEBHOOK_EVENTS.every((e) => events.includes(e));
+  if (memory && events.length === WEBHOOK_EVENTS.length) return "every memory event";
+  if (memory && events.length === WEBHOOK_EVENTS.length + 1) return "every event";
+  return events.join(", ");
 }
 
 const DELIVERY_STATE: Record<WebhookDelivery["status"], BadgeState> = {

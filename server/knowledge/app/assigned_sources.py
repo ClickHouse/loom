@@ -27,9 +27,16 @@ that changes nothing writes nothing. `knowledge.source.update` pauses and resume
 assignment through `set_paused`, and sets its `discover_org_wide` through
 `set_discovery`, under the rule a re-sent assignment has.
 
+A table or push source's owner webhook and `derived` flag live on its card
+(`source_push_turns.card_fields`): the assignment writes the columns that change in one
+card row under the same lease, after the registry row, and a call that leaves a field out
+keeps the card's. A `push` source is assigned with the push contract
+(`source_push_turns.validate_push_registration`).
+
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
-checks through the same two functions (`_request`, `_planned`) and answers what the
-assignment would do and who would read the copies. It takes no lease and writes nothing.
+checks through the same functions (`_request`, `_planned`, `card_fields`) and answers
+what the assignment would do and who would read the copies. It takes no lease and writes
+nothing.
 """
 
 from __future__ import annotations
@@ -37,7 +44,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import hmac
+import logging
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -68,13 +77,14 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
-from server.knowledge.app import copy_freshness, mirrors
+from server.knowledge.app import catalog_admin, copy_freshness, mirrors, source_push_turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_DOCUMENTS,
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -86,9 +96,12 @@ from server.knowledge.domain.assigned_source import (
     with_discovery,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
+
+log = logging.getLogger(__name__)
 
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
@@ -345,6 +358,8 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
             "source name: 2-32 lower-case letters, digits, - or _, starting with a letter",
             code="BAD_NAME",
         )
+    if input.reader == PUSH_READER:
+        source_push_turns.validate_push_registration(input)
     config, items = _registration(input)
     try:
         row = encode_assigned_source(
@@ -466,15 +481,33 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
         )
 
 
+async def _card_changes(
+    plan: _Plan, sent: Mapping[str, Any]
+) -> tuple[catalog_store.CardRow | None, dict[str, Any]]:
+    """The source's stored card and the columns of `sent` that differ from it, the
+    defaults for a source the assignment makes; nothing is read when nothing is sent."""
+    if not sent:
+        return None, {}
+    stored = None
+    if not plan.created:
+        card = (plan.row.namespace, plan.row.name, plan.row.source_id)
+        with sequential_reads():
+            stored = (await catalog_store.read_cards(plan.row.org, [card])).get(card)
+    base: Mapping[str, Any] = stored or catalog_store.CARD_DEFAULTS
+    return stored, {column: value for column, value in sent.items() if base[column] != value}
+
+
 async def handle_knowledge_source_worker_assign(
     input: KnowledgeSourceWorkerAssignInput,
 ) -> KnowledgeSourceWorkerAssignOutput:
     request = _request(input)
+    owner = await source_push_turns.card_fields(input)
     async with source_ops.sources_lease(input.org, input.namespace):
         # Under the lease nothing else writes this namespace's sources, and an agent's
         # share waits for it, so the checks hold until the insert.
         plan = await _planned(request)
         await _require_confirmed(plan, input.preview_sha256)
+        stored, card = await _card_changes(plan, owner)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -490,15 +523,29 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
+        if card:
+            # After the registry row: a card row of a source id the registry never held
+            # is ignored, while one written before a failed registry write would be read.
+            await catalog_admin.write_changes(plan.row, stored, card)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
             copy_freshness.forget(plan.row.org, plan.row.namespace)
+    if input.reader == PUSH_READER and (plan.changed or card):
+        held = {**(stored or catalog_store.CARD_DEFAULTS), **card}
+        # Whether a webhook is named, never its id.
+        log.info(
+            "push source registered: namespace=%s name=%s owner_webhook=%s derived=%s",
+            plan.row.namespace,
+            plan.name,
+            bool(held["owner_webhook"]),
+            bool(held["derived"]),
+        )
     return KnowledgeSourceWorkerAssignOutput(
         name=plan.name,
         source_id=plan.row.source_id,
         created=plan.created,
-        changed=plan.changed,
+        changed=plan.changed or bool(card),
         switch=plan.switch.way if plan.switch is not None else "",
     )
 
@@ -521,7 +568,9 @@ async def handle_knowledge_source_worker_assign_preview(
     lease and writes nothing, so it describes the moment it read: a change made between
     a preview and the assignment is found by the assignment, under the lease."""
     request = _request(input)
+    owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
+    _stored, card = await _card_changes(plan, owner)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
@@ -539,7 +588,7 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        changed=plan.changed,
+        changed=plan.changed or bool(card),
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",
@@ -689,15 +738,18 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry. `access`, `permission_lag_bound_s` and
-    `discover_org_wide` are named only when the call sent them: a call that leaves one out
-    keeps the held source's value, which the registry holds. A switch of the source's
+    the connection stay in the registry. `access`, `permission_lag_bound_s`,
+    `discover_org_wide` and `derived` are named only when the call sent them: a call that
+    leaves one out keeps the held source's value, which the registry or the card holds;
+    of a sent `owner_webhook`, whether it names a webhook. A switch of the source's
     access is named, and whether a `preview_sha256` was sent, never its value."""
     sent = {
         field: value
-        for field in ("access", "permission_lag_bound_s", "discover_org_wide")
+        for field in ("access", "permission_lag_bound_s", "discover_org_wide", "derived")
         if (value := getattr(input, field)) is not None
     }
+    if input.owner_webhook is not None:
+        sent["owner_webhook_set"] = bool(input.owner_webhook)
     switch = response.get("switch") or ""
     return {
         "org": input.org,

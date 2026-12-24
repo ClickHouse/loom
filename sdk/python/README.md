@@ -209,6 +209,41 @@ when file or repository association matters. Linking is asynchronous, so a saved
 does not confirm a resolved link. Read the link state before relying on the claim; see
 [memories linked to code](https://github.com/ClickHouse/loom/blob/main/docs/concepts/memory.md#memories-linked-to-code).
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push` and
+`PUSH_PROFILE_DIGEST`. `PushSession` runs one turn: it skips each document already
+stored at its revision, sends the rest in batches and records the progress. A full
+session (`full=True`) replaces the source's set: `finish()` retires every copy it did not
+name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a large
+set with incremental sessions, then run one full session that names the unchanged
+documents with `keep()`:
+
+```python
+from loom import PushSession
+
+for chunk in chunks(pages, 20_000):  # the first load, a turn each
+    async with PushSession(agent, namespace="handbook", source="pages") as push:
+        for page in chunk:
+            await push.put(
+                {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+            )
+        await push.finish()
+
+async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
+    await push.keep(p.id for p in pages if not p.changed)
+    for page in (p for p in pages if p.changed):
+        await push.put(
+            {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+        )
+    result = await push.finish()  # status "ok", or "held" when the share guard holds a loss
+```
+
+A dependency the server reports down raises `PushError` with its `retry_after_s`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Retries and logging
 
 The retry policy is one frozen dataclass, set on the Agent and overridable per call with a `RetryPolicy` or a dict of its fields; every field is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling to 5 s with ±25 % jitter; 408 and 5xx retried for registry-idempotent ops (any other op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with reason `idempotency_unavailable`, which the server answers before running it; the resend carries the same `Idempotency-Key`), except an answer the server classes `configuration`; connection errors retried; a read timeout, a cut-off response or a write that broke off retried only for an op the registry marks idempotent and not read-only (the server dedups its `Idempotency-Key`); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced, not retried.

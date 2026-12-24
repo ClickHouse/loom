@@ -3934,7 +3934,14 @@ export interface AssignmentDraft {
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
+  /** Of a table or push source: the webhook told of an erasure of its documents, "" for
+   *  none, and whether its documents are produced from Loom reads. */
+  ownerWebhook: string;
+  derived: boolean;
 }
+
+/** The readers whose sources name an owner webhook and may say they are derived. */
+export const OWNER_READERS: readonly string[] = ["table", "push"];
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
@@ -3960,6 +3967,8 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     access: "namespace",
     trust: "",
     trustUnit: "hours",
+    ownerWebhook: "",
+    derived: false,
   };
 }
 
@@ -3980,7 +3989,14 @@ export const ASSIGN_WORDS = {
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
   reader: "Reader",
   readerNote:
-    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+    "The reader the host uses for this connection, as the host names it: table for a table the worker reads, push for documents your own service sends. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+  ownerWebhook: "Owner webhook",
+  ownerWebhookNone: "None",
+  ownerWebhookNote:
+    "Told when an erasure removes documents of this source, so the owner erases its own copy. Only this namespace's webhooks that take source.erasure_notice are listed.",
+  ownerWebhooksUnread: "This namespace's webhooks could not be read; the source names none.",
+  derived: "Rows are produced from Loom reads",
+  derivedNote: "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

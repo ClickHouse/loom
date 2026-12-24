@@ -116,6 +116,33 @@ def test_full_turn_by_age_and_by_a_changed_registration() -> None:
         assert full(schedule.turn_state(after))
 
 
+def test_a_source_only_its_owner_lists_is_full_only_on_its_owners_request() -> None:
+    """Fails when a push source's turn is made full by age or by a changed registration:
+    the owner's incremental load would be read as its whole set, and every copy it did
+    not name would be retired."""
+    claimed = NOW - timedelta(seconds=30)
+    old = {"last_full_at": _iso(NOW - timedelta(days=3)), "turn_version": VERSION - 1}
+
+    def full(detail: dict[str, Any], periodic: bool) -> bool:
+        return schedule.claimed_full(
+            _state(**detail),
+            version=VERSION,
+            full_interval=FULL,
+            claimed_at=claimed,
+            periodic=periodic,
+        )
+
+    assert full(old, periodic=True)
+    assert not full(old, periodic=False)
+    own = {**old, "requested_at": (claimed - timedelta(seconds=1)).isoformat(), "full": True}
+    assert full(own, periodic=False)
+    # A request made after the claim is the next turn's.
+    later = {**old, "requested_at": (claimed + timedelta(seconds=1)).isoformat(), "full": True}
+    assert not full(later, periodic=False)
+    # A turn that is not full stamps no full listing.
+    assert _ended(old, periodic=False)["last_full_at"] == old["last_full_at"]
+
+
 _TABLE = [
     ("", "complete", "ok", ""),
     ("", "partial", "importing", ""),

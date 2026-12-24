@@ -251,6 +251,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         paused=True,
         access=None,
         permission_lag_bound_s=None,
+        owner_webhook=None,
+        derived=None,
         preview_sha256="",
         dry_run=False,
     )

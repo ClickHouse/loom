@@ -160,6 +160,12 @@ class _Columns(Strict):
     # What the row's body is: `text`, `markdown` or `html`; the profile's `body_format`
     # for an empty or NULL one.
     body_format: _Name | None = None
+    # What a row produced from Loom reads declares it came from: an array of the
+    # namespaces it read, empty for content from outside Loom, and a string naming the
+    # run whose recorded reads it derives from. A source assigned `derived` refuses a row
+    # that declares neither.
+    labels: _Name | None = None
+    derived_from_run: _Name | None = None
 
 
 class _Config(Strict):
@@ -345,6 +351,12 @@ class _Statements:
             *(
                 [f"{column(columns.author)} AS author"]
                 if columns.author and config.fields is None
+                else []
+            ),
+            *([f"{column(columns.labels)} AS labels"] if columns.labels else []),
+            *(
+                [f"{column(columns.derived_from_run)} AS derived_from_run"]
+                if columns.derived_from_run
                 else []
             ),
         ]
@@ -841,7 +853,13 @@ class TableReader:
         revision = self._listed_revision(row, updated)
         tags, left_out = kept_tags(content.get("tags"))
         author = _text(content, "author")
-        if any(utf8_size(value) is None for value in (body, title, link, revision, author, *tags)):
+        labels = self._labels(row)
+        run = _text(row, "derived_from_run")
+        declared = (*(labels or ()), run)
+        if any(
+            utf8_size(value) is None
+            for value in (body, title, link, revision, author, *tags, *declared)
+        ):
             raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
@@ -859,7 +877,20 @@ class TableReader:
             created_at=iso_time(answered_ms(row.get("created_at"))),
             author=author,
             fields_digest=self.fields_digest,
+            labels=labels,
+            derived_from_run=run,
         )
+
+    def _labels(self, row: dict[str, Any]) -> tuple[str, ...] | None:
+        """The namespaces a row declares it was produced from; None for a profile that
+        maps no `labels` column. A value that is not an array of strings is this row's
+        defect."""
+        if self._config.columns.labels is None:
+            return None
+        value = row.get("labels")
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ReaderError("protocol")
+        return tuple(value)
 
     def _sent(self, body: str, body_format: str) -> tuple[str, str]:
         """The text a body of `body_format` is sent as, and its media type: HTML as

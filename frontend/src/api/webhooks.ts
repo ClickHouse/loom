@@ -16,6 +16,7 @@ export function webhookSecretPrefix(org: string): string {
   return `LOOM_WEBHOOK_SECRET_${encoded}__`;
 }
 
+/** The memory events: a webhook registered without `events` takes these. */
 export const WEBHOOK_EVENTS = [
   "memory.written",
   "memory.revised",
@@ -24,7 +25,10 @@ export const WEBHOOK_EVENTS = [
   "memory.redacted",
   "memory.erased",
 ] as const;
-export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
+/** Sent only to a webhook that names it: a table or push source's owner webhook, told when
+ *  an erasure removes documents of the source. */
+export const ERASURE_NOTICE = "source.erasure_notice";
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number] | typeof ERASURE_NOTICE;
 
 /** Mirrors `server/memory/api/models_webhook.py::WebhookInfo`. */
 export interface Webhook {

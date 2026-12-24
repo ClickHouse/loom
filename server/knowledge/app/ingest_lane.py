@@ -65,7 +65,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, screening, writes
+from server.knowledge.app import catalog_tags, extractors, screening, source_push_turns, writes
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -138,9 +138,17 @@ class _Lane:
     """One put_batch call: its turn, the copies held at its addresses, what it reads
     once, its results by entry and where it stopped."""
 
-    def __init__(self, turn: turns.Turn, entries: Sequence[KnowledgeSourceWorkerBatchEntry]):
+    def __init__(
+        self,
+        turn: turns.Turn,
+        entries: Sequence[KnowledgeSourceWorkerBatchEntry],
+        *,
+        derived: bool,
+    ):
         self.turn = turn
         self.entries = entries
+        # Whether the source's card says its documents are produced from Loom reads.
+        self.derived = derived
         self.home, _tag = domain.home(turn.src)
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
@@ -203,7 +211,9 @@ async def handle_knowledge_source_worker_put_batch(
         input.org, input.namespace, domain.normalize_name(input.name), input.claim
     )
     turn = await turns.with_mirror(turn, any(e.access is not None for e in input.entries))
-    lane = _Lane(turn, input.entries)
+    lane = _Lane(
+        turn, input.entries, derived=await source_push_turns.source_derived(turn.src, turn.config)
+    )
     src = turn.src
     if lane.home:
         async with turns.mirror_scope(src, lane.home):
@@ -272,7 +282,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry, uri
     derived source's entry that declares nothing refused (DerivationRequiredError)
     before anything of it is read."""
     turn, src = lane.turn, lane.turn.src
-    declared = write_labels.source_entry_declaration(src, entry)
+    declared = write_labels.source_entry_declaration(entry, derived=lane.derived)
     try:
         permissions = await turns.upload_permissions(turn, entry, lane.now)
         domain.write_home(src, permissions)

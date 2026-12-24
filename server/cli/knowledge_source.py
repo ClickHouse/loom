@@ -145,7 +145,13 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
         "or a service account's",
     )
-    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument(
+        "--reader",
+        required=True,
+        help="The reader the worker runs; push for a source the owner's own service sends "
+        "(PushSession in the SDKs), with the push profile digest, --selection listed and the "
+        "one --item '*'",
+    )
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
     p_assign.add_argument(
         "--generation", required=True, type=int, help="The connection's generation, from 1"
@@ -193,6 +199,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="SECONDS",
         help="With --access mirrored: seconds a copy's access list is trusted after the worker "
         "read it; left out, the deployment's default",
+    )
+    p_assign.add_argument(
+        "--owner-webhook",
+        default=None,
+        metavar="WEBHOOK_ID",
+        help="Of a table or push source: the webhook_id of a webhook of the namespace that "
+        "takes source.erasure_notice, told when an erasure removes documents of the source; "
+        "'' clears it. Left out, the source keeps its own",
+    )
+    p_assign.add_argument(
+        "--derived",
+        choices=("true", "false"),
+        default=None,
+        help="Of a table or push source: true when its documents are produced from Loom "
+        "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
+        "own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -2177,6 +2199,8 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--owner-webhook", args.owner_webhook),
+        ("--derived", args.derived),
     ):
         if given is not None:
             words += option(flag, str(given))
@@ -2257,6 +2281,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["access"] = args.access
     if args.permission_lag_bound_s is not None:
         body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Kept on the source's card: a run that leaves one out keeps the card's.
+    if args.owner_webhook is not None:
+        body["owner_webhook"] = args.owner_webhook
+    if args.derived is not None:
+        body["derived"] = args.derived == "true"
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and

@@ -29,6 +29,8 @@ STORED: dict[str, Any] = {
     "examples": '[{"query":"open incidents"}]',
     "archived_on": date(2026, 1, 31),
     "preferred_sources": ["new-wiki", "handbooks/handbook"],
+    "owner_webhook": "a1b2c3d4e5f60718",
+    "derived": True,
 }
 
 

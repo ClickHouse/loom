@@ -503,6 +503,47 @@ if (await bot.canCall("cost.budget_status")) …        // the Agent's own names
 caps.callable(namespace);                             // every served op this token may call there
 ```
 
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push` and
+`PUSH_PROFILE_DIGEST`. `PushSession.run` runs one turn: it skips each document already
+stored at its revision, sends the rest in batches and records the progress. A full
+session (`full: true`) replaces the source's set: `finish()` retires every copy it did
+not name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a
+large set with incremental sessions, then run one full session that names the unchanged
+documents with `keep()`:
+
+```ts
+import { type Agent, PushSession } from "@clickhouse/loom";
+
+type Page = { id: string; title: string; text: string; etag: string; changed: boolean };
+const doc = (p: Page) => ({ id: p.id, title: p.title, text: p.text, revision: p.etag });
+
+async function pushPages(bot: Agent, pages: Page[]) {
+  for (let i = 0; i < pages.length; i += 20_000) {
+    // the first load, a turn each
+    await PushSession.run(bot, { namespace: "handbook", source: "pages" }, async (push) => {
+      for (const page of pages.slice(i, i + 20_000)) await push.put(doc(page));
+      return push.finish();
+    });
+  }
+  return PushSession.run(
+    bot,
+    { namespace: "handbook", source: "pages", full: true },
+    async (push) => {
+      await push.keep(pages.filter((p) => !p.changed).map((p) => p.id));
+      for (const page of pages.filter((p) => p.changed)) await push.put(doc(page));
+      return push.finish(); // status "ok", or "held" when the share guard holds a loss
+    },
+  );
+}
+```
+
+A dependency the server reports down throws `PushError` with its `retryAfterS`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
+
 ## Pagination
 
 ```ts

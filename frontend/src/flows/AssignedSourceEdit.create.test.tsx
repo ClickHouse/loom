@@ -9,7 +9,7 @@ import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -73,9 +73,18 @@ type Handler = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
 /** Answer the form's calls; a call with no handler fails the test. `lists`: what
  *  `ops.capabilities` says of access lists. */
-function serve(handlers: { preview?: Handler; assign?: Handler; add?: Handler; lists?: "pending" | "enforced" } = {}) {
+function serve(
+  handlers: {
+    preview?: Handler;
+    assign?: Handler;
+    add?: Handler;
+    lists?: "pending" | "enforced";
+    hooks?: Handler;
+  } = {},
+) {
   const byPath: Record<string, Handler | undefined> = {
     "/v1/connection.list": () => ({ connections: [] }),
+    "/v1/webhook.list": handlers.hooks,
     "/v1/ops.capabilities": () => ({ access_lists: handlers.lists ?? "pending" }),
     [ADD]: handlers.add,
     [PREVIEW]: handlers.preview,
@@ -227,7 +236,7 @@ describe("assigning a source to a worker subject from Add a source", () => {
       "The subject of the agent that reads the source. It cannot be your own.",
     );
     expect(describedBy(text("Reader"))).toBe(
-      "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+      "The reader the host uses for this connection, as the host names it: table for a table the worker reads, push for documents your own service sends. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
     );
     expect(describedBy(text("Profile digest"))).toBe("Enter 64 hexadecimal characters.");
     expect(describedBy(text("Items"))).toBe("1 to 1,000 ids, one a line. Every reader of the namespace sees them.");
@@ -236,6 +245,45 @@ describe("assigning a source to a worker subject from Add a source", () => {
       "Nothing is imported until the source is resumed from its row.",
     );
     expect(number("Document limit")).toHaveValue(2000);
+  });
+
+  // Fails when a table or push source offers no owner webhook or derived switch, offers a
+  // webhook that does not take the erasure notice, or sends either field unset; and when
+  // another reader offers them.
+  it("a table or push source names its owner webhook and whether it is derived", async () => {
+    const hook = (webhook_id: string, url: string, events: string[]) => ({
+      webhook_id,
+      url,
+      secret_ref: "LOOM_WEBHOOK_SECRET_ACME__X",
+      events,
+      created_at: "2000-01-01 00:00:00",
+      secret_present: true,
+    });
+    serve({
+      preview: () => previewed(),
+      hooks: () => ({
+        webhooks: [
+          hook("wh-1", "https://owner.example.com/erased", ["source.erasure_notice"]),
+          hook("wh-2", "https://memory.example.com/h", ["memory.written"]),
+        ],
+      }),
+    });
+    open();
+    await choose();
+    fill();
+    expect(screen.queryByRole("checkbox", { name: "Rows are produced from Loom reads" })).toBeNull();
+    type(text("Reader"), "table");
+    const derived = await screen.findByRole("checkbox", { name: "Rows are produced from Loom reads" });
+    await review();
+    expect(sent(PREVIEW).at(-1)).not.toHaveProperty("owner_webhook");
+    expect(sent(PREVIEW).at(-1)).not.toHaveProperty("derived");
+    await userEvent.click(screen.getByLabelText("Owner webhook"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(within(options).queryByText("https://memory.example.com/h")).toBeNull();
+    await userEvent.click(await within(options).findByText("https://owner.example.com/erased"));
+    await userEvent.click(derived);
+    await review();
+    expect(sent(PREVIEW).at(-1)).toMatchObject({ reader: "table", owner_webhook: "wh-1", derived: true });
   });
 
   // Fails when a probe or its "check again." line outlives the account it was made

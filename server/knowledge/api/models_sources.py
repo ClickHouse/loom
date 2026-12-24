@@ -2619,7 +2619,11 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     remove and a new assignment (SOURCE_REPLACED), under another name or, once the
     removed source's copies are retired, the same one: until then the name answers
     SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED)."""
+    (SOURCE_WORKER_NAMESPACE_SHARED). A `push` source, whose documents the owner's own
+    service sends on the worker turn protocol (the SDKs' PushSession), is assigned with
+    the push contract's profile digest, selection `listed` and the one item `*`
+    (BAD_CONFIG names each field that differs); its turn is full only when the owner
+    asks for a full one."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -2691,6 +2695,21 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     discover_org_wide: bool | None = Field(
         None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
     )
+    owner_webhook: str | None = Field(
+        None,
+        max_length=64,
+        description="Of a `table` or `push` source: the webhook_id of a webhook of this "
+        "namespace that takes source.erasure_notice, told when an erasure removes documents of "
+        "the source so the owner erases its own copy; '' clears it, null keeps the source's. "
+        "Set only once every live process stores it (503 OVERLOADED `rollout_incomplete`).",
+    )
+    derived: bool | None = Field(
+        None,
+        description="Of a `table` or `push` source: its documents are produced from Loom "
+        "reads, so an entry that sends neither labels nor derived_from_run is refused; null "
+        "keeps the source's. Set only once every live process stores it (503 OVERLOADED "
+        "`rollout_incomplete`).",
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -2713,7 +2732,8 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote a row; false when the assignment was already as sent.
+    # Whether this call wrote a row of the registry or of the source's card; false when
+    # the assignment was already as sent.
     changed: bool = False
     switch: AccessSwitch = Field(
         "",

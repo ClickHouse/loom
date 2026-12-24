@@ -54,7 +54,6 @@ from server.core.errors import (
 )
 from server.core.label_scope import RemovalRule
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -236,24 +235,15 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(source: KnowledgeSource) -> bool:
-    """Whether a source carries content built from Loom reads: the `derived` of the
-    options its worker registration stored; False when absent, and for a source with no
-    worker registration."""
-    history = source.worker_history
-    return history is not None and json_object(history.options_json).get("derived") is True
-
-
-def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
-    """The declaration an entry `source` carries in is labelled from: its own `labels` and
+def source_entry_declaration(entry: Declares, *, derived: bool) -> Declared:
+    """The declaration an entry a source carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless the source carries content built from Loom reads
-    (`source_derived`), which refuses it (422 `derivation_required`, cause
-    `derived_source`)."""
+    `labels: []`, unless the source carries content built from Loom reads (`derived`, its
+    card's flag), which refuses it (422 `derivation_required`, cause `derived_source`)."""
     if entry.labels is not None or entry.derived_from_run:
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(source):
+    if derived:
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 

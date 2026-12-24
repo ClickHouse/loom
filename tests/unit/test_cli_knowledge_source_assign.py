@@ -143,6 +143,28 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
     assert "access" not in server.requests[-1][1]
 
 
+def test_the_owner_fields_are_sent_only_when_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run without --owner-webhook or --derived sends either, which would
+    clear what the source's card holds, when one with them sends other values, or when
+    the confirming command a dry run prints leaves them out."""
+    assert _run([*ASSIGN, "--dry-run"]) == 0
+    assert not {"owner_webhook", "derived"} & set(server.requests[-1][1])
+    sent = [*ASSIGN, "--owner-webhook", "", "--derived", "true", "--access", "namespace"]
+    assert _run([*sent, "--dry-run"]) == 0
+    assert (server.requests[-1][1]["owner_webhook"], server.requests[-1][1]["derived"]) == (
+        "",
+        True,
+    )
+    confirm = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("To confirm: ")
+    ][-1]
+    words = shlex.split(confirm.removeprefix("To confirm: "))
+    assert words[words.index("--owner-webhook") + 1] == ""
+    assert words[words.index("--derived") + 1] == "true"
+
+
 def test_the_access_lines_name_each_non_zero_count() -> None:
     """Fails when a line names a zero or absent count, or a source with none."""
     sources = [

@@ -716,6 +716,31 @@ async def test_an_oversized_or_reserved_tag_is_left_out(
     )
 
 
+async def test_a_row_sends_what_it_declares_it_was_produced_from(password: Path) -> None:
+    """Fails when a profile that maps `labels` or `derived_from_run` does not send what
+    the row declares, an empty array included (content from outside Loom), when one that
+    maps neither sends either, or when a value that is no array of strings costs more
+    than its row."""
+    rows = [
+        Row("a", START_MS, labels=["handbook"], run="run-7"),
+        Row("b", START_MS + 1000, labels=[]),
+        Row("c", START_MS + 2000, labels=["handbook", 7]),
+    ]
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "labels", "derived_from_run"))
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    assert (puts["a"]["labels"], puts["a"]["derived_from_run"]) == (["handbook"], "run-7")
+    assert puts["b"]["labels"] == [] and "derived_from_run" not in puts["b"]
+    assert "c" not in puts and report.counts["uploaded"] == 2
+    (_, body, _) = next(sent for sent in table.sent if sent[0] == "body")
+    assert "`read_from` AS labels" in body and "`run_id` AS derived_from_run" in body
+
+    table, loom = Table([Row("a", START_MS, labels=["handbook"], run="run-7")]), _Held()
+    await _turn(loom, table, profile(password))
+    (put,) = loom.sent("put")
+    assert not {"labels", "derived_from_run"} & set(put)
+
+
 @pytest.mark.parametrize(
     "key", ['"' * 2048, "\\" * 2048, "\x01" * 2048, "é" * 1024, "\U0001f600" * 512, "a" * 2048]
 )

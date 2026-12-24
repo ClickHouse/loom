@@ -1,8 +1,9 @@
 """webhook.register / list / remove / deliveries — wire models.
 
 A namespace admin registers a URL that is told when memory in the namespace
-changes. Each event carries ids and metadata, never content; the receiver reads
-the memory back with its own token.
+changes, or when an erasure removed documents of a table or push source whose
+owner webhook it is. Each event carries ids and metadata, never content; the
+receiver reads the memory back with its own token.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.memory.domain.webhook_events import EVENT_TYPES, EventType
+from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES, EventType
 
 DeliveryStatus = Literal["pending", "delivered", "dead"]
 
@@ -30,9 +31,11 @@ class WebhookRegisterInput(BaseModel):
     # `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id upper-cased with every byte
     # other than a-z and 0-9 as `_` plus two hex digits.
     secret_ref: str = Field(..., min_length=1, max_length=256)
-    # The event types to send; default every one.
+    # The event types to send; default every memory event. `source.erasure_notice` is sent
+    # only to a webhook that names it: a table or push source's owner webhook takes it.
+    # Answers 503 OVERLOADED `rollout_incomplete` until every live process knows it.
     events: list[EventType] = Field(
-        default_factory=lambda: list(EVENT_TYPES), min_length=1, fail_fast=True
+        default_factory=lambda: list(MEMORY_EVENT_TYPES), min_length=1, fail_fast=True
     )
 
 
