@@ -7692,7 +7692,10 @@ settings:
   # for a week. [live]
   # worker_partial_retry_s: 3600.0
 
-  # Seconds one readiness check may take; a slower check fails. [live]
+  # Seconds one readiness check may take; a slower check fails. Also how long the
+  # `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be
+  # longer than this value, or a check that takes its whole bound counts as a failed
+  # probe on every replica at once. [live]
   # readiness_check_timeout_s: 2.0
 
   # ===== Storage: document originals, per-table retention and warm-tier moves =====

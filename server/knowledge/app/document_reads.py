@@ -1971,22 +1971,19 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
-    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.app import source_claims
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it. The keyed read is the one writes share, so
-    # the label condition is applied to the row it returns.
-    row = await documents_repo.get_one(
+    # A get right after an add must see it. The keyed reads are the ones writes share, so
+    # the label condition is applied to the rows they return: the newest the request
+    # admits, under the namespace or its derived shadow.
+    return await source_claims.served_document(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
-        own_write=True,
     )
-    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
-        return None
-    return row
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, naming
 from server.core.ch import sequential_reads_active
 from server.knowledge.app import copy_freshness, namespace_reads
 from server.knowledge.domain import assigned_source
@@ -403,9 +404,9 @@ async def test_stamps_that_cannot_be_read_answer_every_namespace_unread_and_cach
 
 
 async def test_a_reserved_name_is_answered_without_a_read() -> None:
-    """Fails when a mirror's or a code store's name reaches the store."""
+    """Fails when a mirror's, a code store's or a derived shadow's name reaches the store."""
     ch = RecordingCH()
-    names = ["acl-" + "a" * 24, "crs-" + "b" * 24]
+    names = ["acl-" + "a" * 24, "crs-" + "b" * 24, naming.shadow_of("docs")]
     assert await copy_freshness.stamps(ORG, names, ch=ch) == dict.fromkeys(names, ())
     assert await copy_freshness.withheld(ORG, names, ch=ch) == copy_freshness.Withheld()
     assert not ch.calls
@@ -585,6 +586,27 @@ def test_hides_follows_the_pair_and_the_unread_namespaces(
     `tests/integration/test_worker_copy_withhold.py`)."""
     held = copy_freshness.Withheld(frozenset({("docs", ONE)}), frozenset({"down"}))
     assert held.hides_address(namespace, source_uri, tags=()) is hidden
+
+
+def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
+    """Fails when the link filter's candidate read, ahead of the search legs, leaves out
+    more than the copies of sources past the bound: a copy of an unread namespace, a
+    native withhold's document or a namespace the audience cut would then never be a
+    candidate, though a leg may read it."""
+    pairs = frozenset({("docs", ONE)})
+    held = copy_freshness.Withheld(
+        pairs=pairs,
+        unread=frozenset({"down"}),
+        stale=pairs,
+        org="acme",
+        tagged=frozenset({("docs", "source:wiki")}),
+        unread_native=frozenset({"cards"}),
+        unread_clocks=frozenset({"clocks"}),
+        audience=frozenset({"cut"}),
+    )
+    # Every field is set, so a field a later change adds fails here until it is.
+    assert all(getattr(held, f.name) for f in dataclasses.fields(held))
+    assert held.past_bound_only() == copy_freshness.Withheld(pairs=pairs)
 
 
 def _called(tree: ast.AST) -> set[str]:

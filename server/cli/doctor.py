@@ -31,6 +31,22 @@ def _version() -> str:
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 
 
+def _bounded_int(low: int, high: int) -> Callable[[str], int]:
+    """An argparse type: an integer from `low` to `high`; outside them argparse exits 2
+    with the range."""
+
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be between {low} and {high}")
+        return value
+
+    return parse
+
+
 def _grade(ok: bool) -> str:
     return PASS if ok else FAIL
 
@@ -131,9 +147,11 @@ def _doctor_ch_endpoint(settings: Any) -> tuple[str, tuple[str, str] | None]:
     return base, auth
 
 
-def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """One read-only statement over the HTTP interface, JSONEachRow rows; the
-    doctor runs before boot and holds no client. It carries the same
+def _doctor_ch_query(
+    settings: Any, sql: str, params: dict[str, Any], *, timeout_s: float = 10.0
+) -> list[dict[str, Any]]:
+    """One read-only statement over the HTTP interface, JSONEachRow rows, waited for
+    `timeout_s`; the doctor runs before boot and holds no client. It carries the same
     `log_comment` a CHClient query would (`cli.doctor`), as a URL setting."""
     import json as _json
 
@@ -144,7 +162,7 @@ def _doctor_ch_query(settings: Any, sql: str, params: dict[str, Any]) -> list[di
     base, auth = _doctor_ch_endpoint(settings)
     query = {k: str(v) for k, v in query_settings().items()}
     query.update({f"param_{k}": _ch_http_param(v) for k, v in params.items()})
-    with httpx.Client(timeout=10.0) as c:
+    with httpx.Client(timeout=timeout_s) as c:
         r = c.post(
             f"{base}/", params=query, content=qualify(sql), auth=auth or httpx.USE_CLIENT_DEFAULT
         )
@@ -2082,6 +2100,18 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
+    if getattr(_args, "rollback_to", None) is not None:
+        from server.cli.doctor_rollback import QUIET_S, WINDOW_S, rollback_checks
+
+        checks += rollback_checks(
+            _args.rollback_to,
+            quiet_s=_args.quiet_s or QUIET_S,
+            window_s=_args.writers_window_s or WINDOW_S,
+        )
+    elif any(getattr(_args, f, None) is not None for f in ("quiet_s", "writers_window_s")):
+        checks.append(
+            ("rollback_flags", FAIL, "--quiet-s and --writers-window-s require --rollback-to")
+        )
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
     client = _without_repeated_problems(checks, client)
@@ -2089,11 +2119,15 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]
     if getattr(_args, "json", False):
+        from server.core import instances
+
         # The same problem list `/v1/health` carries, for scripts.
         print(
             json.dumps(
                 {
                     "ok": not failed,
+                    # This build's last migration: the number `--rollback-to` takes.
+                    "schema_version": instances.schema_version(),
                     "checks": [{"name": n, "grade": g, "detail": d} for n, g, d in checks],
                     "problems": [p.as_dict() for p in _doctor_problems()],
                     "client_checks": [{"name": n, "grade": g, "detail": d} for n, g, d in client],
@@ -2231,6 +2265,28 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         "--capacity",
         action="store_true",
         help="Read bounded capacity observations from the configured deployment.",
+    )
+    p_doc.add_argument(
+        "--rollback-to",
+        type=int,
+        default=None,
+        metavar="SCHEMA_VERSION",
+        help="Check a rollback to the build at this schema version (its `loom doctor "
+        "--json` prints schema_version): refused while labelled state or bot writers exist.",
+    )
+    p_doc.add_argument(
+        "--quiet-s",
+        type=_bounded_int(60, 86_400),
+        default=None,
+        help="Only with --rollback-to: seconds no bot may have written for (60-86400, "
+        "default 600); at least the longest write a bot runs.",
+    )
+    p_doc.add_argument(
+        "--writers-window-s",
+        type=_bounded_int(600, 2_592_000),
+        default=None,
+        help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
+        "86400).",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(
