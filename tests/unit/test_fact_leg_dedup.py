@@ -11,8 +11,8 @@ from server.memory.app.retrieval import fact_sql, vector_search
 from server.memory.domain.search_types import SearchQuery
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, LocalCH, ddl
 
-# The fact read's LIMIT. The gap leg binds it too, under an overlay, which these searches
-# do not carry.
+# The fact read's LIMIT. The gap leg binds it too, under an overlay, which these searches do
+# not carry.
 _FACT = "{internal_limit:UInt32}"
 
 
@@ -77,17 +77,26 @@ async def test_the_fact_read_names_the_head_set_not_final() -> None:
 async def test_a_narrowed_read_builds_the_head_set_of_its_own_rows() -> None:
     """The set tests the read's agent, user, session and model, the same for every version
     of a row, so a read narrowed to them groups its own rows, not the namespace's."""
-    ch = _CH()
-    await vector_search(_q(user_id="u", session_id="s"), ch=ch)  # type: ignore[arg-type]
-    sql = _fact_leg(ch)
-    head_set = sql[sql.index("max(e.version)") : sql.index("GROUP BY identity_hash")]
-    for test in (
-        "e.agent = {agent:String}",
-        "e.user_id = {user_id:String}",
-        "e.session_id = {session_id:String}",
-        "e.embedding_model = {model:String}",
+    for narrowed, tests in (
+        (
+            {"user_id": "u", "session_id": "s"},
+            ("e.agent = {agent:String}", "e.user_id = {user_id:String}"),
+        ),
+        ({"session_id": "s"}, ("e.session_id = {session_id:String}",)),
+        ({"session_ids": ["s1", "s2"]}, ("e.session_id IN {session_ids:Array(String)}",)),
     ):
-        assert test in head_set
+        ch = _CH()
+        await vector_search(_q(**narrowed), ch=ch)  # type: ignore[arg-type]
+        sql = _fact_leg(ch)
+        head_set = sql[sql.index("max(e.version)") : sql.index("GROUP BY identity_hash")]
+        for test in (*tests, "e.embedding_model = {model:String}"):
+            assert test in head_set, (narrowed, test)
+
+
+def test_the_head_set_tests_identity_columns_alone() -> None:
+    """A test of a row's state in the set would make an older version the head."""
+    identity = {c.strip() for c in fact_sql._ROW_IDENTITY.split(",")}
+    assert {test.split()[0] for test in fact_sql._NARROWING} <= identity
 
 
 def test_the_row_identity_is_the_table_s_sort_key_after_the_org() -> None:
