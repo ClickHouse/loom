@@ -34,7 +34,7 @@ from server.core import org_quota
 from server.core.naming import new_mirror_name
 from server.identity.domain.instance_map import MapError, parse_map, quoted
 from server.memory.app.blacklist_guard import match_value
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 
 SOURCE = "dep-1"
 EMPTY = TargetOrg({}, frozenset())
@@ -1962,7 +1962,7 @@ async def test_the_left_behind_counts_take_each_namespaces_live_rows() -> None:
         return [(r["kind"], r["namespace"], r["n"]) for r in left[str(only)]["rows"]]
 
     left = {
-        str(o): await exp._left_behind(_Counting(setup), ["o"], o) for o in (None, {"o": ["n"]})
+        str(o): await exp._left_behind(_Counting(*setup), ["o"], o) for o in (None, {"o": ["n"]})
     }
     own = [("extraction_policies", "", 1)]
     assert got(None) == sorted(
@@ -1981,16 +1981,13 @@ def _left_behind_tables() -> list[str]:
     return [re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(n)) for n in sorted(names)]
 
 
-class _Counting:
-    """clickhouse-local over `setup`, answering a count as the server's client reads it, a
-    number: JSON quotes 64-bit ones."""
+class _Counting(LocalCH):
+    """`LocalCH` answering a count as the server's client reads it, a number: JSON quotes
+    64-bit ones."""
 
-    def __init__(self, setup: list[str]) -> None:
-        self.setup = setup
-
-    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        return run(
-            self.setup, f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        return await super().query_all(
+            f"{sql} SETTINGS output_format_json_quote_64bit_integers = 0", params
         )
 
 
@@ -2026,13 +2023,16 @@ async def test_the_export_counts_the_entity_pairs_it_leaves_behind() -> None:
         ("d", "d1", "same", "NULL"),
         ("e", "d2", "different", "NULL"),
     ]
-    then = [("b", "", "open", "NULL"), ("c", "", "dropped", "NULL")]
-    then.append(("e", "d2", "different", "now64(3)"))
+    then = [
+        ("b", "", "open", "NULL"),
+        ("c", "", "dropped", "NULL"),
+        ("e", "d2", "different", "now64(3)"),
+    ]
     setup += [insert(first, 1), insert(then, 2)]
     kinds = {"entity_suggestions", "entity_address_decisions"}
 
     async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, str, int]]:
-        left = await exp._left_behind(_Counting(setup), ["o"], only)
+        left = await exp._left_behind(_Counting(*setup), ["o"], only)
         return [(r["kind"], r["namespace"], r["n"]) for r in left["rows"] if r["kind"] in kinds]
 
     assert await counted(None) == [
