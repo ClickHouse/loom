@@ -905,15 +905,15 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE` names
 the provider and model the server runs, that the conflict resolver is on, that this
 checkout's price table (`server/observability/cost_accumulator.py`) prices that model under
-the name the server bills it by, and every model the run's writes may call besides: the
-extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and, while link
-suggestions are on, theirs. On a free local server it also checks that each of those models
-runs there (below). A canned capture in a throwaway namespace then checks that the token is
-accepted, that the capture succeeds with no pipeline error and spends LLM tokens, that the
-table prices the model the extraction ran on, that the server's cost ledger books the
-capture within 10 seconds, and that the ledger books none of its calls of those models at
-$0: the server's own price table prices the ledger, and it can lack a model this checkout's
-prices. Each failure prints one line naming the fix.
+the name the server bills it by, on a free local server, that every other model the run's
+writes may call runs there too (below), and that the table prices each of those other
+models: the extraction verifiers, `LOOM_LLM_FALLBACK_MODEL`, the conflict resolver's and,
+while link suggestions are on, theirs. A canned capture in a throwaway namespace then checks
+that the token is accepted, that the capture succeeds with no pipeline error and spends LLM
+tokens, that the table prices the model the extraction ran on, that the server's cost ledger
+books the capture within 10 seconds, and that the ledger books none of its calls of those
+models at $0: the server's own price table prices the ledger, and it can lack a model this
+checkout's prices. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,

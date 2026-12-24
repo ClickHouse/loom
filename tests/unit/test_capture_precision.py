@@ -2550,10 +2550,14 @@ def _unpriced_rows(*models: str) -> Callable[[str], Any]:
             ("claude-opus-5-5", "nomic-embed-text"),
             cp.MSG_SERVER_UNPRICED.format(models="claude-opus-5-5"),
         ),
+        # ... the model the extraction ran on, which the reply names ...
+        ((EXTRACTOR, "nomic-embed-text"), cp.MSG_SERVER_UNPRICED.format(models=EXTRACTOR)),
+        # ... or the server's own model.
+        ((LLM,), cp.MSG_SERVER_UNPRICED.format(models=LLM)),
         # An OpenAI-compatible embedder's model no table lists: counted, not refused.
         (("nomic-embed-text",), ""),
     ],
-    ids=["verifier", "embedder"],
+    ids=["verifier", "extraction", "server", "embedder"],
 )
 async def test_a_model_the_servers_table_lacks_refuses_at_the_preflight(
     tmp_path: Path,
