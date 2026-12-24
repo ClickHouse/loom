@@ -151,9 +151,11 @@ describe("the General tab's archive rows", () => {
     fireEvent.change(useInstead(), { target: { value: "wiki" } });
     await userEvent.click(save());
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Not applied by this server: Archived since. Try again after the upgrade.",
-    );
+    const messages = screen
+      .getAllByRole("status")
+      .map((s) => s.textContent)
+      .filter(Boolean);
+    expect(messages).toEqual(["Not applied by this server: Archived since. Try again after the upgrade."]);
     expect(date()).toHaveValue("2026-05-01");
     expect(useInstead()).toHaveValue("wiki");
     ignoring = [];
