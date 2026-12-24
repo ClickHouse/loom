@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -1631,3 +1632,22 @@ async def test_a_mirror_an_entry_claimed_during_the_removal_is_kept(tmp_path, mo
     listed[:] = [mine]
     monkeypatch.setattr(reg, "read_registry", _unread)
     assert await admin._remove_mirror(mine) is False and mirror.exists()
+
+
+def test_a_mirror_added_while_the_old_one_is_deleted_is_kept(tmp_path, monkeypatch) -> None:
+    """The delete runs on in its thread after the claim's bound: an add that puts a mirror at
+    the same path meanwhile keeps it."""
+    mirror = tmp_path / "shared.git"
+    mirror.mkdir()
+    (mirror / "old").touch()
+    rmtree = shutil.rmtree
+
+    def _the_add_lands(path: str, **kw: Any) -> None:
+        mirror.mkdir(exist_ok=True)
+        (mirror / "new").touch()
+        rmtree(path, **kw)
+
+    monkeypatch.setattr(retire.shutil, "rmtree", _the_add_lands)
+    assert retire._remove_aside(str(mirror)) is True
+    assert [p.name for p in tmp_path.iterdir()] == ["shared.git"]
+    assert [p.name for p in mirror.iterdir()] == ["new"]

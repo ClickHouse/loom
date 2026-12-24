@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import uuid
 from typing import Any
 
 from server.code.domain.index.repos import _clone_keys, externally_indexed
@@ -139,6 +140,19 @@ def _under_self_service_root(git_dir: str) -> bool:
     return bool(git_dir) and os.path.abspath(git_dir).startswith(root + os.sep)
 
 
+def _remove_aside(git_dir: str) -> bool:
+    """Rename the mirror, then delete it under that name: the thread outlives a caller cut
+    off at its claim's bound, and must not delete what an add puts at `git_dir` since. The
+    sweep takes what is left (`mirrors.sweep`: a `.git` no entry names)."""
+    aside = f"{git_dir.rstrip('/')}.{uuid.uuid4().hex}.git"
+    try:
+        os.rename(git_dir, aside)
+    except OSError:
+        return False
+    shutil.rmtree(aside, ignore_errors=True)
+    return True
+
+
 async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
     """Delete the bare mirror when this was the last entry using it and it
     lives under the self-service root (an operator's mirror is theirs). An entry
@@ -154,6 +168,7 @@ async def remove_mirror_if_orphaned(cfg: Any, repos: list[Any]) -> bool:
         return False
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         return False
-    await asyncio.to_thread(shutil.rmtree, git_dir, True)
+    if not await asyncio.to_thread(_remove_aside, git_dir):
+        return False
     logger.info("retire %s: removed mirror %s", cfg.label, git_dir)
     return True
