@@ -106,13 +106,14 @@ def test_a_digest_file_names_the_keys_in_the_order_the_digest_holds_them() -> No
     assert f"relates_to:\n{edges}" in text
 
 
-def test_a_digest_file_that_names_no_agent_is_read_with_none() -> None:
-    """Fails when a digest file with no `loom.agent` is read as one that names `-`: an
-    import sends a digest that names `-` under `-`, where its rows are, and one that
-    names no agent under the import's own."""
-    d = ev.DigestRecord(session_id="s1", summary_text="digest", agent="-")
-    named = ev.digest_to_file(d)
+def test_a_digest_that_names_no_agent_keeps_none_through_its_file() -> None:
+    """Fails when a digest with no agent is written or read as one of the agent `-`, in
+    a file that holds an empty `loom.agent` or none: an import sends a digest that names
+    `-` under `-`, where its rows are, and one that names no agent under the import's
+    own."""
+    bare = ev.DigestRecord(session_id="s1", summary_text="digest")
+    named = ev.digest_to_file(ev.DigestRecord(session_id="s1", summary_text="digest", agent="-"))
     assert "  agent: '-'\n" in named
-    (kept,) = ev.parse_files({d.path: named})[1]
-    (bare,) = ev.parse_files({d.path: named.replace("  agent: '-'\n", "")})[1]
-    assert (kept.agent, bare.agent) == ("-", "")
+    files = (ev.digest_to_file(bare), named.replace("  agent: '-'\n", ""), named)
+    read = [ev.parse_files({bare.path: text})[1][0].agent for text in files]
+    assert (bare.agent, read) == ("", ["", "", "-"])

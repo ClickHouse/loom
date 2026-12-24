@@ -65,7 +65,7 @@ class ChunkRecord:
 class DigestRecord:
     session_id: str
     summary_text: str
-    agent: str = "-"
+    agent: str = ""
     user_id: str = "-"
     key_facts: list[str] = field(default_factory=list)
     derived_from: list[str] = field(default_factory=list)
@@ -177,7 +177,7 @@ def digest_to_file(d: DigestRecord, concept_paths: dict[str, str] | None = None)
     loom: dict[str, Any] = {
         "kind": "digest",
         "session_id": d.session_id,
-        "agent": d.agent or "-",
+        "agent": d.agent,
         "user_id": d.user_id or "-",
         "key_facts": list(d.key_facts or []),
         "derived_from": list(d.derived_from),

@@ -1217,11 +1217,28 @@ def _stored_under(d: okf_ev.DigestRecord, args: argparse.Namespace) -> tuple[str
     return agent, named(args.user_id) or d.user_id or SENTINEL, d.session_id
 
 
-def _sessions_ahead(live: dict[Row, dict[str, Any]], keep: set[Row]) -> set[tuple[str, str, str]]:
-    """The (agent, user_id, session_id) under which the target holds a live row no import
-    wrote that the bundle does not hold: the session went on at the target after the
-    bundle was exported, so the bundle's digest of it is older than the target's own."""
-    return {row[:3] for row, held in live.items() if row not in keep and _home(held)}
+def _split_digests(
+    digests: list[okf_ev.DigestRecord],
+    args: argparse.Namespace,
+    live: dict[Row, dict[str, Any]],
+    keep: set[Row],
+) -> tuple[list[okf_ev.DigestRecord], list[okf_ev.DigestRecord]]:
+    """The digests the import sends, then those it leaves out. A digest travels with its
+    rows, into a session the target did not write in: it is sent when, under the identity
+    the target would store it under (`_stored_under`), the bundle plans every row the
+    digest repeats (`keep`) and the target holds no live row no import wrote (`live`).
+    The target stores a digest only beside those rows, so one whose rows this import
+    does not write there is skipped by the target, or checked against rows the import
+    does not manage. A session the target wrote in has the target's own digest, built
+    from its own writes, and the bundle's is never newer than that one."""
+    own = {row[:3] for row, held in live.items() if _home(held)}
+    sent: list[okf_ev.DigestRecord] = []
+    left_out: list[okf_ev.DigestRecord] = []
+    for d in digests:
+        identity = _stored_under(d, args)
+        planned = all((*identity, key) in keep for key in d.derived_from)
+        (sent if planned and identity not in own else left_out).append(d)
+    return sent, left_out
 
 
 def _digest_calls(
@@ -1256,16 +1273,14 @@ async def _import_evidence(
     args: argparse.Namespace,
     chunks: list[okf_ev.ChunkRecord],
     digests: list[okf_ev.DigestRecord],
-    ahead: Collection[tuple[str, str, str]],
 ) -> dict[str, int]:
     """memory.import_evidence in batches; the server re-embeds. Raw chunks go under
     `--agent` or `_NO_AGENT`, session digests under the agent `_digest_calls` gives each.
-    A digest the target would store under one of `ahead` (`_sessions_ahead`) is not sent:
-    it is printed with its file and counted among the `skipped`. Of the `skipped`,
-    `forgotten` counts the chunks and digests the target left out for a text deleted
-    there: a decision of the target, not a failure. Each is printed with its file, as a
-    concept the target refuses for a deleted text is; where the target left out fewer
-    items than the files of the call that hold their id, the line names those files."""
+    Of the `skipped`, `forgotten` counts the chunks and digests the target left out for a
+    text deleted there: a decision of the target, not a failure. Each is printed with its
+    file, as a concept the target refuses for a deleted text is; where the target left out
+    fewer items than the files of the call that hold their id, the line names those
+    files."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
@@ -1310,19 +1325,12 @@ async def _import_evidence(
         "agent": args.agent or _NO_AGENT,
         "user_id": args.user_id or SENTINEL,
     }
-    sent: list[okf_ev.DigestRecord] = []
-    for d in digests:
-        if _stored_under(d, args) in ahead:
-            totals["skipped"] += 1
-            print(f"  skipped {d.file}: its session holds rows the bundle does not")
-        else:
-            sent.append(d)
     # Each call with the files of its items (`_files_by_id`).
     calls: list[tuple[dict[str, Any], dict[str, list[str]]]] = []
     for group in _session_batches(chunks):
         files = _files_by_id((f"{c.session_id}:{c.chunk_index}", c.file) for c in group)
         calls.append(({**payload_base, "chunks": [_chunk(c) for c in group]}, files))
-    for agent, digest_group in _digest_calls(sent, args):
+    for agent, digest_group in _digest_calls(digests, args):
         files = _files_by_id((d.session_id, d.file) for d in digest_group)
         items = [_digest(d) for d in digest_group]
         calls.append(({**payload_base, "agent": agent, "digests": items}, files))
@@ -1365,6 +1373,24 @@ def _evidence_line(ev: dict[str, int], chunks: int, digests: int) -> str:
         "session digests re-embedded by the server"
         + "".join(f", {count} {what}" for count, what in counts if count)
     )
+
+
+async def _send_evidence(
+    client: _Client,
+    org: str,
+    args: argparse.Namespace,
+    chunks: list[okf_ev.ChunkRecord],
+    sent: list[okf_ev.DigestRecord],
+    left_out: int,
+) -> int:
+    """Import a bundle's raw chunks and the digests the import sends (`_split_digests`),
+    print the evidence line and return how many items failed. The line counts the
+    `left_out` digests of the bundle among the skipped, as it does the ones the target
+    skips."""
+    ev = await _import_evidence(client, org, args, chunks, sent)
+    ev["skipped"] += left_out
+    print(_evidence_line(ev, len(chunks), len(sent) + left_out))
+    return ev["failed"]
 
 
 def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
@@ -2438,18 +2464,17 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             n.update(await _import_concepts(client, org, args, planned, live, rejected, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
+            sent, left_out = _split_digests(ev_digests, args, live, keep)
             if (ev_chunks or ev_digests) and not args.dry_run:
-                ev = await _import_evidence(
-                    client, org, args, ev_chunks, ev_digests, _sessions_ahead(live, keep)
+                n["evidence_failed"] = await _send_evidence(
+                    client, org, args, ev_chunks, sent, len(left_out)
                 )
-                print(_evidence_line(ev, len(ev_chunks), len(ev_digests)))
-                n["evidence_failed"] = ev["failed"]
         _print_import_summary(
             n,
             args,
             len(planned),
             len(ev_chunks),
-            len(ev_digests),
+            len(sent),
             prune_skipped=prune_skipped,
             waiting=waiting,
         )

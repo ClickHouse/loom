@@ -359,8 +359,8 @@ and the last line adds how many were "refused by a required suite".
 not change it: each run can export to a fresh directory.
 
 The bundle's `evidence/` and `digests/` are written back through `memory.import_evidence`
-(`--no-evidence` skips them) and re-embedded by the importing server on every import,
-changed or not: a scheduled import passes `--no-evidence`.
+(`--no-evidence` skips them). The importing server embeds again every chunk and every
+digest an import sends, changed or not: a scheduled import passes `--no-evidence`.
 A raw chunk is stored with the mark a concept carries in its `source_trace`, as its
 `source_url`: `okf:<path inside the bundle>`, such as `okf:evidence/sess-a/00000.md`.
 The mark takes the place of the `source_url` the chunk's file holds, so the copy does not
@@ -368,14 +368,16 @@ keep the value the chunk had where it was written, and an export of the importin
 writes the mark in the chunk's file. Every import writes every chunk of its bundle, so a
 bundle that comes back to the namespace it was exported from marks that namespace's own
 chunks too: pass `--no-evidence` to leave them as they were written.
-A session digest is sent under `--agent`, or without it under the agent its file names
-(`okf-import` for a file that names no agent), and the importing Loom stores it only where
-it finds the rows the digest repeats. The import leaves a digest out when the target
-holds, under the agent, user and session the digest would be stored under, a row no import
-wrote that the bundle does not hold: the session went on after the export, so the target's
-own digest of it is the newer one. The import prints
-`skipped <file>: its session holds rows the bundle does not` and counts the digest as
-skipped.
+A session digest travels with its rows, into a session the target did not write in. The
+import sends it under `--agent`, or without it under the agent its file names (`okf-import`
+for a file that names no agent), and only when two things hold under that agent, in the
+digest's own user and session: the import places there every row the digest repeats, and
+the target holds there no row of its own, one no import wrote. So a bundle that comes back
+to the namespace that wrote its rows sends no digest of a session that namespace wrote in,
+and an import with `--agent` sends the digest of a named session only with
+`--keep-sessions`. The evidence line counts a digest the import does not send as skipped,
+as it counts one the target skips: the importing Loom stores a digest only where it finds
+the rows the digest repeats.
 A chunk or digest whose text reads as high (a credential, card number, SSN or stated
 PIN), or a chunk that holds part of one cut at a chunk boundary, is written without a
 vector and is not searchable
@@ -707,11 +709,11 @@ written. Raw chunks and session digests travel too. A raw chunk is stored under 
 to its fact and deleting a restored fact leaves its chunks. A session digest is stored
 under the agent its file names, or under `--agent` when the import names one: the
 importing Loom stores a digest only where it finds the rows the digest repeats, and a
-restore puts each row back under its writer's agent. The importing Loom embeds chunks and
-digests again on every import: pass `--no-evidence` to later imports to skip that cost. An
-import after a later pull writes the new and changed rows, and nothing for a row that has
-not changed. It leaves out the digest of a session to which this machine has since added
-a row of its own. A
+restore puts each row back under its writer's agent. The importing Loom embeds every
+chunk, and every digest the import sends, again on every import: pass `--no-evidence` to
+later imports to skip that cost. An import after a later pull writes the new and changed
+rows, and nothing for a row that has not changed. It leaves out the digest of a session in
+which this machine has since written a row of its own. A
 restored row is the bundle's copy (an `okf:` trace), so that import also puts its file
 back over an edit made to it on this machine that keeps the trace ([Import](#import)).
 

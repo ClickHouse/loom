@@ -416,7 +416,7 @@ async def test_okf_import_sends_a_session_whole_so_a_key_cut_between_its_chunks_
             return {"chunks_written": len(sent)}
 
     args = argparse.Namespace(namespace="ns", agent="importer", user_id="-")
-    totals = await _import_evidence(Loom(), "org", args, chunks, [], set())  # type: ignore[arg-type]
+    totals = await _import_evidence(Loom(), "org", args, chunks, [])  # type: ignore[arg-type]
     assert totals["chunks_written"] == 80
     assert [key for key, hit in held.items() if hit] == [("b", 23), ("b", 24)]
 
