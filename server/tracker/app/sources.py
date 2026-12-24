@@ -83,7 +83,12 @@ from server.tracker.domain.scope import (
     restricted_repo,
     settings_held,
 )
-from server.tracker.domain.sources import SOURCE_NAME_RE, DbSource, NamespaceEntry
+from server.tracker.domain.sources import (
+    DATABASE_SPELLING,
+    SOURCE_NAME_RE,
+    DbSource,
+    NamespaceEntry,
+)
 from server.tracker.store.source import contract_reports, source_health
 
 if TYPE_CHECKING:
@@ -388,6 +393,24 @@ async def _read_again_past_an_unopened(keys: Iterable[str]) -> bool:
     from server.tracker.domain import sources
 
     if not any(sources.credential_unopened(key) for key in keys):
+        return False
+    await registry_sources.refresh_db_sources(force=True)
+    return True
+
+
+async def _read_again_past_a_switch(org: str, name: str, key: str) -> bool:
+    """One forced read of the registry when the row of the registry binding `key` names
+    another store than this process's snapshot (`active_store`, as each tracker read binds
+    it), and whether it was made: a switch another process served is checked on the store
+    the binding reads now. A row that cannot be read raises."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    ep = sources.endpoint(key)
+    if ep is None or sources.source_origin(key) != "registry":
+        return False
+    row = await registry_sources.active_store(org, name)
+    if row is None or not row.active or row.store == ep.store:
         return False
     await registry_sources.refresh_db_sources(force=True)
     return True
@@ -1318,6 +1341,43 @@ def _spelled_namespace(spec: store_loom.StoreSpec, ns: dict[str, Any]) -> dict[s
     return {**ns, "repos": _spelled(spec, ns["repos"]), "audience": audience}
 
 
+def _respelled(entry: dict[str, Any], spelling: dict[str, list[str]]) -> dict[str, Any]:
+    """A stored namespace `entry` with its repositories and audience containers as
+    `spelling` holds them."""
+    out = {**entry, "repos": spelling["repos"]}
+    if (audience := entry.get("audience")) is not None:
+        out["audience"] = {**audience, "containers": spelling["containers"]}
+    return out
+
+
+def _on_loom(src: DbSource, spec: store_loom.StoreSpec) -> dict[str, dict[str, Any]]:
+    """The namespace entries of `src` read from Loom's store with `spec`: the repositories
+    and audience containers `_spelled`, as an add on Loom's store stores them and every
+    build reads them. A binding that keeps an external database keeps them as the database
+    spells them under `DATABASE_SPELLING`, which `_on_database` restores."""
+    out: dict[str, dict[str, Any]] = {}
+    for ns, entry in src.namespaces.items():
+        audience = entry.get("audience")
+        kept = entry.get(DATABASE_SPELLING) or {
+            "repos": entry["repos"],
+            "containers": audience["containers"] if audience is not None else [],
+        }
+        spelled = _respelled(entry, {part: _spelled(spec, kept[part]) for part in kept})
+        out[ns] = {**spelled, DATABASE_SPELLING: kept} if src.host else spelled
+    return out
+
+
+def _on_database(src: DbSource) -> dict[str, dict[str, Any]]:
+    """The namespace entries of `src` read from its external database: as the database
+    spells them again, where a switch to Loom's store kept that spelling (`_on_loom`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for ns, entry in src.namespaces.items():
+        own = {k: v for k, v in entry.items() if k != DATABASE_SPELLING}
+        kept = entry.get(DATABASE_SPELLING)
+        out[ns] = _respelled(own, kept) if kept is not None else own
+    return out
+
+
 async def _add_on_loom(
     input: TrackerSourceAddInput,
     name: str,
@@ -1613,6 +1673,8 @@ async def _switch_store(
     back: Loom's store after the same checks as an add of its spec, and once every replica
     reads such rows; the external database after the probe of its stored connection, with
     the mapping sent (an omitted one keeps the stored mapping, `null` returns to views).
+    The namespaces' repositories and audience containers are stored as the target store
+    spells them, which is what every build reads (`_on_loom`, `_on_database`).
     One `tracker.source.store_switch` audit row per namespace is written before the row,
     so no switch lands unrecorded, and this process serves the switch from its next
     request; every other one from the next request it reads the row on."""
@@ -1634,7 +1696,9 @@ async def _switch_store(
         spec = store_loom.filled(spec)
         await _check_store_spec(input.org, spec)
         report = store_loom.report_for(spec, name)
-        follow = await loom_reads.ids_following_addresses(src, spec)
+        follow = await loom_reads.ids_following_addresses(
+            dataclasses.replace(src, namespaces=_on_loom(src, spec)), spec
+        )
         if follow and not dry_run and not input.allow_address_ids:
             raise ValidationError(
                 f"{follow} items of {name!r} have no stable host id yet, so their ids would "
@@ -1699,7 +1763,11 @@ async def _switch_store(
                 request_id=request_id_var.get() or "",
             )
         switched = dataclasses.replace(
-            stored, store=target, store_spec_json=spec_json, mapping_json=mapping_json
+            stored,
+            store=target,
+            store_spec_json=spec_json,
+            mapping_json=mapping_json,
+            namespaces=_on_loom(stored, spec) if spec is not None else _on_database(stored),
         )
         await to_its_end_within_claims(
             registry_sources.insert_source(switched),
@@ -1726,7 +1794,7 @@ async def handle_tracker_source_set_audience(
     carries every other namespace and the credential as they are stored then.
     `audience: null` removes it, and the namespace then serves nothing. A binding on
     Loom's store is checked against its stored spec's report, with no external read, and
-    keeps the containers as its addresses spell them (`_spelled`)."""
+    stores the containers as its addresses spell them (`_with_audience`)."""
     from server.tracker.app import registry_sources
 
     _require_self_service()
@@ -1755,13 +1823,10 @@ async def handle_tracker_source_set_audience(
             # The check can take seconds: a write another admin made meanwhile (another
             # namespace's audience, a rotation) is in the row read here, and is kept.
             stored = await _stored(src)
-            spec = _restricted_spec(stored, name, ns)
-            kept = {k: v for k, v in spec.items() if k != "audience"}
-            if audience is not None:
-                kept["audience"] = audience.model_dump()
+            entry = _with_audience(stored, _restricted_spec(stored, name, ns), input.audience)
             await to_its_end_within_claims(
                 registry_sources.insert_source(
-                    dataclasses.replace(stored, namespaces={**stored.namespaces, ns: kept})
+                    dataclasses.replace(stored, namespaces={**stored.namespaces, ns: entry})
                 ),
                 name=f"tracker.source.set_audience {name}",
             )
@@ -1774,6 +1839,24 @@ async def handle_tracker_source_set_audience(
         dry_run=bool(input.dry_run),
         written=not input.dry_run,
     )
+
+
+def _with_audience(
+    src: DbSource, entry: dict[str, Any], audience: Audience | None
+) -> dict[str, Any]:
+    """The namespace `entry` of `src`, as its row holds it now, with `audience` as sent. On
+    Loom's store the containers are `_spelled`, as every build reads them, and an entry that
+    keeps its external database's spelling keeps them there as sent (`_on_loom`)."""
+    out = {k: v for k, v in entry.items() if k != "audience"}
+    if audience is not None:
+        out["audience"] = audience.model_dump()
+    if src.store != "loom":
+        return out
+    sent = list(audience.containers) if audience is not None else []
+    if (kept := out.get(DATABASE_SPELLING)) is not None:
+        out[DATABASE_SPELLING] = {**kept, "containers": sent}
+    spec = store_loom.parse_spec(src.store_spec_json)
+    return _respelled(out, {"repos": out["repos"], "containers": _spelled(spec, sent)})
 
 
 # The dashboard shows `problem`: it says "private", as the Trackers list does.
@@ -2295,7 +2378,10 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
     key = sources.key_for(input.org, name)
-    if key is not None and await _read_again_past_an_unopened([key]):
+    if key is not None and (
+        await _read_again_past_an_unopened([key])
+        or await _read_again_past_a_switch(input.org, name, key)
+    ):
         key = sources.key_for(input.org, name)
     ep = sources.endpoint(key) if key is not None else None
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]

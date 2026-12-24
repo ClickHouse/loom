@@ -259,17 +259,21 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   switch back then signs in with it.
 - **What the binding keeps.** Its registry row keeps the other store's settings: on Loom's
   store the external connection, credential and mapping, on the external database the
-  spec. Switching back needs only `store`. The `repos` and audience containers keep the
-  external database's spelling, and Loom's store reads them lower-cased where its kind
-  spells its addresses so. `tracker.source.list` shows a binding on Loom's
-  store with the `host` and `database` it keeps, empty when it keeps none, and an external
-  binding with the `store_spec` it keeps to an admin of every one of its namespaces. The
-  dashboard's Store… starts from that spec and sends each field the admin leaves as it is.
+  spec. Switching back needs only `store`. On Loom's store the row holds the `repos` and
+  audience containers as Loom's addresses spell them, lower-cased where the kind
+  lower-cases its addresses, as an add on Loom's store does, and keeps the external
+  database's spelling beside them for the switch back. An audience set meanwhile is kept in
+  both spellings. `tracker.source.list` shows a binding on Loom's store with the `host` and
+  `database` it keeps, empty when it keeps none, and an external binding with the
+  `store_spec` it keeps to an admin of every one of its namespaces. The dashboard's Store…
+  starts from that spec and sends each field the admin leaves as it is.
 - **When a switch is served.** Each request reads the store its binding names by the
   binding's key, at most a second old, so every replica serves a switch from its next
   request, with no restart. A replica whose registry snapshot still names the other store
   reads the registry again once. A request that can read neither answers
   `tracker_unavailable` rather than read the store the binding left.
+  `tracker.source.check` reads the binding's store the same way, and the dashboard reads
+  the Trackers list again past each replica's snapshot after each change it makes.
 - **Item ids.** Ids do not change across a switch when the external database's
   `upstream_id` is the item's host document id, as the [tracker feed](github-feed.md)
   writes it: both stores then derive the same [item id](#item-ids).

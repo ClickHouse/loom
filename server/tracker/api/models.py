@@ -911,14 +911,15 @@ class TrackerSourceInspectOutput(BaseModel):
 
 
 class TrackerSourceSetMappingInput(BaseModel):
-    """Change a registered tracker's mapping, with the same checks as add; `mapping: null`
-    returns it to the views case. With `store` (or `store_spec` alone, on a binding over
-    Loom's store), switch the store it reads instead: every tracker op of the binding
-    answers from that store from the next request on every replica, the other store's
-    settings are kept for switching back, and the switch is audited as
-    `tracker.source.store_switch` in each of its namespaces. A switch to Loom's store
-    refuses `IDS_FOLLOW_ADDRESSES` while some of its items have no stable host id, unless
-    `allow_address_ids` is sent. An admin of every one of its namespaces may."""
+    """Change a registered tracker's mapping, or switch the store it reads. A mapping change
+    runs the same checks as add, and `mapping: null` returns it to the views case. With
+    `store` (or `store_spec` alone, on a binding over Loom's store), the call switches the
+    store instead: every tracker op of the binding answers from that store from the next
+    request on every replica, the other store's settings are kept for switching back, and
+    the switch is audited as `tracker.source.store_switch` in each of its namespaces. A
+    switch to Loom's store refuses `IDS_FOLLOW_ADDRESSES` while some of its items have no
+    stable host id, unless `allow_address_ids` is sent. An admin of every one of its
+    namespaces may."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The tracker's name.")

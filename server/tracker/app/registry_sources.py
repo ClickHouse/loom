@@ -37,6 +37,7 @@ from pydantic import ValidationError
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import SealingUnavailable, resealed, seal, unseal
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import MISS, TtlCache
 from server.core.versions import next_version
 from server.observability import degradations
@@ -91,8 +92,22 @@ def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]
             "restricted": bool(spec.get("restricted", False)),
             "join_policy": str(spec.get("join_policy") or ""),
             **_stored_audience(spec.get("audience"), org=org, name=name, ns=str(ns)),
+            **_database_spelling(spec.get(sources.DATABASE_SPELLING)),
         }
     return out
+
+
+def _database_spelling(raw: Any) -> dict[str, Any]:
+    """`{DATABASE_SPELLING: ...}` for the spelling a binding switched to Loom's store keeps
+    for its external database, else `{}`."""
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        sources.DATABASE_SPELLING: {
+            part: [str(c) for c in (raw.get(part) or []) if str(c).strip()]
+            for part in ("repos", "containers")
+        }
+    }
 
 
 def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
@@ -310,6 +325,10 @@ _ACTIVE_TTL_S = 1.0
 _ACTIVE: TtlCache[tuple[str, str], ActiveStore | None] = TtlCache(
     _ACTIVE_TTL_S, name="tracker.active_store", maxsize=4096
 )
+# One read of a binding's row at a time: the requests that miss while it runs share it. The
+# cache's generation is in the key, so a request after `forget_active` never joins a read
+# that began before the write.
+_ACTIVE_READS: SingleFlight[tuple[str, str, int], ActiveStore | None] = SingleFlight()
 
 
 async def active_store(org: str, name: str) -> ActiveStore | None:
@@ -317,12 +336,20 @@ async def active_store(org: str, name: str) -> ActiveStore | None:
     old in this process, so a switch made on any replica is served here within that
     second. None when no row holds the name. A failed read raises and is not kept: the
     caller refuses rather than read the store the snapshot names."""
-    from server.core.ch import decision_reads, get_client, sequential_reads, shared_work
-
     hit = _ACTIVE.get((org, name), MISS)
     if hit is not MISS:
         return cast(ActiveStore | None, hit)
     generation = _ACTIVE.generation
+    return await _ACTIVE_READS.run(
+        (org, name, generation), lambda: _read_active(org, name, generation)
+    )
+
+
+async def _read_active(org: str, name: str, generation: int) -> ActiveStore | None:
+    """The binding's row read by its key, kept unless `forget_active` ran since
+    `generation` was taken."""
+    from server.core.ch import decision_reads, get_client, sequential_reads, shared_work
+
     # A fill every request of the binding reads: outside any one request's best-effort
     # lane, so a refusal there is never kept as everyone's answer. Its answer decides
     # whether a retired binding still serves and which store answers.

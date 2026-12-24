@@ -289,9 +289,11 @@ class PrReads(SourceBase):
         carries the naming PR's number, title, merge time, changed files and
         the numbers it names. [] over Loom's store, where it would scan the body of
         every merged change request."""
-        repos = self.repos()
         wanted = sorted({int(n) for n in numbers if int(n or 0) > 0})[:40]
-        if not repos or not wanted or self.on_loom:
+        if not wanted or await self.reads_loom():
+            return []
+        repos = self.repos()
+        if not repos:
             return []
         needles = [f"#{n}" for n in wanted] + [f"/pull/{n}" for n in wanted]
         refs = "arrayMap(x -> toUInt32OrZero(x), extractAll(body, {re:String}))"
@@ -372,11 +374,14 @@ class PrReads(SourceBase):
         budget, not the 300 ms point-read budget."""
         from server.tracker.domain.namespaces import ref_of
 
-        repos = self.repos()
         n = int(number)
-        if n <= 0 or not repos:
+        if n <= 0:
             return []
-        if await self.reads_loom():
+        on_loom = await self.reads_loom()
+        repos = self.repos()
+        if not repos:
+            return []
+        if on_loom:
             by_issue = await self._loom_fix_prs([ref_of(repo, n) for repo in repos])
             by_pr = {(p["repo"], p["pr_number"]): p for prs in by_issue.values() for p in prs}
             ordered = sorted(
@@ -441,6 +446,7 @@ class PrReads(SourceBase):
         PR row joins its edge under every form an edge end names it by."""
         from server.tracker.domain.namespaces import ref_of
 
+        on_loom = await self.reads_loom()
         repos = set(self.repos())
         if not repos:
             return {}
@@ -453,7 +459,7 @@ class PrReads(SourceBase):
                 wanted[ref_of(held, int(n))] = (repo, int(n))
         if not wanted:
             return {}
-        if await self.reads_loom():
+        if on_loom:
             fixed = await self._loom_fix_prs(sorted(wanted))
             return {
                 wanted[sid]: [{k: v for k, v in p.items() if k in _ISSUE_FIX_KEYS} for p in prs]

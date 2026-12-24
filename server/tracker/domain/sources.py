@@ -46,6 +46,11 @@ DEFAULT_SOURCE = "qa"
 # with a letter (matched whole, with fullmatch). Document sources
 # (`knowledge.source.add`) take the same rule.
 SOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_-]{1,31}")
+# The key of a registry namespace entry, on a binding switched to Loom's store, that keeps
+# its repositories and audience containers as the external database spells them, for
+# switching back: `{"repos": [...], "containers": [...]}`. The entry's own `repos` and
+# `audience` hold them as Loom's addresses spell them, which every build reads.
+DATABASE_SPELLING = "database_spelling"
 
 _SETTING = "LOOM_TRACKER_SOURCES_JSON"
 
@@ -135,7 +140,8 @@ class DbSource:
     # Opened, for the reads; '' when the stored one does not open.
     password: str = field(repr=False)
     # namespace → {"repos": [...], "restricted": bool, "join_policy": "" | open | approval,
-    #              "audience"?: {"containers": [...], "values": [...]}}
+    #              "audience"?: {"containers": [...], "values": [...]},
+    #              "database_spelling"?: {"repos": [...], "containers": [...]}}
     namespaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     created_by: str = ""
     # The tracker's schema mapping as JSON ('' = loom's logical
@@ -678,6 +684,7 @@ def operator_orgs_for(config: Settings) -> set[str]:
 
 
 __all__ = [
+    "DATABASE_SPELLING",
     "DEFAULT_SOURCE",
     "SOURCE_NAME_RE",
     "DbSource",

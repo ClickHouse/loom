@@ -5187,7 +5187,7 @@ module ClickHouse
         end
 
         # `tracker.source.set_mapping` (writer, Idempotency-Key, experimental).
-        # Change a registered tracker's mapping, with the same checks as add; `mapping: null`
+        # Change a registered tracker's mapping, or switch the store it reads. A mapping change
         # Required: org, name.
         def source_set_mapping(body = nil, request_options: nil, **fields)
           call_op("tracker.source.set_mapping", body, fields, request_options)

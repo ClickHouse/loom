@@ -595,17 +595,10 @@ async def _binding_scope(src: DbSource, spec: StoreSpec) -> ReadScope:
     store yet (a switch from an external database): one scope over the union of its
     namespaces' repositories, as `loom_gate.read_scope` builds every read's. Refused while
     `tracker_live_serve` is off, as every tracker read is; what is read under it follows the
-    caller's reach, so the unit keeps none of it (`degradations.unkeepable`). The
-    repositories are read as `spec`'s addresses spell them, as the binding reads them."""
+    caller's reach, so the unit keeps none of it (`degradations.unkeepable`)."""
     if not bool(settings.tracker_live_serve):
         raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
-    repos = sorted(
-        {
-            store_loom.spelled(spec, str(r))
-            for e in src.namespaces.values()
-            for r in e.get("repos") or ()
-        }
-    )
+    repos = sorted({str(r) for e in src.namespaces.values() for r in e.get("repos") or ()})
     cfg = TrackerNamespace(
         org=src.org,
         namespace=min(src.namespaces, default=""),

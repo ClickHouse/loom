@@ -6,6 +6,7 @@ disagree after both are read again."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 from typing import Any
@@ -44,6 +45,12 @@ def _switched() -> DbSource:
     return dataclasses.replace(
         _external(), store="loom", store_spec_json=store_loom.spec_json(SPEC)
     )
+
+
+def _with_repos(s: DbSource, repo: str) -> DbSource:
+    """`s` whose one tracker namespace lists `repo`."""
+    entry = {"repos": [repo], "restricted": False, "join_policy": ""}
+    return dataclasses.replace(s, namespaces={tl.NAMESPACE: entry})
 
 
 def _stored(s: DbSource) -> dict[str, Any]:
@@ -164,6 +171,28 @@ async def test_a_forget_during_the_read_keeps_nothing(registry, monkeypatch) -> 
     assert len(registry.point_reads) == 2
 
 
+async def test_requests_that_miss_together_share_one_read(registry, monkeypatch) -> None:
+    """A burst of requests while the kept store is expired sends one read; a request after
+    a write of the row (`forget_active`) sends its own rather than join one from before."""
+    answer = registry.query_one
+    held = asyncio.Event()
+
+    async def answered_later(sql: str, params: dict[str, Any] | None = None) -> Any:
+        await held.wait()
+        return await answer(sql, params)
+
+    monkeypatch.setattr(registry, "query_one", answered_later)
+    burst = [asyncio.create_task(registry_sources.active_store(tl.ORG, tl.NAME)) for _ in range(3)]
+    await asyncio.sleep(0)
+    registry_sources.forget_active(tl.ORG, tl.NAME)
+    after_write = asyncio.create_task(registry_sources.active_store(tl.ORG, tl.NAME))
+    await asyncio.sleep(0)
+    held.set()
+    got = await asyncio.gather(*burst, after_write)
+    assert set(got) == {registry_sources.ActiveStore("external", "", True)}
+    assert len(registry.point_reads) == 2
+
+
 async def test_a_binding_is_read_by_the_name_its_org_knows_it_by(registry) -> None:
     assert sources.key_name(sources.registry_key("org-a", "tracker-x")) == "tracker-x"
     await _source().item_counts(tl.ORG, tl.NAMESPACE)
@@ -244,6 +273,60 @@ async def test_a_snapshot_that_cannot_be_read_again_reaches_no_external_database
         await _source().item_counts(tl.ORG, tl.NAMESPACE)
     assert registry.refreshes == [True]
     assert registry.external == [] and registry.loom == []
+
+
+_SKIPPED_ON_LOOM = {
+    "open_issues_naming": lambda s: s.open_issues_naming(tl.ORG, tl.NAMESPACE, ["parse"]),
+    "cause_statements": lambda s: s.cause_statements(tl.ORG, tl.NAMESPACE, [7], since="2026"),
+    "error_name_codes": lambda s: s.error_name_codes(tl.ORG, tl.NAMESPACE),
+    "token_stats": lambda s: s.token_stats(tl.ORG, tl.NAMESPACE),
+    "similar_lexical": lambda s: s.similar_lexical(
+        tl.ORG,
+        tl.NAMESPACE,
+        kind="issue",
+        terms=["parse"],
+        idf=[1.0],
+        avg_title_len=8.0,
+        avg_body_len=80.0,
+        before=None,
+    ),
+    "similar_frames": lambda s: s.similar_frames(
+        tl.ORG, tl.NAMESPACE, kind="issue", frame_tokens=["parse"], paths=[], before=None
+    ),
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_SKIPPED_ON_LOOM))
+async def test_a_reader_that_skips_loom_s_store_decides_by_the_binding(
+    registry, reader: str
+) -> None:
+    """A reader that answers nothing over Loom's store, where it would scan every body,
+    decides by the store the binding reads now, not by a snapshot that predates a switch."""
+    registry.row = _switched()
+    assert not await _SKIPPED_ON_LOOM[reader](_source())
+    assert registry.refreshes == [True]
+    assert registry.external == [] and registry.loom == []
+
+
+async def test_a_reader_names_refs_by_the_repositories_of_the_binding_it_bound(
+    registry, monkeypatch
+) -> None:
+    """A reader that names refs before its first read names them as the binding it bound
+    spells its repositories: after a switch to Loom's store, as Loom's addresses do, not as
+    the external row of a snapshot that predates the switch."""
+    registry_sources.reset_for_tests([_with_repos(_external(), "Acme/Widgets")])
+    registry.row = _with_repos(_switched(), "acme/widgets")
+    named: list[list[str]] = []
+
+    async def loom_duplicates(refs: list[str], limit: int) -> list[dict[str, Any]]:
+        named.append(refs)
+        return []
+
+    s = _source()
+    monkeypatch.setattr(s, "_loom_duplicates", loom_duplicates)
+    assert s.repos() == ["Acme/Widgets"]  # the snapshot's word
+    assert await s.duplicates_of(tl.ORG, tl.NAMESPACE, number=7) == []
+    assert named == [["acme/widgets#7"]] and registry.refreshes == [True]
 
 
 async def test_a_stale_kept_store_is_read_again_before_the_snapshot(registry) -> None:

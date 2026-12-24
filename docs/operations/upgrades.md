@@ -940,7 +940,13 @@ sent during the rollout does depends on the release it upgrades from:
   `store_spec` without serving them: they answer a switch with 422 `VALIDATION_FAILED`,
   reason `store_switch_unsupported`, and change nothing, so send it again until a replica
   of this release serves it. They serve a switch made on a replica of this release from
-  their next registry refresh, within `tracker_sources_refresh_seconds`.
+  their next registry refresh, within `tracker_sources_refresh_seconds`, and still serve a
+  switched binding after a rollback to that release: a switch to Loom's store stores the
+  repositories and audience containers as Loom's addresses spell them, which those
+  replicas read, and keeps the external database's spelling beside them for switching
+  back. An audience one of those replicas sets on a switched binding drops the kept
+  spelling, and a switch back then reads the repositories as Loom's store spells them, so
+  set the audience of a switched binding on a replica of this release.
 - **From a release before bindings on Loom's store.** Send no switch until every replica
   runs this release: a switch that reaches a replica of the previous release can reset a
   mapped binding to Loom's views. A replica of this release answers a switch to Loom's

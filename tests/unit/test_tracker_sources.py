@@ -549,6 +549,11 @@ async def test_the_check_of_a_binding_on_loom_s_store_reports_its_health(monkeyp
     tl.reach(monkeypatch, {"team": True})
     statements: list[tuple[str, str]] = []
 
+    async def active_store(org: str, name: str) -> Any:
+        return registry_sources.ActiveStore("loom", store_loom.spec_json(spec), True)
+
+    monkeypatch.setattr(registry_sources, "active_store", active_store)
+
     async def query_rows(sql: str, params: Any, *, scope: Any, tag: str, **kw: Any) -> Any:
         statements.append((sql, tag))
         assert scope.namespaces == ("team",)

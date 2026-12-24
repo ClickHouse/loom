@@ -333,16 +333,17 @@ class ItemReads(SourceBase):
         referenced by or from the issue or PR `number` (either direction), with
         their state — the "already reported" answer a triager wants first.
         `rel_type` is the relation name (`duplicate_of` or `references`)."""
-        repos = self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0:
             return []
-        if await self.reads_loom():
-            refs = [f"{repo}#{int(number)}" for repo in repos]
+        on_loom = await self.reads_loom()
+        refs = [f"{repo}#{int(number)}" for repo in self.repos()]
+        if not refs:
+            return []
+        if on_loom:
             return await self._loom_duplicates(refs, max(1, min(int(limit), 50)))
         spellings, relations = await self._relation_arrays(REL_DUPLICATE_OF, REL_REFERENCES)
         if not spellings:
             return []
-        refs = [f"{repo}#{int(number)}" for repo in repos]
         ids = sorted(await self._our_items(refs))
         if not ids:
             return []
@@ -839,9 +840,11 @@ class ItemReads(SourceBase):
         upstream body index tokenises), most severe first, then newest — "a
         bug is already reported in the function you are changing". [] over Loom's
         store, where it would scan every issue's body."""
-        repos = self.repos()
         toks = sorted({t for t in tokens if t})
-        if not repos or not toks or self.on_loom:
+        if not toks or await self.reads_loom():
+            return []
+        repos = self.repos()
+        if not repos:
             return []
         lim = max(1, min(int(limit), 20))
         params: dict[str, Any] = {"limit": lim}

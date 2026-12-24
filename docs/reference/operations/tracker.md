@@ -502,7 +502,7 @@ Declare which restricted rows one restricted namespace of a registered tracker s
 
 ## `tracker.source.set_mapping`
 
-Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case.
+Change a registered tracker's mapping, or switch the store it reads.
 
 `POST /v1/tracker.source.set_mapping` · MCP `loom_tracker_source_set_mapping` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 

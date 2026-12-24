@@ -1,13 +1,14 @@
 /**
  * The org's trackers in one place on the Repositories page — every tracker with its state
- * in plain words, the store it reads, the repositories it lists, its scopes and counts, and
- * a preview of one item as agents read it; when the deployment serves self-service, Check
- * for any caller of a registry tracker and, for its admin, Store… / Retire, Edit mapping
- * on an external database and Rotate on the one it reads or keeps for switching back, and
- * Edit audience for an admin of one of its private namespaces. Adding one starts here too, for anyone signed in (not only a
- * repository's maintainer), when the deployment serves self-service. Reads the page's one
- * `tracker.source.list`, and for an admin of a namespace a tracker feeds, those trackers'
- * stored credentials (`credentials.list`, a call per hundred trackers).
+ * in plain words, the store it reads, the repositories it lists, its scopes and counts,
+ * and a preview of one item as agents read it; when the deployment serves self-service,
+ * Check for any caller of a registry tracker and, for its admin, Store… / Retire, Edit
+ * mapping on an external database and Rotate on the one it reads or keeps for switching
+ * back, and Edit audience for an admin of one of its private namespaces. Adding one
+ * starts here too, for anyone signed in (not only a repository's maintainer), when the
+ * deployment serves self-service. Reads the page's one `tracker.source.list`, and for an
+ * admin of a namespace a tracker feeds, those trackers' stored credentials
+ * (`credentials.list`, a call per hundred trackers).
  */
 import { lazy, Suspense, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
