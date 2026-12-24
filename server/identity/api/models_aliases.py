@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.operations.base import LEDGER_HIDDEN
 
@@ -21,9 +21,9 @@ _HOLDER = (
     "account's state."
 )
 _ADDRESS = "The alias, an email address; stored in lower case."
-# The ledger keeps nothing of an address an alias's audit rows hold as a keyed hash
-# (`person_aliases.address_hmac`).
-_KEYED_ADDRESS = Annotated[str, LEDGER_HIDDEN]
+# The ledger keeps nothing of a person or an address an alias's audit rows hold as a keyed
+# hash (`person_aliases.person_hmac`, `person_aliases.address_hmac`).
+_KEYED = Annotated[str, LEDGER_HIDDEN]
 
 
 class PersonAlias(BaseModel):
@@ -48,8 +48,8 @@ class AliasAddInput(BaseModel):
     with it at the identity provider."""
 
     org: str = Field(description=_ORG)
-    person: str = Field(min_length=1, max_length=320, description=_PERSON)
-    address: _KEYED_ADDRESS = Field(min_length=3, max_length=320, description=_ADDRESS)
+    person: _KEYED = Field(min_length=1, max_length=320, description=_PERSON)
+    address: _KEYED = Field(min_length=3, max_length=320, description=_ADDRESS)
 
 
 class AliasAddOutput(BaseModel):
@@ -64,8 +64,11 @@ class AliasRemoveInput(BaseModel):
     """Remove a person's email alias; a list naming the address admits them no longer."""
 
     org: str = Field(description=_ORG)
-    person: str = Field(min_length=1, max_length=320, description=_HOLDER)
-    address: _KEYED_ADDRESS = Field(min_length=3, max_length=320, description=_ADDRESS)
+    person: _KEYED = Field(min_length=1, max_length=320, description=_HOLDER)
+    address: _KEYED = Field(min_length=3, max_length=320, description=_ADDRESS)
+    # The login handle of the person whose alias the handler removed, '' when it removed
+    # none: what the audit row keys (`person_aliases.remove_audit_subject`).
+    _holder: str = PrivateAttr(default="")
 
 
 class AliasRemoveOutput(BaseModel):

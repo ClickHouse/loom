@@ -282,8 +282,8 @@ _NAMING_SUFFIXES = (
     "_by",
 )
 # Parts of a field name that mark a credential, which can end in a naming suffix
-# (`refresh_token_id`, `db_password_id`): such a field is hashed whatever its suffix. A
-# bare `key` is not one (memory ops address rows by `key`), nor `tokens` (`*_tokens`
+# (`refresh_token_id`, `db_password_id`): such a field keeps its length alone whatever its
+# suffix. A bare `key` is not one (memory ops address rows by `key`), nor `tokens` (`*_tokens`
 # count model tokens); `_CREDENTIAL_KEYS` names the `*_key` compounds that are.
 _CREDENTIAL_WORDS = frozenset(
     {
@@ -351,7 +351,7 @@ def is_vocabulary(annotation: Any) -> bool:
 def _is_number_or_time(annotation: Any) -> bool:
     """True for an int, float, bool, datetime or date annotation, alone or inside
     Optional/Union (a lock's `until`, a `valid_at`). A number in a field typed `Any` (a
-    memory value) is content, and is hashed."""
+    memory value) is content, and keeps its length alone."""
     if annotation in (int, float, bool, datetime, date):
         return True
     if get_origin(annotation) in (Union, UnionType):
@@ -518,13 +518,13 @@ def _withholds(field: FieldInfo) -> bool:
 def input_subject(input_obj: BaseModel) -> dict[str, Any]:
     """The audit subject of a validated op input that declares no `audit_subject`. Kept as
     sent: empty values, numbers, booleans, dates and times, Literal or Enum values, and
-    naming fields not named as a credential, but in a field marked `LedgerWithheld`. A
-    nested model is shaped by the same rule. Every other value (a text, a list, a
-    free-form dict, a credential) keeps its length alone, never a hash: any viewer of the
-    namespace reads the row (`audit.list`), and an unkeyed hash of a short text confirms
-    a guess of it, such as a `high` memory's text a writer searched for. A field named for
-    a SHA-256 (`names_a_hash`), which holds such a hash already, keeps its length alone
-    too."""
+    naming fields not named as a credential, except in a field marked `LedgerWithheld`
+    that holds no model. A nested model, in a marked field too, is shaped field by field
+    by the same rule. Every other value (a text, a list, a free-form dict, a credential)
+    keeps its length alone, never a hash: any viewer of the namespace reads the row
+    (`audit.list`), and an unkeyed hash of a short text confirms a guess of it, such as a
+    `high` memory's text a writer searched for. A field named for a SHA-256
+    (`names_a_hash`), which holds such a hash already, keeps its length alone too."""
     return _shape(type(input_obj), input_obj.model_dump(mode="json"))
 
 

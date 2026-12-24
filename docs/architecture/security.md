@@ -4050,15 +4050,19 @@ no search leg returns it. The other reads that could serve its value follow thre
   `approved_sha256`). It keeps no hash, so a `memory.apply` preview that searches for a
   `high` row's text leaves nothing a viewer below the tier can test a guess against. The
   rows of `decision.review` and `knowledge.suites.submit_results` keep no content hash.
-  Rows a handler builds itself keep no unkeyed hash of a short text either: a closed
-  triple's fact (`triple.follows_row_supersession`), a repository group's description, the
-  note of a decision (`skill.decide`, `knowledge.draft_decide`,
-  `namespace.confirm_ontology`), a namespace guide's text and a vocabulary term's
-  description and usage notes keep their length, and an alias's address and an address
-  typed into an SSO connection's email domains a hash keyed by the root secret and bound
-  to the org (`audit.keyed`). A row an earlier build wrote keeps its hash. The events
-  whose reader compares a stored row's content hash keep it: `memory.restates_flagged`, a
-  copy rule's run, `memory.unsupersede`, and the proposal events `memory.proposal_accept`,
+  Rows a handler builds itself keep no unkeyed hash of a short text either, except a hash
+  a caller sends back or a server reader compares: a closed triple's fact
+  (`triple.follows_row_supersession`), a repository group's description, the note of a
+  decision (`skill.decide`, `knowledge.draft_decide`, `namespace.confirm_ontology`), a
+  namespace guide's text and a vocabulary term's description and usage notes keep their
+  length, and an alias's person and address and an address typed into an SSO
+  connection's email domains a hash keyed by the root secret and bound to the org
+  (`audit.keyed`). A row an earlier build wrote keeps its hash. The rows that keep an
+  unkeyed hash are a `memory.set` receipt's `content_sha256` below `high`, the
+  `content_sha256` of `skill.save`, `skill.fork` and `skill.delete`, the `fingerprint` of
+  `memory.change_request`, the `digest` and `params_digest` of `live.leg`, and the events
+  whose reader compares a stored row's content hash: `memory.restates_flagged`, a copy
+  rule's run, `memory.unsupersede`, and the proposal events `memory.proposal_accept`,
   `memory.proposal_reject` and `memory.proposal_reopen`.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
@@ -5016,7 +5020,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   a credential, so they are the same whatever such an argument holds. The digest is unkeyed
   and names no org or namespace, so the same rule leaves out every field an op marks
   `LEDGER_HIDDEN`, and every argument such an op does not declare: the addresses of a
-  `grants.resolve` call, the address of `person.alias_add` and `person.alias_remove`, the
+  `grants.resolve` call, the person and the address of `person.alias_add` and
+  `person.alias_remove`, the
   cases of `knowledge.suites.publish` and `knowledge.suites.add_draft`, and the
   `crawl_options` of `knowledge.source.add` and `knowledge.source.update`. The op's audit
   row holds such a value only as a hash keyed by the root secret, and the ledger row has

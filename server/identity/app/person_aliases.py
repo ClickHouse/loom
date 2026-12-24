@@ -76,6 +76,7 @@ async def handle_add(input: AliasAddInput) -> AliasAddOutput:
 async def handle_remove(input: AliasRemoveInput) -> AliasRemoveOutput:
     one_org(input.org)
     row = await alias_rows.remove(input.org, input.person, input.address)
+    input._holder = row.person if row is not None else ""
     return AliasRemoveOutput(removed=row is not None)
 
 
@@ -99,9 +100,17 @@ async def handle_confirm(input: AliasConfirmInput) -> AliasConfirmOutput:
     )
 
 
-# The label of the keyed hash an alias's audit rows hold its address as (`audit.keyed`): a
-# protocol constant, since another label gives every stored address another value.
+# The labels of the keyed hashes an alias's audit rows hold its address and its person as
+# (`audit.keyed`): protocol constants, since another label gives every stored row another
+# value.
 ALIAS_AUDIT_LABEL = b"person-alias-audit"
+PERSON_AUDIT_LABEL = b"person-alias-audit-person"
+
+
+def _in_org(org: str, value: str) -> str:
+    """The compact JSON `[org, value]`, the value in lower case: what an alias's audit rows
+    key, bound to the org."""
+    return json.dumps([org, value.lower()], separators=(",", ":"), ensure_ascii=False)
 
 
 def address_hmac(org: str, address: str) -> str:
@@ -112,34 +121,43 @@ def address_hmac(org: str, address: str) -> str:
     confirm a guessed address. The org is in the hashed value because only an org admin
     makes the server hash a chosen address there, by adding or removing that alias, which
     writes a row naming them; a guess hashed in another org matches no row of this one."""
-    scoped = json.dumps([org, address.lower()], separators=(",", ":"), ensure_ascii=False)
-    return audit.keyed(ALIAS_AUDIT_LABEL, scoped)
+    return audit.keyed(ALIAS_AUDIT_LABEL, _in_org(org, address))
 
 
-def _alias_subject(input: Any, response: Any, outcome: str) -> dict[str, Any]:
-    """The person as the call named them, as its length (`audit.input_subject`), the
-    address as `{"hmac"}` (`address_hmac`), and the answer's `outcome`: the row names
-    neither in clear."""
+def person_hmac(org: str, handle: str) -> str:
+    """The keyed hash an alias's audit rows hold the person as: `audit.keyed` of the compact
+    JSON `[org, handle]`, the person's login handle in lower case, so one person's rows
+    hold one value whichever spelling each call named them by. Keyed and bound to the org
+    as the address is (`address_hmac`), under a label of its own: a handle is often an
+    email address."""
+    return audit.keyed(PERSON_AUDIT_LABEL, _in_org(org, handle))
+
+
+def _alias_subject(input: Any, response: Any, outcome: str, handle: str) -> dict[str, Any]:
+    """The person as `{"hmac"}` of `handle` (`person_hmac`), the address as `{"hmac"}`
+    (`address_hmac`), and the answer's `outcome`: the row names neither in clear."""
     return {
         **audit.input_subject(input),
+        "person": {"hmac": person_hmac(input.org, handle)},
         "address": {"hmac": address_hmac(input.org, input.address)},
         outcome: response.get(outcome),
     }
 
 
 def add_audit_subject(input: AliasAddInput, response: Any) -> dict[str, Any]:
-    """What person.alias_add's audit row records: the person's length, the address's keyed
-    hash and `changed`, false when the person already held the alias."""
-    return _alias_subject(input, response, "changed")
+    """What person.alias_add's audit row records: the keyed hashes of the person, by the
+    login handle the call answered, and of the address, and `changed`, false when the
+    person already held the alias."""
+    return _alias_subject(input, response, "changed", response["person"])
 
 
 def remove_audit_subject(input: AliasRemoveInput, response: Any) -> dict[str, Any]:
     """What person.alias_remove's audit row records: `removed`, false when the person held
-    no such alias, and the person and the address: as the add's row holds them (the
-    person's length, the address's keyed hash) when the call removed the alias, else null.
-    Together they named no alias, so each is text the caller typed, as every name that
-    matched nothing is (`audit.named_if`)."""
-    subject = _alias_subject(input, response, "removed")
-    if subject["removed"] is not True:
-        subject |= {"person": None, "address": None}
-    return subject
+    no such alias, and the person and the address: as the add's row holds them (the keyed
+    hashes of the login handle that held the alias and of the address) when the call
+    removed the alias, else null. Together they named no alias, so each is text the caller
+    typed, as every name that matched nothing is (`audit.named_if`)."""
+    if response.get("removed") is not True:
+        nothing = {"person": None, "address": None, "removed": response.get("removed")}
+        return {**audit.input_subject(input), **nothing}
+    return _alias_subject(input, response, "removed", input._holder)

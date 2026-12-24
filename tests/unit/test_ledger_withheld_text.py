@@ -38,6 +38,7 @@ from pydantic import AwareDatetime, BaseModel, EmailStr, Field, HttpUrl, TypeAda
 from pydantic.fields import FieldInfo
 
 from server.core import ch as ch_core
+from server.core.errors import ValidationError as Refused
 from server.core.hashing import sha256_value
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, namespace_classification, policy_gate
@@ -1490,10 +1491,13 @@ def test_an_audit_row_keeps_nothing_of_a_marked_field_but_its_length(
 def _value_at(annotation: Any, path: tuple[str, ...], sha: str) -> Any:
     """A value of `annotation`, models built as `_built` builds them, holding `sha` at
     `path`: at its end, in a map of ids to hashes (`approved_sha256`) where the field
-    takes one."""
+    takes one, and in a list where the field takes a list and no text."""
     if not path:
-        maps = any(get_origin(member) is dict for member in _members(annotation))
-        return {"m1": sha} if maps else sha
+        members = _members(annotation)
+        if any(get_origin(member) is dict for member in members):
+            return {"m1": sha}
+        listed = any(get_origin(m) in (list, tuple, set, frozenset) for m in members)
+        return [sha] if listed and str not in members else sha
     step, *rest = path
     for member in _members(annotation):
         origin = get_origin(member)
@@ -1609,6 +1613,67 @@ def test_a_memory_apply_preview_keeps_no_hash_of_its_search_query() -> None:
     assert subject["dry_run"] is True
     assert subject["target"]["search"]["query"] == {"chars": len(text)}
     assert _hashes_of(subject, text) == [] and text not in json.dumps(subject)
+
+
+_DECLARED_TEXTS = sorted(
+    (op.name, place)
+    for op in ALL_OPERATIONS
+    if op.audit and op.audit_subject is not None
+    for name, field in content.record_fields(op.input_model)
+    if not names_a_hash(name)
+    for place in _text_places(field, name, frozenset({op.input_model}))
+)
+# Values a declared builder needs beside the text, as its handler checked them first.
+_SAMPLE_REST: dict[str, dict[str, Any]] = {"live.source.set_spec": {"spec": {"operations": []}}}
+# Each op, or `op:place`, whose declared builder builds no subject from a sample input, and
+# why. The `org` builders read what their handler left on the input, and
+# `tests/unit/test_identity_audit_subjects.py` runs them on it.
+_UNSAMPLED = {
+    "org.issuers.set": "reads the issuer its handler wrote",
+    "org.scim.revoke": "reads the token its handler found",
+    "org.sso.delete": "reads the connection its handler removed",
+    "org.sso.set": "reads the connection its handler wrote",
+    "knowledge.source.add:rate_budget.classes": "reads a class's budget as a number",
+    "knowledge.source.update:rate_budget.classes": "reads a class's budget as a number",
+    "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "
+    "names no run and no report",
+    "live.source.set_spec:spec": "counts the operations of the spec, an object",
+    "memory.instructions_sync": "reads the answer as a model, where the transport passes "
+    "its JSON, so the row's subject is empty",
+}
+# Each place whose text a declared builder keeps an unkeyed hash of, and why the hash
+# confirms no guess a reader could make.
+_HASHED_ON_PURPOSE = {
+    ("grants.accept_invite", "secret"): "the server mints the secret from 32 random bytes "
+    "and stores the invitation under its hash",
+    ("knowledge.source.exclude", "add"): "a document's address, by the hash the document's "
+    "audit trail matches (`server/insights/store/audit.py`)",
+    ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
+    "document's audit trail matches",
+}
+
+
+def test_a_declared_audit_subject_keeps_no_unkeyed_hash_of_a_text_sent() -> None:
+    """Fails when the `audit_subject` an audited op declares, run on an input that holds a
+    text at one place of it, keeps a hash of that text a reader computes without a secret,
+    where `_HASHED_ON_PURPOSE` does not say why that hash confirms no guess; or when a
+    builder builds no subject from such an input and `_UNSAMPLED` does not say why. A
+    keyed hash (`audit.keyed`) passes: no reader computes it."""
+    text = _SECRET.format(pin="4471")
+    hashed: list[tuple[str, str]] = []
+    unsampled: set[str] = set()
+    for op_name, place in _DECLARED_TEXTS:
+        field, *rest = _place_steps(place)
+        annotation = OPERATIONS_BY_NAME[op_name].input_model.model_fields[field].annotation
+        given = {**_SAMPLE_REST.get(op_name, {}), field: _value_at(annotation, tuple(rest), text)}
+        try:
+            subject = _audit_subject_of(op_name, given, sha256_value(_PLAIN[0]))
+        except (AttributeError, KeyError, ValueError, Refused):
+            unsampled.add(op_name if op_name in _UNSAMPLED else f"{op_name}:{place}")
+            continue
+        hashed.extend([(op_name, place)] if _hashes_of(subject, text) else [])
+    assert sorted(unsampled) == sorted(_UNSAMPLED)
+    assert hashed == sorted(_HASHED_ON_PURPOSE)
 
 
 def test_a_receipt_keeps_no_hash_of_a_high_row() -> None:

@@ -227,7 +227,7 @@ def test_clearing_a_namespace_that_never_had_a_guide_writes_nothing(guides: _Gui
     assert guides.rows == []
 
 
-def test_a_save_is_audited_by_its_hash_and_outcome_never_its_text() -> None:
+def test_a_save_is_audited_by_its_length_and_outcome_never_its_text() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["namespace.guide_set"]

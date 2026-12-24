@@ -16457,8 +16457,8 @@ in ClickHouse as before.
 712. **The ledger's digest of a call leaves out a field its op marks `LEDGER_HIDDEN`** (no
      migration, no statement; the stored form is `args['_sha256']` of a `loom.agent_events`
      row): N builds the `args` map of a call and its digest without every input field its op
-     marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`, the `address` of
-     `person.alias_add` and `person.alias_remove`, the `cases` of
+     marks `LEDGER_HIDDEN` (the `subjects` of `grants.resolve`, the `person` and the
+     `address` of `person.alias_add` and `person.alias_remove`, the `cases` of
      `knowledge.suites.publish`, the `case` of `knowledge.suites.add_draft`, and the
      `crawl_options` of `knowledge.source.add` and `knowledge.source.update`) and without
      every argument such an op does not declare, except a key the transports read and the
@@ -16467,7 +16467,8 @@ in ClickHouse as before.
      call it judges the same way. N-1 digests them, so its digest of a call that sends such
      a field, or an argument such an op does not declare, is another value; for every other
      call both builds store the same digest. A `grants.resolve` call that sends no other
-     argument has no `_sha256` on N. Each build writes its own rows and no build rewrites
+     argument, and a `person.alias_add` or `person.alias_remove` call, has no `_sha256` on
+     N. Each build writes its own rows and no build rewrites
      one, so a row N-1 wrote keeps its digest, which a reader can test a guessed value
      against, for as long as the ledger keeps the row: the days of its namespace's
      `retention_days`, else of its org's default (`org.set_retention`), else of
@@ -17249,10 +17250,11 @@ in ClickHouse as before.
      `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
      gate does not check this rule.
 
-740. **A call's ledger row and the audit rows named here keep no hash of a text a secret's
-     screen or the `high` tier withholds** (no migration, no statement; the stored forms
-     are the `args` map of a `loom.agent_events` row, its `_sha256`, and the `subject` of
-     the `loom.audit_log` rows named below): N builds the map and its digest without each
+740. **A call's ledger row keeps no hash of a text a secret's screen or the `high` tier
+     withholds, and the audit rows named here keep a text's length or a keyed hash in
+     place of its hash** (no migration, no statement; the stored forms are the `args` map
+     of a `loom.agent_events` row, its `_sha256`, and the `subject` of the
+     `loom.audit_log` rows named below): N builds the map and its digest without each
      field whose `LedgerWithheld` mark withholds the text sent there, and keeps the text's
      length under `_withheld` as `<field>=<chars>` (`event_args.read_args`). A mark
      withholds every text where the call cannot tell what the store keeps from a reader: a
@@ -17296,17 +17298,17 @@ in ClickHouse as before.
      row a description's, in place of a digest; its `skill.decide`,
      `knowledge.draft_decide`, `namespace.confirm_ontology`, `namespace.guide_set` and
      `namespace.register_ontology` rows keep a note's, a guide's text's or a term's
-     description's and usage notes' length and no longer its hash; and its
-     `person.alias_add`, `person.alias_remove` and `org.sso.set` rows hold an address as a
-     hash keyed by the root secret and bound to the org (`audit.keyed`) in place of its
-     digest. N-1 keeps all of these. So the two builds store another map and `_sha256` for a
+     description's and usage notes' length and no longer its hash; its `person.alias_add`
+     and `person.alias_remove` rows hold the person, by login handle, and the address, and
+     its `org.sso.set` row an address, as a hash keyed by the root secret and bound to the
+     org (`audit.keyed`) in place of a digest or a length. N-1 keeps all of these. So the two builds store another map and `_sha256` for a
      call that sends a field N withholds, every `memory.set`, `memory.pin`, `memory.lock`
      and `memory.apply` among them, an argument named for a SHA-256, a record's text or a
      free-text `outcome`, a conditional text over 4 KiB included, and for an answer that
      holds a `content_sha256` but on `skill.get`; they store the same map only for a call
      with none of these. Their audit subjects differ for every audited call that sends a
      value N keeps as its length or keys, so an alias added on one build and removed on the
-     other holds two values that do not match. Each build writes its own rows and no build
+     other holds two values of its address, and of its person, that do not match. Each build writes its own rows and no build
      rewrites one, so a row N-1 wrote, or a build before it, keeps its hash of such a text,
      which a reader can test a guess against, until the ledger's retention removes it (the
      window of rule 712) or, for an audit row, the audit retention. Readers change while

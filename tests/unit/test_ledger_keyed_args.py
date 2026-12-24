@@ -5,7 +5,8 @@ the op's other records keep only as a keyed hash.
 org, namespace or secret in it, and `erasure.export` hands those rows to a namespace admin
 and an org admin. A `grants.resolve` audit row keeps the addresses a call asked about only
 as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`),
-an alias's rows and an SSO connection's row an address bound to the org, a suite's audit
+an alias's rows its person and address and an SSO connection's row an address, each bound
+to the org, a suite's audit
 row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
 hashes. Were those values in the digest, a reader of the export would test
 a guessed value against every call offline. So the input marks each such field
@@ -45,8 +46,10 @@ _GUESS = ["ada@example.com"]
 
 _CASE = {"case_id": "c1", "kind": "expect", "prompt": "Who owns billing?", "expectation": "Ada"}
 _DRAFT = {"kind": "decline", "prompt": "What is Ada's salary?"}
-# An alias call's other arguments: the org and the person who holds the alias.
-_HOLDER = {"org": "acme", "person": "robin"}
+# Two addresses and two persons of an alias call, whose person and address are both
+# hidden: its row keeps the org alone, so it has no digest.
+_ADDRESSES = ("ada@example.com", "bob@example.com")
+_PERSONS = ("robin@example.com", "lee@example.com")
 _CRAWL = {
     "directory_subject": "reader@example.com",
     "subjects": [{"type": "person", "email": "ada@example.com"}],
@@ -56,8 +59,10 @@ _CRAWL = {
 # and two values of the field.
 _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
-    ("person.alias_add", "address", _HOLDER, ("ada@example.com", "bob@example.com")),
-    ("person.alias_remove", "address", _HOLDER, ("ada@example.com", "bob@example.com")),
+    ("person.alias_add", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
+    ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
+    ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
+    ("person.alias_remove", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
     (
         "knowledge.source.add",
         "crawl_options",
@@ -186,6 +191,10 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("person.alias_add", "address"),
         ("person.alias_remove", "address"),
     ],
+    "server.identity.app.person_aliases:person_hmac": [
+        ("person.alias_add", "person"),
+        ("person.alias_remove", "person"),
+    ],
     "server.knowledge.app.suites:publish_audit_subject": [("knowledge.suites.publish", "cases")],
     "server.knowledge.app.suite_drafts:add_draft_audit_subject": [
         ("knowledge.suites.add_draft", "case")
@@ -289,8 +298,9 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
 ) -> None:
     """Fails when the map of the row, its digest included, changes with the value or the
     presence of a `LEDGER_HIDDEN` field, when a value of it is the digest an outsider
-    computes of the call, when an entry says something of the field, or when the digest
-    stays the same though another argument of the call changed."""
+    computes of the call, when an entry says something of the field, when the digest stays
+    the same though another argument of the call changed, or when a call with no other
+    argument keeps a digest."""
     first, second, none = (
         stored(op_name, {**rest, **sent}) for sent in ({field: values[0]}, {field: values[1]}, {})
     )
@@ -300,6 +310,8 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert _says_of(first, field, values[0]) == []
     last = next(reversed(rest))
     if last in IDENTITY_KEYS:
+        # Nothing of the call is left to digest beside its identity.
+        assert "_sha256" not in first
         return
     other = stored(op_name, {**rest, last: f"{rest[last]}-2", field: values[0]})
     assert "_sha256" in first and other["_sha256"] != first["_sha256"]
