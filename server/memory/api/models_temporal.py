@@ -348,7 +348,9 @@ class MemoryChange(BaseModel):
     actor: str = ""
     source_class: str = ""
     source_trace: Annotated[str, CONTENT] = ""
-    # The texts of the two versions differ; false for a change of state alone.
+    # The texts of the two versions differ. False for a change of state alone, and for a
+    # row stored again with the text and status it had (by `memory.touch`, `memory.lock`
+    # or `memory.verify`, for example), which is listed as `revised`.
     text_changed: bool
     # How many versions of the key were recorded inside the window.
     versions_in_window: int = Field(ge=0)

@@ -3599,6 +3599,52 @@ build's `loom erasure-re-verify --resume` finishes it
 ([rolling upgrades](../architecture/rolling-upgrades.md), the rule for a person erasure by
 upstream ids and mirrors).
 
+### Rolling back below the label releases
+
+Two releases are named by their migrations: the release that reads labels (migration 350)
+and the release that writes them (migration 394). A build below the writing release stores
+a bot's write without the label its reads call for; a build below the reading release
+serves labelled rows to every reader of the namespace. Before any rollback, run the check
+on the build you roll back from, with the target build's schema version (its `loom doctor
+--json` prints `schema_version`):
+
+```bash
+loom doctor --rollback-to 340
+```
+
+Follow its lines:
+
+- `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
+  at least the longest write a bot runs), each write's age read from ClickHouse's clock.
+  It reads the request ledger and the audit rows of the window, so it waits up to ten
+  minutes, and the newest 100 writers of each; a count past what it read says "at
+  least". Stop the named bots' writing jobs, wait, and run the check again.
+- `rollback_registered_writers` warns with every registered bot that can write (a
+  platform admin, or a bot with `writer` or `admin` on a namespace that is neither
+  read-only nor grants-only), read from Postgres under the Postgres authority, and both
+  ways to stop it: stop the jobs that use it, which needs nothing undone, or
+  `loom bot disable`, which revokes its tokens, so the bot is re-created after the
+  roll-forward with the command the line prints. That command carries every setting the
+  bot's registry row holds (its roles, CI trust, token limits, flags, identity labels and
+  audience groups); a bot that signs in with a key also needs `--public-key` and its
+  public key file. Past 20 bots it counts the rest. When the registry could not be read,
+  it says so and prints no command.
+- `rollback_recent_writers` warns with the bots that wrote within `--writers-window-s`
+  (default 86,400), or within `--quiet-s` when that is longer: keep them stopped until
+  the rollback is done. Both flags are refused without `--rollback-to`.
+- `rollback_label_state`, below the reading release, fails while a shadow row, a row with
+  removal entries or a namespace default label exists. It reads every row of the labelled
+  tables, so it waits up to ten minutes. Declassify or erase that state first, or roll
+  forward instead.
+- `run_reads_durability`, one of the doctor's own lines, which the check prints too,
+  warns while a run's reads are stored on two ClickHouse replicas: while one replica is
+  down, the reads of bots that can write are refused.
+
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
+`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
+could still write. On a build at or above the reading release, labelled rows stay hidden
+from every read until the roll-forward.
+
 ### Downgrading an installer install
 
 Each installer bundle names the ClickHouse release it was built with, so installing an

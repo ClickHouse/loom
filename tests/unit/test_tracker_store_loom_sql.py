@@ -1,7 +1,8 @@
 """A tracker binding on Loom's store, read on clickhouse-local over the production tables:
 the readers' statements, projected from the documents, facets and strong links of the
 namespaces the binding reads, answer as the record contract does, under the caller's
-reach and label scope, and a read by item or by value reads only its items' granules.
+reach and label scope and less what a read of the namespaces withholds, and a read by item
+or by value reads only its items' granules.
 
 The store holds one code host's items in three read namespaces: `team`, which the caller
 reads, `vault`, which it reads and the directory classifies restricted, and `other`,
@@ -21,6 +22,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.item_links import AliasReason, Authority, Basis, ItemRef
 from server.knowledge.domain.item_links import LinkAssertion as Assertion
 from server.knowledge.store.item_links import alias_row, link_row
@@ -39,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 TEAM, VAULT, OTHER = "team", "vault", "other"
+# an assigned source of `team` nobody verified within the bound
+UNVERIFIED = "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f"
 SHADOW = naming.shadow_of(TEAM)
 REPO = tl.REPO
 SPEC = store_loom.filled(
@@ -93,6 +97,7 @@ def _doc(
     hidden: str = "",
     superseded: bool = False,
     label_set: int = 0,
+    tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     meta = {
         k: v
@@ -116,6 +121,7 @@ def _doc(
         "ingested_at": "2026-12-01 00:00:00",
         "hidden_json": hidden,
         "label_set_id": label_set,
+        "tags": list(tags),
     }
 
 
@@ -137,6 +143,9 @@ DOCS = [
     _doc(TEAM, pull(10), "#10 Open change", host_id="PR_10"),
     _doc(TEAM, issue(40, "acme/tools"), "#40 Another repository", host_id="I_40"),
     _doc(TEAM, f"github://{REPO}/wiki/Home", "Home"),
+    # written by two native sources, which a withhold may leave out
+    _doc(TEAM, issue(60), "#60 Synced", host_id="I_60", tags=("source:gh",)),
+    _doc(TEAM, issue(61), "#61 Synced elsewhere", host_id="I_61", tags=("source:wiki",)),
     _doc(VAULT, issue(30), "#30 Private one", host_id="I_30"),
     _doc(OTHER, issue(20), "#20 Unreadable", host_id="I_20"),
     _doc(SHADOW, issue(50), "#50 Derived readable", host_id="I_50", label_set=3),
@@ -258,15 +267,22 @@ def _shadow_loader(readable: tuple[int, ...]) -> Any:
     return load
 
 
-def _reach(monkeypatch: pytest.MonkeyPatch, *, rules: tuple[str, ...] = ()) -> None:
+def _reach(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    rules: tuple[str, ...] = (),
+    held: copy_freshness.Withheld | None = None,
+) -> None:
     """The caller reads `team` and `vault` (restricted), and label set 3 of `team`'s
-    shadow; `rules` are the read namespaces' derived rules."""
+    shadow; `rules` are the read namespaces' derived rules, `held` what a read of them
+    withholds (nothing for None)."""
     tl.reach(
         monkeypatch,
         {TEAM: True, VAULT: True},
         restricted=(VAULT,),
         strong=[(TEAM, EXTRACTOR_STRONG)],
         rules=rules,
+        held=held,
     )
     monkeypatch.setattr(label_scope, "_loader", _shadow_loader((3,)))
 
@@ -435,16 +451,16 @@ async def test_the_health_figures_count_what_the_caller_reads(
     assert health.model_dump() == {
         # the live items of `team`, `vault` and the readable shadow label set: no deleted
         # one, no other repository's and none of `other`, which the caller does not read
-        "items": {"change": 2, "issue": 6},
+        "items": {"change": 2, "issue": 8},
         # issue 6, whose document holds no host id
         "ids_follow_addresses": 1,
         # each over the items of the families whose table holds the column: labels over
         # the issues, the change columns over the changes, the component over both
         "columns": {
             "base_branch": 0.5,
-            "labels": 0.1667,
+            "labels": 0.125,
             "merged_at": 0.5,
-            "primary_component": 0.25,
+            "primary_component": 0.2,
             "state": 1.0,
         },
         # 9 fixes 5, and 10 fixes 5 (by an extractor version the links audit serves
@@ -549,6 +565,78 @@ async def test_a_bound_read_answers_as_the_whole_projection(binding, store, sql,
     whole = await _read(store, text)
     assert whole
     assert await _read(store, text, bound) == whole
+
+
+async def test_a_withheld_document_is_left_out_of_a_projected_statement(
+    monkeypatch: pytest.MonkeyPatch, binding, store
+) -> None:
+    """A statement rewritten under a scope that carries the copies' term and a native
+    withhold runs on the production tables: a document of a native source withheld in a
+    read namespace is left out, and where the withhold cards were not read so is every
+    document there with a `source:` tag. The copies' term, of a source nobody verified and
+    of a namespace whose stamps were not read, leaves out no item, whose address is no copy
+    address, and neither term reaches the derived shadow's rows."""
+    sql = f"SELECT source_id FROM {store_loom.LOOM_STORE_DB}.github_issues"
+
+    async def served(held: copy_freshness.Withheld) -> set[str]:
+        _reach(monkeypatch, held=held)
+        return {r["source_id"] for r in await _read(store, sql)}
+
+    every = await served(copy_freshness.Withheld())
+    synced = {f"{REPO}#60", f"{REPO}#61"}
+    assert synced | {f"{REPO}#5", f"{REPO}#50"} <= every
+    held = copy_freshness.Withheld(
+        pairs=frozenset({(TEAM, UNVERIFIED)}),
+        unread=frozenset({TEAM}),
+        org=tl.ORG,
+        tagged=frozenset({(TEAM, "source:gh")}),
+    )
+    assert await served(held) == every - {f"{REPO}#60"}
+    cards = copy_freshness.Withheld(org=tl.ORG, unread_native=frozenset({TEAM}))
+    assert await served(cards) == every - synced
+
+
+async def test_the_copies_term_drops_a_link_a_withheld_copy_owns(
+    monkeypatch: pytest.MonkeyPatch, binding, tmp_path: Path
+) -> None:
+    """An edge is served only while the document that asserts it is: under the copies'
+    term, of a source nobody verified or of a namespace whose stamps were not read, a
+    link a copy in a read namespace owns is no edge, and a link an item owns stays one."""
+    copy = f"source-doc:{UNVERIFIED}:notes/crash"
+    path = tmp_path / "copy_links"
+    item_link_rows.kept(
+        path,
+        clickhouse_local.ddl("documents"),
+        insert_sql(
+            "loom.documents",
+            [
+                _doc(TEAM, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(TEAM, issue(6), "Slow read"),
+                _doc(TEAM, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(TEAM, copy, "Crash notes"),
+            ],
+        ),
+        insert_sql(
+            "loom.item_links",
+            [
+                _link(TEAM, pull(9), "fixes", pull(9), issue(5)),
+                _link(TEAM, copy, "duplicate_of", issue(6), issue(5)),
+            ],
+        ),
+    )
+    sql = f"SELECT from_id, to_id, rel_type FROM {store_loom.LOOM_STORE_DB}.edges"
+
+    async def edges(held: copy_freshness.Withheld) -> set[tuple[str, str, str]]:
+        _reach(monkeypatch, held=held)
+        return {(r["from_id"], r["to_id"], r["rel_type"]) for r in await _read(path, sql)}
+
+    five = str(item_id("issue", "I_5"))
+    fixes = (str(item_id("change", "PR_9")), five, "fixes")
+    copied = (str(item_id("issue", issue(6))), five, "duplicate_of")
+    assert await edges(copy_freshness.Withheld()) == {fixes, copied}
+    unverified = copy_freshness.Withheld(pairs=frozenset({(TEAM, UNVERIFIED)}))
+    assert await edges(unverified) == {fixes}
+    assert await edges(copy_freshness.Withheld(unread=frozenset({TEAM}))) == {fixes}
 
 
 # Readers whose statement names a column `columns.COLUMNS_READ` does not list: no

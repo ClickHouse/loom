@@ -29,7 +29,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToConnectionConsent } from "../lib/navigation";
 import { isOpAbsent } from "../lib/opAbsent";
-import { workerAccountStatusWords } from "../lib/workerStatusWords";
+import { WORKER_MODE_WORDS, workerAccountStatusWords } from "../lib/workerStatusWords";
 
 const WorkerCapabilitiesDialog = lazy(() =>
   import("./WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
@@ -39,12 +39,6 @@ const WorkerSourceAddDialog = lazy(() =>
 );
 
 const PAGE_SIZE = 20;
-
-const MODE_WORDS = new Map([
-  ["live", "live reads"],
-  ["snapshot", "snapshots"],
-  ["selected_refresh", "scheduled refreshes"],
-]);
 
 const KEPT =
   "Loom stops reading with this account now. Sources that read through it stop; their stored copies are kept, are not served, and are removed when you retire the source.";
@@ -269,7 +263,7 @@ export function WorkerAccountsDialog({
                   </div>
                   <p className="m-0 text-xs text-text-muted">
                     Approved for{" "}
-                    {row.approved_modes.map((mode) => MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
+                    {row.approved_modes.map((mode) => WORKER_MODE_WORDS.get(mode) ?? mode).join(", ") || "no mode"}
                     {row.approved_team_access ? "; team reads approved" : "; team reads not approved"}
                   </p>
                   {!row.account_linked && !person && (
@@ -305,7 +299,7 @@ export function WorkerAccountsDialog({
                   !waiting &&
                   row.account_linked &&
                   connectionId &&
-                  row.approved_modes.some((mode) => MODE_WORDS.has(mode)) && (
+                  row.approved_modes.some((mode) => WORKER_MODE_WORDS.has(mode)) && (
                     <Button
                       type="secondary"
                       htmlType="button"

@@ -1,9 +1,9 @@
 // A chat source's archive import jobs as knowledge.source.inspect lists them: their words,
 // the figures each state shows, which jobs Cancel and Undo apply to, and the command that
 // confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS), the
-// state sets its archive_jobs.OPEN, ENDED and UNDOING and archive_import.STOPPABLE, and the
-// kinds slack_archive.ARCHIVE_KINDS; tests/unit/test_archive_import_words.py holds both
-// copies equal to the server's.
+// state sets its archive_jobs.OPEN, STOPPABLE, ENDED and UNDOING, and the kinds
+// slack_archive.ARCHIVE_KINDS; tests/unit/test_archive_import_words.py holds both copies
+// equal to the server's.
 import type { Identity } from "../api";
 import STATES from "./archiveImportStates.json";
 import WORDS from "./archiveImportWords.json";

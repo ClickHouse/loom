@@ -11013,19 +11013,25 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 1,000,000 such records, and past that a read of hundreds of keyed participants
     # overruns it by about 350 ms for each further million. Only a read of the records by
     # person key (a table of each key's holders, ordered by key) would bound it by the
-    # participants alone.
+    # participants alone. A read with `links` too is held to the larger budget
+    # (`note_costlier_budget_shape`): "persons" over "links", and "links_walk" or
+    # "derived" over "persons".
     # "items": a call of several documents (`items`) without `fresh`: a viewer check of
     # each item's namespace past the call's, then the documents, each read as a read of
     # one is, both 8 at a time. At the setting's highest 200 items that is 25 rounds of
     # reads at up to 60 ms each, after the checks. Not measured.
     # "items_persons": the same call when an item's read looked up its participants'
     # persons, as a read of one such document is priced as "persons": each item looks up
-    # its own, since its answer is fitted to the reply budget with them. At 200 items that
-    # is 25 rounds of reads at up to 700 ms each, after the checks. Not measured.
+    # its own, since its answer is fitted to the reply budget with them, but the call
+    # reads each key's holders once (`person_identity.HoldersMemo`): an item whose keys
+    # earlier items read makes only its decisions read. Priced for items whose
+    # participants share no key: at 200 items, 25 rounds of reads at up to 700 ms each,
+    # after the checks. Not measured.
     # "fresh": a read with `fresh`, of one document or of several, that re-read each
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
-    # `knowledge_live_search_timeout_s` (5 s). Not measured.
+    # `knowledge_live_search_timeout_s` (5 s). A read with `links` too is held to "fresh",
+    # larger than every links shape. Not measured.
     # "links": a read of one document with `links` at depth 1: the reader's scope (its
     # fan-out, its mirror plan and its label scope), the relation index and the item's own
     # aliases, then for each page of its links one end read per 128 address keys, one

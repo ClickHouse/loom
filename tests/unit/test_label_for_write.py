@@ -40,7 +40,7 @@ from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
-from server.memory.domain.labels import Claims, principal_of
+from server.memory.domain.labels import Claims, Pair, principal_of
 from server.memory.domain.run_reads import BeginRow, RunReads
 from server.observability import run_context
 from server.settings import settings
@@ -837,8 +837,16 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     async def upsert(input: Any, **_: Any) -> Any:
         return KnowledgeUpsertOutput.model_construct(written=written, outcome=outcome, revision=2)
 
+    async def no_document(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(), live=())
+
     world.records["tok:jti-x::"] = _reads("c")
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
+    monkeypatch.setattr(writes.documents_repo, "get_one", no_document)
     monkeypatch.setattr(writes.audit, "emit_unawaited", emit)
     monkeypatch.setattr(writes, "writer_actor", lambda fallback="": "sa:x")
     monkeypatch.setattr(

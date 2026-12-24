@@ -1,12 +1,13 @@
 """Person records and decisions served through the statements the person address reads
 make, for `person_identity.addresses` and `keys_of_address`: a `RecordingCH` answers the
 holders, record and decision statements from the rows here by their parameters, so a
-test counts the statements and checks what each one binds."""
+test counts the statements and checks what each one binds. A statement runs at NOW and
+serves a record as `entity_records.LIVE_WINDOW` does: live, or retired less than its
+bound `history_days` before."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
 T0 = datetime(2026, 2, 2, 9, 0)
+NOW = T0 + timedelta(days=365)  # when every statement runs
 HOLDERS = "ARRAY JOIN arrayIntersect(person_keys"
 DECISIONS = "FROM loom.entity_pairs FINAL"
 RECORDS = "FROM loom.entity_records FINAL"
@@ -35,7 +37,11 @@ class Rec:
     days: int  # first seen this many days after T0
     person_keys: tuple[str, ...]
     kind: str = "person"
-    retired: bool = False
+    retired_days_ago: int | None = None  # retired this many days before NOW; None: live
+
+    def served(self, history_days: int) -> bool:
+        """Whether a statement binding `history_days` serves the record."""
+        return self.retired_days_ago is None or self.retired_days_ago < history_days
 
     @property
     def address(self) -> str:
@@ -55,8 +61,12 @@ class Rec:
             "match_keys": [],
             "person_keys": list(self.person_keys),
             "attributes": {},
-            "state": "retired" if self.retired else "live",
-            "retired_at": T0 if self.retired else None,
+            "state": "live" if self.retired_days_ago is None else "retired",
+            "retired_at": (
+                None
+                if self.retired_days_ago is None
+                else NOW - timedelta(days=self.retired_days_ago)
+            ),
             "first_seen": seen,
             "last_seen": seen,
             "version": 1,
@@ -114,14 +124,18 @@ class People:
             }
         )
 
-    def _served(self, pairs: Sequence[Sequence[str]]) -> list[Rec]:
-        wanted = {tuple(p) for p in pairs}
-        return [r for r in self.records if (r.namespace, r.kind) in wanted and not r.retired]
+    def _served(self, p: dict[str, Any]) -> list[Rec]:
+        wanted = {tuple(pair) for pair in p["pairs"]}
+        return [
+            r
+            for r in self.records
+            if (r.namespace, r.kind) in wanted and r.served(p["history_days"])
+        ]
 
     def _holders(self, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         per_key: dict[str, int] = {}
-        for r in self._served(p["pairs"]):
+        for r in self._served(p):
             for pk in (k for k in r.person_keys if k in p["keys"]):
                 if per_key.get(pk, 0) < p["pool"]:
                     per_key[pk] = per_key.get(pk, 0) + 1
@@ -133,7 +147,7 @@ class People:
             r.row()
             for r in self.records
             if r.namespace in p["nss"] and r.kind == p["kind"] and r.key in p["keys"]
-            if not r.retired
+            if r.served(p["history_days"])
         ]
 
     def decisions_reads(self) -> list[dict[str, Any]]:

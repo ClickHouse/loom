@@ -26,6 +26,7 @@ from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
 from server.core.error_summary import error_summary
+from server.core.naming import key_names
 from server.core.past_time import record_bound_ns
 from server.core.repo_base import _CHClient, _default_client
 from server.core.shielded import finish_cleanup
@@ -998,47 +999,55 @@ async def _reopen_heads(org: str, namespace: str, memory_id: str, *, ch: Any) ->
     raise pg_memory.AdmissionContendedError("the decision's head kept changing")
 
 
+# What `label_scope.admits` tests a stored row by, beside its namespace.
+_LABEL_COLUMNS = "input_namespaces, label_set_id, reach_removed"
+
+
 async def consolidated_dependents_of(
     org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
-) -> dict[IdentityKey, frozenset[str]]:
+) -> dict[IdentityKey, Mapping[str, Any]]:
     """The live summaries built FROM `source_key`, rows tagged `consolidated` and
-    `src:<key>` by their writer, as the authority holds them: each key with the sources
-    its tags name."""
+    `src:<key>` by their writer, under `namespace`'s target and the target's derived
+    shadow, as the authority holds them: each key with its row's tags and label columns
+    (what `label_scope.admits` tests)."""
+    names = key_names(namespace)
     if pg.enabled():
-        heads = await pg_memory.consolidated_heads(org, namespace, source_key)
-        return {identity_key(h): _sources(h["tags"]) for h in heads}
+        heads = await pg_memory.consolidated_heads(org, names, source_key)
+        return {identity_key(h): h for h in heads}
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id, memory_key, tags
+        SELECT org, namespace, agent, user_id, session_id, memory_key, tags, {_LABEL_COLUMNS}
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
           AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+        params={"org": org, "names": names, "srctag": f"src:{source_key}"},
     )
-    return {identity_key(r): _sources(r["tags"]) for r in rows}
+    return {identity_key(r): r for r in rows}
 
 
 async def live_source_keys(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> set[str]:
-    """Which of `keys` have a live head in `namespace`, read from the authority."""
+    """Which of `keys` have a live head under `namespace`'s target or the target's derived
+    shadow, read from the authority: a key is one across both names."""
     if not keys:
         return set()
+    names = key_names(namespace)
     if pg.enabled():
-        return await pg_memory.live_keys(org, namespace, keys)
+        return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         {_SEQUENTIAL}
         """,
-        params={"org": org, "ns": namespace, "keys": keys},
+        params={"org": org, "names": names, "keys": keys},
     )
     return {str(r["memory_key"]) for r in rows}
 
@@ -1048,7 +1057,13 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
 
 
 async def downgrade_consolidated_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_key: str,
+    *,
+    ch: _CHClient | None = None,
+    served: Callable[[Any], bool] | None = None,
+    leave_served: bool = False,
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1058,15 +1073,24 @@ async def downgrade_consolidated_dependents(
     the sources judged: a copy since (a lock, a touch) is written over, above it; a
     summary rebuilt from other sources is left. A batch whose head turned protected since
     its read, or under Postgres moved (a delete of another of its sources, judging it at
-    once), is read and judged again. Returns (tombstoned, downgraded), the rows written.
-    Best effort; the caller never fails on it."""
+    once), is read and judged again.
+    A source survives while any version of it is live under either name, whoever
+    deletes: what a delete removes never depends on what its caller reads. `served`, a
+    request's label condition of one stored row (`label_scope.admits`), picks the
+    summaries counted: those it keeps. With `leave_served` those are left as they are,
+    for a delete that answered as for a missing key and so may change no row its caller
+    reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
+    keeps). Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
-        gone, flagged, moved = await _judge_dependents(org, namespace, source_key, written, ch=ch)
+        gone, flagged, counted, moved = await _judge_dependents(
+            org, namespace, source_key, written, ch=ch, served=served, leave_served=leave_served
+        )
         written |= gone | flagged
-        tombstoned, downgraded = tombstoned + len(gone), downgraded + len(flagged)
+        tombstoned += len(gone & counted)
+        downgraded += len(flagged & counted)
         if not moved:
             break
     else:
@@ -1075,17 +1099,28 @@ async def downgrade_consolidated_dependents(
 
 
 async def _judge_dependents(
-    org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
-) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
+    org: str,
+    namespace: str,
+    source_key: str,
+    done: set[IdentityKey],
+    *,
+    ch: _CHClient,
+    served: Callable[[Any], bool] | None,
+    leave_served: bool,
+) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
-    the keys tombstoned, the keys downgraded, and whether a moved or newly protected head
-    refused a batch.
-    A summary is judged by its key: a namespace restored into itself holds one memory id
-    under two keys."""
+    the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
+    it), and whether a moved or newly protected head refused a batch. A summary is judged
+    by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
-    judged = {k: srcs for k, srcs in found.items() if k not in done}
+    counted = {k for k, row in found.items() if served is None or served(row)}
+    judged = {
+        k: _sources(row["tags"])
+        for k, row in found.items()
+        if k not in done and not (leave_served and k in counted)
+    }
     if not judged:
-        return set(), set(), False
+        return set(), set(), counted, False
     live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
     orphaned = [k for k, srcs in judged.items() if not srcs & live]
     stale = [k for k, srcs in judged.items() if srcs & live]
@@ -1119,7 +1154,7 @@ async def _judge_dependents(
         skip=rebuilt,
         ch=ch,
     )
-    return gone, flagged, moved or moved_too
+    return gone, flagged, counted, moved or moved_too
 
 
 async def _write_dependents(

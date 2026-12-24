@@ -377,9 +377,9 @@ operation.
   source declaring org group evidence trusts ([org identity source](#org-identity-source)).
 - `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
   in the dashboard, Settings → Identity → Org identity source;
-  `loom call org.identity_source`; over MCP, through `loom_op`. It answers the designated
-  source, when its last complete turn started, and its `kept_out`, `depth_cut` and
-  `cycle_cut`.
+  `loom call org.identity_source`. It answers the designated source, when its last
+  complete turn started, and its `kept_out`, `depth_cut` and `cycle_cut`. Not served over
+  MCP: it is a read of what the org trusts, hidden with its write.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;
@@ -563,15 +563,16 @@ operation.
   for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
-  a namespace admin records a chat source's import of its workspace export as a dry run job,
-  confirms its preview by the source's name and the preview's hash, which starts the import,
-  or cancels one, with `loom call knowledge.source.import_archive`. An undo of a finished
-  import counts the documents it wrote that nothing has written since (`undo_job` with
-  `dry_run`), and its confirm by the source's name and the undo dry run's `preview_sha256`
-  retires them, restorably; `knowledge.source.inspect` shows the source's jobs to its
-  namespace's admins. In the dashboard a namespace admin follows, cancels or undoes a job:
-  Library → Sources, the source's Jobs section; the dashboard does not import or confirm one.
-  Not served over MCP: a person decides what history a source takes in.
+  a namespace admin imports a chat source's workspace export and confirms the import with
+  `loom knowledge source import-archive`, which uploads the export in parts, records the dry
+  run job, prints its preview and confirms it by the source's name; the same command picks up
+  a job started earlier (`--job`), cancels one (`--cancel`) or undoes one (`--undo`). An undo
+  of a finished import counts the documents it wrote that nothing has written since
+  (`undo_job` with `dry_run`), and its confirm by the source's name and the undo dry run's
+  `preview_sha256` retires them, restorably; `knowledge.source.inspect` shows the source's
+  jobs to its namespace's admins. In the dashboard a namespace admin follows, cancels or
+  undoes a job: Library → Sources, the source's Jobs section; the dashboard does not import
+  or confirm one. Not served over MCP: a person decides what history a source takes in.
 - `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
@@ -1162,6 +1163,27 @@ also where it offers no **Worker accounts**. An expired attempt stays on the ret
 which says to connect again.
 **Disconnect** asks first and then says what became of the credential, as below; after
 `pending` the row offers **Try again**.
+
+A collection administrator sees **Worker profiles** beside **Worker accounts**. Its
+dialog lists every profile the operator provisions for the organization by its worker
+and profile ids, with the modes and team reads the operator allows and whether the
+collection approves it. The administrator ticks the modes, and team reads where the
+operator allows them, and presses **Save approval**; **Revoke approval** removes an
+approval, also one of a profile the operator no longer provisions. Each asks first,
+naming the worker and the profile. An approval that leaves live reads out says that no
+source can be added on the profile until the approval includes them, and a first
+approval on a worker that enrolls no accounts says that no account can be connected
+until its operator configures enrollment. An approval that includes a mode that keeps
+copies, or team reads beside live reads, says that they are served only where the
+operator has turned them on (`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` for copies,
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` for team reads). A change of an
+approval and a revoke say what the write does: every source already registered on the
+profile in the collection ends, its live reads are refused, and a source that keeps
+copies is retired and its copies are queued for removal. A revoke also says that
+accounts already connected stay connected at the worker until each person disconnects
+theirs. When the approval changed after the dialog read it, the dialog says so and shows
+the approval as it is
+([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
 
 From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line
 for each profile a person authorizes: the worker id, the profile digest, `connected` or
@@ -1942,7 +1964,9 @@ checkpoint runs no absence check, so a rewrite of more documents than one turn s
 clears the mark at the next full listing after it.
 `knowledge.source.worker_profiles` lists the field profile the operator states for each
 profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
-who approves it; the worker applies its own configuration whatever the statement says.
+who approves it, and the dashboard's **Worker profiles** dialog shows it under **What
+leaves the worker**; the worker applies its own configuration whatever the statement
+says.
 
 #### Searching one source and reading a copy by its id
 

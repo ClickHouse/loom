@@ -17,13 +17,13 @@ from typing import get_args
 
 import pytest
 
-from server.knowledge.app.archive_import import STOPPABLE
 from server.knowledge.domain.archive_jobs import (
     ARCHIVE_SETTINGS,
     ARCHIVE_WORDS,
     ENDED,
     KNOWN,
     OPEN,
+    STOPPABLE,
     UNDOING,
 )
 from server.knowledge.domain.slack import FOLLOW_STATES

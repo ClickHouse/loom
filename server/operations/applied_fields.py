@@ -413,6 +413,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
     # takes memory.set's fields.
     "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # A server a release behind writes the record unconditionally, whatever the key's
+    # active record is; `ignored_args` alone tells.
+    "memory.record.write": {"if_record_version": ""},
     "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
