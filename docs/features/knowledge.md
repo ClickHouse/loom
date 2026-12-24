@@ -4989,7 +4989,8 @@ whose meeting transcript Zoom answers deleted or in the trash, and, for a source
 reads people's meetings, each meeting a full listing finds in a person's trash and in
 none of the turn's listings. Loom removes such a meeting's transcript and its summary;
 `sync.store_deleted` counts the meetings recorded since the last full listing began. A
-meeting missing from a listing is never counted. Turning it off is in force at once and
+meeting missing from a listing is never counted, and one a later full listing shows again
+with its transcript, as after a person restores it from the trash, is kept. Turning it off is in force at once and
 stops the removals not yet made, except for held transcripts the confirmed check found:
 those are deleted when their hold is released.
 

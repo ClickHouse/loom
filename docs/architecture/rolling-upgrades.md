@@ -18666,6 +18666,10 @@ in ClickHouse as before.
        deleted; N-1 records neither. An N-1 governance pass removes follow candidates
        with no share guard, so a batch N holds can be removed by an N-1 pass; each is
        still the store's own word.
+     - N's full listing that reads the trash cancels, at the turn's end, the follow
+       candidates of each meeting it lists live with a transcript file; N-1's reads no
+       trash and cancels none, so a candidate of a meeting restored meanwhile waits for
+       an N listing and may be removed by a pass before it, as without this rule.
      - An N-1 governance pass writes the governance row's counts whole and drops
        `store_deleted_held` until an N pass writes it again. N-1's list and inspect
        answer neither `sync.store_deleted` nor `sync.store_deleted_held`.

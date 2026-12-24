@@ -69,6 +69,7 @@ __all__ = [
     "RemoveResult",
     "Removal",
     "cancel_candidates",
+    "cancel_candidates_at",
     "count_candidates",
     "decided_for",
     "defer_restorable",
@@ -508,6 +509,17 @@ async def cancel_candidates(org: str, namespace: str, change_id: str) -> int:
         if len(page) < store.WHERE_MAX:
             break
     return cancelled
+
+
+async def cancel_candidates_at(
+    org: str, namespace: str, uris: Sequence[str], *, cause: str, change_id: str
+) -> int:
+    """The open `candidate` of `cause` under `change_id` at each address written
+    `cancelled`; a record of another change or in another state stays. One read by
+    address, and `set_state` only when one is open. Answers the records cancelled."""
+    found = await store.records_of_cause(org, namespace, [address_sha256(u) for u in uris], cause)
+    open_ = [r for r in found.values() if r.state == "candidate" and r.change_id == change_id]
+    return len(await set_state(org, namespace, open_, "cancelled"))
 
 
 async def removal_of(org: str, namespace: str, source_uri: str) -> Removal | None:

@@ -25,6 +25,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import document_removals, source_sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.recording_copies import summary_address
@@ -66,11 +67,13 @@ M1 = "https://api.zoom.us/v2/meetings/m-1/recordings"
 
 @dataclass
 class _Follow:
-    """Whether the sources follow the store, and what was recorded and cancelled."""
+    """Whether the sources follow the store, and what was recorded and cancelled: a
+    change's candidates, and those at addresses."""
 
     on: bool = True
     recorded: list[tuple[str, list[str], Decided]] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
+    cancelled_at: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -98,10 +101,16 @@ def follow(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Follow:  # noqa: 
         f.cancelled.append(change_id)
         return 0
 
+    async def cancel_candidates_at(org: str, ns: str, uris: Any, **kw: Any) -> int:
+        assert kw["cause"] == "store_deleted"
+        f.cancelled_at.append((kw["change_id"], list(uris)))
+        return 0
+
     monkeypatch.setattr(store_controls, "read_controls", read_controls)
     monkeypatch.setattr(source_store, "copies_at", copies_at)
     monkeypatch.setattr(document_removals, "record_candidates", record_candidates)
     monkeypatch.setattr(document_removals, "cancel_candidates", cancel_candidates)
+    monkeypatch.setattr(document_removals, "cancel_candidates_at", cancel_candidates_at)
     return f
 
 
@@ -230,6 +239,66 @@ def test_a_meeting_listed_live_and_in_the_trash_is_kept(
     assert follow.recorded == []
 
 
+# Fails when a trashed meeting whose summary the store still lists is written from its
+# meeting transcript, then recorded for removal by the same turn, or written again over a
+# stored copy the turn records.
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_trashed_meeting_only_its_summary_lists_is_recorded_and_never_written(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    stored: bool,
+) -> None:
+    started = _ago(30)
+    if stored:
+        _written_and_summarised(world, store)
+        store.trash[ADA] = store.meetings.pop(ADA)  # the summary stays listed
+    else:
+        world.sources = [_scoped()]
+        store.trash[ADA] = [store.meeting("m-1", started, transcript=False)]
+        store.add_summary(ADA, "m-1", started, MARKDOWN)
+        store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
+    written = len(world.upserts)
+    store.requests.clear()
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(world.upserts) == written and store.downloads() == []
+    expected = [(FOLLOW, sorted([M1, summary_address(M1)]))] if stored else []
+    assert [(c, u) for c, u, _ in follow.recorded] == expected
+
+
+# Fails when a meeting a full listing shows again, as after a person restores it from the
+# trash, keeps the follow candidates of its transcript and summary for a later pass to
+# remove while Zoom shows it.
+def test_a_meeting_restored_from_the_trash_has_its_follow_candidates_cancelled(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    _written_and_summarised(world, store)
+    follow.cancelled_at.clear()
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    assert len(follow.recorded) == 1 and follow.cancelled_at == []
+    store.meetings[ADA] = store.trash.pop(ADA)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.cancelled_at == [(FOLLOW, sorted([M1, summary_address(M1)]))]
+    assert len(follow.recorded) == 1
+
+
+# Fails when a recording listed with no transcript file cancels the candidates of a copy
+# read from its meeting transcript, which Zoom may have deleted while the recording stays.
+def test_a_meeting_listed_with_no_transcript_file_keeps_its_follow_candidates(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    world.sources = [_scoped()]
+    store.add_meeting(ADA, store.meeting("m-1", _ago(30), transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
+    asyncio.run(source_sync.run_sync(full=True))
+    assert M1 in world.docs and follow.cancelled_at == []
+
+
 def test_a_source_that_does_not_follow_lists_no_trash(
     world: _World,  # noqa: F811
     store: RecordingStore,  # noqa: F811
@@ -274,6 +343,33 @@ def test_a_refused_trash_listing_records_nothing_and_keeps_the_turn(
     asyncio.run(source_sync.run_sync(full=True))
     assert follow.recorded == [] and M1 in world.docs
     assert _detail(world, "team-calls")["status"] == "ok"
+
+
+# Fails when a rate limit on a person's trash listing writes their window, saves the
+# position past them or records what their trash holds.
+def test_a_rate_limited_trash_listing_ends_the_turn_before_the_person_s_window(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written_and_summarised(world, store)
+    store.trash_meeting(ADA, "m-1")
+    store.add_meeting(ADA, store.meeting("m-2", _ago(20)))
+    real = recording.user_recordings
+
+    async def limited(*args: Any, trash: bool = False, **kw: Any) -> Any:
+        if trash:
+            raise recording.RateLimited("rate limited", status=429)
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(recording, "user_recordings", limited)
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = _detail(world, "team-calls")
+    assert detail["status"] == "rate_limited" and follow.recorded == []
+    assert "https://api.zoom.us/v2/meetings/m-2/recordings" not in world.docs
+    cursor = recording_scope.decoded(detail["window_cursor"])
+    assert cursor is not None and (cursor.phase, cursor.window, cursor.user_key) == ("full", 0, "")
 
 
 # Fails when following turned off during a full listing still records what the store

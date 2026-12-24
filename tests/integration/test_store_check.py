@@ -359,13 +359,11 @@ async def _store_deleted(src: Any, uris: list[str]) -> int:
     the meetings it counted."""
     from types import SimpleNamespace
 
-    from server.knowledge.app import source_sync
     from server.knowledge.app.source_sync_recording import record_store_deleted
 
-    result = source_sync.TurnResult()
-    result.kind_state["store_deleted"] = 0
-    await record_store_deleted(src, SimpleNamespace(deleted=set(uris)), result)
-    return int(result.kind_state["store_deleted"])
+    source = SimpleNamespace(deleted=set(uris), follows_store=True, store_deleted=0)
+    await record_store_deleted(src, source)
+    return int(source.store_deleted)
 
 
 def _open_follow_candidates(ch_client: Any, ns: str, source_id: str) -> int:

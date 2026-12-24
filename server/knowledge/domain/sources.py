@@ -2023,7 +2023,7 @@ SYNC_FIELDS: dict[str, type] = {
     "no_transcript": int,
     # A recording source that follows the store: the meetings the store listed in its
     # trash or answered deleted whose copies its turns recorded for removal since the last
-    # full listing began (`source_sync_recording.STORE_DELETED_IN`).
+    # full listing began (the state's `store_deleted_in` names that listing).
     "store_deleted": int,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled

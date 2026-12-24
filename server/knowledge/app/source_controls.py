@@ -690,6 +690,7 @@ def _view(
         counts_of(state.detail) if state and state.source_id == src.source_id else counts_of({})
     )
     held = counts["retention_pending_held"]
+    follows = src.kind == "recording" and controls.follow_store
     return GovernanceView(
         unreadable=controls_unreadable or changes_unreadable,
         controls_unreadable=controls_unreadable,
@@ -703,11 +704,9 @@ def _view(
         pending_changes=pending,
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
-        follow_store=src.kind == "recording" and controls.follow_store,
+        follow_store=follows,
         store_check=check_view,
-        store_deleted_held=counts["store_deleted_held"]
-        if src.kind == "recording" and controls.follow_store
-        else 0,
+        store_deleted_held=counts["store_deleted_held"] if follows else 0,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
         exclude_authors=(

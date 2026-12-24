@@ -104,7 +104,7 @@ LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn 
 # The turn statuses that mean the store refuses more requests this turn.
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
 # The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
-STORE_DELETED_IN = "store_deleted_in"
+_STORE_DELETED_IN = "store_deleted_in"
 
 
 class NoTranscript(Exception):
@@ -806,16 +806,16 @@ async def record_store_deleted(src: KnowledgeSource, source: ZoomDiscussionSourc
 
 def _store_deleted(detail: Mapping[str, Any], source: ZoomDiscussionSource) -> dict[str, Any]:
     """The sync state's `store_deleted`: the meetings recorded since the last full listing
-    began (`STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
+    began (`_STORE_DELETED_IN`, the listing `source.judged_in` names), this turn's added.
     The first turn of a full listing counts again from 0, and a turn outside one adds to
     the count; 0 once the source no longer follows the store."""
     if not source.follows_store:
-        return {"store_deleted": 0, STORE_DELETED_IN: None}
-    counted, listing = detail.get("store_deleted"), detail.get(STORE_DELETED_IN)
+        return {"store_deleted": 0, _STORE_DELETED_IN: None}
+    counted, listing = detail.get("store_deleted"), detail.get(_STORE_DELETED_IN)
     if source.judged_in is not None and source.judged_in != listing:
         counted, listing = 0, source.judged_in
     carried = counted if type(counted) is int else 0
-    return {"store_deleted": carried + source.store_deleted, STORE_DELETED_IN: listing}
+    return {"store_deleted": carried + source.store_deleted, _STORE_DELETED_IN: listing}
 
 
 def _settled(meta: ItemMeta, now: datetime) -> bool:
@@ -1185,7 +1185,6 @@ async def _link_one(
 __all__ = [
     "LINK_BLANK_BATCH",
     "LINK_FETCHES_PER_TURN",
-    "STORE_DELETED_IN",
     "ZOOM_LISTING_DAYS",
     "MeetingTranscriptGone",
     "NoTranscript",

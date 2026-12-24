@@ -1098,9 +1098,11 @@ deletions itself, on Zoom's word alone:
   same window (`GET /users/{user}/recordings` with `trash=true` and
   `trash_type=meeting_recordings`): a meeting there that none of the turn's live listings
   names. A meeting in both listings moved between the two requests, so it is kept, and
-  the next full listing settles it. A trash listing Zoom refuses records nothing; a rate
-  limit ends the turn as on any listing. An incremental listing reads no trash, and a
-  source that does not follow the store sends no trash request.
+  the next full listing settles it. A trashed meeting whose summary Zoom still lists is
+  recorded and never written from its meeting transcript first. A trash listing Zoom
+  refuses records nothing; a rate limit ends the turn as on any listing, before the
+  person's window is written. An incremental listing reads no trash, and a source that
+  does not follow the store sends no trash request.
 
 When the turn found any, after each person's window and at the turn's end, it reads the
 controls again, and while the source still follows the store it records a
@@ -1113,6 +1115,14 @@ first turn of a full listing starts it again from 0, a turn outside one adds to 
 turn of a source that no longer follows the store writes 0. The governance pass removes
 them with the follow sweeps' candidates, unless [the share guard](#the-share-guard) holds
 them.
+
+A full listing that reads the trash also cancels, at the turn's end, the open follow
+candidates of each meeting it listed live with a transcript file, the transcript's and the
+summary's (`document_removals.cancel_candidates_at`, one read by address): Zoom shows the
+meeting, as after its owner restores it from the trash, so a candidate a trash listing or
+a follow sweep recorded is stale, however long the share guard held it. A meeting listed
+with no transcript file keeps its candidates: the listing says nothing of the meeting
+transcript its copy may have been read from.
 
 #### The share guard
 

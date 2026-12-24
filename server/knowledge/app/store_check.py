@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import hashlib
+import itertools
 import logging
 import time
 from collections.abc import Collection, Sequence
@@ -569,7 +570,7 @@ async def _series(src: KnowledgeSource, lane: Lane, token: str, until: float) ->
     if rs.scope != "ids":
         users = dict(recording_scope.walk_order(src.source_id, rs.users, rs.exclude_users))
         series = _Series(ids=(), visible={}, by_uuid={}, users=users)
-        for key in list(users)[:OPEN_HOSTS]:
+        for key in itertools.islice(users, OPEN_HOSTS):
             series.hosts[key] = await _user_known(lane, token, users[key], until)
             if series.hosts[key]:
                 return series

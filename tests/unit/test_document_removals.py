@@ -27,7 +27,7 @@ ORG, NS = "acme", "team"
 DOC_A = "11111111-1111-1111-1111-111111111111"
 DOC_B = "22222222-2222-2222-2222-222222222222"
 ACTOR = "worker:knowledge-retention"
-RETENTION, RULE = Decided("retention"), Decided("rule")
+RETENTION, RULE, LOOKUP = Decided("retention"), Decided("rule"), Decided("lookup")
 
 
 def _head(doc_id: str = DOC_A, *, deleted: bool = False, tags: Sequence[str] = ()) -> HeadFacts:
@@ -326,6 +326,32 @@ async def test_candidates_are_counted_once_and_cancelled_with_their_change(
         "doc://b": "removed",
     }
     assert await app.removal_of(ORG, NS, "doc://a") is None
+
+
+async def test_candidates_at_addresses_are_cancelled_for_their_change_alone(
+    world: _World,
+) -> None:
+    world.heads = {u: _head() for u in ("doc://a", "doc://b", "doc://c")}
+    for uris, change_id in ((["doc://a", "doc://b"], "follow"), (["doc://c"], "check")):
+        await app.record_candidates(
+            ORG,
+            NS,
+            uris,
+            cause="store_deleted",
+            source=None,
+            change_id=change_id,
+            deletes_at=None,
+            decided=LOOKUP,
+        )
+    await _remove(["doc://b"], cause="store_deleted", change_id="follow", decided=LOOKUP)
+    asked = ["doc://a", "doc://b", "doc://c", "doc://never"]
+    n = await app.cancel_candidates_at(ORG, NS, asked, cause="store_deleted", change_id="follow")
+    assert n == 1
+    assert {r["source_uri"]: r["state"] for r in world.rows.values()} == {
+        "doc://a": "cancelled",
+        "doc://b": "removed",
+        "doc://c": "candidate",
+    }
 
 
 async def test_a_held_rule_match_is_deferred_under_its_rule_and_removed_at_release(
