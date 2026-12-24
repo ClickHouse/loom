@@ -246,9 +246,11 @@ writes a key whose `activate_at` lies `--activate-in` seconds ahead on the clock
 store that holds the keyring (Postgres under the Postgres authority, else the ClickHouse
 server); it must exceed two of the slowest process's refresh intervals (each process records
 its own in `loom.keyring_readers` hourly), so every process verifies the key before any
-token carries it. Until a process has read the keyring once, it refuses tokens with a
-retryable 503 and signs none. Tokens signed under an older `kid` verify until
-`loom signing-key retire <kid>`, which invalidates them all within a refresh interval.
+token carries it. A process judges `activate_at` on the store's time at its last read,
+counted on by a clock that a step of its host's wall clock does not move. Until a process
+has read the keyring once, it refuses tokens with a retryable 503 and signs none. Tokens
+signed under an older `kid` verify until `loom signing-key retire <kid>`, which invalidates
+them all within a refresh interval.
 `default` can be retired too, for an RS256-only deployment; a retire that would leave no
 key to sign with is refused. One retire runs at a time across the deployment (a cluster
 claim, `server.core.leases.holding`), and it reads the keyring with sequential consistency
@@ -2995,9 +2997,11 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). A release carries its attempt's time, so the two leave the window
-together. What a refused attempt costs is bounded per process: a key seen over its limit
-is refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
+address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
+its window is counted on: an admission the time its count read, which its release repeats,
+so the two leave the window together, and a failure recorded alone the server's time of the
+write. What a refused attempt costs is bounded per process: a key seen over its limit is
+refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.

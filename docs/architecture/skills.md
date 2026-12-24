@@ -519,6 +519,25 @@ The `evidence` of a revision holds identifiers too: a kind, a namespace and an i
 
 A draft built from memories holds text: a copy that the namespace the draft is saved to owns, erased with that namespace or by `skill.delete`. The render copies no memory filed under a user and none labelled `high`, so no user's erasure has a copy to reach. Erasing a memory the draft cites blocks the draft through its evidence and removes no text.
 
+### Approval of a draft
+
+`skill.review` is a writer operation for a signed-in person's own HTTP call.
+An approval in `loom.skill_reviews` records the actor and whether they administered
+the namespace when they signed. It carries the skill name, revision and file hash
+and holds no file text. It changes no state in `loom.skills`. A separate table lets
+an older build keep folding the acts it knows during a rolling upgrade. An unknown
+act in that stream would stop the skill being served. Namespace erasure removes
+the reviews with the skills.
+
+The namespace lease serializes reviews, saves and publication. The reviewer must
+be independent of the contributors, including aliases. A peer approval records
+agreement only. With an administrator's approval, a contributor who still has
+write access can use `skill.review` to publish the exact open draft. The server
+checks the author's aliases, revision, file hash, origin and evidence and records
+the author and approving administrator before inserting the ordinary publish act.
+A change of revision invalidates every prior approval. Direct publication,
+rejection and archiving through `skill.decide` retain their administrator gate.
+
 ### Invariants of a decision
 
 - **Identity tuple.** `agent`, `user_id` and `session_id` are `-` on the `publish`, `reject` and `archive` rows. `actor` comes from the token and `source_class` is `asserted`.

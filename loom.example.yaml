@@ -3143,7 +3143,11 @@ settings:
   # code_compaction_timeout_s: 900.0
 
   # Seconds one (org, namespace)'s index status serves every caller before it is
-  # computed again. [live]
+  # computed again. The process computes a bounded number of statuses at a time, one at
+  # a time for each (org, namespace): a status that cannot start before it is one TTL
+  # old, counted from its date (taken before the state read it is built on), answers 503
+  # OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for a
+  # listing refused on every call. [live]
   # code_status_ttl_s: 30.0
 
   # Seconds an entry's symbol statistics are cached for its status. [live]
@@ -3261,12 +3265,13 @@ settings:
   # [live]
   # code_scip_full_retry_s: 21600
 
-  # Seconds an entry's chunk counts are cached while it is still building: they move
-  # then without a watermark moving. [live]
+  # Seconds an entry's chunk counts, and the compiler producers its tree calls for, are
+  # cached while it is still building: the counts move then without a watermark moving.
+  # [live]
   # code_status_building_counts_ttl_s: 60.0
 
-  # Seconds an indexed entry's chunk counts are cached once it is no longer building.
-  # [live]
+  # Seconds an indexed entry's chunk counts, and the compiler producers its tree calls
+  # for, are cached once it is no longer building. [live]
   # code_status_steady_counts_ttl_s: 600.0
 
   # Milliseconds the history stage of the backport-gap check may run: one grep per path

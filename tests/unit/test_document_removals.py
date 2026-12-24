@@ -146,7 +146,7 @@ async def _remove(uris: Sequence[str], *, held: Any = None, pass_id: str = "p1",
         NS,
         uris,
         cause=kw.pop("cause", "retention"),
-        source=None,
+        source=kw.pop("source", None),
         pass_id=pass_id,
         actor=ACTOR,
         held=held or NoHolds(),
@@ -532,3 +532,33 @@ async def test_removed_records_are_keyed_by_address(world: _World) -> None:
     found = await app.removed_records_of(ORG, NS, ["doc://a", "doc://b", "doc://c"])
     assert sorted(found) == ["doc://a", "doc://b"]
     assert found["doc://b"][0].doc_id == ""  # the zero id reads ''
+
+
+async def test_a_recording_transcript_s_removal_takes_its_live_summary(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript = "https://api.zoom.us/v2/meetings/rec1/recordings"
+    summary = "https://api.zoom.us/v2/meetings/rec1/meeting_summary"
+    world.heads = {transcript: _head(), summary: _head(DOC_B)}
+    asked: list[tuple[str, list[str]]] = []
+
+    async def copies_at(org: str, ns: str, tag: str, uris: list[str], **_: Any) -> Any:
+        asked.append((tag, list(uris)))
+        return {u: False for u in uris if u in world.heads}
+
+    monkeypatch.setattr(app.source_store, "copies_at", copies_at)
+    calls = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="calls",
+        kind="recording",
+        source_id="id-calls",
+        config={"provider": "zoom", "ids": ["85746065432"]},
+    )
+    result = await _remove([transcript], source=calls, cause="rule", decided=RULE)
+    assert sorted(result.removed) == [summary, transcript]
+    assert asked == [("source:calls", [summary])]
+    # A summary named already asks for nothing more.
+    asked.clear()
+    await _remove([transcript, summary], source=calls, pass_id="p2", cause="rule", decided=RULE)
+    assert asked == []

@@ -1152,6 +1152,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceInspectOutput.secret_policy": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceInspectOutput.time_precision_counts": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceInspectOutput.uri_prefix": "address",
+    "server.knowledge.api.models_sources:KnowledgeSourceMissingScope.scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceParsedLink.item": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceParsedLink.unreadable": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceProbe.missing_scope": "enum",

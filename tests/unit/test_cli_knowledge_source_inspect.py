@@ -1035,6 +1035,29 @@ def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     assert "recording_links: yes" in on
 
 
+def test_a_recording_source_lists_each_option_scope_it_lacks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scope = "cloud_recording:read:meeting_transcript:admin"
+    missing = [{"feature": "meeting_transcripts", "scope": scope}]
+    probe = KnowledgeSourceCheckOutput(
+        name="decks", documents=3, participants="available", missing_scopes=missing
+    ).model_dump(mode="json")
+    _answers(monkeypatch, 200, probe)
+    assert _run(CHECK) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "missing_scopes: 1" in lines and f"  meeting_transcripts\t{scope}" in lines
+    shown = _shown(monkeypatch, capsys, _plain(kind="recording", missing_scopes=missing))
+    assert "missing_scopes: 1" in shown and f"  meeting_transcripts\t{scope}" in shown
+    # --json prints the answer as it came.
+    _answers(monkeypatch, 200, probe)
+    assert _run([*CHECK, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["missing_scopes"] == missing
+    # None lacking prints no section.
+    plain = _shown(monkeypatch, capsys, _plain(kind="recording"))
+    assert not any(line.startswith("missing_scopes") for line in plain)
+
+
 def test_a_meeting_source_prints_its_turn_times_and_each_document_s(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
