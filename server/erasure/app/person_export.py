@@ -13,7 +13,10 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label),
-  with their current text, each once however many namespaces' items it was found from;
+  with their current text, each once however many namespaces' items it was found from. A
+  memory's text is its head in the memory authority (`_memory_heads`), and a
+  high-sensitivity one comes with its key, id and version, so the page audits it as a
+  read by key;
 - `added_rows`: the rows the requester added from the identifier search and kept, as
   `speaker_added.exported` reads them; a row the preview's selection covers is an item
   already.
@@ -35,14 +38,14 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import groupby
 from typing import Any, Final, cast
 
 from server.auth import aliases, authz
 from server.auth.jwt import AuthInfo
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.naming import is_shadow, shadow_of, target_of
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
@@ -65,6 +68,7 @@ from server.erasure.store import derived_rows, speaker_items
 from server.erasure.store.speaker_items import key_of
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import normalize_name
+from server.memory.app import id_namespace
 from server.memory.domain.lineage import MemoryKey
 from server.operations.base import Role
 from server.settings import settings
@@ -424,11 +428,11 @@ async def _decision_rows(
 ) -> list[tuple[int, dict[str, Any]]]:
     # person-only: an admin's export of a person serves the decisions that quote them
     keys = [key_of(key) for _i, key, _v in reached]
-    heads = await derived_rows.memory_heads_at(p.org, keys)
+    heads = await _memory_heads(p.org, keys)
     out: list[tuple[int, dict[str, Any]]] = []
     for (i, _key, v), k in zip(reached, keys, strict=True):
         h = heads.get(k)
-        if h is None or h.gone:
+        if h is None:
             continue
         row = {
             "namespace": k[0],
@@ -438,7 +442,7 @@ async def _decision_rows(
             "sources": list(v.get("source_keys") or ()),
             "text": h.value,
         }
-        out.append((i, row))
+        out.append((i, row | _high(h)))
     return out
 
 
@@ -450,7 +454,7 @@ async def _derived_rows(
     # person-only: an admin's export of a person serves the derived rows that quote them
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
     memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
-    heads = await derived_rows.memory_heads_at(p.org, memories)
+    heads = await _memory_heads(p.org, memories)
     pages: dict[str, list[str]] = {}
     for _i, parts, v in parsed:
         if v.get("kind") == "document":
@@ -471,13 +475,61 @@ async def _derived_rows(
             out.append((i, {**common, **served, "text": row.content}))
             continue
         h = heads.get(cast(MemoryKey, parts))
-        if h is None or h.gone:
+        if h is None:
             continue
         if is_shadow(h.namespace) and not await shadows.reads(h.namespace, h.label_set_id):
             continue
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
-        out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value}))
+        out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
     return out
+
+
+async def _memory_heads(
+    org: str, keys: Sequence[MemoryKey]
+) -> dict[MemoryKey, derived_rows.MemoryHead]:
+    """The live head of the memory at each of `keys`, as the export serves it: found in
+    ClickHouse (`derived_rows.memory_heads_at`) and, under the Postgres memory authority,
+    read again there by its id, since ClickHouse may trail it. A key whose head is
+    deleted or redacted, in either, is absent."""
+    found = await derived_rows.memory_heads_at(org, keys)
+    live = {k: h for k, h in found.items() if not h.gone}
+    if not pg.enabled():
+        return live
+    by_ns: dict[str, list[derived_rows.MemoryHead]] = {}
+    for h in live.values():
+        by_ns.setdefault(h.namespace, []).append(h)
+    out: dict[MemoryKey, derived_rows.MemoryHead] = {}
+    for ns, heads in sorted(by_ns.items()):
+        current = await id_namespace.current_heads(org, ns, [h.memory_id for h in heads])
+        for h in heads:
+            row = current.get(h.memory_id)
+            if row is None or row.status == "tombstoned":
+                continue
+            if row.tombstoned_at is not None or row.redacted_at is not None:
+                continue
+            if (row.agent, row.user_id, row.session_id, row.memory_key) != h.key[1:]:
+                continue  # the id now heads another key: not the row the preview found
+            out[h.key] = replace(
+                h,
+                version=row.version,
+                value=row.value_text or json.dumps(row.value),
+                label_set_id=row.label_set_id,
+                sensitivity=row.sensitivity,
+            )
+    return out
+
+
+def _high(h: derived_rows.MemoryHead) -> dict[str, Any]:
+    """A high-sensitivity memory's fields beside its value: its key, id and version, so
+    the page audits it as a read by key does (`memory.sensitive_read`)."""
+    if h.sensitivity != "high":
+        return {}
+    return {
+        "sensitivity": "high",
+        "memory_key": h.memory_key,
+        "memory_id": h.memory_id,
+        "version": h.version,
+    }
 
 
 class _Shadows:

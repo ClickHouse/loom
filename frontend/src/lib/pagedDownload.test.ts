@@ -145,17 +145,13 @@ describe("pagedDownload", () => {
     expect(sent).toEqual([null, "m2", "m3", "a2"]);
   });
 
-  it("discards the file when an older server's first page cut a section with no next page", async () => {
-    const { sink, writes, state } = memorySink();
-    const cut = { ...structuredClone(FIRST), audit_log: { rows: [{ a: 1 }], count: 1, truncated: true } };
-    const { asked, follow } = served();
-    const download = pagedDownload(async () => cut, follow, sink);
-    await expect(download.run()).rejects.toThrow(ROLLOUT_LINE);
-    // The walk is over: nothing more is asked or written.
-    await expect(download.run()).resolves.toBeUndefined();
-    expect(asked).toEqual(["m2", "m3"]);
-    expect(writes.join("")).not.toContain('"audit_log"');
-    expect(state).toEqual({ closed: false, aborted: true });
+  it("writes a first page that holds no section as one object of its fields", async () => {
+    const { sink, text, state } = memorySink();
+    const { follow } = served();
+    const fields: ExportPage = { as_of: "2026-11-02T10:00:00", scope_sentence: "s", counts: {} };
+    await pagedDownload(async () => fields, follow, sink).run();
+    expect(JSON.parse(text())).toEqual(fields);
+    expect(state).toEqual({ closed: true, aborted: false });
   });
 
   it("discards the file when an older server's first page holds no as_of, though it cut nothing", async () => {

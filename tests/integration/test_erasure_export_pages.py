@@ -25,8 +25,9 @@ caller, a walk that outlives the requester's role, an item served with another s
 words, a person export that pages its record but not its documents, and a receipts
 section that reads another scope, another window or another filter than `audit.reads`.
 
-CI runs the file under either memory authority (the ClickHouse parts and
-`integration-postgres`). Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+CI runs the file under the ClickHouse memory authority; the Postgres authority's memory
+and thread pages are walked in tests/unit/test_erasure_export_pg_pages.py. Skips without
+LOOM_BASE_URL and LOOM_CH_HOST.
 """
 
 from __future__ import annotations

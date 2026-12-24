@@ -41,7 +41,6 @@ export interface PagedDownload {
 
 interface Section {
   rows?: unknown[];
-  truncated?: boolean;
   next?: NextCall | null;
 }
 
@@ -77,6 +76,8 @@ export function pagedDownload(
   let lastCursor = "";
   // Text written with the next page: a section's close and the next one's held rows.
   let carry = "";
+  // Whether the object holds a member yet, so the next one is written after a comma.
+  let members = false;
   let done = false;
 
   const rowsText = (name: string, rows: unknown[]) => {
@@ -99,12 +100,9 @@ export function pagedDownload(
   const open = () => {
     const name = sections[at];
     const held = (head?.[name] as Section | null) ?? {};
-    // A section cut with no next page: an older server, whose rows past the cut no call
-    // reads.
-    if (held.truncated && !held.next) throw new StartAgain(ROLLOUT_LINE);
     totals[name] = 0;
-    const sep = at > 0 || carry.length > 1 ? "," : "";
-    carry += `${sep}${JSON.stringify(name)}:[${rowsText(name, held.rows ?? [])}`;
+    carry += `${members ? "," : ""}${JSON.stringify(name)}:[${rowsText(name, held.rows ?? [])}`;
+    members = true;
     pending = held.next ?? null;
     // The held rows are in the file's text now: the first answer keeps no reference to them.
     if (head) head[name] = null;
@@ -131,6 +129,7 @@ export function pagedDownload(
       const fields = Object.fromEntries(Object.entries(page).filter(([k]) => !sections.includes(k) && k !== "counts"));
       head = page;
       carry = JSON.stringify(fields).slice(0, -1);
+      members = Object.keys(fields).length > 0;
       if (sections.length) open();
       await write("");
       progress.pages = 1;
@@ -155,7 +154,7 @@ export function pagedDownload(
       at += 1;
       opened = false;
     }
-    await write(`${sections.length || carry.length > 1 ? "," : ""}"counts":${JSON.stringify(totals)}}`);
+    await write(`${members ? "," : ""}"counts":${JSON.stringify(totals)}}`);
     await sink.close();
     done = true;
   };

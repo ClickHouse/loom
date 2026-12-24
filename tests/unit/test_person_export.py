@@ -24,9 +24,10 @@ from server.erasure.domain.scope_sentences import (
     USER_ERASURE_SENTENCE,
 )
 from server.erasure.domain.speaker_match import ClearPerson, turn_sha256
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, speaker_items
 from server.knowledge.domain.discussion import Turn
 from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 ORG = "acme"
 PREVIEW = "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10"
@@ -80,12 +81,6 @@ class Record:
     def put(self, kind: str, ns: str, key: str, value: dict[str, Any]) -> None:
         self.rows.setdefault((kind, ns), {})[key] = json.dumps(value)
 
-    async def page(self, org, preview_id, kind, ns, after, limit, **_k):
-        assert (org, preview_id) == (ORG, PREVIEW)
-        self.reads += 1
-        rows = sorted(self.rows.get((kind, ns), {}).items())
-        return [(kind, ns, k, v) for k, v in rows if after is None or k > after][:limit]
-
     async def items(self, org, preview_id, kind, after, limit, **_k):
         """Every namespace's rows of `kind` in (namespace, key) order after `after`."""
         assert (org, preview_id) == (ORG, PREVIEW)
@@ -115,7 +110,6 @@ class Record:
 @pytest.fixture
 def record(monkeypatch: pytest.MonkeyPatch) -> Record:
     rec = Record({"sales", "support"})
-    monkeypatch.setattr(speaker_items, "preview_page", rec.page)
     monkeypatch.setattr(speaker_items, "items_page", rec.items)
     monkeypatch.setattr(speaker_items, "preview_markers", rec.markers)
     monkeypatch.setattr(speaker_items, "preview_holders", rec.holders)
@@ -523,6 +517,142 @@ async def test_a_person_exports_page_audits_its_high_added_row_as_a_read_by_key(
     assert kw["subjects"] == [{"memory_key": HIGH_KEY, "memory_id": HIGH, "version": 4}]
 
 
+# A derived memory and a quoting decision the record holds in `sales`, each a memory head.
+DERIVED = ("sales", "bot", "-", "-", f"summary of {EMAIL}")
+DECISION = ("sales", "loom-decisions", "-", "-", "decision-7")
+MOVED = ("sales", "bot", "-", "-", "moved")
+DERIVED_ID = "dddddddd-0000-4000-8000-000000000001"
+DECISION_ID = "dddddddd-0000-4000-8000-000000000002"
+MOVED_ID = "dddddddd-0000-4000-8000-000000000003"
+
+
+def _record_derived(record: Record) -> None:
+    value = {"kind": "memory", "basis": "quotes", "namespace": "sales", "path": "p"}
+    for key in (DERIVED, MOVED):
+        text = derived_rows.memory_key_text("memory", key)
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", text, value)
+    decision = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+    record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(DECISION), decision)
+
+
+@pytest.fixture
+def clickhouse_heads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse's heads of the derived memory, the decision and a row whose id now heads
+    another key in the authority, each high, at version 2."""
+    ids = {DERIVED: DERIVED_ID, DECISION: DECISION_ID, MOVED: MOVED_ID}
+
+    async def _heads_at(org, keys, **_k):
+        return {
+            k: derived_rows.MemoryHead(
+                *k[:4],
+                memory_key=k[4],
+                memory_id=ids[k],
+                version=2,
+                value=f'"{k[4]} v2"',
+                label_set_id=0,
+                gone=False,
+                sensitivity="high",
+            )
+            for k in keys
+            if k in ids
+        }
+
+    monkeypatch.setattr(derived_rows, "memory_heads_at", _heads_at)
+
+
+async def test_a_person_exports_page_audits_its_high_derived_rows_as_reads_by_key(
+    record: Record, clickhouse_heads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A high-sensitivity derived memory and a high quoting decision come with their value,
+    key, id and version, and the page that serves each writes a `memory.sensitive_read`
+    row for it."""
+    from server.auth.context import set_current_auth
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+
+    _record_derived(record)
+    reads: list[tuple[str, str, list[dict[str, Any]]]] = []
+
+    async def _emit_many(event_type, **kw):
+        reads.append((event_type, kw["namespace"], kw["subjects"]))
+
+    async def _emit(**kw):
+        return "h"
+
+    async def _no_receipts(x, after):
+        return [], None
+
+    async def _no_ids(p):
+        return []
+
+    async def _no_user(org, email):
+        return False
+
+    monkeypatch.setattr(pe.pg, "enabled", lambda: False)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    monkeypatch.setattr(h.audit, "emit", _emit)
+    monkeypatch.setattr(h, "_receipts_page", _no_receipts)
+    monkeypatch.setattr(pe, "matched_ids", _no_ids)
+    monkeypatch.setattr(pe.aliases, "held_by_loom_principal", _no_user)
+    set_current_auth(None)
+    out = await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG, scope_type="speaker", scope_value=_scope(), requester="ops@example.com"
+        )
+    )
+    assert out.derived_rows is not None and out.decisions is not None
+    [decision] = out.decisions.rows
+    assert decision["text"] == '"decision-7 v2"' and decision["sensitivity"] == "high"
+    assert [r["key"] for r in out.derived_rows.rows] == ["moved", DERIVED[4]]
+    derived = [
+        {"memory_key": k[4], "memory_id": i, "version": 2}
+        for k, i in ((MOVED, MOVED_ID), (DERIVED, DERIVED_ID))
+    ]
+    quoting = [{"memory_key": "decision-7", "memory_id": DECISION_ID, "version": 2}]
+    assert reads == [
+        ("memory.sensitive_read", "sales", derived),
+        ("memory.sensitive_read", "sales", quoting),
+    ]
+
+
+async def test_under_postgres_a_derived_row_serves_the_authoritys_head(
+    record: Record, clickhouse_heads: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ClickHouse may trail the memory authority: a derived memory revised there is served
+    as revised, with the authority's sensitivity, a decision deleted there and a row whose
+    id now heads another key are left out."""
+    _record_derived(record)
+
+    def head(key: tuple[str, ...], value: str, sensitivity: str, **kw: Any) -> SimpleNamespace:
+        fields = {"status": "active", "tombstoned_at": None, "redacted_at": None, **kw}
+        return SimpleNamespace(
+            agent=key[1], user_id=key[2], session_id=key[3], memory_key=key[4], version=5,
+            value_text=value, value=value, label_set_id=0, sensitivity=sensitivity, **fields,
+        )  # fmt: skip
+
+    authority = {
+        DERIVED_ID: head(DERIVED, '"revised"', ""),
+        DECISION_ID: head(DECISION, '"gone"', "high", tombstoned_at=SAID),
+        MOVED_ID: head((*MOVED[:4], "elsewhere"), '"other"', ""),
+    }
+    asked: list[tuple[str, list[str]]] = []
+
+    async def _current(org, ns, ids):
+        asked.append((ns, sorted(ids)))
+        return {i: authority[i] for i in ids if i in authority}
+
+    monkeypatch.setattr(pe.pg, "enabled", lambda: True)
+    monkeypatch.setattr(pe.id_namespace, "current_heads", _current)
+    p = await pe.person(ORG, _scope(), None)
+    rows, after = await pe.page(p, "derived_rows", None, 10)
+    assert after is None
+    assert [(r["key"], r["text"]) for r in rows] == [(DERIVED[4], '"revised"')]
+    assert "sensitivity" not in rows[0]
+    assert asked == [("sales", sorted([DERIVED_ID, MOVED_ID]))]
+    rows, after = await pe.page(p, "decisions", None, 10)
+    assert rows == [] and after is None
+
+
 async def test_a_page_of_items_ends_at_the_byte_budget_holding_passages_alone(
     record: Record, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -613,6 +743,64 @@ async def test_a_person_export_answers_the_person_sections_and_records_no_identi
         assert out.memory is None and out.scope is not None and out.scope.user_ids == []
     finally:
         set_current_auth(None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_person_exports_record_shows_to_a_reader_by_the_namespaces_it_names(
+    record: Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run on clickhouse-local: the record is filed under `-` with the request's
+    namespaces, so an org-wide read shows it, as a speaker request's row, only to a reader
+    from whom none of them is hidden and who reads the collection it names. Fails when the
+    record is shown as a row that keeps its names as a hash: to a reader with nothing
+    hidden whatever collections they read, and to no other."""
+    from server.auth.context import set_current_auth
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+    from server.observability.store.erasure_audit import erasure_rows_shown
+
+    audited: list[dict[str, Any]] = []
+
+    async def _section(x, section, after):
+        return [], None
+
+    async def _emit(**kw):
+        audited.append(kw)
+        return "h"
+
+    async def _no_ids(p):
+        return []
+
+    monkeypatch.setattr(h, "_section_page", _section)
+    monkeypatch.setattr(h.audit, "emit", _emit)
+    monkeypatch.setattr(pe, "matched_ids", _no_ids)
+    set_current_auth(None)
+    await h.handle_erasure_export(
+        ErasureExportInput(
+            org=ORG,
+            scope_type="speaker",
+            scope_value=_scope(namespaces=["sales", "col-research"]),
+            requester="ops@example.com",
+        )
+    )
+    [kw] = audited
+    insert = (
+        "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+        " VALUES ({event:String}, {org:String}, {ns:String}, 'ops', {subject:String}, 'x')"
+    )
+    row = {"event": kw["event_type"], "org": ORG, "ns": kw["namespace"]}
+    row["subject"] = json.dumps(kw["subject"])
+
+    def shown(hidden: list[str], collections: list[str] | None) -> int:
+        term, params = erasure_rows_shown(ORG, hidden, collections)
+        sql = f"SELECT count() AS n FROM loom.audit_log WHERE org = {{org:String}}{term}"
+        return int(run([ddl("audit_log"), insert], sql, {**row, **params})[0]["n"])
+
+    assert (row["event"], row["ns"]) == ("erasure.exported", "-")
+    assert shown(["sales"], None) == 0
+    assert shown([], []) == 0
+    assert shown(["support"], ["col-research"]) == 1
+    assert shown([], ["col-research"]) == 1
 
 
 async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
