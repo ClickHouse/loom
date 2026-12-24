@@ -4398,8 +4398,11 @@ async def _set_paused(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, paused: bool
 ) -> KnowledgeSourceUpdateOutput:
     """Pause or resume a source. A native source: `_set_native_paused`. A worker source:
-    the one change `update` makes to one beside the declared rate of a source assigned to
-    a worker subject (`_set_assigned_rate_budget`, which calls this first). A source
+    beside this, `update` changes only its card (`catalog_admin.update_card`) and its
+    secret policy and allow patterns (`_set_screening`), and of one assigned to a
+    worker subject also its declared rate (`_set_assigned_rate_budget`, which calls
+    this first for a `paused` sent beside it), `discover_org_wide` (`_set_discovery`)
+    and, where it is mirrored, `reads_as` (`_set_reads_as`). A source
     worker's registration: by its owner or a namespace administrator, as its removal; one
     new version of the row holds the flag, written under the sources lease, and a value it
     already holds writes nothing. No account fence is taken: the write changes no
