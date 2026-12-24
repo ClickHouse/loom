@@ -12378,6 +12378,11 @@ fn memory_demonstrate() {
         "memory.demonstrate:few_shot_block"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.demonstrate:source_class"
+    );
+    assert_eq!(
         encoded["examined"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.demonstrate:examined"
@@ -12845,6 +12850,11 @@ fn namespace_get() {
         encoded["facet_person_grouping"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:facet_person_grouping"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:label_person_writes"
     );
     assert_eq!(
         encoded["created_at"],
@@ -14311,6 +14321,11 @@ fn collection_settings_set() {
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:attribution_preview"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_person_writes"
     );
 }
 #[test]
