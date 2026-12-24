@@ -504,7 +504,6 @@ async def _clickgap_map_lesson_window(
         # The hash memory.set stores for this value (`value` is json.dumps(text)),
         # so an if_match_sha256 read from list/search matches the row.
         sha = sha256_value(text)
-        last_reinforced = last_recalled or created
         # Non-searchable rows get no embedding row nor entity-ANN
         # vectors, or they'd resurface in search and defeat the exclusion.
         if searchable:
@@ -546,8 +545,10 @@ async def _clickgap_map_lesson_window(
                 "evidence_count": ec,
                 "recall_count": rc,
                 "last_recalled_at": last_recalled,
-                "reinforcement_count": rc,
-                "last_reinforced_at": last_reinforced,
+                # A recall is a memory shown, which ranks nothing (`usage_score`), in the source
+                # system too. Named here so that a re-run replaces a stored count.
+                "reinforcement_count": 1,
+                "last_reinforced_at": created,
             }
         )
         if vec and searchable:
@@ -573,8 +574,8 @@ async def _clickgap_map_lesson_window(
                     valid_at=created,
                     temporal_anchor=created,
                     expires_at=expires,
-                    reinforcement_count=rc,
-                    last_reinforced_at=last_reinforced,
+                    reinforcement_count=1,
+                    last_reinforced_at=created,
                     source_resource_id=src_res,
                     source_class=w.source_class,
                     version=run_version,
@@ -823,10 +824,9 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
 
     Signal preservation:
     - kind → memory_type 1:1 (only episodic/profile are non-searchable).
-    - recall_count → loom.memory.recall_count (authoritative) and mirrored
-      onto memory_embeddings.reinforcement_count (the search-rank proxy, since
-      recall_count is not a column there).
-    - last_recalled_at → memory.last_recalled_at + emb.last_reinforced_at.
+    - recall_count and last_recalled_at → the same columns of loom.memory, for
+      the record: they rank nothing, and a lesson starts at the score of a
+      memory nobody has used yet.
     - expires_at preserved verbatim per-row (not recomputed from a policy).
     - reasoning → value_json.reasoning, never concatenated into the assertion.
     - false_positive lessons are suppression memories — tagged
@@ -850,8 +850,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
       --batch-size N        rows per CH insert call (default 1000)
       --seed-recall-events  ALSO import the full lesson_recalls event log
                             into loom.memory_usage_events (Tier 2; additive,
-                            non-idempotent). Off by default; the denormalized
-                            recall columns already drive ranking.
+                            non-idempotent). Off by default; it ranks nothing.
     """
     import asyncio
     import sqlite3
@@ -961,9 +960,8 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
         sdb.close()
         print("✓ import complete" if ok else "✗ import completed WITH verification failures")
         print(
-            "  next: enable recall ranking — see "
-            "docs/guides/importing-clickgap-memory.md, then run "
-            "`python -m bench.clickgap_migration_validate`."
+            "  next: run `python -m bench.clickgap_migration_validate` — see "
+            "docs/guides/importing-clickgap-memory.md."
         )
         return 0 if ok else 1
 
@@ -993,8 +991,8 @@ def _add_clickgap_import_parser(sub: Any) -> None:
         "import-clickgap",
         help="Import a ClickGap (Detector→Validator→Reviewer) SQLite export "
         "into Loom (lessons + typed entities + categories). Reembed-only; "
-        "preserves kind→memory_type, per-row TTL, recall_count (→ ranking "
-        "via reinforcement_count), suppression polarity, and provenance. "
+        "preserves kind→memory_type, per-row TTL, recall_count (a record that "
+        "ranks nothing), suppression polarity, and provenance. "
         "Idempotent via deterministic keys + per-run version.",
     )
     p_clickgap.add_argument("--sqlite", required=True, help="Path to the ClickGap memory.db file")
@@ -1027,8 +1025,7 @@ def _add_clickgap_import_parser(sub: Any) -> None:
         action="store_true",
         help="ALSO import the full lesson_recalls event log "
         "into loom.memory_usage_events (Tier 2; "
-        "additive/non-idempotent, analytics-only — the "
-        "denormalized recall columns already drive "
-        "ranking). pr_number is dropped.",
+        "additive/non-idempotent, analytics-only). "
+        "pr_number is dropped.",
     )
     p_clickgap.set_defaults(func=_cmd_import_clickgap)

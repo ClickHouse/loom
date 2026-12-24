@@ -21,8 +21,8 @@ Two commands do the work:
 | `lessons.source`            | `source_trace='clickgap://<class>/<source>'` + tag `source:<class>`     | classes: pipeline / session / human / reviewer / eval                                                                                                                                                                                                                           |
 | `lessons.created_at`        | `created_at`, `valid_at`, `temporal_anchor`                             | the original recording time, not the import time                                                                                                                                                                                                                                |
 | `lessons.expires_at`        | `expires_at` **verbatim, per row**                                      | never recomputed from a global TTL                                                                                                                                                                                                                                              |
-| `lessons.recall_count`      | `recall_count` **and** `memory_embeddings.reinforcement_count`          | see [recall signal](#recall-signal)                                                                                                                                                                                                                                             |
-| `lessons.last_recalled_at`  | `last_recalled_at` **and** `last_reinforced_at`                         | the recall-recency axis                                                                                                                                                                                                                                                         |
+| `lessons.recall_count`      | `recall_count`                                                          | kept as a record; it ranks nothing ([recall signal](#recall-signal))                                                                                                                                                                                                            |
+| `lessons.last_recalled_at`  | `last_recalled_at`                                                      | kept as a record                                                                                                                                                                                                                                                                |
 | `lessons.evidence_count`    | `evidence_count`                                                        |                                                                                                                                                                                                                                                                                 |
 | `lesson_entities`           | `entities` (bare) + `entity:<kind>:<text>` tags + `loom.entity_vectors` | the bare `entities` array drops the kind; the tag carries it                                                                                                                                                                                                                    |
 | `lesson_categories` + items | `loom.categories` + `loom.memory_categories`                            | names case-folded before the deterministic `category_id`                                                                                                                                                                                                                        |
@@ -87,29 +87,25 @@ writes nothing and exits 1. Record passing results for those lessons
 (`knowledge.suites.submit_results`), or import into a namespace whose required suites do
 not cover `lesson_` keys, then run it again.
 
-`lesson_recalls` (the per-recall event log) is **not** imported by default: the
-denormalized `recall_count` columns already carry the ranking signal. Pass
-`--seed-recall-events` only if you need the per-event log in `loom.memory_usage_events` for
-analytics.
+`lesson_recalls` (the per-recall event log) is **not** imported by default: each lesson's
+`recall_count` already holds its total. Pass `--seed-recall-events` only if you need the
+per-event log in `loom.memory_usage_events` for analytics; it ranks nothing either.
 
 > **Warning:** `--seed-recall-events` is additive and not idempotent: run it once, into a
 > fresh namespace. It **drops `pr_number`**, because Loom usage events have no PR column.
 
 ## Recall signal
 
-The importer mirrors `recall_count` onto `memory_embeddings.reinforcement_count` and
-`last_recalled_at` onto `last_reinforced_at`. In every `search_mode` of `memory.search` but
-`semantic`, the default, that count feeds the decayed-reinforcement rank term:
-`LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` sizes it (0 disables),
-`LOOM_MEMORY_SEARCH_REINFORCEMENT_HALF_LIFE_DAYS` sets its decay, and a request can override
-both with `reinforcement_weight` / `reinforcement_half_life_days`
-([configuration](../reference/configuration.md#memorysearch)).
+A `recall_count` says how often the source system showed a lesson, not whether the lesson
+helped. Loom ranks no memory higher because it was shown, so the importer keeps the count and
+`last_recalled_at` as a record, and every lesson starts at the score of a memory that nobody
+has used yet. From there its score rises with reported use, citations and evidence, as every
+memory's does ([retrieval and ranking](../concepts/retrieval-and-ranking.md)).
 
-The term is capped below relevance, so Loom does **not** reproduce ClickGap's
-`recall_count DESC` ordering: it ranks primarily by similarity with entity, recency and
-reinforcement terms ([retrieval and ranking](../concepts/retrieval-and-ranking.md)). If your
-workload depends on recall-frequency ordering, validate that the resulting order is
-acceptable (the validator reports recall-order τ) before cutover.
+Loom therefore does **not** reproduce ClickGap's `recall_count DESC` ordering, in
+`memory.search`, in `memory.list` by score or in the memory stack. If your workload depends on
+that ordering, validate that the resulting order is acceptable (the validator reports
+recall-order τ) before cutover.
 
 ## 3. Validate before cutover
 
@@ -117,7 +113,7 @@ The validator mints its own admin token with `server.auth.jwt.mint_token`, so it
 `LOOM_JWT_SECRET` and an explicit `LOOM_BASE_URL`: there is no default target. Its probes
 are evaluation reads (`auto_touch: false`, the `bench/_gate.py` measurement fields), so a
 run records no recall usage on the imported lessons. They search in the deployment's
-default mode: under `semantic`, no recall count moves the order that τ measures.
+default mode.
 
 > **Warning:** point it at a trusted endpoint. The probe queries are the lessons'
 > assertions; the import data must not leave your infrastructure through a third-party
@@ -129,7 +125,7 @@ LOOM_BASE_URL=http://localhost:7777 LOOM_JWT_SECRET=... \
 python -m bench.clickgap_migration_validate \
   --sqlite .../memory.db --org <org> --namespace clickgap --agent clickgap \
   --probes 200 --top-k 10 \
-  --min-recall 0.90 --min-recallw 0.90 --min-tau 0.2
+  --min-recall 0.90 --min-recallw 0.90
 ```
 
 Each gate fails the run with a non-zero exit when set above 0 (0 = report only):
@@ -138,7 +134,7 @@ Each gate fails the run with a non-zero exit when set above 0 (0 = report only):
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--min-recall`  | Known-item recall@k: is the probe lesson itself in Loom's top k? Per-kind and per-entity-type breakdowns catch a single slice collapsing (a wrong type remap, say). |
 | `--min-recallw` | Recall-weighted recall@k: each probe weighs by its `recall_count`, so missing a hot lesson costs more.                                                              |
-| `--min-tau`     | Recall-order τ: Kendall agreement between Loom's order and `recall_count`. A diagnostic: Loom does not sort by `recall_count`, so don't expect a high τ.            |
+| `--min-tau`     | Recall-order τ: Kendall agreement between Loom's order and `recall_count`. A diagnostic: the count ranks nothing in Loom, so don't expect a high τ.                 |
 
 A failed search is reported and excluded from the ratios, never scored as a miss, and any
 failed search makes the run exit non-zero, gates or not. A run with no computable τ prints `n/a` and

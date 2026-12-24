@@ -1971,7 +1971,8 @@ A hold outlives its namespace's erasure; see
 ## Prune what is never read
 
 `loom memory prune` lists the memories of a namespace to consider removing, each with its
-reason, and changes nothing. It reads `memory.clean_up` (viewer), which holds three groups:
+reason, the last day it was served and what it was written from, and changes nothing. It
+reads `memory.clean_up` (viewer), which holds three groups:
 
 | Group        | Listed when                                                                                                                              |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |

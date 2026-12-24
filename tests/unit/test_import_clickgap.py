@@ -228,9 +228,11 @@ _LESSON = {
 }
 
 
-def _map_lesson(monkeypatch: pytest.MonkeyPatch, existing: dict) -> tuple[list, list]:
-    """Run one lesson through the window mapper with `existing` as the live
-    rows the carry-forward lookup finds."""
+def _map_lesson(
+    monkeypatch: pytest.MonkeyPatch, existing: dict, **exported: object
+) -> tuple[list, list]:
+    """Run one lesson, `_LESSON` with the columns of `exported`, through the window mapper
+    with `existing` as the live rows the carry-forward lookup finds."""
     import asyncio
     from datetime import datetime
 
@@ -258,7 +260,7 @@ def _map_lesson(monkeypatch: pytest.MonkeyPatch, existing: dict) -> tuple[list, 
         run_version=2,
         actor="process:cli:import-clickgap",
     )
-    return asyncio.run(_clickgap_map_lesson_window(w, [dict(_LESSON)], {}, {}))
+    return asyncio.run(_clickgap_map_lesson_window(w, [{**_LESSON, **exported}], {}, {}))
 
 
 def test_lesson_rows_carry_the_import_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -314,6 +316,29 @@ def test_rerun_keeps_loom_side_columns_of_an_imported_lesson(
     # the lesson's own columns still come from the export
     assert row["version"] == 2 and row["value"] == fresh["value"]
     assert row["content_sha256"] == fresh["content_sha256"]
+
+
+def test_an_imported_recall_count_is_kept_and_ranks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a lesson the source system often showed starts above one it never did, on
+    its first import or on a re-run over a row stored with the count as its score."""
+    from datetime import datetime
+
+    from server.memory.store import MemoryRow
+
+    exported = {"recall_count": 7, "last_recalled_at": "2026-03-01T00:00:00"}
+    created = datetime(2026, 1, 1)
+    (first,), (vector,) = _map_lesson(monkeypatch, {}, **exported)
+    prior = MemoryRow.from_snapshot(
+        first, version=1, reinforcement_count=7, last_reinforced_at=datetime(2026, 3, 1)
+    )
+    key = ("o", "n", "clickgap", "-", first["session_id"], "lesson_7")
+    (again,), _ = _map_lesson(monkeypatch, {key: prior}, **exported)
+    for row in (first, vector, again):
+        assert (row["reinforcement_count"], row["last_reinforced_at"]) == (1, created)
+    for row in (first, again):
+        assert (row["recall_count"], row["last_recalled_at"]) == (7, datetime(2026, 3, 1))
 
 
 def _rerun_over_rejected(
