@@ -1685,6 +1685,75 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     assert sha not in (await blobs.unreferenced(org, ns, 0, 10)).shas  # swept
 
 
+async def test_a_users_unpublished_commit_names_its_original_for_that_users_release(
+    pg_conn: Any, org: str, ns: str
+) -> None:
+    """`steps_pg.users_unstored_originals` on real rows: a commit of a user's whose
+    delivery is not settled answers its original for that user and namespace, and
+    nothing for another user, for another namespace, for the user's commit in the same
+    namespace of another org, once the delivery is settled, or once it is deleted."""
+    from server.erasure.store import steps_pg
+    from server.knowledge.store import blobs, pg_documents
+    from server.knowledge.store import documents as documents_repo
+
+    async def owed(of: str, uri: str, sha: str) -> dict[str, Any]:
+        """bob's commit at `uri` in the org `of`, which names the original `sha`."""
+        row = documents_repo.build_document_row(
+            prior=None,
+            org=of,
+            namespace=ns,
+            source_uri=uri,
+            content="Its row is still owed.",
+            version=time.time_ns(),
+            blob_path=sha,
+            user_id="bob",
+        )
+        await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
+        await pg_conn.execute(  # owed for the whole test: no worker publishes it meanwhile
+            "UPDATE loom.knowledge_deliveries SET lease_until = now() + interval '1 hour' "
+            "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+            of,
+            ns,
+            uri,
+        )
+        return row
+
+    async def named(user: str, namespace: str) -> set[tuple[str, str]]:
+        rows = await steps_pg.users_unstored_originals(org, user, namespace)
+        return {(r["namespace"], r["sha"]) for r in rows}
+
+    sha = await blobs.put(org, ns, f"unstored {uuid.uuid4()}".encode())
+    row = await owed(org, "docs/unstored-original.md", sha)
+    taken_over = await owed(org, "docs/unstored-settled.md", "e" * 64)
+    other_org = unique_org("pgdocs")
+    elsewhere = await owed(other_org, "docs/unstored-original.md", "f" * 64)
+    assert await named("bob", ns) == {(ns, sha), (ns, "e" * 64)}
+    assert await named("alice", ns) == set()
+    assert await named("bob", f"{ns}-other") == set()
+    await pg_conn.execute(  # the worker's claim, under the next token
+        "UPDATE loom.knowledge_deliveries SET lease_token = 2 "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        taken_over["source_uri"],
+    )
+    await pg_documents.complete(
+        org, ns, taken_over["source_uri"], int(taken_over["version"]), token=2
+    )
+    kept_settled = await pg_conn.fetchval(
+        "SELECT settled FROM loom.knowledge_deliveries "
+        "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        taken_over["source_uri"],
+    )
+    assert kept_settled is True  # the row stays until its sweep
+    assert await named("bob", ns) == {(ns, sha)}  # settled: published
+    await pg_documents.complete_own([row])
+    assert await named("bob", ns) == set()
+    await pg_documents.complete_own([elsewhere])
+
+
 async def test_a_settled_delivery_and_an_artifact_alone_are_read_as_the_fragment_says(
     pg_conn: Any, org: str, ns: str
 ) -> None:

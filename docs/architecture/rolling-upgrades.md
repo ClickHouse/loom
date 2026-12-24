@@ -18122,7 +18122,25 @@ in ClickHouse as before.
      names, and `tests/unit/test_code_jvm_imports.py` and `tests/unit/test_scip_jvm.py` the
      JVM scopes; the mixed-version gate does not check this rule.
 
-768. **A handler's `HTTPException` is recorded by its status and code on both
+768. **The release of a user's erasure wait keeps each original that a write of the user's
+     not yet stored as a document version names** (`steps_held.release_keys`; no
+     migration, no stored form, no step name). N's release runner of a user reads, once
+     a call and before any stored version, the originals that the user's writes of the
+     runner's namespace name while ClickHouse stores no document version of them: under
+     the ClickHouse authority the user's unexpired uploads and open ingestion jobs, in
+     one ClickHouse statement; under the Postgres authority the user's deliveries not
+     yet settled, open ingestion jobs and unexpired uploads, in one Postgres statement
+     and no ClickHouse one. Each such original stays out of the runner's filter, with
+     the user's upload record of it, its catalog row and its bytes. A server of N-1
+     sends no such read: of the user's other writes it reads the stored versions alone.
+     Both builds store rows of one form: a wait row either build wrote is a row the
+     other's release leg runs and writes `done`. A rollback needs no step of its own.
+     `tests/unit/test_held_statements.py`,
+     `tests/unit/test_legal_holds_local_ch.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+769. **A handler's `HTTPException` is recorded by its status and code on both
      transports** (no migration, no statement; the stored form is `error` in the `args`
      map of a failed call's row of `loom.agent_events`): N writes `<status>: <code>` for
      a handler's `HTTPException` whose detail is a dict, over HTTP and over MCP, and the
