@@ -39,6 +39,8 @@ import { useRowNav } from "../../lib/useRowNav";
 import { MORE_SHOWN, useShowMore } from "../../lib/useShowMore";
 import { Alert, fieldError, LoadingSkeleton, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
+import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
@@ -797,7 +799,10 @@ function DisputesSection({
         readFor.current = term;
         setRead(null);
       }
-      listDefinitionDisputes({ org: identity.org, namespace: identity.namespace }, { term, signal })
+      listDefinitionDisputes(
+        { org: identity.org, namespace: identity.namespace },
+        { term, signal: queueReadSignal(signal) },
+      )
         .then((r) => live() && setRead(r))
         .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
         .finally(() => live() && onAnswered(memoriesVersion));
@@ -854,7 +859,9 @@ function DisputesSection({
         <>
           {noneOfTerm ? null : found === 0 ? (
             <p className="m-0 text-sm text-text-muted">
-              No name has definitions that differ, among {fmtInt(read.compared)} compared.
+              {read.compared === 0
+                ? "No definitions were compared."
+                : `No name has definitions that differ, among ${fmtInt(read.compared)} compared.`}
             </p>
           ) : (
             <div className="space-y-3">
@@ -1066,7 +1073,10 @@ export function DefinitionsPanel({
         return;
       }
       setFailed(null);
-      listDefinitions({ org: identity.org, namespace: identity.namespace }, { signal, known_as_of: at })
+      listDefinitions(
+        { org: identity.org, namespace: identity.namespace },
+        { signal: queueReadSignal(signal), known_as_of: at },
+      )
         .then((r) => {
           if (!live()) return;
           // An answer for a time without coverage is today's list, from a server that did
@@ -1194,10 +1204,11 @@ export function DefinitionsPanel({
               kind="empty"
               icon="book"
               title="No shared definitions"
+              actions={at === null && <ReviewItemLinks memoriesOnly />}
               description={
                 at !== null
                   ? NO_DEFINITIONS_THEN
-                  : "A definition shared with every agent appears here with its status. An admin shares one from the memory's menu."
+                  : "An admin can open a namespace definition, such as definition/active-customer, and choose Share with every agent here from its menu. Definitions kept by one agent stay out of this list."
               }
             />
           ) : (

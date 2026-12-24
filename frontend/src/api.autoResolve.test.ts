@@ -139,6 +139,17 @@ describe("listAutoResolved", () => {
     expect(out.rows.map((r) => r.current)).toEqual([{ status: "superseded", superseded_by: "new_a" }, undefined]);
   });
 
+  it("checks each replacement once in the same read as the retired rows", async () => {
+    const bodies = stubAudit([
+      { rows: ["a", "b"].map((id) => retirement(id, { superseded_by: "c", superseded_by_key: "shared" })) },
+      { rows: [{ memory_id: "c", status: "deleted" }] },
+    ]);
+    const result = await listAutoResolved({ org: "o", namespace: "n" });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]?.memory_ids).toEqual(["a", "b", "c"]);
+    expect(result.rows.map((r) => r.replacement?.status)).toEqual(["deleted", "deleted"]);
+  });
+
   it("leaves the state unknown when memory.statuses fails", async () => {
     let call = 0;
     vi.stubGlobal(

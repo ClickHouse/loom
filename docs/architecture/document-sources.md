@@ -394,7 +394,12 @@ A `slack` source's count is its token check, one page of the app's channels and 
 of the channel's last three UTC days (leg 1); the token check has no documented rate.
 A `github` source's count is the installation's token, one page of the repositories the
 installation reaches and one page of issues updated since the last turn for each
-repository, so its count is two more than its repositories.
+repository: two more than its repositories while that page of 100 names every one of
+them, and one more for each further page of the listing or each repository a listing
+that stops early leaves to be looked up. The token request has no documented rate. A
+source with an item that sets `pulls` also ends the turn with its
+[revalidation](#revalidation) pass, which reads again each stored open pull request whose
+copy is due.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -5058,12 +5063,15 @@ projects only. The turn is `source_sync_linear_teams`.
   keeps each private team's copies in the namespace's mirror for the team's members, and
   `access: "namespace"` reads them for every reader of the namespace once the person
   adding the source attests it (`private_teams_attested`, person-only, its statement's
-  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI). Members
-  access needs sign-in and `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons
-  `members_need_auth` and `mirrored_sources_off`); namespace access without the
-  attestation, or the attestation without it, is refused (`private_teams_not_attested`,
-  `private_teams_attested`). An update that names either option is refused
-  (`access_fixed`): changing who reads the copies takes a new source.
+  SHA-256 recorded in the audit row; `--private-teams-attested` on the CLI, the
+  dashboard's **Private teams** choice). Members access needs sign-in and
+  `knowledge_mirrored_sources_enabled` (`BAD_CONFIG`, reasons `members_need_auth` and
+  `mirrored_sources_off`); `knowledge.source.list` answers `linear_private_team_members`
+  from the same check, to a caller who may add sources, and the dashboard offers the
+  members choice by it. Namespace access without the attestation, or the attestation
+  without it, is refused (`private_teams_not_attested`, `private_teams_attested`). An
+  update that names either option is refused (`access_fixed`): changing who reads the
+  copies takes a new source.
 - **Members access.** Every turn of a source in the mirror reads private teams' members,
   every page, up to `knowledge_source_acl_max_entries`: a team past it is
   `members_over_limit` and one whose read fails is `unread`, and either admits nobody to

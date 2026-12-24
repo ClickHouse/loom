@@ -561,6 +561,10 @@ def _held_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"namespace": "n", "source_uri": "doc://a", "k": 1, "stag": "source:wiki"}]
     if head.startswith("SELECT DISTINCT version_id FROM loom.chunk_terms"):
         return [{"version_id": 1}]
+    if "toString(sha256) AS sha FROM loom.knowledge_uploads WHERE" in head:
+        # no write of the user's not yet stored: the release filter carries its original,
+        # so the residue of the user's upload records renders with it bound
+        return []
     if head.startswith("SELECT DISTINCT namespace, sha FROM"):
         # the held originals, then (bound with `uid`) the erasable originals
         return [{"namespace": "n", "sha": ("b" if "uid" in params else "a") * 64}]

@@ -17,6 +17,8 @@ import { toast, toastError } from "../../components/Toast";
 import { Chip, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { focusInMain, ListState } from "../../components/ui/ListState";
+import { queueReadSignal } from "./queueReadSignal";
+import { ReviewItemLinks } from "./ReviewItemLinks";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
@@ -113,7 +115,7 @@ export function SchemaChecksPanel() {
         setList(null);
         return;
       }
-      listSchemaChecks(scope, { states, signal })
+      listSchemaChecks(scope, { states, signal: queueReadSignal(signal) })
         .then((r) => live() && setList(r))
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
@@ -161,6 +163,7 @@ export function SchemaChecksPanel() {
         kind="empty"
         icon="database"
         title="No schema check is attached in this namespace."
+        actions={!detachReason && <ReviewItemLinks />}
         description="A namespace admin attaches one to a document on the Documents page or to a shared memory, under Schema check."
       />
     );

@@ -1407,6 +1407,10 @@
               "body",
               "options"
             ],
+            "links_confirm": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -4813,6 +4817,7 @@
               "description",
               "status",
               "created_by",
+              "link",
               "namespace"
             ]
           }
