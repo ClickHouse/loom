@@ -1692,6 +1692,7 @@ _DECLARED_TEXTS = sorted(
 _SAMPLE_REST: dict[str, dict[str, Any]] = {
     "knowledge.source.remove": {"delete_documents": True},
     "live.source.set_spec": {"spec": {"operations": []}},
+    "memory.instructions_sync": {"repo": "repo:0123456789"},
 }
 # Each op, or `op:place`, whose declared builder builds no subject from a sample input, and
 # why. The `org` builders read what their handler left on the input, and
@@ -1704,11 +1705,11 @@ _UNSAMPLED = {
     "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "
     "names no run and no report",
     "live.source.set_spec:spec": "counts the operations of the spec, an object",
-    "memory.instructions_sync": "reads the answer as a model, where the transport passes "
-    "its JSON, so the row's subject is empty",
+    "memory.instructions_sync:repo": "refuses a repository that is no repo:<id> tag or "
+    "remote URL, and names one by that tag",
 }
-# Each place whose text a declared builder keeps an unkeyed hash of, and why the hash
-# confirms no guess a reader could make.
+# Each place whose text a declared builder keeps an unkeyed hash of, and why it stays: no
+# one can guess the text, or a reader matches rows by the hash.
 _HASHED_ON_PURPOSE = {
     **{
         ("erasure.speaker_preview", f"identifiers.{kind}"): "a person's hash salted by the org "
@@ -1739,9 +1740,9 @@ def test_a_declared_audit_subject_keeps_no_unkeyed_hash_of_a_text_sent(
 ) -> None:
     """Fails when the `audit_subject` an audited op declares, run on an input that holds a
     text at one place of it, keeps a value a reader computes from that text without the
-    root secret (`_unkeyed_hashes`), where `_HASHED_ON_PURPOSE` does not say why it
-    confirms no guess; or when a builder builds no subject from such an input and
-    `_UNSAMPLED` does not say why. A keyed hash (`audit.keyed`) passes."""
+    root secret (`_unkeyed_hashes`), where `_HASHED_ON_PURPOSE` does not say why it stays;
+    or when a builder builds no subject from such an input and `_UNSAMPLED` does not say
+    why. A keyed hash (`audit.keyed`) passes."""
     hashed: list[tuple[str, str]] = []
     unsampled: set[str] = set()
     for op_name, place in _DECLARED_TEXTS:
