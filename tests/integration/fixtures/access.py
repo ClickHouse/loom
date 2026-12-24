@@ -337,9 +337,8 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 _MODEL_INPUT = ".completion.usage.input"
 # The bytes two asks' model inputs may differ by: the offline provider counts the bytes of
-# its prompt, where each search leg's integer `ms` can gain a digit between two asks. Six
-# is three times the largest gap measured between asks of about 16,300 bytes, and under
-# half the probe word, so a leaked word still exceeds it under that noise.
+# its prompt, whose planned reads carry their timing values (`ms`, `*_ms`), which can gain
+# digits between two asks. Under half the probe word, so a leaked word still exceeds it.
 _MODEL_INPUT_NOISE = 6
 
 
