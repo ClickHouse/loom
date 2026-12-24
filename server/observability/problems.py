@@ -154,6 +154,10 @@ class HealthState:
     # Why this process found the SQL surface admitting no row under the Postgres authority
     # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
     sql_surface_closed: str | None = None
+    # Whether the `sql_surface_unprovisioned` message carries that reason, which can name
+    # the Postgres host, database and role or a replica's host: a platform admin's
+    # `/v1/health` alone. Anyone else reads that the views admit no row.
+    sql_surface_cause_shown: bool = False
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -2069,16 +2073,22 @@ NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 def _sql_surface_problems(state: HealthState) -> list[Problem]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
-    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    cannot, its views admit no row (docs/reference/sql-surface.md). The reason, ClickHouse's
+    error line included, can name the Postgres host, database and role, so only the answers
+    `sql_surface_cause_shown` allows carry it; `loom migrate` names it to the operator."""
     if not state.sql_surface_closed:
         return []
+    message, fix = "The SQL surface's views admit no row.", "Run"
+    if state.sql_surface_cause_shown:
+        message = f"The SQL surface's views admit no row: {state.sql_surface_closed}"
+        fix = "Act on the cause above, then run"
     return [
         Problem(
             "sql_surface_unprovisioned",
             "warn",
-            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
-            "Act on the cause above, then run `loom migrate`, which opens the views or names "
-            "why it cannot; `loom doctor` checks each replica.",
+            message,
+            f"{fix} `loom migrate`, which opens the views or names why it cannot; "
+            "`loom doctor` checks each replica.",
             source="runtime",
         )
     ]

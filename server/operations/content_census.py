@@ -1818,6 +1818,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.tasks.api.models_run:LinkedRun.link_source": "enum",
     "server.tasks.api.models_run:LinkedRun.started_by": "id",
     "server.tasks.api.models_run:Overlap.client": "enum",
+    "server.tasks.api.models_run:PrivateSignal.at": "time",
     "server.tasks.api.models_run:QuestionRef.inbox": "id",
     "server.tasks.api.models_run:RunActiveOutput.namespaces_read": "id",
     "server.tasks.api.models_run:RunActiveOutput.presence_scope": "config",
