@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -129,15 +130,17 @@ def _stamped_author(body_value: str) -> str:
 async def handle_memory_schema_register(
     input: MemorySchemaRegisterInput,
 ) -> MemorySchemaRegisterOutput:
-    schema, field_rows = _schema_rows(input)
+    schema, field_rows = await _schema_rows(input)
     await record_schemas.register(schema, field_rows)
     return _registered(input, schema)
 
 
-def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
+async def _schema_rows(input: MemorySchemaRegisterInput) -> record_schemas.SchemaRows:
     """The schema's `loom.memory_schemas` row under a new schema id, and its field rows;
-    400 on a field it cannot have."""
-    _validate_schema_fields(input.fields)
+    400 on a field it cannot have. The fields are checked on a worker thread: the
+    patterns of one declaration can take seconds to compile, and the event loop serves
+    other requests between two of them."""
+    await asyncio.to_thread(_validate_schema_fields, input.fields)
     now = naive_utc_now()
     schema_id = str(uuid.uuid4())
     version = next_version()

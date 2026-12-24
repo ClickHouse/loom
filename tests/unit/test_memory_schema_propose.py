@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+from typing import Any
 
 import pytest
 
@@ -42,6 +44,21 @@ def test_propose_refuses_the_name_of_an_active_schema(monkeypatch: pytest.Monkey
     assert not [s for s in ch.calls if s.kind == "insert"], "nothing is written"
 
 
+def test_a_proposal_over_an_active_schema_is_refused_before_its_fields_are_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the field check moves before the read of the name under ClickHouse: a
+    proposal over an active schema is told `SCHEMA_ACTIVE`, whatever its fields hold."""
+    from fastapi import HTTPException
+
+    active = {"schema_id": "s1", "name": "deploy", "status": "active"}
+    RecordingCH().on("FROM loom.memory_schemas FINAL", [active]).install(monkeypatch)
+    fields = [SchemaFieldInput(name="service", type="string", pattern="(")]
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.handle_memory_schema_propose(_PROPOSAL.model_copy(update={"fields": fields})))
+    assert e.value.status_code == 409 and e.value.detail["code"] == "SCHEMA_ACTIVE"
+
+
 def test_a_proposal_leaves_no_compiled_pattern_in_the_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -64,3 +81,26 @@ def test_a_proposal_leaves_no_compiled_pattern_in_the_process(
     stored = [json.loads(r["constraints"]) for r in ch.inserted("loom.memory_schema_fields")]
     assert stored == [{"pattern": p} for p in patterns]
     assert record_constraints._compiled.cache_info().currsize == 0
+
+
+def test_a_declarations_fields_are_checked_off_the_event_loops_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a declaration's patterns compile on the event loop's thread: those of
+    one schema can take seconds, during which the process would serve no other request."""
+    checked: list[int] = []
+    real = record_constraints.validate_shape
+
+    def validate_shape(*args: Any, **kw: Any) -> str | None:
+        checked.append(threading.get_ident())
+        return real(*args, **kw)
+
+    async def declared() -> int:
+        await h.handle_memory_schema_propose(_PROPOSAL)
+        await h.handle_memory_schema_register(_PROPOSAL)
+        return threading.get_ident()
+
+    monkeypatch.setattr(record_constraints, "validate_shape", validate_shape)
+    RecordingCH(strict=False).install(monkeypatch)
+    loop_thread = asyncio.run(declared())
+    assert len(checked) == 2 and loop_thread not in checked

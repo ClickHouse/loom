@@ -2662,10 +2662,10 @@ took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an esti
 "Cost unknown" stands in for a cost Loom could not price
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). The label of every
 call follows it, a call that failed muted ("A read failed") (see
-[steps](../architecture/assistant.md#steps)), and under a SQL query's label the statement it
-ran, one comment line per document set leading it, in a box of capped height that scrolls,
-below a **Copy statement** button. An answer that read nothing shows the same line in its
-actions row. **Stop** ends an answer;
+[steps](../architecture/assistant.md#steps)), and under the label of a SQL query or a facet
+count the statement it ran (a SQL query's with one comment line per document set leading
+it), in a box of capped height that scrolls, below a **Copy statement** button. An answer
+that read nothing shows the same line in its actions row. **Stop** ends an answer;
 closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
 answer shows "Checking sources…" until its check ends; the next question waits for that check.
 An answer whose check never came back (the connection was lost, or the page was left) reads
