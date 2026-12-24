@@ -3,7 +3,8 @@ server's extras, and an extra with wheels on some platforms only, under its mark
 The hook imports hatchling, which the test environment does not install, so a stub
 stands in for its base class. The server's Pillow, which the lock builds from source
 for the local-embedder extra, is here too: its pin, and the headers a workflow job
-installs before it installs that extra."""
+installs before it installs that extra. So is the locked clickhouse-connect: its chDB
+client defines and calls the summaries Lite replaces."""
 
 from __future__ import annotations
 
@@ -113,8 +114,9 @@ def test_a_job_that_installs_the_local_embedder_installs_pillows_headers_first()
 
 def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
     """Fails when uv.lock moves clickhouse-connect to a release whose chDB client lacks a
-    summary `chdb._count_rows_written` replaces, which would refuse every Lite start, or
-    when the refusal still names the old release. The driver's module is read, not
+    summary `chdb._count_rows_written` replaces, which would refuse every Lite start, or no
+    longer calls it, which would bring back 0 written rows, or when the refusal still names
+    the old release. The driver's module is read, not
     imported: it imports chDB, which the unit job does not install."""
     from server.core import chdb
 
@@ -130,8 +132,16 @@ def test_the_locked_chdb_driver_has_the_summaries_lite_replaces() -> None:
         for node in ast.parse(module.read_text()).body
         if isinstance(node, ast.ClassDef) and node.name == "ChdbBackend"
     ]
-    methods = {node.name for node in backend.body if isinstance(node, ast.FunctionDef)}
-    assert set(chdb._DRIVER_SUMMARIES) <= methods
+    defined = {node.name for node in backend.body if isinstance(node, ast.FunctionDef)}
+    called = {
+        node.func.attr
+        for node in ast.walk(backend)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "self"
+    }
+    assert set(chdb._DRIVER_SUMMARIES) <= defined & called
 
 
 def test_lite_checks_both_pypi_pins_before_publication(
