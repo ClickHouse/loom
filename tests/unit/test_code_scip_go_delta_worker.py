@@ -4397,6 +4397,20 @@ def _versioned_repo(state: dict[str, str]) -> AsyncMock:
     return repo
 
 
+def _retry_writes(repo: AsyncMock) -> list[str]:
+    """The values written to the retry key through `repo` from now on, in order."""
+    put = repo.set_state.side_effect
+    written: list[str] = []
+
+    async def set_state(org, ns, key, value, *args, **kw):
+        if key == w.RETRY:
+            written.append(value)
+        return await put(org, ns, key, value, *args, **kw)
+
+    repo.set_state.side_effect = set_state
+    return written
+
+
 @pytest.mark.asyncio
 async def test_a_pass_another_pass_superseded_while_it_built_writes_no_retry_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -4625,7 +4639,10 @@ async def test_a_refused_delta_puts_back_the_base_another_pass_wrote_for_a_modul
     monkeypatch.setattr(
         "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
     )
-    assert await _native_pass(_versioned_repo(state), _Cfg()) == "FileRefused"
+    repo = _versioned_repo(state)
+    written = _retry_writes(repo)
+    assert await _native_pass(repo, _Cfg()) == "FileRefused"
+    assert [json.loads(v) for v in written] == [{"svc": ""}, {"svc": a}]
     assert json.loads(state[w.RETRY]) == {"svc": a} and state[w.WATERMARK] == b
 
 
@@ -4660,8 +4677,11 @@ async def test_a_refused_delta_puts_back_the_key_with_the_entry_of_a_module_the_
     monkeypatch.setattr(
         "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
     )
-    assert await _native_pass(_versioned_repo(state), _Cfg()) == "FileRefused"
+    repo = _versioned_repo(state)
+    written = _retry_writes(repo)
+    assert await _native_pass(repo, _Cfg()) == "FileRefused"
     assert calls == [(b, ["."])]
+    assert [json.loads(v) for v in written] == [{".": "", "svc": a}, {".": b, "svc": a}]
     assert json.loads(state[w.RETRY]) == {".": b, "svc": a} and state[w.WATERMARK] == b
 
 
@@ -4678,15 +4698,7 @@ async def test_a_run_writes_the_retry_key_before_its_apply_only_where_it_owes_a_
     a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"../x": a})}
     repo = _versioned_repo(state)
-    put = repo.set_state.side_effect
-    written: list[str] = []
-
-    async def set_state(org, ns, key, value, *args, **kw):
-        if key == w.RETRY:
-            written.append(value)
-        return await put(org, ns, key, value, *args, **kw)
-
-    repo.set_state.side_effect = set_state
+    written = _retry_writes(repo)
 
     async def harness(co, base, head, out, modules, cfg_):
         return _built(out, head, modules, "skip lib: scip-go failed: x\ndone svc\n")
