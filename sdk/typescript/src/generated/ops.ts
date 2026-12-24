@@ -19704,7 +19704,7 @@ export interface MemorySetInput {
   tags?: string[];
   /** `undecided` for an idea nobody has settled ('maybe', 'what if we'); default decided. */
   stage?: "" | "decided" | "undecided";
-  /** Keep a one-off ('for now') to this `session` or `branch` (tag it `branch:<name>`), under a new key, not a rule's. Default everywhere. */
+  /** Keep a one-off ('for now') to this `session` or `branch` (tag `branch:<name>`), under a key no rule has. Default everywhere. */
   only_for?: "" | "session" | "branch";
   /** Save this for the person only: their own namespace, shown beside this one. For working guesses, local quirks and scratch notes, not for what the team should fol */
   private?: boolean;
