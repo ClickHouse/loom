@@ -183,10 +183,11 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # the namespace's identity holds as other memories' text wrote them, as `entity_via` is;
 # the glossary term a check flag suggests (`CheckFlagOut.suggestion`), a term or alias
 # of one of the namespace's definitions, which may be copied, and the flag keeps no class
-# of it; a graph edge's attributes and a derived link's projected facet values
-# (`GraphEdge.attributes`, `.projected`), in a `graph` or a search hit's linked item,
-# which the items that assert the link or hold the values wrote, any of which may be
-# copied, and the edge keeps no class of them; the text of the decision a document's mark
+# of it; a graph edge's attributes (`GraphEdge.attributes`), in a `graph` or a search
+# hit's linked item, which the items that assert the link wrote, any of which may be
+# copied, and a derived link's projected facet values (`GraphEdge.projected`), which a
+# source's rules read from the linked item's text, as `facet_counts`, the edge keeping no
+# class of either; the text of the decision a document's mark
 # names (`DecisionPartOut`, under a mark part's `decision`) or a document rests on
 # (`RestsOnOut`, under `rests_on`), and of its successor, which is read from the
 # decisions' records, whose rows' class the read keeps no trace of, and any of which may

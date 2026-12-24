@@ -2811,7 +2811,10 @@ request holds no key its op drops. That includes the keys a transport reads off 
 itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
 nothing would read them. When the keys cannot all be listed (an empty name, one that is not
 valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
-them. From the command line, with the declaration in a file:
+them. An error under a key inside a request field, such as an unknown key of `links`,
+follows the same rule: a key that cannot be listed ends the error's place at its parent,
+`request.links`, and the message says a key's name is not shown. From the command line,
+with the declaration in a file:
 
 ```bash
 loom call knowledge.composite.set --data @composite.json dry_run=true

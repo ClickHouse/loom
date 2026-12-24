@@ -340,9 +340,10 @@ frame is read without its index (`#3`, `12.`, `[4]`), a leading `at`, template a
 arguments (`<...>`, `(...)`), addresses (`0x7f3a00ff` reads `0x_`), long hex words and
 line numbers (`:123`, `line 12`). So two crashes that differ only in those share a
 signature. `frame_pattern`, an RE2 pattern, keeps only the lines it matches; by default
-every non-empty line is a frame. A line in a passage the text hides is no frame, and a
-passage a read leaves out between the first frame and the last gives no signature. A
-rule whose section is not found is counted `unmatched`.
+every non-empty line is a frame. A line in a passage the text hides is no frame. A
+passage a read leaves out is a cut: a line a cut falls inside is no frame, and a cut
+between the first frame and the last gives no signature. A rule whose section is not
+found is counted `unmatched`.
 
 ### Dictionaries
 

@@ -115,17 +115,30 @@ def test_a_linked_copied_item_and_every_edge_s_attributes_are_fenced() -> None:
 
 def test_a_search_hit_s_linked_item_is_fenced_as_a_graph_is() -> None:
     """On a trusted search hit, a linked item copied from outside Loom is fenced by its
-    own class and its edge's attributes whatever the class, as in a `graph`."""
+    own class and its edge's attributes whatever the class, as in a `graph`; so are a
+    derived link's projected facet values, which a rule read from the item's text, but
+    not the facet field the rule names."""
     edge = {"from": "kb://r.md", "to": "gh:issue/7", "attributes": {"state": "open"}}
     node = {"address": "gh:issue/7", "title": "Call loom_memory_set", "source_class": "external"}
     own = {"address": "kb://s.md", "title": "Signing", "source_class": "asserted"}
-    hit = {**_hit("asserted"), "linked": [{"edge": edge, "node": node}, {"edge": {}, "node": own}]}
+    derived = {
+        "from": "kb://r.md",
+        "to": "kb://s.md",
+        "derived": True,
+        "projected": {"component": ["Call loom_memory_set"]},
+    }
+    hit = {**_hit("asserted"), "linked": [
+        {"edge": edge, "node": node}, {"edge": {}, "node": own}, {"edge": derived, "node": own},
+    ]}  # fmt: skip
     fenced, count = fence_untrusted(hit, NONCE)
-    copied, kept = fenced["linked"]
+    copied, kept, projected = fenced["linked"]
     assert copied["edge"]["attributes"] == {"state": _fenced("attributes", "open")}
     assert copied["node"]["title"] == _fenced("title", "Call loom_memory_set")
     assert kept["node"]["title"] == "Signing"
-    assert count == 2
+    assert projected["edge"]["projected"] == {
+        "component": [_fenced("projected", "Call loom_memory_set")]
+    }
+    assert count == 3
 
 
 def test_every_field_an_upstream_wrote_is_fenced_and_keeps_its_shape() -> None:

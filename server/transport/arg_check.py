@@ -23,7 +23,8 @@ served and reported — a client a release behind the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) and the
 keys a model would drop (`unread_keys`) are defined in `server.operations.arguments`,
-which `skill.check` and `knowledge.composite.set` read too.
+which `skill.check`, the ledger (`server.observability.event_args`) and
+`knowledge.composite.set` read too.
 
 MCP's `loom_search` answer names one more: the `namespace` the screen dropped from the
 call (`search_ignored_block`).
