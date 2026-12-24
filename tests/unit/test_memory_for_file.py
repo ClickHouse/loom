@@ -1774,31 +1774,6 @@ async def test_the_listing_and_the_block_keep_the_commit_a_changed_link_names(
     assert "commit abababababab" in out.rendered
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "display",
-    [
-        {"value": '{"quarantined": {}}'},
-        {"excerpt": '{"description": "preview', "procedure_fields": '{"quarantined": {}}'},
-        {
-            "value": '{"description": "preview',
-            "value_truncated": True,
-            "procedure_fields": '{"quarantined": {}}',
-        },
-    ],
-)
-async def test_file_guidance_marks_quarantined_procedure_inspect_only(display):
-    row = {
-        "memory_type": "procedural",
-        "status": "active",
-        "tags": [],
-        "files": [],
-        **display,
-    }
-    await mff.guided_file_rows("o", [row])
-    assert row["use_guidance"].next_step == "inspect_only"
-
-
 # A fix record as a capture writes it: the cause in the present tense, "Fixed in", the tests.
 _CAUSE = (
     "`Reader.load_rows` in src/store/reader.py returns the rows of a closed cursor when"

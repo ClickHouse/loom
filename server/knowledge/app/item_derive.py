@@ -208,10 +208,12 @@ def _cursor_of(src: KnowledgeSource) -> str:
     return source_key(src.org, src.namespace, src.name)
 
 
-def _wanted(stored: StoredProfile) -> dict[str, str]:
-    """The class digests this build applies under `stored`: the derive's and the write
-    path's (`item_links_write.applied_classes`)."""
-    return class_digests(stored.profile, item_links_write.applied_classes())
+def _wanted(stored: StoredProfile, kind: str) -> dict[str, str]:
+    """The class digests this build applies under `stored`, a source of `kind`'s, with
+    the kind's default facet rules (`source_profile.with_kind_defaults`), as the derive
+    applies it: the derive's and the write path's (`item_links_write.applied_classes`)."""
+    applied = source_profile.with_kind_defaults(stored, kind).profile
+    return class_digests(applied, item_links_write.applied_classes())
 
 
 async def run_pass(*, deadline_s: float) -> DerivePassResult:
@@ -271,7 +273,7 @@ async def _with_work(
         if (stored := profiles.get(s.source_id)) is None:
             continue
         key, control_key = item_derive_keys(s)
-        wanted = _wanted(stored)
+        wanted = _wanted(stored, s.kind)
         state = DeriveState.of(rows.of(s, key), s.source_id)
         control = Control.of(rows.of(s, control_key), s.source_id)
         d = due(state, control, stored.version, wanted, now)
@@ -1118,7 +1120,8 @@ async def current_states(
         stored = profiles[s.name]
         state = DeriveState.of(held.get((at, key), {}), s.source_id)
         control = Control.of(held.get((at, control_key), {}), s.source_id)
-        out[s.name] = (at, due(state, control, stored.version, _wanted(stored), now).state)
+        wanted = _wanted(stored, s.kind)
+        out[s.name] = (at, due(state, control, stored.version, wanted, now).state)
     return out
 
 
@@ -1160,6 +1163,6 @@ async def set_derivation(
     control = Control(src.source_id, action, state.profile_version, writer_actor(), time.time())
     _key, control_key = item_derive_keys(src)
     await source_store.write_backfill_state(src.org, at, control_key, control.stored())
-    applied = due(state, control, stored.version, _wanted(stored), time.time()).state
+    applied = due(state, control, stored.version, _wanted(stored, src.kind), time.time()).state
     # Counts only for a source every reader of its namespace is shown, as inspect answers.
     return shown(applied, counts=served(src))

@@ -355,9 +355,8 @@ class SpeakerRun:
     ) -> tuple[str, dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
         if self.chosen is None or self.chosen[0] != ns:
             shown: dict[str, tuple[str, ...]] = {}
-            # Kept until a step reads another namespace, whichever step reads it first:
-            # each later read of it, which rewrites, judges decisions, purges or counts
-            # residue, decides by this answer.
+            # A decision read: the run keeps the answer for whichever step reads it first, until one
+            # reads another namespace, and each rewrite, judgement, purge or census decides by it.
             with decision_reads():
                 async for rows in self.recorded(speaker_items.PREVIEW_DOC, ns):
                     for _kind, _ns, uri, value in rows:
@@ -781,16 +780,19 @@ async def _copy_preview(run: SpeakerRun) -> None:
             raise PreconditionFailedError(_record_lost(ns), reason="preview_stale", namespace=ns)
         if marker is None:  # the saga's copy holds it
             continue
-        for kind in speaker_items.PREVIEW_ROWS:
-            limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
-            after: str | None = None
-            while rows := await speaker_items.preview_page(
-                run.org, preview_id, kind, ns, after, limit
-            ):
-                await batch.add(rows)
-                if len(rows) < limit:
-                    break
-                after = rows[-1][2]
+        # Decision reads: a short page ends the namespace's copy, and the marker added after
+        # it makes every step erase by a record without the documents that page left out.
+        with decision_reads():
+            for kind in speaker_items.PREVIEW_ROWS:
+                limit = speaker_items.RUNS_PAGE if kind == speaker_items.PREVIEW_RUNS else ITEM_PAGE
+                after: str | None = None
+                while rows := await speaker_items.preview_page(
+                    run.org, preview_id, kind, ns, after, limit
+                ):
+                    await batch.add(rows)
+                    if len(rows) < limit:
+                        break
+                    after = rows[-1][2]
         await batch.add([marker])
     await batch.close()
     run.chosen = None
@@ -801,13 +803,17 @@ async def _preview_held(
 ) -> tuple[bool, Item | None]:
     """Whether the saga can erase the namespace by its preview record, with the record's
     marker when it is young enough to copy (PREVIEW_COPYABLE). Otherwise the saga's copy
-    holds it when it holds the copy's marker, copied last: held, with no marker."""
-    marker = await speaker_items.preview_marker(
-        org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
-    )
-    if marker is not None:
-        return True, marker
-    copied = await speaker_items.values(org, erasure_id, speaker_items.PREVIEW_NAMESPACE, ns, [""])
+    holds it when it holds the copy's marker, copied last: held, with no marker. Decision
+    reads: a marker they miss fails the saga `preview_stale` while a record holds it."""
+    with decision_reads():
+        marker = await speaker_items.preview_marker(
+            org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
+        )
+        if marker is not None:
+            return True, marker
+        copied = await speaker_items.values(
+            org, erasure_id, speaker_items.PREVIEW_NAMESPACE, ns, [""]
+        )
     return bool(copied), None
 
 
@@ -1534,8 +1540,12 @@ async def _copies_holding(
     """The addresses of `heads` whose head, a revision below it or a restorable head
     still holds a passage of the person the preview showed (`speaker_match.gone`)."""
     uris = sorted(heads)
-    docs = await run.values(speaker_items.PREVIEW_DOC, ns, uris)
-    runs = await run.values(speaker_items.PREVIEW_RUNS, ns, uris)
+    # Decision reads: a passage they miss is never judged, so a document whose copies still
+    # hold it would keep its versions as `already_removed`, and one whose runs they miss is
+    # held by any copy with text, so the document would be recorded `erased` and purged.
+    with decision_reads():
+        docs = await run.values(speaker_items.PREVIEW_DOC, ns, uris)
+        runs = await run.values(speaker_items.PREVIEW_RUNS, ns, uris)
     passages = {
         u: sm.passages_of(json.loads(docs.get(u) or "{}"), json.loads(runs.get(u) or "{}"))
         for u in uris

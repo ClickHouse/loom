@@ -465,6 +465,7 @@ def test_the_journal_files() -> None:
         "380_speaker_scope_versions_gate.sql",
         "381_link_target_checks.sql",
         "382_code_registrations_created_at.sql",
+        "383_knowledge_composites.sql",
     ]
 
 

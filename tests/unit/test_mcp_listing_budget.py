@@ -783,7 +783,7 @@ def test_roster_sizes_derive_from_the_registry():
 # its `contains` description, the 28 of its sentence on reading a document hit without
 # `next` whole, the 6 of `knowledge.cut.next` in its paging rule, the 4 each
 # of `vocabulary` and `private_notes` among `loom_context_pack`'s `only_sections`, the
-# 101 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
+# 99 of memory.set's `stage` and `only_for` with the sentence that names them: how an agent
 # saves an idea or a one-off without making it a rule, and the 77 of its `private`: how an
 # agent keeps a person's own note out of the team's memory, and what tells it that it did not.
 CODING_CEILING_END = 10_682
@@ -944,7 +944,7 @@ def test_listing_budget_chars_over_four():
     # search instead of one fetch per hit.
     # The coding and tasks listings, at their ceilings, leave it out.
     # memory.set's `stage` and `only_for`, with the sentence of its text that names them
-    # (101 tokens; 92 on the atomic listing, whose text does not), on every listing here:
+    # (99 tokens; 91 on the atomic listing, whose text does not), on every listing here:
     # an agent saves an idea or a one-off without making it a rule.
     # memory.set's `private` (77 tokens), on every listing here, the coding and the atomic
     # one: an agent keeps a person's own note out of the team's memory, and tells the
@@ -1504,7 +1504,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_context_pack`'s `only_sections` values `vocabulary` (3 tokens) and
     # `private_notes` (4 tokens).
     # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
-    # memory.set's `stage` and `only_for`, with the sentence that names them (101 tokens),
+    # memory.set's `stage` and `only_for`, with the sentence that names them (99 tokens),
     # and its `private` (77 tokens).
     assert _tok({"tools": union}) <= 13_459
     assert "tracker.answer" not in _MCP_CORE_OPS

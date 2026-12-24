@@ -717,6 +717,7 @@
  "knowledge_bm25_corpus_ttl_s": 300.0,
  "knowledge_bm25_prune_min_chunks": 1000000,
  "knowledge_chunk_terms_behind_interval_seconds": 10,
+ "knowledge_composite_max_parts": 16,
  "knowledge_connected_lease_ttl_s": 60.0,
  "knowledge_connected_lease_wait_s": 5.0,
  "knowledge_connected_oauth_response_max_bytes": 65536,

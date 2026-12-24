@@ -45,7 +45,7 @@ from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_recentre
 from server.settings import settings
 from tests.unit import ivf_copy_world as cw
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
 
 ORG, NS, MODEL, DIM = cw.ORG, cw.NS, cw.MODEL, cw.DIM
 TARGET = 50
@@ -858,7 +858,7 @@ def test_the_means_are_read_in_batches_of_bounded_rows(monkeypatch: pytest.Monke
 
 local = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
-_COPY_DDL = ddl("chunk_ivf").replace(" CODEC(Quantized('rabitq', 3072, 0))", "")
+_COPY_DDL = ddl_less_vector_codec("chunk_ivf")
 
 
 def _row(uri: str, cid: int, vector: list[float], **over: Any) -> dict[str, Any]:
