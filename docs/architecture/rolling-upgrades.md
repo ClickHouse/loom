@@ -13079,10 +13079,12 @@ in ClickHouse as before.
      logs the other as unknown, so a deployment that changed the value sets it under
      both names until every replica runs N. After a rollback N-1 answers the version 3
      lists `page_expired` until they expire. `tests/unit/test_parked_refs.py` checks
-     that a version 2 reader answers a version 3 list as missing, and the mixed-version
-     gate checks both directions on both ops: a base build without the version 3 reader
-     answers N's page `page_expired` with no hits, and one with it serves the page's
-     chunks in N's order.
+     that a version 2 reader answers a version 3 list as missing. The mixed-version
+     gate asks the base build to serve N's document pages for `knowledge.search` and
+     `search.query`. A base build with the reply budget but no version 3 reader answers
+     `page_expired` with no hits. A version 3 reader serves the same chunks in N's order.
+     In the other direction, the gate checks that N serves the memory page the base
+     build's `search.query` names.
 
 593. **Shipped indexes are jobs under the Postgres authority** (Postgres migration
      `140_job_headers.sql`, `loom.job_headers`). Under the Postgres authority N keeps a
