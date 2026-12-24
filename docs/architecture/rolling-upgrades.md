@@ -3090,8 +3090,9 @@ in ClickHouse as before.
      that N takes the lease under ClickHouse alone, and the mixed-version gate does not
      check this rule.
 
-152. **An entry indexed by another Loom instance** (`indexer` on an entry of
-     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+152. **An entry indexed by another Loom instance, and the date and age bound of a code
+     status** (`indexer` on an entry of `LOOM_CODE_REPOS_JSON`, and the `status_snapshot`
+     state row; no migration, no setting and no gate): N-1 ignores the `indexer` key
      and treats the entry as its own. Its ingest worker clones the remote, fetches it
      each pass and indexes the entry from its indexed commit once it has one; its
      serving processes clone the mirror for history reads; its compiler tiers take the
@@ -3112,12 +3113,18 @@ in ClickHouse as before.
      date, so N-1 serves N's row for a TTL less the time its computation took, and N
      serves N-1's row for a TTL after its publication. Past the TTL N computes the
      status for the call that asks, and answers 503 `OVERLOADED` (`reason`
-     `status_busy`) where every status slot of the process stays busy until the status
-     would be a TTL old; N-1 answers with its last status while it computes the next.
+     `status_busy`) where the computation cannot start before the status would be a TTL
+     old; N-1 answers with its last status while it computes the next. N computes one
+     status of an (org, namespace) at a time, each computation waiting for the earlier
+     one of its key and then for one of the process's status slots until the refusal
+     ends that wait; N-1 computes side by side the statuses of calls that ask at once
+     for a key it has kept no status of, or for an entry another Loom instance indexes,
+     and waits for a slot without a bound.
      A rollback needs no step for the snapshot.
      `tests/unit/test_code_indexed_elsewhere.py` checks N's side of the entry,
      `tests/unit/test_ui_read_caches.py` and `tests/integration/test_code_status_age.py`
-     the snapshot's date; the mixed-version gate does not check this rule.
+     the snapshot's date, the first also the wait and the refusal; the mixed-version
+     gate does not check this rule.
 
 153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
      migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,

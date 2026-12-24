@@ -106,6 +106,25 @@ async def _settled() -> None:
         await asyncio.sleep(0)
 
 
+def _counted_slots(size: int) -> Any:
+    """`size` status slots, as a semaphore that counts the ones held in `held`."""
+    import asyncio
+
+    class _Slots(asyncio.Semaphore):
+        held = 0
+
+        async def acquire(self) -> bool:
+            got = await super().acquire()
+            self.held += 1
+            return got
+
+        def release(self) -> None:
+            self.held -= 1
+            super().release()
+
+    return _Slots(size)
+
+
 @pytest.mark.asyncio
 async def test_a_status_past_its_ttl_is_computed_for_the_call_that_asks(
     monkeypatch, clock: ManualClock
@@ -249,9 +268,10 @@ async def test_a_caller_joins_a_computation_only_within_a_ttl_of_its_start(
     monkeypatch, clock: ManualClock
 ) -> None:
     """A caller shares a running computation that began less than `code_status_ttl_s`
-    before it asked. One that arrives later computes for itself, since the running one's
-    reads are older than the status it may be answered; the callers after it join that
-    later computation, whose answer is the one kept."""
+    before it asked. One that arrives later is answered by a computation of its own, since
+    the running one's reads are older than the status it may be answered. That one waits
+    for the running one to end, the callers after it join it, and its answer is the one
+    kept."""
     import asyncio
 
     index_status.reset_repo_status_cache()
@@ -279,14 +299,15 @@ async def test_a_caller_joins_a_computation_only_within_a_ttl_of_its_start(
     assert n["calls"] == 1
     clock.advance(1)
     late = await _asking()
-    assert n["calls"] == 2
     after = await _asking()
+    assert n["calls"] == 1  # the later computation waits for the running one
+    gates[0].set()
+    assert [(await call).v for call in (first, inside)] == [1, 1]
+    await _settled()
     assert n["calls"] == 2
     gates[1].set()
     assert [(await call).v for call in (late, after)] == [2, 2]
-    gates[0].set()
-    assert [(await call).v for call in (first, inside)] == [1, 1]
-    # the older computation ended a TTL after it began: it replaced nothing
+    # the older computation ended a TTL after it began: it was not kept
     assert (await index_status._repo_status_cached(cfg)).v == 2 and n["calls"] == 2
     index_status.reset_repo_status_cache()
 
@@ -439,8 +460,9 @@ async def test_a_key_has_one_computation_waiting_for_a_slot_per_ttl(
     monkeypatch, clock: ManualClock
 ) -> None:
     """A caller that arrives a TTL after a computation's date starts another, and at that
-    age the older one stops waiting for its slot: with every slot held and a call per
-    TTL, the key has one computation waiting per TTL, not one more for each call."""
+    age the older one stops waiting for its slot and leaves the key's turn to it: with
+    every slot held and a call per TTL, the key has one computation waiting per TTL, not
+    one more for each call."""
     import asyncio
 
     from server.core.errors import OverloadedError
@@ -546,6 +568,139 @@ async def test_a_first_caller_cancelled_during_the_slot_wait_leaves_it_to_the_ca
     index_status.reset_repo_status_cache()
 
 
+@pytest.mark.asyncio
+async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_later_callers(
+    monkeypatch, clock: ManualClock
+) -> None:
+    """A key computes one status at a time. While its computation hangs (a mirror git
+    cannot read), a caller that asks a TTL after that one's date starts another, which
+    waits for it: the key holds one status slot, not one more for each TTL it is asked
+    in. The waiting computation is refused once its status would be a TTL old (503
+    OVERLOADED, `status_busy`) and sends no read, and another key's status is computed
+    meanwhile."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    hung = asyncio.Event()
+    asked: list[str] = []
+
+    async def _status(cfg: Any, *, state: Any = None):
+        asked.append(cfg.namespace)
+        if cfg.namespace == "code-x":
+            await hung.wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    slots = _counted_slots(2)
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    stuck = SimpleNamespace(org="acme", namespace="code-x")
+    other = SimpleNamespace(org="acme", namespace="code-y")
+    with idle_time(asyncio.get_running_loop(), clock):
+        first = asyncio.create_task(index_status._repo_status_cached(stuck))
+        await _settled()
+        clock.advance(settings.code_status_ttl_s)
+        later = asyncio.create_task(index_status._repo_status_cached(stuck))
+        await _settled()
+        assert asked == ["code-x"] and slots.held == 1
+        assert (await index_status._repo_status_cached(other)).namespace == "code-y"
+        clock.advance(settings.code_status_ttl_s - 1)
+        await _settled()
+        assert not later.done()
+        clock.advance(1)
+        await _settled()
+        assert later.done() and index_status.slot_refused(later.exception())
+        assert later.exception().extra["reason"] == "status_busy"
+        assert asked == ["code-x", "code-y"] and slots.held == 1
+        hung.set()
+        assert (await first).namespace == "code-x"
+    assert slots.held == 0
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+async def test_an_externally_indexed_entry_asked_twice_at_once_is_computed_in_turn(
+    monkeypatch,
+) -> None:
+    """An entry another Loom instance indexes computes a status for each call, one at a
+    time: of two calls that ask at once both are answered, the second by a computation
+    that starts once the first has ended, so the entry holds one status slot."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    slots = _counted_slots(2)
+    held: list[int] = []  # the slots held as each computation starts and as it ends
+    n = {"calls": 0}
+
+    async def _status(cfg: Any, *, state: Any = None):
+        n["calls"] += 1
+        mine = n["calls"]
+        held.append(slots.held)
+        await _settled()  # a computation that ran beside this one would start here
+        held.append(slots.held)
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
+    answers = await asyncio.gather(*(index_status._repo_status_cached(cfg) for _ in range(2)))
+    assert [st.v for st in answers] == [1, 2] and held == [1, 1, 1, 1]
+    assert slots.held == 0
+    index_status.reset_repo_status_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits_for", ["turn", "slot"])
+async def test_a_caller_of_an_externally_indexed_entry_cancelled_in_its_wait_holds_nothing(
+    monkeypatch, clock: ManualClock, waits_for: str
+) -> None:
+    """A call for an entry another Loom instance indexes waits in its caller's task, so a
+    caller that stops waiting (a request whose deadline passed) is cancelled inside the
+    wait: for its key's turn, behind an earlier call, or for a status slot, with the turn
+    held. Either way it holds nothing afterwards: every slot is free once the others are
+    done, and the next call for the entry is computed without a wait."""
+    import asyncio
+
+    index_status.reset_repo_status_cache()
+    done = asyncio.Event()
+    n = {"calls": 0}
+
+    async def _status(cfg: Any, *, state: Any = None):
+        n["calls"] += 1
+        mine = n["calls"]
+        await done.wait()
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    slots = _counted_slots(2)
+    monkeypatch.setattr(index_status, "_status_sem", slots)
+    cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
+    with idle_time(asyncio.get_running_loop(), clock):
+        if waits_for == "turn":  # an earlier call computes: it holds the turn and a slot
+            earlier = asyncio.create_task(index_status._repo_status_cached(cfg))
+            await _settled()
+        else:  # every slot is held: the call takes its key's turn and waits for a slot
+            for _ in range(2):
+                await slots.acquire()
+        before = (n["calls"], slots.held)
+        call = asyncio.create_task(index_status._repo_status_cached(cfg))
+        await _settled()
+        assert not call.done() and (n["calls"], slots.held) == before  # it waits
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        done.set()
+        if waits_for == "turn":
+            assert (await earlier).v == 1
+        else:
+            for _ in range(2):
+                slots.release()
+        assert slots.held == 0
+        began = clock.t
+        assert (await index_status._repo_status_cached(cfg)).v == n["calls"]
+        assert clock.t == began and slots.held == 0
+    index_status.reset_repo_status_cache()
+
+
 def test_the_slot_refusal_reaches_the_caller_as_a_capacity_refusal_to_retry(
     monkeypatch, clock: ManualClock
 ) -> None:
@@ -598,7 +753,7 @@ async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or
     """An entry another Loom instance indexes is never kept, so it is in the listing's one
     state read on every call, and that read is sequentially consistent. Its status is
     built on the state the listing read, once it holds a status slot, with no read of its
-    own. With no slot within a TTL of the listing's date its row refuses the listing (503
+    own. With no slot within a TTL of the listing's date the listing is refused (503
     OVERLOADED)."""
     import asyncio
 
@@ -648,10 +803,7 @@ async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or
         assert not refused.done()
         clock.advance(1)
         await _settled()
-        assert refused.done()
-        status_of, _ = refused.result()
-        with pytest.raises(OverloadedError):
-            await status_of(shipped)
+        assert refused.done() and isinstance(refused.exception(), OverloadedError)
         assert len(reads) == 3 and len(built) == 3  # the listing's read, none of its own
     index_status.reset_repo_status_cache()
 
@@ -860,8 +1012,8 @@ async def test_a_listing_whose_warm_up_finds_no_slot_is_refused_whole_after_one_
 ) -> None:
     """With every status slot held, the warm-up of each row of a listing is refused one
     TTL after the listing began, and that refusal is the listing's answer (503
-    OVERLOADED). A row does not ask again, which would wait up to a TTL more for each
-    refused row, and no status sends a read."""
+    OVERLOADED), raised by the warm-up itself. A row does not ask again, which would
+    wait up to a TTL more for each refused row, and no status sends a read."""
     import asyncio
 
     from server.code.app import repos as listing
@@ -885,9 +1037,7 @@ async def test_a_listing_whose_warm_up_finds_no_slot_is_refused_whole_after_one_
     began = clock.t
     with idle_time(asyncio.get_running_loop(), clock):
         with pytest.raises(OverloadedError) as refused:
-            status_of, _ = await listing._warm_statuses(entries)
-            for c in entries:
-                await status_of(c)
+            await listing._warm_statuses(entries)
     assert clock.t - began == settings.code_status_ttl_s  # one TTL, not one for each row
     assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
     assert n["calls"] == 0
@@ -969,7 +1119,7 @@ async def test_a_caller_joins_a_computation_within_a_ttl_of_its_date_not_of_its_
     """A running computation is shared while the status it builds is younger than a TTL,
     counted from its date. One built on a state read that took 10 s of a 30 s TTL is
     joined for the 20 s left; a caller after that starts its own, since the first one's
-    head is then a TTL old."""
+    head is then a TTL old, and it runs once the first one has ended."""
     import asyncio
 
     index_status.reset_repo_status_cache()
@@ -999,7 +1149,7 @@ async def test_a_caller_joins_a_computation_within_a_ttl_of_its_date_not_of_its_
     assert n["calls"] == 1
     clock.advance(1)
     late = await _asking()
-    assert n["calls"] == 2
+    assert n["calls"] == 1  # its own computation, which waits for the first one
     done.set()
     assert [(await call).v for call in (first, inside, late)] == [1, 1, 2]
     index_status.reset_repo_status_cache()

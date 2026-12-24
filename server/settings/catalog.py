@@ -2739,10 +2739,11 @@ class CodeSettings(BaseModel):
     # Seconds a code-table compaction waits for its OPTIMIZE to finish.
     code_compaction_timeout_s: Annotated[float, LIVE] = Field(default=900.0, gt=0)
     # Seconds one (org, namespace)'s index status serves every caller before it is
-    # computed again, and the longest a computation waits for one of the process's status
-    # slots before its callers get 503 OVERLOADED. A `code.repos` listing whose statuses
-    # eight computations at a time cannot finish within one TTL is refused that way: raise
-    # the TTL for it.
+    # computed again. The process computes a bounded number of statuses at a time, one at
+    # a time for each (org, namespace): a status that cannot start before it is one TTL
+    # old, counted from its date (taken before the state read it is built on), answers
+    # 503 OVERLOADED, and so does a `code.repos` listing that needs it. Raise the TTL for
+    # a listing refused on every call.
     code_status_ttl_s: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # Seconds an entry's symbol statistics are cached for its status.
     code_status_symbol_stats_ttl_s: Annotated[float, LIVE] = Field(default=600.0, gt=0)

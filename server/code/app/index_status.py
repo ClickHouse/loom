@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import time
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -83,14 +84,17 @@ logger = logging.getLogger(__name__)
 #   published.
 # - Joined. Past the TTL the call computes the status. A caller joins a running
 #   computation dated less than a TTL before it asks; a later one starts its own, which
-#   runs beside the older one.
-# - Slots. A computation holds one of the process's status slots, so a cold listing
-#   computes its misses side by side under a small bound instead of in series. It waits
-#   for the slot until its status would be a TTL old, then sends no read and fails its
-#   callers (503 OVERLOADED, `_SLOTS_BUSY`), so the wait never ages a state its caller
-#   handed over past the TTL. A key has one computation waiting for a slot per TTL at
-#   most: the wait ends at the TTL read when it starts, so a lowered TTL leaves the
-#   older, longer wait beside the next.
+#   waits for the key's earlier one to end (Slots).
+# - Slots. A key computes one status at a time, and a computation holds one of the
+#   process's `_STATUS_SLOTS` status slots: a cold listing computes its misses side by
+#   side under that bound instead of in series, and a repository whose git calls hang
+#   holds one slot, however often it is asked. A computation waits for its key's turn,
+#   then for a slot, until its status would be a TTL old; then it sends no read and
+#   fails its callers (503 OVERLOADED, `_SLOTS_BUSY`). So the wait never ages a state
+#   its caller handed over past the TTL, and a key whose computation hangs refuses its
+#   own callers alone. A key whose callers share its computation has one computation
+#   waiting per TTL at most: the wait ends at the TTL read when it starts, so a lowered
+#   TTL leaves the older, longer wait beside the next.
 # The entry keeps the notes of the reads its status fell back on, and each answer it serves
 # names them again. The cap bounds memory, since a whole status is up to about 235 KiB: a
 # listing of more entries than it holds reads each status once, from the cache, a published
@@ -109,27 +113,48 @@ def _status_clock() -> float:
 
 
 _status_computing: SingleFlight[tuple[str, str], _Kept] = SingleFlight(_status_clock)
-_status_sem = asyncio.Semaphore(8)
-# The `reason` of the refusal a wait for a status slot ends in.
+# The statuses the process computes at once.
+_STATUS_SLOTS = 8
+_status_sem = asyncio.Semaphore(_STATUS_SLOTS)
+# Each key's turn to compute, one permit: a computation refers to its key's entry while
+# it holds the turn or waits for it, so the entry goes with the last of them.
+_status_turns: weakref.WeakValueDictionary[tuple[str, str], asyncio.Semaphore] = (
+    weakref.WeakValueDictionary()
+)
+# The `reason` of the refusal a wait for a key's turn or for a status slot ends in.
 _SLOTS_BUSY = "status_busy"
 
 
+async def _acquire_by(held: asyncio.Semaphore, deadline: float) -> None:
+    """A permit of `held`, waited for until the status clock reads `deadline` and then
+    refused (`_SLOTS_BUSY`). A free one is taken past the deadline too."""
+    left = deadline - time.monotonic()
+    await acquire_slot(held, "code index status slot", wait_s=max(0.0, left), reason=_SLOTS_BUSY)
+
+
 @contextlib.asynccontextmanager
-async def _status_slot(began: float) -> AsyncIterator[None]:
-    """One of the process's status slots for a status dated `began`, waited for until that
-    status would be a TTL old and then refused (the module's rules). A free slot is taken
-    at any age, and only a slot that was acquired is released."""
+async def _status_slot(key: tuple[str, str], began: float) -> AsyncIterator[None]:
+    """The turn of `key`, then one of the process's status slots, for a status dated
+    `began`: both waited for until that status would be a TTL old, then refused (the
+    module's rules). So a key holds one slot at most, and the wait for the key's earlier
+    computation is part of the same wait. Only what was acquired is released, the slot
+    first."""
+    turn = _status_turns.setdefault(key, asyncio.Semaphore(1))
     slots = _status_sem
-    left = settings.code_status_ttl_s - (time.monotonic() - began)
-    await acquire_slot(slots, "code index status slot", wait_s=max(0.0, left), reason=_SLOTS_BUSY)
+    deadline = began + settings.code_status_ttl_s
+    await _acquire_by(turn, deadline)
     try:
-        yield
+        await _acquire_by(slots, deadline)
+        try:
+            yield
+        finally:
+            slots.release()
     finally:
-        slots.release()
+        turn.release()
 
 
 def slot_refused(error: object) -> bool:
-    """Whether `error` is the refusal a wait for a status slot ended in."""
+    """Whether `error` is the refusal a wait of `_status_slot` ended in."""
     return isinstance(error, OverloadedError) and error.extra.get("reason") == _SLOTS_BUSY
 
 
@@ -158,17 +183,18 @@ async def _repo_status_cached(
     here builds on that state and is dated `began` (now, when no read came before).
 
     An entry another Loom instance indexes is never kept: another process's apply moves
-    its state, so each call builds its status, inside a status slot. It builds on `state`,
-    which the wait for the slot never ages past the TTL (the module's rules), and with
-    none handed it reads its own once it holds the slot."""
+    its state, so each call builds its status, in its key's turn and a status slot: calls
+    that ask at once are computed one after another. It builds on `state`, which the wait
+    never ages past the TTL (the module's rules), and with none handed it reads its own
+    once it holds the slot."""
     if began is None:
         began = time.monotonic()
+    key = (cfg.org, cfg.namespace)
     if externally_indexed(cfg):
-        async with _status_slot(began):
+        async with _status_slot(key, began):
             return await (
                 _repo_status(cfg, state=state) if state is not None else _repo_status(cfg)
             )
-    key = (cfg.org, cfg.namespace)
     kept = _kept_status(key)
     if kept is None:
         # Another process may have computed this status within the TTL and published it; with
@@ -277,12 +303,13 @@ async def _publish_status_snapshot(cfg: Any, st: CodeIndexStatusOutput, began: f
 
 
 async def _compute_repo_status(cfg: Any, began: float, *, state: IndexState | None = None) -> _Kept:
-    """One status dated `began`, computed in a status slot and kept with the notes of its
-    reads. It runs as the task its callers share (`_status_computing`), in a context of
-    its own: its notes are each caller's to list, and its reads are charged to the org's
-    quota bucket rather than to the caller that happened to start it."""
+    """One status dated `began`, computed in its key's turn and a status slot
+    (`_status_slot`) and kept with the notes of its reads. It runs as the task its callers
+    share (`_status_computing`), in a context of its own: its notes are each caller's to
+    list, and its reads are charged to the org's quota bucket rather than to the caller
+    that happened to start it."""
     set_quota_key(org_quota_key(cfg.org))
-    async with _status_slot(began):
+    async with _status_slot((cfg.org, cfg.namespace), began):
         # its own notes: a listing computes the other repositories' statuses alongside
         with degradations.scoped():
             # a caller without a prefetched state (a listing row whose warm-up raised, a

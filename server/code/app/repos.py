@@ -374,11 +374,11 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     (`_repo_status_cached`), so it is in that read on every call, which is then
     sequentially consistent: another process applies its shipments.
 
-    A warm-up that found no status slot within the TTL is the listing's answer: the reader
-    raises its refusal for that entry's row, so `code.repos` answers 503 OVERLOADED for
-    the whole listing. Every warm-up shares the listing's date, so their waits for a slot
-    end together, one TTL after it; asking again for each refused row could wait a TTL
-    per row. A warm-up that failed any other way leaves its row to ask once more."""
+    A warm-up refused for its key's turn or a status slot (`slot_refused`) is the
+    listing's answer, raised here before any row is built: `code.repos` answers 503
+    OVERLOADED for the whole listing. Every warm-up shares the listing's date, so their
+    waits end together, one TTL after it; asking again for each refused row could wait a
+    TTL per row. A warm-up that failed any other way leaves its row to ask once more."""
     from server.code.app import watches
 
     cold = [
@@ -405,6 +405,9 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
         ),
         _default_branches(entries),
     )
+    for got in warm_ups:
+        if isinstance(got, BaseException) and slot_refused(got):
+            raise got
     # The rows read the warmed statuses from here, not the cache: a listing of more entries
     # than the cache holds would otherwise miss every one of them again, in order.
     warmed = {(c.org, c.namespace): got for c, got in zip(entries, warm_ups, strict=True)}
@@ -412,8 +415,6 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     async def status_of(c: Any) -> CodeIndexStatusOutput:
         got = warmed.get((c.org, c.namespace))
         if isinstance(got, BaseException):
-            if slot_refused(got):
-                raise got
             got = None
         return got if got is not None else await _repo_status_cached(c)
 

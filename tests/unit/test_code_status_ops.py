@@ -667,6 +667,57 @@ async def test_code_repos_filters_to_readable_entries(monkeypatch: pytest.Monkey
     assert ask.readable is False and ask.git_head == "" and ask.counts == {}
 
 
+@pytest.mark.asyncio
+async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A listing with a status that is refused its slot answers 503 OVERLOADED (`reason`
+    `status_busy`) once its warm-ups have ended, before it builds a row: the entry listed
+    before the refused one has a kept status, and gets no row either. With the slots free
+    again the same call builds a row for each entry."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import server.auth.context as actx
+    from server.code.api.models_repos import CodeReposInput
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.core import ttl_cache
+    from server.core.errors import OverloadedError
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(index_status, "time", seam)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    rows: list[str] = []
+
+    class Counted(repos.CodeRepoSummary):
+        def __init__(self, **fields: Any) -> None:
+            rows.append(fields["namespace"])
+            super().__init__(**fields)
+
+    async def _no_branches(_entries: Any) -> dict[Any, str]:
+        return {}
+
+    monkeypatch.setattr(repos, "CodeRepoSummary", Counted)
+    monkeypatch.setattr(repos, "_default_branches", _no_branches)
+    monkeypatch.setattr(actx, "current_auth", lambda: None)
+    # the first entry's status is kept, so only the second one's is computed
+    await index_status.handle_code_index_status(CodeIndexStatusInput())
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))  # no free slot
+    ask = CodeReposInput(org="clickhouse")
+    with idle_time(asyncio.get_running_loop(), clock):
+        with pytest.raises(OverloadedError) as refused:
+            await repos.handle_code_repos(ask)
+    assert refused.value.status_code == 503
+    assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
+    assert rows == []
+    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(2))
+    await repos.handle_code_repos(ask)
+    assert rows == ["code-clickhouse", "code-clickhouse-25-8"]
+    index_status.reset_repo_status_cache()  # statuses dated on this test's clock
+
+
 @pytest.mark.parametrize(
     ("stored", "shown"),
     [
