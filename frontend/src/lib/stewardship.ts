@@ -7,8 +7,9 @@ import { isOpAbsent } from "./opAbsent";
 
 // The words of stewardship, one place for the Review queue's tab and the item dialog.
 
-/** A schedule reopens a memory by key and writer. These addresses have special meanings in memory.get. */
+/** A schedule needs a key that memory.get can reopen for one writer. */
 export function memoryReviewIssue(key: string, agent: string | undefined): string | null {
+  if (!key) return "A review needs a memory key. This memory has none.";
   if (key.startsWith("chunk:")) return "This key opens a passage. Choose the original memory for review.";
   if (agent === "*") return "The name “*” can match any writer. Choose a memory with a specific writer.";
   return null;

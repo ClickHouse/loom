@@ -457,6 +457,12 @@ test("a page without eligible items still leads to the next shared item", async 
     if (contains === "star") {
       return route.fulfill({ json: { entries: [{ ...row, agent: "*", memory_key: contains }] } });
     }
+    if (contains === "keyless") {
+      return route.fulfill({ json: { entries: [{ ...row, memory_key: "", value: "Keyless policy" }] } });
+    }
+    if (contains === "unnamed") {
+      return route.fulfill({ json: { entries: [{ ...row, agent: "", memory_key: "unnamed-policy" }] } });
+    }
     const result =
       contains && !offset
         ? { entries: [{ ...row, memory_key: "narrowed" }] }
@@ -467,6 +473,7 @@ test("a page without eligible items still leads to the next shared item", async 
                 { ...row, sensitivity: "high" },
                 { ...row, memory_key: "chunk:policy" },
                 { ...row, agent: "*" },
+                { ...row, memory_key: "" },
               ],
               truncated: true,
               rows_read: 12,
@@ -505,6 +512,11 @@ test("a page without eligible items still leads to the next shared item", async 
   await search.fill("star");
   await expect(picker.getByText(/can match any writer/)).toBeVisible();
   await expect(picker.getByRole("listitem")).toHaveCount(0);
+  await search.fill("keyless");
+  await expect(picker.getByText(/needs a memory key/)).toBeVisible();
+  await expect(picker.getByRole("listitem")).toHaveCount(0);
+  await search.fill("unnamed");
+  await expect(picker.getByRole("button", { name: /unnamed-policy.*Unnamed writer/ })).toBeVisible();
   const full = "x".repeat(199) + "🔍";
   await search.fill(full + "x");
   await expect(picker.getByText(/Use up to 200 characters/)).toBeVisible();
