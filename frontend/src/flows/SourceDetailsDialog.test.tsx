@@ -1724,6 +1724,22 @@ describe("a source's exclusion list", () => {
     expect(within(row("Reads")).getByRole("button", { name: "Show 3 more" })).toBeInTheDocument();
   });
 
+  // Fails when a table or push source's details hide that its documents are derived or
+  // that it notifies its owner on erasure, show the webhook's id, or show either row for a
+  // card that holds neither (a viewer is answered no owner webhook).
+  it("an assigned source's details say whether it is derived and notifies its owner", async () => {
+    const { baseElement } = open({ ...ASSIGNED, reader: "push", card: { derived: true, owner_webhook: "wh-7" } });
+    await section("Excluded");
+    expect(row("Derived")).toHaveTextContent("Rows are produced from Loom reads; each declares what it came from.");
+    expect(row("Erasure notice")).toHaveTextContent("Notifies its owner on erasure.");
+    expect(baseElement).not.toHaveTextContent("wh-7");
+    cleanup();
+    open({ ...ASSIGNED, reader: "push", card: { derived: false, owner_webhook: null } });
+    await section("Excluded");
+    expect(screen.queryByText("Derived", { selector: "dt" })).toBeNull();
+    expect(screen.queryByText("Erasure notice", { selector: "dt" })).toBeNull();
+  });
+
   // Fails when an assigned source's details list no way to its documents where the page
   // lists them, offer one where it does not, or call the page before the dialog closed.
   it("an assigned source sends its reader to the Library", async () => {

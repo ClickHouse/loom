@@ -481,20 +481,13 @@ async def _require_confirmed(plan: _Plan, sent: str) -> None:
         )
 
 
-async def _card_changes(
-    plan: _Plan, sent: Mapping[str, Any]
-) -> tuple[catalog_store.CardRow | None, dict[str, Any]]:
-    """The source's stored card and the columns of `sent` that differ from it, the
-    defaults for a source the assignment makes; nothing is read when nothing is sent."""
-    if not sent:
-        return None, {}
-    stored = None
-    if not plan.created:
-        card = (plan.row.namespace, plan.row.name, plan.row.source_id)
-        with sequential_reads():
-            stored = (await catalog_store.read_cards(plan.row.org, [card])).get(card)
-    base: Mapping[str, Any] = stored or catalog_store.CARD_DEFAULTS
-    return stored, {column: value for column, value in sent.items() if base[column] != value}
+async def _owner_card(plan: _Plan, owner: Mapping[str, Any]) -> catalog_store.CardRow | None:
+    """The card the owner fields `owner` are written over: the source's stored row, read
+    only when the call sent one, and none for a source the assignment makes."""
+    if not owner or plan.created:
+        return None
+    row = plan.row
+    return await catalog_admin.stored_card(row.org, row.namespace, row.name, row.source_id)
 
 
 async def handle_knowledge_source_worker_assign(
@@ -507,7 +500,7 @@ async def handle_knowledge_source_worker_assign(
         # share waits for it, so the checks hold until the insert.
         plan = await _planned(request)
         await _require_confirmed(plan, input.preview_sha256)
-        stored, card = await _card_changes(plan, owner)
+        stored = await _owner_card(plan, owner)
         if plan.created:
             # A new source starts with a full listing, never on the stamp an earlier
             # source of this name left; reset before the row goes active.
@@ -523,29 +516,29 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
-        if card:
-            # After the registry row: a card row of a source id the registry never held
-            # is ignored, while one written before a failed registry write would be read.
-            await catalog_admin.write_changes(plan.row, stored, card)
+        # After the registry row: a card row of a source id the registry never held is
+        # ignored, while one written before a failed registry write would be read. None
+        # when no owner field changes.
+        card = await catalog_admin.write_changes(plan.row, stored, owner)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
             copy_freshness.forget(plan.row.org, plan.row.namespace)
-    if input.reader == PUSH_READER and (plan.changed or card):
-        held = {**(stored or catalog_store.CARD_DEFAULTS), **card}
-        # Whether a webhook is named, never its id.
+    if input.reader == PUSH_READER and (plan.changed or card is not None):
+        # The owner fields the call sent, '-' for one it left out; of a webhook, whether
+        # one is named, never its id.
         log.info(
             "push source registered: namespace=%s name=%s owner_webhook=%s derived=%s",
             plan.row.namespace,
             plan.name,
-            bool(held["owner_webhook"]),
-            bool(held["derived"]),
+            bool(owner["owner_webhook"]) if "owner_webhook" in owner else "-",
+            owner.get("derived", "-"),
         )
     return KnowledgeSourceWorkerAssignOutput(
         name=plan.name,
         source_id=plan.row.source_id,
         created=plan.created,
-        changed=plan.changed or bool(card),
+        changed=plan.changed or card is not None,
         switch=plan.switch.way if plan.switch is not None else "",
     )
 
@@ -570,7 +563,7 @@ async def handle_knowledge_source_worker_assign_preview(
     request = _request(input)
     owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
-    _stored, card = await _card_changes(plan, owner)
+    card = catalog_admin.changes_card(await _owner_card(plan, owner), owner)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
@@ -588,7 +581,7 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        changed=plan.changed or bool(card),
+        changed=plan.changed or card,
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",

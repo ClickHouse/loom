@@ -9,8 +9,9 @@ full only when the owner asked for a full one (`knowledge.source.sync_now` with 
 and a full turn's commit with `listing: complete` retires the copies the turn did not
 name, under the deployment's share guard. An incremental turn retires nothing.
 
-A claim may name the one source it asks for (`name` and `namespace`): the owner's
-service claims the source it pushes, and no other source assigned to the same subject.
+A claim may name the one source it asks for (`name` and `namespace`, the name read as
+`knowledge.source.sync_now` reads it): the owner's service claims the source it pushes,
+and no other source assigned to the same subject.
 
 A table or push source may name an owner webhook, a webhook of its namespace that takes
 `source.erasure_notice`, and say its documents are `derived`: produced from Loom reads,
@@ -21,8 +22,7 @@ knowledge.source.worker_assign once every live process runs `OWNER_WEBHOOK_MIGRA
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Final, Protocol
+from typing import Any, Final
 
 from server.auth import machines
 from server.core import ch
@@ -99,22 +99,6 @@ async def card_fields(input: KnowledgeSourceWorkerAssignInput) -> dict[str, Any]
     return sent
 
 
-class _Offered(Protocol):
-    @property
-    def namespace(self) -> str: ...
-
-    @property
-    def name(self) -> str: ...
-
-
-def named_offer[O: _Offered](offers: Sequence[O], namespace: str, name: str) -> list[O]:
-    """The offers a claim weighs: every one, or with `name` the one source of that name in
-    `namespace`, so an owner's service claims the source it pushes and no other."""
-    if not name:
-        return list(offers)
-    return [o for o in offers if (o.namespace, o.name) == (namespace, name)]
-
-
 def periodic(config: AssignedSourceConfig) -> bool:
     """Whether the source's turns are full by age as well as on request: every reader's
     but a push source's, which only its owner lists, so a turn the schedule made full
@@ -135,7 +119,6 @@ __all__ = [
     "OWNER_FIELDS",
     "PUSH_ITEMS",
     "card_fields",
-    "named_offer",
     "periodic",
     "require_owner_webhook",
     "source_derived",

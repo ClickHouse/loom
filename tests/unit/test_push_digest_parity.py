@@ -1,5 +1,6 @@
-"""The push profile digest the SDKs claim with is the one the server assigns push sources:
-a claim names the digest, and a source offers its turn only to a claim that names its own."""
+"""The push profile digest the SDKs claim with, and the dashboard assigns push sources with,
+is the server's: a claim names the digest, and a source offers its turn only to a claim
+that names its own."""
 
 from __future__ import annotations
 
@@ -10,7 +11,11 @@ from pathlib import Path
 from server.knowledge.domain.assigned_source import PUSH_PROFILE_DIGEST, PUSH_READER
 
 ROOT = Path(__file__).resolve().parents[2]
-SDK_FILES = ("sdk/python/loom/push_session.py", "sdk/typescript/src/push-session.ts")
+CLIENT_FILES = (
+    "sdk/python/loom/push_session.py",
+    "sdk/typescript/src/push-session.ts",
+    "frontend/src/lib/knowledgeSources.ts",
+)
 
 
 def _constant(path: str, name: str) -> str:
@@ -24,7 +29,7 @@ def test_the_digest_is_the_contract_name_hashed() -> None:
     assert PUSH_PROFILE_DIGEST == hashlib.sha256(b"loom push contract 1").hexdigest()
 
 
-def test_each_sdk_claims_with_the_servers_digest_and_reader() -> None:
-    for path in SDK_FILES:
+def test_each_client_names_the_servers_digest_and_reader() -> None:
+    for path in CLIENT_FILES:
         assert _constant(path, "PUSH_PROFILE_DIGEST") == PUSH_PROFILE_DIGEST, path
         assert _constant(path, "PUSH_READER") == PUSH_READER, path

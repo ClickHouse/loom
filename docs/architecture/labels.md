@@ -494,11 +494,13 @@ mirror's scope keeps from every public metric to the end of the request. The tok
 record is read for each copy written, never kept across uploads: a read recorded between
 two uploads labels the later one.
 
-A source whose stored options say `derived: true` carries content built from Loom reads:
-its items take no implicit declaration, and one that sends neither `labels` nor
-`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
-`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. No
-registration op sets the option yet. A copy is labelled from its upload alone, never
+A table or push source whose card says `derived` (`loom.knowledge_source_cards.derived`,
+set with `derived` on `knowledge.source.worker_assign` or `--derived true` in the CLI)
+carries content built from Loom reads: its items take no implicit declaration, and one
+that sends neither `labels` nor `derived_from_run` is refused 422 `VALIDATION_FAILED`,
+reason `derivation_required`, `cause: derived_source` (`labels.source_entry_declaration`,
+given the flag `source_push_turns.source_derived` reads once per put or put_batch); the
+turn goes on. A copy is labelled from its upload alone, never
 unioned with the copy it replaces, since it holds the upstream's text. A copy is stored,
 listed, counted and retired in the source's home alone, so a copy whose label names a
 namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a

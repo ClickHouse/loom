@@ -412,8 +412,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -432,7 +434,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
-    offers = source_push_turns.named_offer(offers, input.namespace, input.name)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]

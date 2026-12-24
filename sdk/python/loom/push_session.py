@@ -193,6 +193,9 @@ class PushSession:
         self.org = org or agent.org
         # The source the claim names: another one only from an older server.
         self._turn = (namespace, source)
+        # Whether the claimed turn is full: one a waiting full request made full is, for an
+        # incremental session too.
+        self._turn_full = False
         self._claim = ""
         self._key_prefix = ""
         self._turn_ends_in_s = 0
@@ -246,7 +249,7 @@ class PushSession:
                     retry_after_s=float(answer.get("retry_after_s") or 0),
                 )
             await _sleep(float(answer.get("retry_after_s") or 0))
-        if self.full and not (answer.get("source") or {}).get("full"):
+        if self.full and not self._turn_full:
             await self._close("partial")
             raise PushError(
                 "the claimed turn is not full: an earlier request of the source was waiting; "
@@ -277,6 +280,7 @@ class PushSession:
         self._ends_at = time.monotonic() + self._turn_ends_in_s
         turn = answer.get("source") or {}
         self._turn = (str(turn.get("namespace") or ""), str(turn.get("name") or ""))
+        self._turn_full = bool(turn.get("full"))
 
     async def _close(self, listing: Literal["complete", "partial"]) -> None:
         await self._commit(done=True, listing=listing, guarded=False)
@@ -321,8 +325,9 @@ class PushSession:
     async def finish(self, *, complete: bool = True) -> PushResult:
         """Send what is buffered and end the turn. A full session finished complete
         retires each copy it did not name, `OBSERVATIONS_PER_COMMIT` a commit, and stops
-        once the share guard holds them; an incremental one retires nothing. With
-        `complete=False` the turn ends partial and retires nothing."""
+        once the share guard holds them; an incremental one retires nothing, and ends a
+        turn that a waiting full request made full partial, since it named only what it
+        sent. With `complete=False` the turn ends partial and retires nothing."""
         self._require_open()
         await self._flush()
         checked = False
@@ -336,8 +341,9 @@ class PushSession:
                     listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
                 )
             checked = True
+        whole = complete and (self.full or not self._turn_full)
         await self._commit(
-            done=True, listing="complete" if complete else "partial", absence_checked=checked
+            done=True, listing="complete" if whole else "partial", absence_checked=checked
         )
         status: Literal["ok", "held", "partial"] = "partial"
         if complete:

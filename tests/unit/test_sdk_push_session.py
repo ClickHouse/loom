@@ -348,6 +348,22 @@ async def test_a_turn_that_is_not_full_ends_when_a_full_one_was_asked_for() -> N
     assert commit["done"] and commit["listing"] == "partial"
 
 
+async def test_an_incremental_session_ends_a_full_turn_partial() -> None:
+    """A full request still waits, so the turn is full: the incremental session's listing
+    names only what it sent, and must not stand as the source's full listing."""
+    fake = FakeTurn()
+    fake.full_turn = True
+    fake.store(["old"])
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        await push.put(_doc("a"))
+        result = await push.finish()
+    assert (result.status, result.written, result.retired) == ("ok", 1, 0)
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["done"], done["listing"], done["observations"]) == (True, "partial", [])
+    assert "absence_checked" not in done and "old" in fake.copies
+
+
 async def test_a_long_text_goes_as_gzip_and_the_optional_fields_under_their_wire_names() -> None:
     fake = FakeTurn()
     text = "x" * (70 * 1024)

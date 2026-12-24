@@ -321,6 +321,23 @@ describe("PushSession", () => {
     ]);
   });
 
+  // A full request still waits, so the turn is full: the incremental session's listing names
+  // only what it sent, and must not stand as the source's full listing.
+  it("ends a full turn partial from an incremental session", async () => {
+    const { fake, bot } = harness();
+    fake.fullTurn = true;
+    stores(fake, ["old"]);
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      return push.finish();
+    });
+    expect([result.status, result.written, result.retired]).toEqual(["ok", 1, 0]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect([done.done, done.listing, done.observations]).toEqual([true, "partial", []]);
+    expect(done).not.toHaveProperty("absence_checked");
+    expect(fake.copies.has("old")).toBe(true);
+  });
+
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {
     const { fake, bot } = harness();
     const text = "x".repeat(70 * 1024);

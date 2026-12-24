@@ -1140,7 +1140,22 @@ claimed turn ended and the session raises `NotAppliedError`.
 
 A push source's turn is full only when its owner asks for a full one: the age of its last
 full listing, which makes other sources' turns full, never does, so an incremental load
-is never read as the whole set.
+is never read as the whole set. A full request waits until a full session serves it, so
+an incremental session that claims the turn it made full, such as after a full session's
+process stopped before its commit, ends that turn partial and leaves the request waiting.
+
+No worker runs a push source on a timer, so its copies are served only while its owner's
+sessions keep ending without an error. Once the source's last turn without an error
+(`sync.verified_at`) is older than `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`
+(36 hours by default), its copies are withheld from search until a turn ends without
+one; past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` (7 days) they are retired
+([configuration](../reference/configuration.md)). An owner that pushes less often keeps
+them served with an empty incremental session:
+
+```python
+async with PushSession(agent, namespace="handbook", source="pages") as push:
+    await push.finish()
+```
 
 ### A set larger than one turn
 

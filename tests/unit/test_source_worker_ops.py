@@ -450,6 +450,28 @@ def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
     assert _claim(_service("sa:wiki-sync")).status == "none"
 
 
+def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
+    """Fails when a claim that names a source, in any case, is handed another of the
+    caller's due sources or one of that name in another namespace, or when a claim that
+    names a source the caller holds none of takes a turn."""
+    world.assign("notes")
+    world.assign("maps")
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+    for named in ({"namespace": HOME, "name": "absent"}, {"namespace": DOCS, "name": "notes"}):
+        assert _claim(**named).status == "none"
+    # The name is read as knowledge.source.sync_now reads it.
+    named = _claim(namespace=HOME, name="Notes")
+    assert (named.status, named.source.namespace, named.source.name) == ("claimed", HOME, "notes")
+    # Its turn runs, and `maps`, due as well, is not offered in its place.
+    assert _claim(namespace=HOME, name="notes").status == "none"
+    assert _claim().source.name == "maps"
+    # A service worker names one of its sources across namespaces, by its namespace.
+    assert _claim(_service(), namespace=OPS, name="guide").status == "none"
+    theirs = _claim(_service(), namespace=DOCS, name="guide")
+    assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
+
+
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
