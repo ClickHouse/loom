@@ -51,7 +51,6 @@ from server.core.read_envelope import REASON_WORDS, Applied, LegCoverage
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
 from server.identity.app import facet_grouping
-from server.identity.domain.facet_grouping import PERSON
 from server.knowledge.api.models_facets import (
     FacetCondition,
     FacetFieldCounts,
@@ -86,6 +85,7 @@ from server.knowledge.domain.facets import (
     INPUT_TEXT,
     INPUT_TITLE,
     METADATA_INPUT,
+    PERSON_TYPE,
     RULE_UNKNOWN,
 )
 from server.knowledge.domain.query import param_text
@@ -489,7 +489,7 @@ async def refuse_person_grouping(
     namespace first gets an audit row naming the op and the fields, never a value; a lost
     row never turns the refusal into a grant. Nothing is read for a request that groups
     by no person field."""
-    person = sorted({f for f in fields if f in known and PERSON in known[f].types})
+    person = sorted({f for f in fields if f in known and PERSON_TYPE in known[f].types})
     if not person:
         return
     denied = await facet_grouping.denied_in(org, namespaces)

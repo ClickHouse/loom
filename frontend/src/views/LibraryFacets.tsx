@@ -7,10 +7,10 @@
  * counted is a filter only, with a control by its declared type. The picks ride one address
  * key (lib/facetAddress.ts), so a reload and a copied link keep them, and a change searches
  * again from the first page. A pick no control shows, such as one carried from another
- * place that does not declare its field, is listed as a chip that removes it. Where a
- * namespace the search reads denies person grouping, the server refuses the counts of a
- * person field; the panel then counts no person field for the rest of the view, says where
- * grouping is off, and keeps each such field as a filter.
+ * place that does not declare its field, is listed as a chip that removes it. A person
+ * field is counted only when turned on. Where a namespace the search reads denies person
+ * grouping, the server refuses its counts; the panel then counts no person field for the
+ * rest of the view, says where grouping is off, and keeps each such field as a filter.
  */
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -43,8 +43,10 @@ export type FacetFieldsRead =
 // The values a counted field lists first; each "Show more" adds MORE_SHOWN.
 const FIRST_VALUES = 10;
 // The types whose values repeat across items: a field of these alone is counted at first.
-// A number, datetime, duration or address lists about one value per item.
-const REPEATING = new Set(["keyword", "enum", "boolean", "version", "person"]);
+// A number, datetime, duration or address lists about one value per item. A person field
+// is counted only once turned on: where a namespace denies person grouping, the count is
+// refused and audited as the viewer's ask.
+const REPEATING = new Set(["keyword", "enum", "boolean", "version"]);
 // The longest facet value the server takes.
 const VALUE_CHARS_MAX = 256;
 // Said when the source list answers but the fields its sources declare could not be read.

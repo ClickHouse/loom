@@ -160,10 +160,16 @@ describe("facet address", () => {
     expect(passageFilterFields({ facets: {}, facetCounts: [] })).toEqual({});
   });
 
-  // Fails when a field whose values are about one per item is counted at first.
+  // Fails when a field whose values are about one per item, or a person field, is counted
+  // at first.
   it("counts at first the fields whose values repeat, in field order", () => {
     expect(defaultCounted(DECLARED, 8)).toEqual(["component", "severity", "release"]);
     expect(defaultCounted(DECLARED, 1)).toEqual(["component"]);
+    const people = [
+      { field: "assignee", types: ["person"] },
+      { field: "owner", types: ["keyword", "person"] },
+    ];
+    expect(defaultCounted([...people, ...DECLARED], 8)).toEqual(["component", "severity", "release"]);
   });
 });
 
@@ -463,9 +469,10 @@ describe("LibraryFacets", () => {
     expect(within(values).getByRole("button", { name: "part-0, 20" })).toBeInTheDocument();
   });
 
-  // Fails when a refused person grouping is not searched again without the person field,
-  // the place where grouping is off is not said, the field stays countable, or a second
-  // refusal searches again instead of showing the error.
+  // Fails when a person field is counted before it is turned on, a refused person grouping
+  // is not searched again without the person field, the place where grouping is off is not
+  // said, the field stays countable, or a second refusal searches again instead of showing
+  // the error.
   it("counts no person field once a namespace refuses person grouping", async () => {
     declares({ facet_fields: [{ field: "assignee", types: ["person"] }, ...DECLARED] });
     const refusal = new ApiError({
@@ -474,14 +481,17 @@ describe("LibraryFacets", () => {
       message: "grouping by the person facet 'assignee' is denied in 'ns2'",
       detail: { reason: "person_grouping_denied", fields: ["assignee"], denied_in: ["ns2"] },
     });
-    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
     answers();
     const user = await find();
     await screen.findByRole("list", { name: "Values of component" });
-    expect(sent(0).facet_counts).toEqual(["assignee", "component"]);
-    expect(sent().facet_counts).toEqual(["component", "severity"]);
-    expect(facets()).toHaveTextContent("Person grouping is off in ns2");
+    expect(sent(0).facet_counts).toEqual(["component", "severity"]);
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(refusal);
+    const asked = vi.mocked(searchKnowledge).mock.calls.length;
     await user.click(within(facets()).getByText("More fields"));
+    await user.click(screen.getByRole("button", { name: "Count assignee" }));
+    await waitFor(() => expect(facets()).toHaveTextContent("Person grouping is off in ns2"));
+    expect(sent(asked).facet_counts).toEqual(["severity", "assignee"]);
+    await waitFor(() => expect(sent().facet_counts).toEqual(["severity"]));
     expect(screen.getByLabelText("Filter by assignee")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Count assignee" })).toBeNull();
 

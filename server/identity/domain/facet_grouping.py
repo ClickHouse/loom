@@ -16,8 +16,6 @@ from typing import Final, Literal
 FACET_GROUPING_MIGRATION: Final = 388
 COLUMN: Final = "facet_person_grouping"
 ALLOW: Final = "allow"
-# The declared value type a grouping is checked for.
-PERSON: Final = "person"
 
 GroupingPolicy = Literal["allow", "deny"]
 

@@ -297,8 +297,9 @@ loom call collection.settings_set org=acme namespace=col-research facet_person_g
 
 `namespace.get` and `collection.list` read it back. In the dashboard it is the
 **Person grouping** row of the settings' General tab. The **Find a passage** panel
-stops counting person fields once a search is refused, says which namespaces turned
-grouping off, and keeps each such field as a filter.
+counts a person field only once the person turns its count on; when that search is
+refused, it stops counting person fields, says which namespaces turned grouping off,
+and keeps each such field as a filter.
 
 ### Settings of a namespace or a collection
 

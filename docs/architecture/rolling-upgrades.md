@@ -18163,22 +18163,24 @@ in ClickHouse as before.
      `facet_grouping.FACET_GROUPING_MIGRATION`): a namespace gains
      `facet_person_grouping`, `allow` by default. Under the ClickHouse authority N-1's
      `namespace.register` writes the row without the column, which reads `allow` again,
-     and N-1 counts and groups by a person field wherever it serves. So N changes the setting only once `machines.fleet_at` says
-     every live replica runs the migration: until then the call answers 503 `OVERLOADED`
-     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing. Under the
-     Postgres authority an N-1 write keeps the stored value, since its upsert names only
-     the columns it knows. N reads a row N-1 wrote, which holds the default, as `allow`,
-     and N's `registry_row` and the take-back's kept columns carry the stored value on
-     every other write. N-1 ignores the field and names it in `ignored_args`;
-     `APPLIED_FIELDS` names it on both ops, told by `ignored_args` alone, so the SDKs
-     raise their not-applied error and `loom namespace set` exits 1. N-1's
-     `namespace.get` and `collection.list` do not serve the field, so the dashboard shows
-     the row read-only. N's refusal, 422 `person_grouping_denied`, is a reason N-1 never
-     sends; a client that receives it stops counting person fields. A rollback leaves the
-     column, which N-1 neither serves nor enforces: after it, N-1 counts person fields in
-     a namespace that denies them, and under the ClickHouse authority an N-1 write resets
-     the setting to `allow`, so an administrator sets `deny` again once N serves.
-     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit rows.
+     and N-1 counts and groups by a person field wherever it serves. So N changes the
+     setting only once `machines.fleet_at` says every live replica runs the migration:
+     until then the call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) and writes nothing. Under the Postgres authority an N-1 write
+     keeps the stored value, since its upsert names only the columns it knows. N reads a
+     row N-1 wrote, which holds the default, as `allow`, and N's `registry_row` and the
+     take-back's kept columns carry the stored value on every other write. N-1 ignores
+     the field and names it in `ignored_args`; `APPLIED_FIELDS` names it on both ops,
+     told by `ignored_args` alone, so the SDKs raise their not-applied error and
+     `loom namespace set` exits 1. N-1's `namespace.get` and `collection.list` do not
+     serve the field, so the dashboard shows the row read-only. N's refusal, 422
+     `person_grouping_denied`, is a reason N-1 never sends; a client that receives it
+     stops counting person fields. A rollback leaves the column, which N-1 neither
+     serves nor enforces: after it, N-1 counts person fields in a namespace that denies
+     them, and under the ClickHouse authority an N-1 write resets the setting to
+     `allow`, so an administrator sets `deny` again once N serves.
+     `tests/unit/test_facet_grouping.py` checks the gate, the refusal and its audit
+     rows.
 
 ## What checks them
 

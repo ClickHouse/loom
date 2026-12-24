@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.auth import machines
+from server.core.ch import CHClient
 from server.core.error_summary import error_summary
 from server.core.errors import OverloadedError
 from server.core.logging_config import log_value
@@ -34,7 +35,7 @@ def stored(row: Mapping[str, Any] | None) -> GroupingPolicy:
     return served((row or {}).get(COLUMN, ALLOW))
 
 
-async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: Any) -> bool:
+async def admit(sent: str | None, existing: Mapping[str, Any] | None, ch: CHClient) -> bool:
     """Whether `sent` changes the policy `existing` holds. A change is refused, 503
     `rollout_incomplete`, until every live replica runs FACET_GROUPING_MIGRATION: a
     replica below it rewrites the registry row without the column, which reads `allow`
