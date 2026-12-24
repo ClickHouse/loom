@@ -1597,3 +1597,37 @@ async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
     )
     # Erased by hand: the saga covers only what it retired wholly.
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_a_mirror_an_entry_claimed_during_the_removal_is_kept(tmp_path, monkeypatch) -> None:
+    """An add registers over the mirror while the removal waits for its claim: the removal
+    reads the registry under the claim and finds it, and a refresh that fails removes
+    nothing."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_repos_root", str(tmp_path))
+    mirror = tmp_path / "shared.git"
+    mirror.mkdir()
+    mine = SimpleNamespace(
+        org=ORG, namespace="code-a", git_dir=str(mirror), label="a", source="registry"
+    )
+    newer = SimpleNamespace(
+        org=ORG, namespace="code-b", git_dir=str(mirror), label="b", source="registry"
+    )
+    listed = [mine]
+    monkeypatch.setattr(repos, "configured_repos", lambda: list(listed))
+
+    async def _the_add_lands() -> bool:
+        listed.append(newer)
+        return True
+
+    monkeypatch.setattr(reg, "read_registry", _the_add_lands)
+    assert await admin._remove_mirror(mine) is False and mirror.exists()
+
+    async def _unread() -> bool:
+        return False
+
+    listed[:] = [mine]
+    monkeypatch.setattr(reg, "read_registry", _unread)
+    assert await admin._remove_mirror(mine) is False and mirror.exists()

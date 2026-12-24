@@ -2140,11 +2140,21 @@ async def _finish_retirement(
 
 async def _remove_mirror(cfg: Any) -> bool:
     """Remove a retired entry's mirror when no listed entry uses it, after its erasure is
-    registered."""
+    registered. The directory claim an add takes (`_directories_held`) is held from the
+    registry refresh to the delete, so an entry added over the mirror meanwhile is seen or
+    waits; when the claim or the refresh fails the sweep removes it later."""
     from server.code.app.index import retire
     from server.code.domain.index.repos import configured_repos
 
-    return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
+    try:
+        async with code_directories_change():
+            if not await reg.read_registry():
+                return False
+            return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
+    except LoomServerError as e:
+        if not _of_a_claim(e):
+            raise
+        return False
 
 
 def inherited_rules(src: code_repos.RepoConfig) -> IndexingRules:
