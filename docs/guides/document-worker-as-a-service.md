@@ -136,7 +136,10 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
 
 - After a turn that ended, the next claim follows at once. When nothing is due the
   worker waits what the claim answered, `poll_seconds` at most. A turn that a rate limit
-  of Loom ended is followed by the wait that answer asked, `poll_seconds` at most.
+  of Loom ended is followed by the wait that answer asked, `poll_seconds` at most. A
+  turn that a mapping's `pacing` ended, its next request allowed to start only past the
+  turn's end, is followed by a wait until that request may start, `poll_seconds` at
+  most.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
@@ -385,10 +388,11 @@ loom-source-sync qualify --live --profile /etc/loom-source-sync/profiles/docs.js
 
 Both stages first build the profile's reader class over each recorded epoch with the
 `transport`, `resolve` and `paced` [a reader class
-takes](#1-write-a-profile-and-print-its-digest): the recording answers every request, and
-no delay or pace between requests is waited. The profile the class is given sends through the
-recording too, so a reader that sends its credential through the profile's `upstream`
-reaches no origin. `--live` then reads the upstream with the reader the worker runs.
+takes](#1-write-a-profile-and-print-its-digest): the recording answers every request,
+and no delay or pace between requests is waited. The profile the class is given sends
+through the recording too, so a reader that sends its credential through the profile's
+`upstream` reaches no origin. `--live` then reads the upstream with the reader the
+worker runs.
 
 The profile is read as the source it will serve. A reader that serves only the
 namespaces and items its profile names, as the `table` reader does, needs them named as

@@ -208,14 +208,15 @@ async def test_a_request_ends_its_own_timeout_after_its_wait() -> None:
 async def test_a_start_at_or_past_the_deadline_spends_the_step_at_once() -> None:
     """Fails when a request that may start only at or past the deadline is waited for,
     holding the worker idle until the deadline, or ends as anything but `StepSpent`,
-    which the turn reads as its time spent and every other caller as a `timeout`."""
+    which the turn reads as its time spent and every other caller as a `timeout`, or
+    when it does not say how long until that request may start."""
     clock = _Clock()
     spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
     assert await spacing.slot(101.0) == 101.0
     for deadline in (101.0, 102.0):
         with pytest.raises(StepSpent) as spent:
             await spacing.slot(deadline)
-        assert spent.value.code == "timeout"
+        assert (spent.value.code, spent.value.wait_s) == ("timeout", 2.0)
     assert clock.t == 100.0 and clock.waits == []
 
 

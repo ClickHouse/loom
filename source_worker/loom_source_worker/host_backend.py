@@ -126,11 +126,10 @@ class HostBackend:
         """The bound mapping as the conformance harness qualifies it: over a recorded
         epoch, a reader of the mapping and its live operations, which call the
         recording's tools with no delay between them, the reader bound to the container
-        item the recording lists;
-        live, the reader `bind` answers and operations that call the bound connection
-        at the pace of that reader. A host's turn runs on a person's connection, so its
-        credential mode is `connected`. None for a mapping with no `conformance`
-        block."""
+        item the recording lists; live, the reader `bind` answers and operations that
+        call the bound connection at the pace of that reader. A host's turn runs on a
+        person's connection, so its credential mode is `connected`. None for a mapping
+        with no `conformance` block."""
         mapping = self._mappings.get(binding.profile_digest)
         if mapping is None or mapping.conformance is None:
             return None

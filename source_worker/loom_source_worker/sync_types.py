@@ -57,10 +57,12 @@ class StepSpent(ReaderError):
     """The reader's own pace lets its next request start only at or past the step's
     deadline, so it sends none. No request is in flight: the turn reads it as its time
     spent, as when its share answers `budget.Step.SPENT`, and ends the step at once.
-    Anything else reads it as a `timeout`."""
+    `wait_s` is how long until the pace lets that request start. Anything else reads it
+    as a `timeout`."""
 
-    def __init__(self) -> None:
+    def __init__(self, wait_s: float) -> None:
         super().__init__("timeout")
+        self.wait_s = wait_s
 
 
 @dataclass(frozen=True)

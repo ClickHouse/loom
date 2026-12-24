@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +22,11 @@ import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
 from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
+from loom_source_worker.readers.http_mapped import HttpSite
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
-from mapped_fakes import HTTP_MAPPING, ORIGIN, tool_call
+from mapped_fakes import HTTP_MAPPING, ORIGIN, Clock, Origin, PagesApi, profile, tool_call
 from turn_fakes import Loom, Pages, over_http, refusal
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
@@ -345,6 +347,51 @@ async def test_a_turn_the_server_paced_is_followed_by_a_wait(
     assert [name for name, _ in served.ops] == ["claim", "stored", "commit"]
     assert (served.sent("commit")[0]["done"], served.sent("commit")[0]["error"]) == (True, "")
     assert waits.asked == [waited]
+
+
+async def test_a_turn_the_reader_pace_ended_is_followed_by_a_wait_for_that_pace() -> None:
+    """Fails when a turn whose mapping's pacing lets its next request start only past the
+    turn's end is followed by a claim at once: each claim would end at its first request
+    with nothing sent, in a burst of claims and commits until the pacing allows one."""
+    clock = Clock()
+    site = Origin(PagesApi(["a", "b"]))
+    # One request every 200 s, longer than a turn's 150 s, and a full listing as the
+    # claim's source reads.
+    raw = copy.deepcopy(HTTP_MAPPING)
+    raw["pacing"] = {"requests_per_second": 0.005}
+    raw["list"]["changed_since"] = False
+    raw["list"]["http"]["query"] = {"token": {"$value": "cursor"}}
+    held = profile("http_mapped", raw)
+    sites = {"http_mapped": partial(HttpSite, **site.options(clock=clock, sleep=clock.sleep))}
+    backend = ServiceBackend([held], sites)
+    loom = Loom(reader="http_mapped", digest=held.digest, due=2)
+    loom.turn_ends_in_s = sync.COMMIT_RESERVE_S + 150
+    waits = _Waits(stop_after=2)
+    try:
+        await serve(
+            loom,
+            backend,
+            readers=backend.readers,
+            digests=backend.digests,
+            limits=SyncLimits(),
+            poll_seconds=3600,
+            stop=asyncio.Event(),
+            wait=waits,
+            jitter=lambda: 0.0,
+        )
+    finally:
+        await backend.aclose()
+
+    # The first turn lists a page and cannot fetch; the second cannot list. Each claim
+    # is followed by the wait the pacing asks, not by another claim.
+    assert [name for name, _ in loom.ops if name in ("claim", "commit")] == [
+        "claim",
+        "commit",
+        "claim",
+        "commit",
+    ]
+    assert [commit["listing"] for commit in loom.sent("commit")] == ["partial", "partial"]
+    assert waits.asked == [200.0, 200.0] and site.targets() == ["/v1/pages"]
 
 
 @pytest.mark.parametrize(

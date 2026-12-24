@@ -35,7 +35,10 @@ the share allow each call after the first as a step too; any other sends the res
 own pace. The exchanges with the server renew the share when it is due, and `renew` does
 when none is; a server that answers no share leaves the steps unpaced. A renewal the
 server does not answer, from a build without the op or over its rate limit, is a wait and
-never ends the turn.
+never ends the turn. A reader whose own pace lets its next request start only past the
+turn's deadline ends the turn `partial` at once (`sync_types.StepSpent`), and the report
+asks for a wait until that pace lets the request start, POLL_INTERVAL_S at most, before
+the next claim.
 
 A reader whose upstream answers that an upstream admin turned its API off ends the turn
 `upstream_disabled`, with what the mapping says that admin does to turn it on again,
@@ -72,6 +75,7 @@ import gzip
 import hashlib
 import json
 import logging
+import math
 import random
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
@@ -205,7 +209,7 @@ class TurnReport:
 
     outcome: str
     # Seconds until the next claim is worth sending; 0 after a turn, unless the server
-    # paced it.
+    # paced it or the reader's pace cut it short.
     retry_after_s: int = 0
     # With `none`: the caller's sources that wait for a person, as the claim named them.
     attention: list[dict[str, str]] = field(default_factory=list)
@@ -264,10 +268,14 @@ class _Live:
             raise
 
     async def call[T](self, send: Callable[[], Awaitable[T]]) -> T:
-        """`send`'s answer, sent once the share allows the step."""
+        """`send`'s answer, sent once the share allows the step. A reader's pace that
+        lets the call start only past its deadline raises TimeoutError, as the share's
+        does: the check ran out of time, and the upstream was not asked."""
         await self.step()
         try:
             return await send()
+        except StepSpent:
+            raise TimeoutError from None
         except ReaderError as e:
             if e.code == "rate_limited":
                 self.ended = e
@@ -505,6 +513,9 @@ class _Turn:
         # commit says so, and only such a listing clears a held retirement or the mark
         # of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
+        # How long until the reader's pace lets the request it did not send start, once
+        # that pace ended a step (`StepSpent`).
+        self._pace_wait_s = 0.0
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -624,6 +635,10 @@ class _Turn:
                 self.pacer.report(e.observation)
         except LoomError:
             error = "internal"
+        if listing == "partial" and not paced:
+            # A partial turn is due again at once, and one claimed before the reader's
+            # pace lets its next request start would end at that request.
+            paced = min(math.ceil(self._pace_wait_s), POLL_INTERVAL_S)
         try:
             await self._commit(done=True, listing=listing, error=error, disabled_action=action)
         except ClaimLost:
@@ -991,10 +1006,11 @@ class _Turn:
         than being due again at once to be cut at the same request. A reader's
         `StepSpent` raises `_Spent` whether or not a commit landed: its pace left its
         next request no time and no request is in flight, as when the share has no step
-        left."""
+        left. The turn then waits for that pace before the next claim (`run`)."""
         try:
             yield
         except StepSpent as e:
+            self._pace_wait_s = e.wait_s
             raise _Spent from e
         except ReaderError as e:
             # A commit that failed ended the turn, so each one counted has landed.

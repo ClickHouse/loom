@@ -310,7 +310,7 @@ async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_o
     """Fails when a request that opens the session or lists its tools is spaced against
     no deadline: it would be sent past the step's deadline, or wait for it and end the
     turn with `timeout` as its error and a back-off, instead of ending it `partial` at
-    once."""
+    once and asking the worker to wait for that request's start before its next claim."""
     clock = _Clock()
     started = clock.t = asyncio.get_running_loop().time()
 
@@ -330,6 +330,9 @@ async def test_a_tool_listing_the_pace_puts_past_the_deadline_ends_the_turn_at_o
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
     assert tools.methods == ["initialize", "notifications/initialized"]
     assert clock.t == pytest.approx(started + 1.25)
+    # The listing may start 1.25 s later: without the wait, the next claim would end at
+    # the same request, with nothing sent.
+    assert report.retry_after_s == 2
 
 
 def _followed() -> dict[str, Any]:

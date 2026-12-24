@@ -85,11 +85,11 @@ class Spacing:
     async def slot(self, deadline: float) -> float:
         """Wait until the next request may start, and answer when it ends: `timeout_s`
         after it starts, never past `deadline`. A request whose wait would reach
-        `deadline` raises `StepSpent` at once, with no wait."""
+        `deadline` raises `StepSpent` with that wait at once, and does not wait."""
         now = self._clock()
         if self._next > now:
             if self._next >= deadline:
-                raise StepSpent
+                raise StepSpent(self._next - now)
             await self._sleep(self._next - now)
             now = self._clock()
         self._next = now + self._interval_s

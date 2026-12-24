@@ -13,7 +13,11 @@ from typing import Any
 
 import httpx
 import pytest
+from loom_source_worker import sync
+from loom_source_worker.conformance import criteria, harness
 from loom_source_worker.conformance.fake_upstream import Faults, HttpAnswer, Recorded, http_key
+from loom_source_worker.conformance.fixtures import Expect, FixtureSet, Manifest
+from loom_source_worker.conformance.spec import Conformance
 from loom_source_worker.mapping import HttpCall, ToolCall, load
 from loom_source_worker.readers.http_mapped import HttpBinder, HttpSite
 from loom_source_worker.readers.mcp_mapped import McpSite
@@ -258,8 +262,9 @@ async def test_the_mapping_pacing_spaces_every_call_of_every_reader() -> None:
 
 async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() -> None:
     """Fails when a turn whose next call the mapping's pacing allows only past its
-    deadline waits for the deadline, holding the worker idle, or ends with `timeout`
-    though no request was in flight."""
+    deadline waits for the deadline, holding the worker idle, ends with `timeout`
+    though no request was in flight, or does not ask the worker to wait for that call
+    before its next claim, the poll interval at most."""
     clock = Clock()
     started = clock.t
     site = Origin(PagesApi(["a", "b"]))
@@ -271,7 +276,36 @@ async def test_a_call_the_pace_puts_past_the_deadline_ends_the_turn_at_once() ->
     report = await _turn(_Server(), _Backend(reader), clock=clock)
 
     assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.retry_after_s == sync.POLL_INTERVAL_S
     assert site.targets() == ["/v1/pages"] and clock.t == started
+
+
+async def test_a_live_check_the_pace_leaves_no_time_fails_by_its_deadline() -> None:
+    """Fails when a live check whose next request the mapping's pacing allows only past
+    the check's deadline fails `reader:timeout`, which reads as an upstream that timed
+    out: the upstream was not asked, and the check ran out of time."""
+    clock = Clock()
+    site = Origin(PagesApi(["a", "b", "c"]))
+    raw = _mapping(pacing={"requests_per_second": 0.001})
+    held = HttpSite(profile("http_mapped", raw), **site.options(clock=clock, sleep=clock.sleep))
+
+    async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+        return held.reader(bound_to("http_mapped", raw))
+
+    async def step() -> None:
+        pass
+
+    subject = harness.Subject(
+        spec_digest="a" * 64,
+        conformance=Conformance(words=("listing",)),
+        make_reader=make_reader,
+        credential_mode="service",
+    )
+    fixtures = FixtureSet("pages", Manifest(version=1, transport="http", expect=Expect()), ())
+    bench = criteria.Bench(sync._Live(step).subject(subject), fixtures, clock.t + 30)
+
+    assert await harness._checked(criteria.CRITERIA["listing"].live, bench) == "deadline"
+    assert site.targets() == ["/v1/pages"]
 
 
 async def test_a_recording_is_replayed_with_no_wait_for_the_pace() -> None:
