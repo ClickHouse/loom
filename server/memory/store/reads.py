@@ -1055,6 +1055,10 @@ _GUIDANCE_COLUMNS = (
     # Who made the pin and the attestation (`protection.is_protected`).
     "pinned_by",
     "verified_via",
+    # What the caller's label condition tests on a parked page's row (`label_scope.admits`).
+    "label_set_id",
+    "reach_removed",
+    "input_namespaces",
 )
 
 

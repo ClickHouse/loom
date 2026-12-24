@@ -85,10 +85,11 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
         update["tags"] = list(row.tags)
     out = h.model_copy(update=update)
     # the canonical entered the pool through no leg's WHERE: give it its own tags,
-    # identity and content hash, not the duplicate's that `model_copy` carried over
+    # identity, namespace and content hash, not the duplicate's that `model_copy` carried over
     try:
         out._row_tags = row.tags
         out._row_identity = (row.agent, row.user_id, row.session_id)
+        out._row_namespace = row.namespace
         out._row_content_sha256 = row.content_sha256
     except Exception:  # noqa: BLE001 — a foreign hit type stays as it is
         pass

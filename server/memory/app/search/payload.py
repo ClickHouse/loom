@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -713,13 +713,15 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
-    oldest link whose evidence row the request's scope admits. Two keyed reads."""
+    oldest link whose evidence row the request's scope admits. Two keyed reads. A labelled
+    row is named by the shadow it is stored in, and read under its target's scope, which
+    admits only the label sets the request holds there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
     in_scope = scope_and(request_scope(), params)
     by_key, by_id, _ = memory_terms(hits, input, params)
-    held = await label_scope.scope(input.org, namespaces)
+    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in namespaces}))
     # No FINAL on either read. A link is written once per (memory_key, evidence_id) and an
     # evidence row's id is minted per insert, so there is nothing for FINAL to collapse except
     # a tombstone re-insert; FINAL still merges every selected granule across parts and reads

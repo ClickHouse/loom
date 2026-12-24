@@ -2,16 +2,19 @@
 derived shadow with its label, served under the target's name only to a reader of every
 namespace it came from, read back by a follow-up call that names the target, named
 `<target>~derived` by no answer of HTTP or MCP, and its document's hits carry the audience
-label `labelled` (docs/architecture/security.md#result-labels). A later write that read or
-cites it carries its label on; a citation spelled with the shadow's name is refused; a
-parked page withholds it once its reader loses one of the namespaces it came from; another
-org with the same names reads none of it; a key the target holds locked takes no labelled
-write; `memory.copy_to` and `memory.cross_promote` refuse to copy it into another
-namespace, whose reads check no label; and `memory.promote` refuses to copy it to the
-shared layer, which carries no label (docs/architecture/labels.md).
+label `labelled` (docs/architecture/security.md#result-labels). A later write that read,
+searched or cites it carries its label on; a citation spelled with the shadow's name is
+refused; a parked page withholds it from a reader who does not hold one of the namespaces
+it came from, whether that reader lost one or sent another's handle; another org with the
+same names reads none of it; a key the target holds locked takes no labelled write;
+`memory.copy_to` and `memory.cross_promote` refuse to copy it into another namespace, whose
+reads check no label; and `memory.promote` refuses to copy it to the shared layer, which
+carries no label (docs/architecture/labels.md).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
-stored skip under the Postgres authority, whose heads live in Postgres.
+stored skip under the Postgres authority, whose heads live in Postgres. The search and
+parked page cases skip on a server that does not check bearers, where a run records none
+of its reads.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
 
 SHADOW = "~derived"
 VALUE = "The r1 incident review names three follow-ups for the platform team."
@@ -132,14 +135,14 @@ def _stored(ch_client: Any, org: str, ns: str, key: str) -> list[tuple[Any, ...]
     )
 
 
-def _summary(w: World) -> tuple[str, str]:
-    """Bot x reads `r1` under a run and writes `summary` into `c` under it: the row is
-    stored apart, labelled `[r1]`. Returns the bot's token and the run."""
+def _summary(w: World, value: str = VALUE) -> tuple[str, str]:
+    """Bot x reads `r1` under a run and writes `summary` (`value`) into `c` under it: the
+    row is stored apart, labelled `[r1]`. Returns the bot's token and the run."""
     x = w.token(w.r1, w.c, w.d, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
     w.set(x, w.r1, "incident")
     run = w.begin(x, "x")
     assert w.get(x, w.r1, "incident", run)["found"] is True
-    out = w.set(x, w.c, "summary", run)
+    out = w.set(x, w.c, "summary", run, value=value)
     assert (out["label_checked"], out["input_namespaces"]) == (True, [w.r1]), out
     return x, run
 
@@ -186,6 +189,100 @@ def test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both(
     if not _postgres(w.base):
         [(_, set_id, _)] = _stored(ch_client, w.org, w.r1, "own")
         assert set_id == 0
+
+
+def _recorded(w: World) -> None:
+    """A run records what it read only on a server that checks bearers
+    (`run_reads.recorded_writer`); CI names these cases in its auth-on steps."""
+    if not auth_on_sync(w.base):
+        pytest.skip("a run records what it read only where the server checks bearers")
+
+
+# A ticket number the labelled row holds: memory.ask's identifier lookup reads the row
+# for it, and its ranked search can serve the row too.
+TICKET = "117831"
+_ASKED = {"query": TICKET, "llm_cache": False}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("op", ["memory.search", "memory.search_trace", "memory.ask"])
+def test_a_search_that_serves_a_labelled_row_labels_its_runs_next_write(
+    world: World, op: str
+) -> None:
+    """A bot's search of the target serves the row stored in its shadow, and the run it
+    searched under records the row's label: the run's next write, into another namespace,
+    is labelled with the namespace the row came from. memory.ask is asked for a ticket
+    number the row holds, which its identifier lookup reads and its ranked search can
+    serve too: the run records the row's label whichever of them serves it."""
+    w = world
+    _recorded(w)
+    x, _ = _summary(w, f"{VALUE} It is tracked as ticket {TICKET}.")
+    run = w.begin(x, "x")
+    asked = _ASKED if op == "memory.ask" else {"query": "incident review follow-ups"}
+
+    def served() -> bool:
+        out = w.ok(x, op, {"namespace": w.c, **asked}, run)
+        return any(h.get("memory_key") == "summary" for h in out.get("results", []))
+
+    wait_until(served, max_wait=60.0, description=f"{op} serves the labelled row")
+    out = w.set(x, w.d, "after-search", run, value="The platform team owns the follow-ups.")
+    assert w.r1 in out["input_namespaces"], out
+
+
+# A memory search whose first page holds the target's own rows and whose tail holds the
+# labelled one, which says more than the question.
+PAGED = "incident review follow-ups"
+
+
+@pytest.mark.slow
+def test_a_parked_memory_page_serves_a_labelled_row_only_to_a_reader_of_its_label(
+    world: World,
+) -> None:
+    """A reader of `c` and `r1` pages a search of `c` whose tail holds the row labelled
+    `[r1]`. A reader of `c` alone who sends the page's handle is served the rest of the
+    tail and none of that row; the reader of both is served it, and the run it read the
+    page under records its label."""
+    w = world
+    _recorded(w)
+    _summary(w)
+    plain = w.token(w.c)
+    for name in ("alpha", "bravo", "charlie"):
+        w.set(plain, w.c, f"plain-{name}", value=f"{PAGED}: {name}")
+    reader = w.token(w.c, w.r1, w.d, subject=f"sa:a-{uuid.uuid4().hex[:6]}")
+    other = w.token(w.c, role="viewer")
+    body: dict[str, Any] = {"namespace": w.c, "query": PAGED, "min_similarity": 0}
+
+    def keys(out: dict[str, Any]) -> list[str]:
+        return [str(h.get("memory_key")) for h in out.get("results", [])]
+
+    plains = {f"plain-{name}" for name in ("alpha", "bravo", "charlie")}
+
+    def ranked() -> list[str] | None:
+        order = keys(w.ok(reader, "memory.search", {**body, "top_k": 20}))
+        return order if {"summary", *plains} <= set(order) else None
+
+    order = wait_until(ranked, max_wait=60.0, description="every row is searchable")
+    assert order is not None and order.index("summary") >= 2, order
+    first = w.ok(reader, "memory.search", {**body, "top_k": 2, "paging": True})
+    assert "summary" not in keys(first) and first.get("next_page"), first
+    page = {**body, "top_k": 20, "page": first["next_page"]}
+
+    def read(token: str, run: str = "") -> dict[str, Any] | None:
+        # The tail is parked by an insert a read just after it may not find yet.
+        out = w.ok(token, "memory.search", page, run)
+        return None if out.get("abstain_code") == "page_expired" else out
+
+    withheld = wait_until(lambda: read(other), max_wait=30.0, description="the page is parked")
+    assert withheld is not None and "summary" not in keys(withheld), withheld
+    # The plain rows the first page left out are in the tail, which the reader of c alone
+    # is served.
+    rest = plains - set(keys(first))
+    assert rest and rest <= set(keys(withheld)), (keys(first), withheld)
+    run = w.begin(reader, "x")
+    served = read(reader, run)
+    assert served is not None and "summary" in keys(served), served
+    out = w.set(reader, w.d, "after-page", run, value="The platform team owns the follow-ups.")
+    assert w.r1 in out["input_namespaces"], out
 
 
 @pytest.mark.slow
