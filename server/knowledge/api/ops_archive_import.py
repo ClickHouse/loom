@@ -22,6 +22,7 @@ knowledge_source_import_archive = Operation(
     idempotent=False,
     required_role=Role.ADMIN,
     audit=False,
+    destructive=True,  # an undo retires the documents a job wrote, which its name does not say
     refused_instead=(
         "Only a namespace admin imports a chat archive into a source, over HTTP or an SDK."
     ),

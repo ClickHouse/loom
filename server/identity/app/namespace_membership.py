@@ -337,8 +337,9 @@ async def _join(
     if gated:
         # Every admin by grant is counted on a restricted namespace too: each decides there on
         # a token whose own role is admin, an org or platform admin's sign-in or one an
-        # operator mints in their name, and which sign-ins carry org admin is not all stored
-        # (an org sign-in connection's admin group gives it). Their email says which token.
+        # operator mints in their name, and the server does not store every sign-in that
+        # carries org admin (an org sign-in connection's admin group gives it). Their email
+        # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
             # A request no namespace admin can decide waits on the org's admins, but no org

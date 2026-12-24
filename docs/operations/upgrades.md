@@ -212,12 +212,12 @@ a claim holds only what a pod derives again from the remotes and ClickHouse
 ## The stub index on memory_embeddings
 
 Migration 173 adds a minmax index on `memory_embeddings.embedding_dim` and builds it for
-the parts the table already has, so the `embedding_worker`'s stub read skips every granule
-whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query condition
-cache off, the read otherwise takes the column of the whole table on every pass. From 26.12
-the cache skips those granules on a repeated pass over unchanged parts, and the index
-covers what the cache does not: the first pass after a restart, every part written or
-merged since the last pass, and entries the cache has evicted.
+the parts the table already has, so the `embedding_worker`'s scan for stubs skips every
+granule whose rows all carry a vector. Below ClickHouse 26.12, where Loom turns the query
+condition cache off, the read otherwise takes the column of the whole table on every pass.
+From 26.12 the cache skips those granules on a repeated pass over unchanged parts, and the
+index covers what the cache does not: the first pass after a restart, every part written
+or merged since the last pass, and entries the cache has evicted.
 
 The build reads the two-byte `embedding_dim` column of each part and rewrites no column.
 On 50 million rows in five parts of 10 million, with the data in memory, it took about 3 s
@@ -909,6 +909,21 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    replica resolves an edge's far end by row id, and drops it when the row's id follows
    `upstream_id`.
 
+## Tracker bindings on Loom's store
+
+Migration 400 adds `qa_sources.store` and `qa_sources.store_spec`, which a
+[tracker binding on Loom's store](../features/tracker/loom-store.md) needs, and the
+materialized `documents.host_document_id` and `documents.host_created_at` columns, which
+fill on merge. An older replica reads every registry row as an external source and leaves a
+row with no host out of its snapshot. So `tracker.source.add` with `store: loom` answers
+503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, until every live replica
+runs migration 400 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 788).
+
+Before a rollback below this release, remove each binding on Loom's store with
+`tracker.source.remove` while this release serves. An older build drops its row from the
+registry snapshot, so its tracker namespaces read as unconfigured there, and that build
+cannot remove it. The columns the migration adds stay, and an older build ignores them.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
@@ -1172,6 +1187,21 @@ write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabe
 whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
 Do not roll back below migration 350 once a labelled row is stored: a build before it
 reads a shadow as an ordinary namespace.
+
+## Person entries and people's writes
+
+A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
+`namespace.register` takes `label_person_writes`
+([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
+follow from builds that predate them:
+
+- Turn `label_person_writes` on only once every replica runs this release. An older
+  replica ignores the setting and stores a person's write in that namespace without what
+  their run read.
+- Once every replica runs this release, run again each user erasure that ran during the
+  rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
+  a label set that holds the user's entry in a bot's form, and its census does not count
+  that set.
 
 ## The speaker erasure request
 

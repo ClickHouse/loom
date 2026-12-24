@@ -2997,6 +2997,13 @@ ClickHouse under either authority; then:
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
+   Before its first send a pass reads the privacy removal records in state `purged` at
+   the addresses it claimed. A delivery whose row carries the document id such a record
+   names, or a version older than the moment the record entered `purged`, is not sent:
+   the worker parks it with the `last_error`
+   `not published: a purged privacy removal at its address`.
+   A pass that cannot read the records sends nothing, releases its claims and fails;
+   the next pass claims them again.
    A second copy collapses into the first (`ReplacingMergeTree(version)`), and a
    repeated retirement retires nothing more.
 
@@ -3046,7 +3053,13 @@ refused as a write is, and the erasure's census counts that row. After a Postgre
 `loom reconcile --restored postgres --point <time> --apply` deletes the head, live or
 deleted, of each document whose privacy removal record reads `purged`, with the
 deliveries of its address and its source's content key, and the reconcile of a
-ClickHouse restore does not publish such a head. A head is such a document's when it
+ClickHouse restore does not publish such a head.
+No publication sends a delivery of such a document: the delivery worker and the
+publication of that reconcile park it (item 3 above). The read of the records is
+sequentially consistent, which on a self-hosted replicated ClickHouse holds only while
+every Loom process reads one replica
+([read-your-writes](clickhouse.md#read-your-writes)).
+A head is such a document's when it
 carries the document id the record names, or when it was committed before the record
 entered `purged` and ClickHouse holds no row of the address at or above its version:
 the record names the id of the text it removed, and a restore can bring back the head

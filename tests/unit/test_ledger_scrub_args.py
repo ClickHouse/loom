@@ -464,9 +464,10 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "memory.get memory.set memory.pin memory.get_by_id memory_schema.register "
         "memory_schema.propose memory_schema.approve knowledge.source.worker.claim "
         "knowledge.source.worker.commit knowledge.source.worker.put "
-        "knowledge.source.push_configure knowledge.source.push_status "
-        "knowledge.source.push_confirm decision.review namespace.join namespace.register_ontology "
-        "code.scip_status code.paths_status memory.user_corrections.accept",
+        "knowledge.source.worker.put_identities knowledge.source.push_configure "
+        "knowledge.source.push_status knowledge.source.push_confirm decision.review "
+        "namespace.join namespace.register_ontology code.scip_status code.paths_status "
+        "memory.user_corrections.accept",
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (

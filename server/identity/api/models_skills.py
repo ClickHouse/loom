@@ -698,7 +698,7 @@ class SkillDeleteOutput(BaseModel):
     text_removed: bool
 
 
-class SkillReviewInput(PerItemInput, AudienceInput):
+class SkillReviewInput(BaseModel):
     """Approve another person's draft or publish your draft after an administrator approved it.
 
     A writer's approval records their review. An administrator's approval also lets
@@ -717,7 +717,7 @@ class SkillReviewInput(PerItemInput, AudienceInput):
     action: Literal["approve", "publish"]
 
 
-class SkillReviewOutput(AudienceEcho):
+class SkillReviewOutput(BaseModel):
     # The revision reviewed.
     revision: int
     # Whether an administrator approved this revision.
