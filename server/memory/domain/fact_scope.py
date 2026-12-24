@@ -388,6 +388,15 @@ def scope_tags(label: str, extra_tags: Iterable[str]) -> list[str]:
     return ["scope:branch"] if named else ["scope:session"]
 
 
+def _missing_of_branch(branch: str, repo: str) -> tuple[str, str]:
+    """What a save for a branch lacks of its `branch` and `repo`, and the tags that name it."""
+    if branch:
+        return "repository", "the tag `repo:<id>`"
+    if repo:
+        return "branch", "the tag `branch:<name>`"
+    return "branch and repository", "the tags `branch:<name>` and `repo:<id>`"
+
+
 def said_tags(
     tags: Iterable[str],
     *,
@@ -400,13 +409,14 @@ def said_tags(
     memory_key: str,
 ) -> list[str]:
     """`tags` with what a direct save's `stage` and `only_for` say. `session` is the
-    session the save names; `lineage`, `branch` and `repo` are the request's line as
-    `request_repo` parses it, "" for what is not named. A save for a branch the request does
-    not name takes the one its own `branch:` tag names (`tagged_branch`), and with no branch
-    or repository it is kept for the session, as a captured branch fact is (`scope_tags`). A
-    branch save keeps no other `repo:` tag: `in_line` serves a branch row in every repository
-    its tags name. Refuses an `only_for` the call names no line for, and one that a scope tag
-    in `tags` contradicts; the refusal names `memory_key`, the entry of a batch it is about."""
+    session the save names, `lineage` and `branch` are the request's as `request_repo` parses
+    them, and `repo` is the save's (`request_repo.repo_of_save`), "" for what is not named. A
+    save for a branch the request does not name takes the one its own `branch:` tag names
+    (`tagged_branch`), and with no branch or repository it is kept for the session, as a
+    captured branch fact is (`scope_tags`). A branch save keeps no other `repo:` tag:
+    `in_line` serves a branch row in every repository its tags name. Refuses an `only_for` the
+    call names no line for, and one that a scope tag in `tags` contradicts; the refusal names
+    `memory_key`, the entry of a batch it is about."""
     said = [t for t in tags if stage != "decided" or t != PROPOSED_TAG]
     if stage == "undecided":
         said.append(PROPOSED_TAG)
@@ -426,13 +436,19 @@ def said_tags(
         # a `branch:` tag may spell this branch in capitals.
         said = [t for t in said if not t.startswith(REPO_PREFIX) and tagged_branch((t,)) != branch]
     elif only_for == "branch" and "scope:branch" in said:
-        raise unnamed("branch and repository.")
+        what, named_by = _missing_of_branch(branch, repo)
+        raise unnamed(f"{what}: add {named_by}.")
     elif lineage or session:
         line = ["scope:session", LINEAGE_PREFIX + (lineage or ascii_lower(session))]
         read = ("scope:", LINEAGE_PREFIX)
+    elif only_for == "session":
+        raise unnamed("session: pass session_id, and do not save it without only_for.")
     else:
-        what = "session" if only_for == "session" else "branch and repository, and no session"
-        raise unnamed(f"{what}: pass session_id, and do not save it without only_for.")
+        what, named_by = _missing_of_branch(branch, repo)
+        add = ": add" if branch or repo else ", and no session. Add"
+        raise unnamed(
+            f"{what}{add} {named_by}, or pass session_id. Do not save it without only_for."
+        )
     if other := next((t for t in said if t.startswith(read) and t not in line), ""):
         raise ValidationError(
             f"only_for={only_for!r} and the tag {other!r} name different scopes: send one.",
@@ -465,8 +481,8 @@ def without_fallback(tags: Sequence[str], stored: Iterable[str]) -> list[str]:
 
 
 def branch_advisory(tags: Iterable[str], repo: str) -> str:
-    """What a save for a branch advises when it was stored with `tags` for its session, in a
-    call from `repo` ("" = the call named none)."""
+    """What a save for a branch advises when it was stored with `tags` for its session; `repo`
+    is its repository (`request_repo.repo_of_save`; "" = the call named none)."""
     taggable = repo and not tag_value(tags, BRANCH_PREFIX)
     return BRANCH_UNKNOWN_ADVISORY if taggable else BRANCH_UNUSABLE_ADVISORY
 

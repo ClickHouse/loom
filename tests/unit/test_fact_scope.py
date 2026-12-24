@@ -399,9 +399,38 @@ def test_a_branch_advisory_names_the_tag_only_where_it_would_help(
     ("only_for", "tags", "line", "message"),
     [
         ("session", [], NO_LINE, "names no session: pass session_id"),
-        ("branch", [], NO_LINE, "no branch and repository, and no session: pass session_id"),
+        (
+            "branch",
+            [],
+            NO_LINE,
+            r"names no branch and repository, and no session\. Add the tags `branch:<name>` and "
+            r"`repo:<id>`, or pass session_id\. Do not save it without only_for\.$",
+        ),
+        (
+            "branch",
+            ["branch:feat/x"],
+            NO_LINE,
+            r"names no repository: add the tag `repo:<id>`, or pass session_id\. Do not save it",
+        ),
+        (
+            "branch",
+            [],
+            {**NO_LINE, "repo": REPO},
+            r"names no branch: add the tag `branch:<name>`, or pass session_id\. Do not save it",
+        ),
         # Kept for the session, it would say two scopes.
-        ("branch", ["scope:branch"], {**SAVE_LINE, "branch": ""}, "no branch and repository.$"),
+        (
+            "branch",
+            ["scope:branch"],
+            {**SAVE_LINE, "branch": ""},
+            "no branch: add the tag `br.*`.$",
+        ),
+        (
+            "branch",
+            ["scope:branch"],
+            {**SAVE_LINE, "repo": ""},
+            "no repository: add the tag `re.*`.$",
+        ),
     ],
 )
 def test_said_tags_refuses_a_line_the_call_does_not_name(

@@ -551,7 +551,7 @@ the memory as it treats a [captured](./extraction.md) one that is undecided or s
 | --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: a search serves the memory with the label `(undecided)`, never as a rule, and [automatic recall](./search-and-ask.md#memories-kept-for-one-session-branch-or-person) leaves it out. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
 | `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`, else the `X-Loom-Conversation-Id` header                                                                                                                                                                                                              |
-| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header; another `repo:` tag of the save is left out                                                                                                                                   |
+| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header, else of its own `repo:<id>` tag; another `repo:` tag of the save is left out                                                                                                  |
 
 The context a session is given holds a scoped memory only in that session or on that
 branch; `memory.search`, `memory.get` and `memory.list` serve it anywhere,
@@ -564,20 +564,28 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
     only_for=session session_id=s-41
 ```
 
+- **A save for a branch names the branch and its repository** in one of three ways:
+  - **Headers.** The coding plugins send `X-Loom-Repo`, and their hooks `X-Loom-Branch`. A
+    header wins over a tag.
+  - **Tags.** Any other client, or an agent in one, tags the save `branch:<name>` and
+    `repo:<id>` ([an example](../integrations/mcp-clients.md#a-note-for-one-branch)). One
+    `repo:` tag counts; two different ones, or one that holds no repository id, name none.
+  - **A checkout.** [`loom memory set` and `loom call`](../../reference/cli.md#calling-an-operation)
+    send both headers for the branch checked out where they run:
+    `loom memory set oauth-retries "Cap the OAuth retries at 2." only_for=branch`.
 - **A save for a branch nobody named is kept for its session**, and says so in
   `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
-  call has no `X-Loom-Branch` header and no `branch:<name>` tag, the tag names `main` or
-  `master`, or the call has no `X-Loom-Repo` header. To keep the memory for a branch, save
-  it again with the tag `branch:<name>` in a call that sends `X-Loom-Repo`. A text already
-  kept for a branch stays kept for it.
+  call names no branch or no repository, or its tag names `main` or `master`. To keep the
+  memory for a branch, save it again with the tag that is missing. A text already kept for a
+  branch stays kept for it.
 - **A default branch has no memories of its own.** The coding plugins send no branch on it,
   so the tags `branch:main` and `branch:master` count as none, in every repository. The
   server does not know a default branch of another name (`develop`): a memory kept for it is
   stored with no advisory, and no session's recall serves it. Use `only_for: "session"`
   there.
 - **A call that names no session either is refused** with 422 `SCOPE_UNKNOWN`, and nothing
-  is written. Send `session_id`. Do not send the same save without `only_for`: the one-off
-  would apply everywhere.
+  is written. For a branch the message names the tag to add; else send `session_id`. Do not
+  send the same save without `only_for`: the one-off would apply everywhere.
 - **From a coding agent.** The Claude Code plugin's MCP connection sends the repository and
   the conversation it opened with, and no branch, which a `git checkout` would leave out of
   date: the agent adds the tag `branch:<name>`. After a `/clear`, after a `/resume` typed in

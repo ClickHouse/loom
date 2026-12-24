@@ -423,6 +423,32 @@ without a `namespace`. A bound connection answers with `source_basis: "scope"`. 
 that the repository is not indexed means that the header names no repository this token may
 be told of.
 
+### A note for one branch
+
+`only_for: "branch"` keeps a memory to one branch of one repository. Without a plugin the
+connection names neither, so the agent names both in tags:
+
+```json
+{
+  "memory_key": "oauth-retries",
+  "value": "Cap the OAuth retries at 2.",
+  "only_for": "branch",
+  "tags": ["branch:feat/oauth", "repo:3f2a9c1b00"]
+}
+```
+
+On a connection bound with `X-Loom-Code-Scope`, `loom_memory_set` adds the `repo:` tag of
+that repository, so the agent sends the `branch:` tag alone. Elsewhere the id is
+`documents.repo_id` in the repository's row of `code.repos`, or, for a repository Loom does
+not index, the first ten hex digits of the SHA-256 of its `host/owner/name` in lower case:
+
+```bash
+printf %s github.com/acme/api | sha256sum | cut -c1-10
+```
+
+A save that names neither, and no `session_id`, is refused with the tags to add
+([the rules](../memory/writing.md#undecided-or-only-for-this-session-or-branch)).
+
 ## Choosing a toolset
 
 A toolset decides which tools `tools/list` shows, not what is callable. Every op not

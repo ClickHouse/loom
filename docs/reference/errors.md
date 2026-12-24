@@ -1458,7 +1458,7 @@ HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope i
 
 #### `SCOPE_UNKNOWN`
 
-HTTP 422, raised as `server.core.errors.ScopeUnknownError`. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the call names no session to keep it for (the `X-Loom-Lineage` header, `session_id` or the `X-Loom-Conversation-Id`… Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeUnknownError`. 422 — a `memory.set`, `memory.pin` or `memory.bulk_set` entry says `only_for` and the call names no session, nor, for `branch`, a branch and its repository: add the tags `branch:<name>` and… Category `input`, retryable: no.
 
 #### `SECRET_REFUSED`
 

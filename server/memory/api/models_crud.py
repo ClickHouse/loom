@@ -630,9 +630,10 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     )
     # Where it applies: the session the call names (the `X-Loom-Lineage` header, else
     # `session_id`, else `X-Loom-Conversation-Id`) or its branch (`X-Loom-Branch`, else a
-    # `branch:` tag other than main and master, with `X-Loom-Repo`). A call that names no
-    # branch keeps it for the session and says so in `advisories` (`branch_unknown`); one
-    # that names no session either is refused (422 SCOPE_UNKNOWN). Never who can read it.
+    # `branch:` tag other than main and master) of its repository (`X-Loom-Repo`, else a
+    # `repo:<id>` tag). A call that names no branch or no repository keeps it for the session
+    # and says so in `advisories` (`branch_unknown`); one that names no session either is
+    # refused (422 SCOPE_UNKNOWN). Never who can read it.
     only_for: OnlyFor = Field(
         default="",
         description="Keep a one-off ('for now') to this `session` or `branch` (tag "

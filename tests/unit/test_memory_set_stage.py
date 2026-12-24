@@ -164,6 +164,43 @@ async def test_an_agents_save_is_kept_for_the_conversation_or_the_branch_it_tags
     assert out.advisories == ([advisory] if advisory else [])
 
 
+TAGGED = ["branch:feat/x", f"repo:{REPO}"]
+
+
+async def test_a_client_that_sends_no_header_saves_for_a_branch_by_tags(store: MemoryStore) -> None:
+    out = await _set(only_for="branch", tags=["ci", *TAGGED])
+    assert _tags(store) == [*BRANCH, "ci"] and out.advisories == []
+    # With no branch, the advisory names the tag that is missing.
+    session = {"memory_key": "now", "value": "Run CI once.", "session_id": "s-abc"}
+    out = await _set(**session, only_for="branch", tags=TAGGED[1:])
+    assert _tags(store, "now") == [*SESSION, *TAGGED[1:]]
+    assert out.advisories == [fact_scope.BRANCH_UNKNOWN_ADVISORY]
+
+
+@pytest.mark.usefixtures("on_branch")
+async def test_the_repository_a_request_names_outranks_the_saves_tag(store: MemoryStore) -> None:
+    await _set(only_for="branch", tags=["branch:feat/x", "repo:9999999999"])
+    assert _tags(store) == BRANCH
+
+
+@pytest.mark.parametrize(
+    ("tags", "names_no"),
+    [
+        ([*TAGGED, "repo:9999999999"], "repository: add"),
+        (["branch:feat/x", "repo:acme/api"], "repository: add"),
+        (TAGGED[:1], "repository: add"),
+        (TAGGED[1:], "branch: add"),
+        (["branch:main", TAGGED[1]], "branch: add"),
+    ],
+)
+async def test_tags_that_name_no_branch_or_no_repository_are_refused(
+    store: MemoryStore, tags: list[str], names_no: str
+) -> None:
+    with pytest.raises(ScopeUnknownError, match=f"names no {names_no} the tag"):
+        await _set(only_for="branch", tags=tags)
+    assert store.versions == []
+
+
 @pytest.mark.usefixtures("by_mcp", "on_branch")
 async def test_the_line_a_request_names_outranks_its_conversation(store: MemoryStore) -> None:
     set_request_lineage("s-parent")

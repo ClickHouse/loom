@@ -1,13 +1,14 @@
 """Facts of the git checkout a `loom docs`, `loom rename-plan`, `loom lookup`,
-`loom why`, `loom catch-up` or `loom pr decisions` command runs in, read with `git`
-itself, the comparison of a marked repository section with the checkout's copy, and the
-rule a repository reference, read from git or typed, is read by.
+`loom why`, `loom call`, `loom catch-up` or `loom pr decisions` command runs in, read with
+`git` itself, the comparison of a marked repository section with the checkout's copy, and
+the rule a repository reference, read from git or typed, is read by.
 
 Each read answers None or '' where git is missing, slow, or the directory is not a
 checkout: a command then acts as it would outside one."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -363,6 +364,13 @@ def canonical_remote(url: str) -> str:
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
+def repo_id(reference: str) -> str:
+    """The id in the `repo:<id>` tag of the repository `reference` names, as the server derives
+    it: 10 hex of the sha256 of its `canonical_remote`; '' where that is ''."""
+    hosted = canonical_remote(reference)
+    return hashlib.sha256(hosted.encode()).hexdigest()[:10] if hosted else ""
+
+
 def host_and_path(reference: str) -> str:
     """The host and path of a remote URL or a host/owner/name reference: every part of
     its reduction (`_identity_parts`) joined; '' for one that names no host, owner and
@@ -401,6 +409,22 @@ def find(cwd: str | None = None) -> Checkout | None:
     branch = git(["rev-parse", "--abbrev-ref", "HEAD"], root) or ""
     origin = origin_repo(root)
     return Checkout(root, host_and_path(origin), head, branch, origin)
+
+
+def work_line() -> tuple[str, str]:
+    """The repository id and branch of the checkout the command runs in, as the coding
+    plugins name them, so that they recall there what is saved for them
+    (`checkoutRemote` in integrations/claude-code-plugin/lib/loom-client.mjs, `currentBranch`
+    in its line-of-work.mjs): the `upstream` remote's id over `origin`'s, which a fork shares
+    with its upstream. Both '' outside a checkout, on a detached HEAD or a default branch, and
+    for a remote that names no repository."""
+    checkout = find()
+    trunk = trunk_ref(checkout.root).removeprefix("origin/") if checkout else ""
+    if checkout is None or checkout.branch.lower() in {"", "head", "main", "master", trunk.lower()}:
+        return "", ""
+    upstream = git(["config", "--get", "remote.upstream.url"], checkout.root)
+    repo = repo_id(checkout_reference(upstream) if upstream else checkout.origin)
+    return (repo, checkout.branch) if repo else ("", "")
 
 
 def relative_path(checkout: Checkout, path: str, *, cwd: str | None = None) -> str:

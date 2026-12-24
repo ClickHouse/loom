@@ -56,7 +56,7 @@ from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
-from server.memory.domain.request_repo import current_request_repo
+from server.memory.domain.request_repo import repo_of_save
 from server.memory.domain.sensitive_retention import sensitive_retention
 from server.memory.store import protection_gate
 from server.memory.store.conflict_candidates import PinnedHolder
@@ -1054,7 +1054,7 @@ def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) ->
             continue
         tags = settled.get(id(result)) or _stored_held(state, entry.memory_key).tags
         if fact_scope.fact_scope_of(tags) != "branch":
-            result.advisories = [fact_scope.branch_advisory(entry.tags, current_request_repo())]
+            result.advisories = [fact_scope.branch_advisory(entry.tags, repo_of_save(entry.tags))]
 
 
 def _copy_verdict(state: _BulkWriteState, plan: BulkVerdictPlan, step: _Step) -> None:
