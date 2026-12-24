@@ -806,6 +806,10 @@ async def _finish_search_output(
         # Only this pass's hits reach the caller, through the parent that merges them: the
         # page, the trace log, the exposure record and the hints are the parent's.
         return
+    # A consistency retry replaces its parent only with hits. An empty retry is
+    # discarded, so only the parent records this search and its possible gap.
+    if input._pass_depth and not _output.results:
+        return
     if getattr(input, "paging", False) and ctx.page_tail:
         try:
             from server.memory.app import search_pages as _pages

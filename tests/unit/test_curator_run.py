@@ -155,3 +155,70 @@ async def test_choose_needs_a_deliberate_yes(monkeypatch: pytest.MonkeyPatch) ->
         monkeypatch.setattr(sys, "stdin", io.StringIO(answer + "\n"))
         await review.choose(agent, report)
         assert report["items"][0]["selected"] is selected
+
+
+async def test_high_sensitivity_never_fetches_a_value() -> None:
+    call = AsyncMock(return_value={"proposals": [{"sensitivity": "high", "content_sha256": ""}]})
+    notes: list[str] = []
+    assert await review._proposals(SimpleNamespace(call=call), NOW, notes) == []
+    assert notes and "manual review" in notes[0]
+    call.assert_awaited_once()
+
+
+def test_reject_malformed_and_overlapping_plans_before_writing() -> None:
+    row = {
+        "memory_id": "a",
+        "agent": "bot",
+        "version": "123",
+        "memory_key": "first",
+        "content_sha256": "a" * 64,
+        "action": "expire",
+        "reason": "episodic",
+    }
+    merge = {"agent": "bot", "memory_key": "summary", "action": "merge", "reason": "same fact"}
+    with pytest.raises(ValueError, match="Incomplete merge"):
+        review._validate_choices([row, merge])
+    merge["cluster"] = {
+        "cluster_hash": "0" * 64,
+        "canonical_key": "summary",
+        "canonical_value": "data",
+        "members": [row, {**row, "memory_id": "b"}],
+    }
+    with pytest.raises(ValueError, match="twice"):
+        review._validate_choices([row, merge])
+
+
+async def test_bad_answer_does_not_lose_earlier_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = SimpleNamespace(call=AsyncMock(return_value={}))
+    report = {"guide_revision": 1, "notes": []}
+    monkeypatch.setattr(review, "_change", AsyncMock(side_effect=[1, KeyError("status")]))
+    choices = [{"action": "reject", "saved_version": "123"}, {"action": "merge"}]
+    await review._apply(agent, report, choices)
+    assert [r["result"] for r in report["items"]] == ["applied", "check"]
+    assert choices[0]["saved_version"] == "123"
+
+
+async def test_shared_u_prefix_uses_the_registry() -> None:
+    agent = SimpleNamespace(namespace="u-team", call=AsyncMock(return_value={"found": False}))
+    with pytest.raises(ValueError, match="active shared"):
+        await review.run(agent, now=NOW)
+    agent.call.assert_awaited_once_with("namespace.get")
+
+
+async def test_version_can_precede_the_creation_stamp_across_a_second() -> None:
+    row = {
+        "agent": "a",
+        "memory_key": "retry",
+        "memory_id": "id",
+        "created_at": NOW.isoformat(),
+        "version": 34,
+    }
+    first = {
+        "memory_id": "id",
+        "version": 34,
+        "written_at": (NOW - timedelta(milliseconds=1)).isoformat(),
+    }
+    agent = SimpleNamespace(call=AsyncMock(return_value={"rows": [first]}))
+    assert await review._history(agent, row) == [first]
+    first["written_at"] = (NOW + timedelta(seconds=1)).isoformat()
+    assert await review._history(agent, row) == []

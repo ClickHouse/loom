@@ -123,9 +123,10 @@ async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> Non
 
 async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) -> None:
     admin, writer = team
-    value = "The release train leaves on Tuesday at noon."
+    value = "The release train leaves on Tuesday at noon according to src/other.py."
     proposal = await writer.call(
-        "memory.set", {"memory_key": "release", "value": value, "proposed": True}
+        "memory.set",
+        {"memory_key": "release", "value": value, "proposed": True, "files": ["src/trains.py"]},
     )
     await admin.call(
         "memory.proposal_decide",
@@ -161,7 +162,8 @@ async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) 
     receipt = await run(admin, now=datetime.now(UTC), plan=plan, apply=True)
     assert receipt["items"][0]["result"] == "applied", receipt
     assert receipt["primer"]["pinned"] == 5
-    assert (await admin.call("memory.get", {"memory_key": "release"}))["pinned"]
+    saved = await admin.call("memory.get", {"memory_key": "release"})
+    assert saved["pinned"] and saved["files"] == ["src/trains.py"]
     assert not (await admin.call("memory.get", {"memory_key": choice["replace"]["memory_key"]}))[
         "pinned"
     ]

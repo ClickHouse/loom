@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -162,8 +163,10 @@ async def _history(agent: Any, row: Row) -> list[Row]:
         or data.get("next_cursor")
         or history[0]["version"] != row["version"]
         or any(v["memory_id"] != row["memory_id"] or v.get("withheld") for v in history)
+        # The first version is allocated before the row stamps its creation time.
+        # A later oldest version can mean a missing prefix of the history.
         or _time(history[-1]["written_at"]).replace(microsecond=0)
-        != _time(row["created_at"]).replace(microsecond=0)
+        > _time(row["created_at"]).replace(microsecond=0)
     ):
         return []
     return list(history)
@@ -210,9 +213,13 @@ async def _expire(agent: Any, item: Row, preview: bool) -> bool:
     )
 
 
-async def _proposals(agent: Any, now: datetime) -> list[Row]:
+async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
     items = []
+    withheld = 0
     for p in await _pages(agent, "memory.proposals", "proposals"):
+        if p["sensitivity"] == "high" or not p["content_sha256"]:
+            withheld += 1
+            continue
         row = await agent.call("memory.get_by_id", {"memory_id": p["memory_id"]})
         if (
             not row.get("found")
@@ -244,6 +251,8 @@ async def _proposals(agent: Any, now: datetime) -> list[Row]:
         elif now - _time(p["created_at"]) >= GRACE:
             reason = "Waiting at least two weeks. Review the evidence"
         items.append(_item(row, action, reason, passes=p["graded_passes"], fails=p["graded_fails"]))
+    if withheld:
+        notes.append(f"Hidden proposals requiring manual review in Proposals: {withheld}")
     return items
 
 
@@ -405,8 +414,8 @@ async def _set_pin(
         )
         if head.get(k) is not None
     }
-    if files:
-        fields["files"] = list(dict.fromkeys([*head.get("files", []), *files]))
+    # An omitted list lets paths in the text replace explicit file bindings.
+    fields["files"] = list(dict.fromkeys([*head.get("files", []), *(files or [])]))
     result = await agent.call(
         "memory.pin",
         {
@@ -454,9 +463,7 @@ async def _pin(agent: Any, item: Row) -> None:
 async def _convert(agent: Any, item: Row, revision: int) -> int:
     head = await _check(agent, item)
     dest = item["destination"]
-    if not isinstance(dest, dict) or len(dest) != 1:
-        raise ValueError("Choose files, repo or gotcha for this pin")
-    if "gotcha" in dest and isinstance(dest["gotcha"], str):
+    if "gotcha" in dest:
         guide = await agent.call("namespace.guide_get")
         if guide["revision"] != revision:
             raise ValueError("The guide changed")
@@ -475,12 +482,7 @@ async def _convert(agent: Any, item: Row, revision: int) -> int:
             if saved["content"] != content:
                 raise ValueError("Guide write could not be confirmed")
             revision = saved["revision"]
-    elif (
-        "repo" in dest
-        and isinstance(dest["repo"], str)
-        and dest["repo"].startswith("repo:")
-        and len(dest["repo"]) > 5
-    ):
+    elif "repo" in dest:
         result = await agent.call(
             "memory.apply",
             {
@@ -497,11 +499,9 @@ async def _convert(agent: Any, item: Row, revision: int) -> int:
         )
         if not result["applied"] and not result["noop"]:
             raise ValueError("Repository tag refused")
-    elif "files" in dest and isinstance(dest["files"], list) and dest["files"]:
+    else:
         for preview in (True, False):
             await _set_pin(agent, item, head, preview=preview, files=dest["files"])
-    else:
-        raise ValueError("Choose files, repo or gotcha for this pin")
     saved = await agent.call("memory.get", _identity(item))
     if (
         not saved["found"]
@@ -536,7 +536,7 @@ async def _preview(agent: Any, now: datetime, weekly: str | None, questions: boo
             questions,
         ),
     }
-    items = await _proposals(agent, now)
+    items = await _proposals(agent, now, report["notes"])
     opinions = {o["memory_id"]: o for o in (status.get("opinions") or {}).get("items", [])}
     for item in items:
         opinion = opinions.get(item["memory_id"])
@@ -621,6 +621,66 @@ def _validate(plan: Row, report: Row, recover: bool) -> None:
         raise ValueError("The guide changed. Preview again.")
 
 
+def _validate_dest(dest: Row) -> None:
+    if isinstance(dest, dict) and len(dest) == 1:
+        files = dest.get("files")
+        if (
+            isinstance(files, list)
+            and files
+            and all(isinstance(f, str) and f.strip() for f in files)
+        ):
+            return
+        repo = dest.get("repo")
+        if isinstance(repo, str) and repo.startswith("repo:") and repo[5:].strip():
+            return
+        line = dest.get("gotcha")
+        if (
+            isinstance(line, str)
+            and line.strip()
+            and len(line.splitlines()) == 1
+            and line == line.strip()
+        ):
+            return
+    raise ValueError("Choose files, repo or gotcha for each selected pin")
+
+
+def _validate_choices(choices: list[Row]) -> None:
+    """No later step may retire or rewrite a memory an earlier one changed."""
+    seen: set[str] = set()
+    for item in choices:
+        if item["action"] == "convert":
+            _validate_dest(item["destination"])
+        if item["action"] == "merge":
+            cluster = item.get("cluster")
+            if (
+                not isinstance(cluster, dict)
+                or not re.fullmatch("[a-f0-9]{64}", cluster.get("cluster_hash", ""))
+                or not cluster.get("canonical_key")
+                or not cluster.get("canonical_value")
+                or cluster["canonical_key"] != item.get("memory_key")
+                or not item.get("reason")
+                or not isinstance(cluster.get("members"), list)
+                or len(cluster["members"]) < 2
+            ):
+                raise ValueError("Incomplete merge preview")
+            rows = cluster["members"]
+            if any(row.get("value_truncated") for row in rows):
+                raise ValueError("Review the complete cluster in the dashboard")
+        else:
+            rows = [item]
+            if "replace" in item:
+                rows.append(item["replace"])
+            if not item.get("agent") or not item.get("version") or not item.get("reason"):
+                raise ValueError("Incomplete memory preview")
+        for row in rows:
+            mid = row.get("memory_id")
+            if not mid or not row.get("memory_key") or not row.get("content_sha256"):
+                raise ValueError("Incomplete memory preview")
+            if mid in seen:
+                raise ValueError("A memory was selected twice. Choose one action per memory.")
+            seen.add(mid)
+
+
 def _selected(plan: Row, report: Row) -> list[Row]:
     choices = []
     for item in plan["items"]:
@@ -651,8 +711,6 @@ def _selected(plan: Row, report: Row) -> list[Row]:
             raise ValueError("A selected row changed or needs manual review. Preview again.")
         if candidate["action"] == "convert":
             candidate["destination"] = item["destination"]
-        if candidate in choices:
-            raise ValueError("A memory was selected twice")
         candidate["selected"] = True
         choices.append(candidate)
     return choices
@@ -660,8 +718,12 @@ def _selected(plan: Row, report: Row) -> list[Row]:
 
 async def _merge(agent: Any, item: Row) -> None:
     cluster = item["cluster"]
-    if any(m.get("value_truncated") for m in cluster["members"]):
-        raise ValueError("Review the complete cluster in the dashboard")
+    for member in cluster["members"]:
+        head = await agent.call(
+            "memory.get", {**SHARED, "agent": item["agent"], "memory_key": member["memory_key"]}
+        )
+        if not head.get("found") or head["memory_id"] != member["memory_id"] or head["expires_at"]:
+            raise ValueError("A merge member changed or has an expiry")
     result = await agent.call(
         "memory.consolidate_apply", {**SHARED, "agent": item["agent"], "clusters": [cluster]}
     )
@@ -713,13 +775,16 @@ async def _apply(agent: Any, report: Row, choices: list[Row]) -> None:
         try:
             revision = await _change(agent, item, revision)
             item["result"] = "applied"
+        except (KeyError, IndexError, TypeError, AttributeError):
+            item["result"] = "check"
+            item["detail"] = "Incomplete server answer. Check the saved row."
         except (ValueError, LoomError, httpx.HTTPError) as error:
             item["result"] = "check"
             item["detail"] = str(error) if isinstance(error, ValueError) else type(error).__name__
     report["guide_revision"] = revision
     try:
         report["primer"] = (await agent.call("curator.status", {"sections": ["primer"]}))["primer"]
-    except (LoomError, httpx.HTTPError):
+    except (LoomError, httpx.HTTPError, KeyError, IndexError, TypeError, AttributeError):
         report["notes"].append("Could not refresh primer totals after writing")
 
 
@@ -733,10 +798,15 @@ async def run(
     recover: bool = False,
     apply: bool = False,
 ) -> Row:
-    if agent.namespace.startswith(("u-", "col-me-", "personal-")) or agent.namespace in (
-        "",
-        "*",
-        "-",
+    if (
+        re.fullmatch(r"u-.{1,40}-[0-9a-f]{8}(-[2-6]|-[0-9a-f]{8})?", agent.namespace)
+        or agent.namespace.startswith(("col-me-", "personal-"))
+        or agent.namespace
+        in (
+            "",
+            "*",
+            "-",
+        )
     ):
         raise ValueError("Choose a shared memory namespace")
     ns = await agent.call("namespace.get")
@@ -773,6 +843,7 @@ async def run(
             ]
         else:
             choices = _selected(plan, report)
+        _validate_choices(choices)
         if apply:
             await _apply(agent, report, choices)
         else:
