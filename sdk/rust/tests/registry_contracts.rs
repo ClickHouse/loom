@@ -2113,6 +2113,11 @@ fn memory_set_from_messages() {
         "memory.set_from_messages:adopted"
     );
     assert_eq!(
+        encoded["dropped_private"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.set_from_messages:dropped_private"
+    );
+    assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set_from_messages:ignored_args"
@@ -11000,6 +11005,42 @@ fn cost_agent_summary() {
     let value: clickhouse_loom::CostAgentSummaryOutput = serde_json::from_str("{\"rows\":[],\"total_turns\":1,\"total_sessions\":1,\"total_cost_usd\":1.0,\"unpriced_turns\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn session_receipt() {
+    let value: clickhouse_loom::SessionReceiptInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SessionReceiptOutput = serde_json::from_str("{\"session_id\":\"sample\",\"client\":\"sample\",\"repo\":\"sample\",\"branch\":\"sample\",\"first_ts\":\"sample\",\"last_ts\":\"sample\",\"own\":false,\"running\":false,\"empty_reason\":\"sample\",\"cost\":{\"agent_model\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"loom_requests\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"loom_background\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"total\":{\"usd\":1.0,\"input_tokens\":1,\"output_tokens\":1,\"embedding_tokens\":1,\"estimated\":false,\"unpriced_calls\":1},\"partial\":[],\"shared_work_note\":\"sample\"},\"reads\":[],\"totals\":{\"reads\":1,\"memories\":1,\"used\":1,\"likely_used\":1,\"misled\":1,\"no_signal\":1},\"silent\":{\"total\":1,\"by_reason\":{}},\"silent_known\":false,\"coverage\":{\"receipts_on\":false,\"kept_since\":\"sample\",\"truncated\":false,\"starts_before\":false}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "session.receipt:audience"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.receipt:next_cursor"
+    );
+}
+#[test]
+fn session_list() {
+    let value: clickhouse_loom::SessionListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::SessionListOutput =
+        serde_json::from_str("{\"sessions\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "session.list:next_cursor"
+    );
 }
 #[test]
 fn usage_month() {

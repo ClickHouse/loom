@@ -233,7 +233,10 @@ can stop both when it receives Ctrl-C.
   it would show the start's own is probed with the start's credential, and a line whose
   masked root differs is left out, since the start does not know that credential.
   Another process holding the directory stops that start at the preflight: "another
-  process has `<path>` open: Loom Lite is already running there".
+  process has `<path>` open: Loom Lite is already running there". A `loom` command run
+  on that directory meanwhile prints the same reason after `✗ could not start chDB:` on
+  one line and exits as when ClickHouse does not answer, with status 1 for most commands.
+  `loom doctor` reports it on each check that reads the stores and goes on.
 - Once the server is ready it writes `lite.json` (`{"pid", "server_pid", "port", "url"}`,
   `0600`, replaced whole) for a second start and for `loom.lite.start` in the Python SDK,
   and removes it on the way out. An extractor that exits is started again, after 2 s,

@@ -3779,7 +3779,8 @@ reads of a namespace's legal holds that a deleting path asks before it deletes o
 holds, the namespaces with one, the erasures waiting at an address and the namespace a
 mirror belongs to, whose registry read is a Postgres statement under the Postgres
 authority), each a decision statement in the hold read that asks it, so for every
-caller, the check under a tombstone write among them
+caller, the check under a tombstone write and the read by address beside a rewrite or a
+version purge of a source's pass among them
 (`server/knowledge/store/legal_holds.py`), the directory read of a person's spellings,
 the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the

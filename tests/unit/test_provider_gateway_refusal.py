@@ -5,6 +5,7 @@ and refresh paths over one store of configuration rows."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -100,6 +101,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(runtime, "_environment_settings", None)
     monkeypatch.setattr(runtime, "_maintenance_config_id", None)
     monkeypatch.setattr(runtime, "_refused", None)
+    monkeypatch.setattr(runtime, "_refusal_logged", "")
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
     monkeypatch.setattr(runtime, "environment_embedding", lambda: _ENV)
     monkeypatch.setattr(reset, "environment_embedding", lambda: _ENV)
@@ -350,3 +352,54 @@ async def test_a_drain_for_a_row_the_load_missed_raises_once_then_the_next_refre
     await runtime.load_active_configuration()  # the next tick hands the gate over
     assert runtime._maintenance_config_id == str(queued)
     assert await provider_barrier.acknowledge_drain(queued)
+
+
+def _logged(caplog: pytest.LogCaptureFixture, logger: str) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == logger]
+
+
+def test_a_live_setting_that_changes_the_reason_logs_the_refusal_again(
+    store: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Each refresh pass runs the gateway check again on the refused routes. One reason
+    is logged once; a live setting that changes it (here the local model server's host
+    allowed, so the refusal moves on to the gateway) logs the new reason once."""
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {
+                "provider": "local",
+                "model": "custom:small",
+                "base_url": "http://models.example:11434",
+            },
+            "embedding": {
+                "provider": "compatible",
+                "model": "text-embedding-3-small",
+                "base_url": "https://gateway.example/v1",
+            },
+        }
+    )
+    caplog.set_level(logging.ERROR, logger=runtime.log.name)
+    assert runtime._refuse(setup, False, "c") and runtime._refuse(setup, False, "c")
+    (first,) = _logged(caplog, runtime.log.name)
+    assert first.endswith("list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED")
+    store["settings"].model_endpoint_insecure_allowed = '{"models.example": "a lab server"}'
+    assert runtime._refuse(setup, False, "c") and runtime._refuse(setup, False, "c")
+    assert _logged(caplog, runtime.log.name) == [
+        first,
+        "saved model configuration not applied: LOOM_INFERENCE_GATEWAY_REQUIRED needs the "
+        "saved local LLM base URL at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not models.example",
+    ]
+
+
+def test_the_boot_log_names_the_host_off_the_gateway(
+    store: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """`/v1/health` names the host to a platform admin alone; the operator's log names it."""
+    from server import boot
+
+    assert runtime._refuse(_setup("compatible", "https://mirror.example/v1"), False, "c")
+    caplog.set_level(logging.WARNING, logger=boot.__name__)
+    boot.require_embedder()
+    (line,) = _logged(caplog, boot.__name__)
+    assert line.startswith("Embedder not checked") and line.endswith(", not mirror.example")
+    assert "mirror.example" not in runtime.refused_configuration()

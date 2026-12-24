@@ -364,26 +364,23 @@ def _keeping_catch_up(
     """The registered code.catch_up, receipts on and every process at the coverage gate,
     its read stood in by one that lists a decision of memory `k` and keeps the position
     once the reply may leave (`keep`, given the input and the answer; by default it marks
-    the answer remembered); with one entry per position it kept."""
+    the answer remembered); with the list of positions the default kept."""
     from server.code.api.models_history import CodeCatchUpOutput
     from server.operations.registry import OPERATIONS_BY_NAME
 
     moved: list[bool] = []
     ref = {"memory_key": "k", "namespace": "n"}
 
-    async def kept(input: Any, out: Any) -> None:
+    async def kept(_input: Any, out: Any) -> None:
         moved.append(True)
-        if keep is None:
-            out.remembered = True
-        else:
-            await keep(input, out)
+        out.remembered = True
 
     async def read(input: Any) -> Any:
         _note_k()
         out = CodeCatchUpOutput(
             groups=[{"module": "m", "prs": [{"pr_number": 1, "decisions": [ref]}]}]
         )
-        await rr.once_served(lambda: kept(input, out))
+        await rr.once_served(lambda: (keep or kept)(input, out))
         return out
 
     op = OPERATIONS_BY_NAME["code.catch_up"].handler
@@ -430,7 +427,7 @@ def test_a_catch_up_whose_position_write_lost_its_ack_commits_first_and_may_be_r
     monkeypatch.setattr(store, "insert_cursor", lost_ack)
     monkeypatch.setattr(store, "insert_committed", refused)
     catch_up = CodeCatchUpInput(
-        org="o", namespace="n", remember=True, reply_offset=int(held == "continued")
+        org="o", namespace="n", remember=True, reply_offset=1 if held == "continued" else None
     )
     bot = auth_shapes("b1")["own"]
     if held is None:
