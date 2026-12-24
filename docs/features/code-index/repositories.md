@@ -217,15 +217,16 @@ Rules:
   is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
   answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
   `repo` that reading refuses answers `git`. An operator's entry whose HTTPS or SSH
-  remote the parser refuses in its last check, with its scheme, host and path taken
-  and its port read as a number, as for a square bracket in its path, for a
-  percent-encoded square bracket, `/` or `:` in the login of an SSH URL, for brackets
-  that hold `v`, hex digits, a `.` and more text, for port 0, for a `login@host:path`
-  whose login starts with `-` or whose path starts with `//`, or for a character that
-  does not print, answers the provider of that host, `git` for a host other than
-  GitHub, GitLab and Bitbucket, and its `repo` is not read for it. An entry whose
-  remote an earlier check refuses, as for brackets around a host name, a dot segment in
-  its path, a port that is no number or a port above 65535, is read by its `repo`.
+  remote the parser refuses with its scheme, host and path taken and its port read as
+  a number, as for a square bracket in its path, for a percent-encoded square bracket,
+  `/` or `:` in the login of an SSH URL, for brackets that hold `v`, hex digits, a `.`
+  and more text, for port 0, for a `login@host:path` whose login starts with `-` or
+  whose path starts with `//`, or for a character that does not print, answers the
+  provider of that host, `git` for a host other than GitHub, GitLab and Bitbucket, and
+  its `repo` is not read for it. An entry whose remote another check refuses, as for
+  brackets around a host name, a dot segment in its path, a port that is no number, a
+  port above 65535 or a remote that reads as `local/<10 hex>/<name>`, is read by its
+  `repo`.
 - A branch's row copies the entry's remote, so an entry takes a branch only over a
   remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
   that `code.repo.add` takes, written with no character that does not print, and that

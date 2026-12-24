@@ -28,8 +28,10 @@ from server.code.domain.index.remote import (
     host_owner_name,
     identity_parts,
     is_path_repo,
+    issue_web_url,
     parse_remote,
     path_repo_name,
+    pr_web_url,
     reference_tag,
     remote_host,
     remote_parts,
@@ -274,6 +276,9 @@ def test_a_www_github_remote_parses_as_before() -> None:
         ("https:\t//git.example/acme/api.git", "git", "git.example"),
         ("https://git.example/acme/api\u00a0team.git", "git", "git.example"),
         ("ssh://g\x01it@git.example/acme/api.git", "git", "git.example"),
+        # Port 0 on a remote that reads as the name of an entry added by path: the
+        # refusal of the port stands before the one of that name.
+        ("https://local:0/0123456789/api.git", "git", "local"),
     ],
 )
 def test_a_refusal_after_the_host_carries_the_host_and_its_provider(
@@ -409,6 +414,8 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
         ("acme/api", "-git@git.example:acme/api.git", "git"),
         ("acme/api", "git@git.example:acme/api\x7f.git", "git"),
         ("acme/api", "https://gitlab.com:0/acme/api.git", "gitlab"),
+        # Port 0 on a remote that reads as the name of an entry added by path.
+        ("acme/api", "https://local:0/0123456789/api.git", "git"),
         # The provider `parse_remote` names for a remote it takes on that host.
         ("acme/api", "https://www.github.com/acme/[team].git", "git"),
         # Any other remote the parser refuses leaves the name to say it.
@@ -440,6 +447,26 @@ def test_an_entry_keeps_the_provider_of_a_host_the_parser_read(
     cfg = repo_config(repo=repo, git_remote=remote)
     assert cfg.provider == provider
     assert cfg.pr_source == ("github" if provider == "github" else "")
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "https://git.example:0/acme/api.git",
+        "git@git.example://acme/api.git",
+        "-git@git.example:acme/api.git",
+        "git@git.example:acme/api\x7f.git",
+    ],
+)
+def test_a_forgejo_entry_over_a_refused_remote_has_no_api_url_and_no_links(remote: str) -> None:
+    """Fails when a URL of the Forgejo API, or a pull request or issue link of a Forgejo
+    entry, is built from a remote `parse_remote` refuses for port 0, for a
+    `login@host:path` whose path starts with `//` or whose login starts with `-`, or for
+    a character that does not print."""
+    with pytest.raises(ValueError):
+        forgejo_api_repo(remote)
+    for link in (pr_web_url, issue_web_url):
+        assert link("git.example/acme/api", 7, git_remote=remote, pr_source="forgejo") == ""
 
 
 @pytest.mark.parametrize(

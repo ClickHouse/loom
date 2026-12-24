@@ -409,11 +409,12 @@ _REFUSED_FORMS = {
 async def test_the_listing_and_the_add_refuse_such_a_remote_before_any_job(
     monkeypatch, repo: str
 ) -> None:
-    """Fails when `code.repo.remote_branches` or `code.repo.add` takes a remote with
-    port 0, a `login@host:path` whose path starts with `//` or whose login starts with
-    `-`, or a remote that holds a character that does not print: when it asks the
-    remote for its branches, registers an entry, answers another code than `BAD_REPO`
-    or a text that holds a part of the value."""
+    """Fails when `code.repo.remote_branches` or `code.repo.add`, sent with a branch,
+    with none or for an index another Loom instance holds, takes a remote with port 0,
+    a `login@host:path` whose path starts with `//` or whose login starts with `-`, or
+    a remote that holds a character that does not print: when it asks the remote for
+    its branches, registers an entry, answers another code than `BAD_REPO` or another
+    text than the parser's sentence, which holds no part of the value."""
     asked: list[str] = []
     registered: list[dict[str, Any]] = []
 
@@ -446,17 +447,23 @@ async def test_the_listing_and_the_add_refuse_such_a_remote_before_any_job(
     monkeypatch.setattr(reg, "remote_has_branch", _head)
     monkeypatch.setattr(admin, "_register", _register)
     monkeypatch.setattr(repos, "configured_repos", lambda: [])
+    # The add of an index another Loom instance holds is taken only with this setting.
+    monkeypatch.setattr(settings, "code_paths_apply_enabled", True)
     listing = CodeRepoRemoteBranchesInput(org=ORG, repo=repo)
     add = CodeRepoAddInput(org=ORG, repo=repo, branch="main")
+    unnamed = CodeRepoAddInput(org=ORG, repo=repo)
+    external = CodeRepoAddInput(org=ORG, repo=repo, branch="main", indexer="external")
     for handler, sent in (
         (admin.handle_code_repo_remote_branches, listing),
         (admin.handle_code_repo_add, add),
+        (admin.handle_code_repo_add, unnamed),
+        (admin.handle_code_repo_add, external),
     ):
         with pytest.raises(ValidationError) as ei:
             await handler(sent)
         detail = ei.value.to_detail()
         assert detail["code"] == "BAD_REPO"
-        assert detail["message"].startswith("repository must be owner/name or an HTTPS/SSH Git URL")
+        assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
         assert not any(part in str(detail) for part in ("git.example", "github.com", "2001:db8"))
     assert asked == [] and registered == []
 

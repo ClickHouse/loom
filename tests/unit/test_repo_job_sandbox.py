@@ -1394,7 +1394,8 @@ async def test_relative_mirror_and_remote_reach_the_job_absolute(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A macOS job runs in its scratch directory: every path it is given is absolute,
-    as the paths it may read and write are."""
+    as the paths it may read and write are. The options of the fetch and of the clone
+    end before the path each reads: `--` stands directly before it."""
     jobs: list[tuple[list[str], dict[str, Any]]] = []
 
     async def run_job(argv: list[str], **kw: Any) -> sandbox.JobResult:
@@ -1407,9 +1408,12 @@ async def test_relative_mirror_and_remote_reach_the_job_absolute(
     cfg = repo_config(git_dir="clone.git", git_remote="source")
     assert await bootstrap.clone_mirror(cfg) == ""
     (fetch_argv, fetch_kw), (clone_argv, clone_kw) = jobs
+    source = str(tmp_path / "source")
     assert fetch_argv[fetch_argv.index("--git-dir") + 1] == str(tmp_path / "mirror.git")
-    assert str(tmp_path / "source") in fetch_argv and "source" not in fetch_argv
+    assert source in fetch_argv and "source" not in fetch_argv
+    assert fetch_argv[fetch_argv.index(source) - 1] == "--"
     assert fetch_kw["writable"] == [tmp_path / "mirror.git"]
-    assert str(tmp_path / "source") in clone_argv
+    assert source in clone_argv
+    assert clone_argv[clone_argv.index(source) - 1] == "--"
     assert Path(clone_argv[-1]).is_absolute() and clone_kw["writable"] == [Path(clone_argv[-1])]
     assert fetch_kw["readonly"] == clone_kw["readonly"] == [tmp_path / "source"]

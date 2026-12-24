@@ -191,3 +191,22 @@ def test_git_error_text_never_carries_the_token(monkeypatch) -> None:
     assert "tok_abc" not in str(ei.value) and "<token>" in str(ei.value)
     # The text names the command and its remote, without the `--` git is handed.
     assert str(ei.value).startswith("git fetch --prune https://github.com/o/r.git rc=128: ")
+
+
+def test_a_timed_out_command_is_named_by_its_command_and_its_remote(monkeypatch) -> None:
+    """Fails when the text of a timed-out command of a helper that takes a remote is
+    built from the list git is handed, which holds `--` before the remote, and not from
+    the command and the remote."""
+    remote = "https://git.example/acme/api.git"
+    seen = {}
+
+    async def _job(argv, **kw):
+        seen["argv"] = tuple(argv)
+        raise TimeoutError
+
+    monkeypatch.setattr(sandbox, "run_job", _job)
+    with pytest.raises(gitrepo.GitTimedOut) as ei:
+        asyncio.run(gitrepo.remote_pull_heads("/tmp/x.git", remote))
+    assert str(ei.value) == f"git ls-remote {remote} timed out after 60.0s"
+    argv = seen["argv"]
+    assert argv[argv.index("ls-remote") :] == ("ls-remote", "--", remote, "refs/pull/*/head")
