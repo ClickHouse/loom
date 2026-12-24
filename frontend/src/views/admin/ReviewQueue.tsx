@@ -2478,8 +2478,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
   // The panel is keyed by namespace, so a reply that lands after it goes is dropped.
   const mounted = useRef(true);
   const loadingRef = useRef(false);
-  // The last page removes Load more, which held the focus: it goes to the first Undo that
-  // page added, else the last one in the list.
+  // The last page removes Load more, so the first added action takes focus.
   const listBox = useRef<HTMLDivElement>(null);
   const focusAdded = useRef<number | null>(null);
   const oldest = (rows ?? []).map((r) => r.ts).reduce(earlierTime, "");
@@ -2627,9 +2626,22 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     }
   };
 
+  const unavailableKey = (r: AutoResolvedRow) => {
+    if (outcome.get(entryKey(r)) === "restored") return null;
+    return r.current?.status === "deleted" ? "Deleted" : r.current?.expired ? "Expired" : null;
+  };
+  const inspected = useStore((s) => s.inspectedMemoryKey);
+  const nav = useRowNav({
+    enabled:
+      active &&
+      !inspected &&
+      !!rows?.some(
+        (r) => !unavailableKey(r) || (r.superseded_by && r.superseded_by_key && !CLEAN_UP_REASONS.includes(r.reason)),
+      ),
+  });
   const retiredKey = (r: AutoResolvedRow) => {
-    const unavailable = r.current?.status === "deleted" ? "Deleted" : r.current?.expired ? "Expired" : null;
-    if (unavailable && outcome.get(entryKey(r)) !== "restored") {
+    const unavailable = unavailableKey(r);
+    if (unavailable) {
       return (
         <div className="text-sm text-text-muted">
           <span className="block break-all font-mono text-xs">{r.memory_key}</span>
@@ -2637,7 +2649,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
         </div>
       );
     }
-    return <MemoryKey kind="retired" beginLookup={beginLookup} memoryId={r.memory_id} memKey={r.memory_key} />;
+    return <MemoryKey primary kind="retired" beginLookup={beginLookup} memoryId={r.memory_id} memKey={r.memory_key} />;
   };
 
   const status = (r: AutoResolvedRow) => {
@@ -2693,7 +2705,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
     );
   }
   return (
-    <div>
+    <div ref={nav}>
       <p className="text-sm text-text-muted mb-3 max-w-2xl">
         The last 30 days of automatic retirements. Retired memories stay in history and leave normal searches. Undo
         brings a memory back. An expired memory can be restored for 14 days.
@@ -2733,6 +2745,7 @@ function AutoResolvedPanel({ active }: { active: boolean }) {
                 ) : r.superseded_by && r.superseded_by_key ? (
                   <MemoryKey
                     kind="replacement"
+                    primary={!!unavailableKey(r)}
                     beginLookup={beginLookup}
                     memoryId={r.superseded_by}
                     memKey={r.superseded_by_key}
@@ -2963,7 +2976,9 @@ function MemoryKey({
   memKey,
   beginLookup,
   kind,
+  primary,
 }: {
+  primary?: boolean;
   kind?: "retired" | "replacement";
   memoryId: string;
   memKey: string;
@@ -3012,10 +3027,13 @@ function MemoryKey({
       type="button"
       size="sm"
       weight="mono"
+      data-row-open={primary ? "" : undefined}
       aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
-      disabled={opening}
+      aria-disabled={opening || undefined}
       className="max-w-full break-all text-left underline"
-      onClick={() => void open()}
+      onClick={() => {
+        if (!opening) void open();
+      }}
     >
       {memKey}
     </Link>

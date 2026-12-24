@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
@@ -4445,6 +4445,38 @@ describe("ReviewQueue", () => {
     expect(undo).toHaveAccessibleDescription("Needs writer on ns-a. An admin of it can grant that.");
     await userEvent.click(undo);
     expect(restoreMemory).not.toHaveBeenCalled();
+  });
+
+  it("moves between retirement rows and tabs through only the selected row's actions", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    vi.mocked(listAutoResolved).mockResolvedValue(
+      page([
+        retired("first", { superseded_by_key: "first-new" }),
+        retired("second", { superseded_by_key: "second-new" }),
+        retired("removed", { superseded_by_key: "still-here", current: { status: "deleted", superseded_by: "" } }),
+      ]),
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const first = await screen.findByRole("button", { name: "Open retired memory first" });
+    const second = screen.getByRole("button", { name: "Open retired memory second" });
+    const replacement = screen.getByRole("button", { name: "Open replacement memory second-new" });
+    const undo = await screen.findByRole("button", { name: "Undo retirement of second" });
+    first.focus();
+    for (const other of [second, replacement, undo]) expect(other.tabIndex).toBe(-1);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(second).toHaveFocus();
+    await userEvent.tab();
+    expect(replacement).toHaveFocus();
+    await userEvent.tab();
+    expect(undo).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("button", { name: "Open replacement memory still-here" })).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    expect(first).toHaveFocus();
+    await openBrowse(/Exceptions/);
+    await screen.findByText("No allowed exceptions");
+    expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(true);
   });
 
   it("pages older retirements with Load more", async () => {
