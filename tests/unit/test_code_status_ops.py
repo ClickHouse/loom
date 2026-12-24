@@ -395,6 +395,36 @@ _JVM_NOT_RUN = (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("storage", ["clickhouse", "chdb"])
+@pytest.mark.parametrize("named", ["scip_producer", "scip_extra_producers"])
+async def test_a_named_tier_that_has_not_run_is_warned_about_without_a_root_build_file(
+    monkeypatch: pytest.MonkeyPatch, storage: str, named: str
+) -> None:
+    """The one build file is `module/pom.xml`, so the tree does not call for the jvm tier.
+    The entry names it, its card shows, and the status says why it holds nothing."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    class NestedPom(_FakeRepo):
+        async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
+            # the ingest pass looks for a pom.xml at the root alone
+            return _with_tree(org, ns, dict(_STATE), {"README.md"})
+
+    monkeypatch.setattr(index_status, "CodeRepo", NestedPom)
+    monkeypatch.setattr(settings, "storage", storage)
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    entry = {"namespace": "code-clickhouse", named: "jvm" if named == "scip_producer" else ["jvm"]}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+
+    assert out.compiler_candidates == [] and out.compiler_tier_rules == {"jvm": named}
+    assert "jvm" in {t.producer for t in out.compiler_tiers}
+    [warning] = [w for w in out.quality_warnings if w.startswith("scip-java")]
+    assert ("has not run" if storage == "clickhouse" else "is switched off here") in warning
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [False, True], ids=["off", "on"])
 async def test_the_jvm_card_names_both_workers_that_move_its_watermark(
     monkeypatch: pytest.MonkeyPatch, enabled: bool

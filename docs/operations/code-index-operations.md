@@ -916,7 +916,8 @@ names the rule behind each tier in `compiler_tier_rules`: `scip_producer`,
 exclude it), `scip_excluded_producers` (the tier does not run) or `scip_producer_none`
 (the tree calls for the tier and `scip_producer` names no tier, so it does not run). An
 excluded tier with no watermark is noted in `quality_warnings` with how to select it. An
-excluded tier gets no note about its worker's switch. A
+excluded tier gets no note about its worker's switch. A tier that runs and has no watermark
+is noted there too, also one the entry names while the tree has no build file for it. A
 tier `scip_producer_none` turns off is not noted. An entry another Loom
 instance indexes runs no tier here, so it has no candidates, rules or such notes. A tier that stops
 running, because the entry excludes it or the tree loses its last build file for it,

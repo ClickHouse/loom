@@ -638,21 +638,19 @@ def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
-    return candidates, rules, warnings + _unrun_tier_warnings(cfg, state, candidates, rules)
+    return candidates, rules, warnings + _unrun_tier_warnings(cfg, state, rules)
 
 
 _UNRUN_TIER = "is available for this tree but has not run"
 _SWITCHED_OFF_TIER = "is switched off here"
 
 
-def _unrun_tier_warnings(
-    cfg: RepoConfig, state: IndexState, candidates: list[str], rules: dict[str, str]
-) -> list[str]:
-    """One warning for each tier the tree calls for that has no watermark: the workers to
-    enable for one the entry runs, how to select one it excludes, the switch of one the entry
-    runs that this Loom Lite turned off. A tier its `scip_producer` turns off is no gap and
-    gets none."""
-    from server.code.app.index.producer_inference import EXCLUDED, OPTED_OUT
+def _unrun_tier_warnings(cfg: RepoConfig, state: IndexState, rules: dict[str, str]) -> list[str]:
+    """One warning for each tier of `rules` (the ones the entry names or its tree calls for)
+    that has no watermark: the workers to enable for one the entry runs, how to select one it
+    excludes, the switch of one the entry runs that this Loom Lite turned off. A tier its
+    `scip_producer` turns off is no gap and gets none."""
+    from server.code.app.index.producer_inference import EXCLUDED, OPTED_OUT, PRODUCERS
     from server.code.domain.index.compiler_tiers import TIERS
     from server.workers.registry import enabled_worker_names
 
@@ -660,7 +658,7 @@ def _unrun_tier_warnings(
     applies_uploads = "code_scip_apply" in enabled_worker_names()
     switched_off = _switched_off_notes(applies_uploads=applies_uploads)
     out: list[str] = []
-    for producer in candidates:
+    for producer in (p for p in PRODUCERS if p in rules):
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
         if spec is None or rules[producer] == OPTED_OUT:
             continue
@@ -1024,7 +1022,7 @@ def _fresh_selection(
             for w in st.quality_warnings
             if not any(s in w for s in (_UNRUN_TIER, _UNSELECTED_TIER, _SWITCHED_OFF_TIER))
         ),
-        *(_unrun_tier_warnings(cfg, state, candidates, rules) if local else []),
+        *(_unrun_tier_warnings(cfg, state, rules) if local else []),
     ]
 
 
