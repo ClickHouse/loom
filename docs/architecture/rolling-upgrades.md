@@ -15323,15 +15323,25 @@ in ClickHouse as before.
      path holds one). N
      starts no job for a network remote `code.repo.add` does not take. Among them:
      `host:path` with no login, a `login@host:path` whose login holds a character
-     outside letters, digits, `_`, `.` and `-`, a scheme other than `https` and `ssh`
+     outside letters, digits, `_`, `.` and `-` or starts with `-`, or whose path
+     starts with `//`, a scheme other than `https` and `ssh`
      (`git+ssh://` and `ssh+git://` included), a user name under `https://`, a
      password under `https://` or `ssh://`, a query or a fragment, a
      URL with no repository path, a dot segment in the path, a port that is no
-     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
-     but around the address in the host position, written or percent-encoded, an
-     SSH URL whose login holds a percent-encoded `/` or `:`, and a remote that
-     reads as `local/<10 hex>/<name>`, the name of an entry added by path
-     (rule 649). The token goes in
+     number, port 0, a host outside ASCII, `git@[address]:path`, a square bracket
+     anywhere but around the address in the host position, written or
+     percent-encoded, an SSH URL whose login holds a percent-encoded `/` or `:`, and
+     a remote that reads as `local/<10 hex>/<name>`, the name of an entry added by
+     path (rule 649). N's `code.repo.add` and `code.repo.remote_branches` refuse
+     port 0, such a login, such a path and a remote that holds a character that does
+     not print with `BAD_REPO`, N's `code.repo.add_branch` refuses an entry whose
+     remote is one of them with `REMOTE_REFUSED`, and N builds no URL of the
+     Forgejo API and no pull request or issue link of a Forgejo entry whose remote
+     the parser refuses for one of them; the parser, through which `code.repo.add`,
+     `code.repo.remote_branches` and those URLs read a remote, drops the white
+     space at its ends first; N-1 takes a URL sent with port 0, or with a tab
+     inside it, and stores it
+     without the port or the tab, a row both builds read alike. The token goes in
      `github_token`: an operator entry whose URL keeps a user name under `https://`,
      or a password, is not read (rule 731). For an entry added with
      `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
@@ -15340,8 +15350,11 @@ in ClickHouse as before.
      none, the operator lists the repository over a path on the server. No fleet
      gate. After a rollback N-1 starts the jobs again and clears the record at its
      next pass.
-     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
-     `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
+     `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py`,
+     `tests/unit/test_code_git_proxy_wire.py`,
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_repo_self_service.py` and
+     `tests/unit/test_code_remote_spec.py` check N's side; the mixed-version gate
      does not check this rule.
 
 668. **Org admins list their org's bots, cut to their view** (no migration; wire change):
@@ -18412,7 +18425,24 @@ in ClickHouse as before.
      `tests/unit/test_cli_client_resolution.py` check N's answers, rows and line. The
      mixed-version gate does not check this rule.
 
-776. **A personal agent token reads its creator's connected accounts live** (no
+776. **The audit row of a key a request to forget removed** (no migration, no stored
+     form, no statement): on N a request to forget that `memory.set_from_messages` lands
+     writes one `memory.delete` audit row for each key it removed, naming who asked, the
+     key and `via`, with `queued` for a window replayed from the queue and an
+     `unconfirmed` outcome for a key whose delete failed or was cancelled. A delete the
+     server refused wrote no tombstone and leaves no row. N-1 writes none: under the
+     ClickHouse authority a key it removes this way has no audit row. A window is
+     extracted by the build of the replica that takes it, so a removal has its row only
+     where a replica on N extracted the window, which is every window once every replica
+     runs N. The insert fails open, as an op's audit row does: a row whose insert failed
+     is counted (`audit_writes_dropped`), and a process that stops before the insert
+     writes none. The audit rows are ordinary ones: a rollback needs no step. The
+     dashboard of N-1 knows no `outcome` and words an `unconfirmed` row as a memory that
+     was deleted, until the browser loads N's bundle.
+     `tests/unit/test_forget_and_switch.py` checks N's side, and the mixed-version gate
+     does not check this rule.
+
+777. **A personal agent token reads its creator's connected accounts live** (no
      migration; a token claim and a mint field). N's `POST /v1/me/personal_tokens.create`
      signs the optional Boolean `live_accounts` claim into a personal agent token unless
      the body sends `live_accounts: false`. N runs `connected` and `obo` legs, fresh reads

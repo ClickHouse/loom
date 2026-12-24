@@ -33149,7 +33149,7 @@ class ChangeSuggestion(TypedDict, total=False):
 
 
 class MemoryChangesInput(TypedDict, total=False):
-    "List the keys of a namespace that changed between two record times, how each"
+    "List the keys of a namespace that changed between two record times and how each"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
@@ -33169,7 +33169,7 @@ class MemoryChangesInput(TypedDict, total=False):
 
 
 class MemoryChangesBody(TypedDict, total=False):
-    "List the keys of a namespace that changed between two record times, how each"
+    "List the keys of a namespace that changed between two record times and how each"
 
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]

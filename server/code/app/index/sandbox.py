@@ -1217,8 +1217,8 @@ def unread_remote_refusal(job: Mapping[str, object]) -> str:
     named: str = getattr(job.get("network_git"), "remote", "")
     if not named:
         return ""
-    # git is handed the text as the entry holds it, and the parse reads another: it
-    # strips the ends of a value and its URL split drops a tab.
+    # git is handed the text as the entry holds it, and the parse reads it without the
+    # white space at its ends.
     if not named.isprintable():
         return UNREAD_REMOTE_REFUSAL
     try:
