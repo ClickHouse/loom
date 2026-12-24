@@ -86,6 +86,7 @@ from server.memory.app.code_state import (
     wants_states,
 )
 from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -2476,7 +2477,10 @@ def _touch_rows(
 
 
 async def handle_memory_touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
@@ -2489,20 +2493,29 @@ async def handle_memory_touch(
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
-    never lands above a write its caller did not see."""
+    never lands above a write its caller did not see.
+
+    `failed` collects a failed search mirror for a caller that records its rows' failures
+    once (`memory.apply`); without it the touch records its own."""
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input))
-    return await _touch(input, expected_version=expected_version)
+        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+    return await _touch(input, expected_version=expected_version, failed=failed)
 
 
 async def _touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """One pass of `handle_memory_touch`."""
     import server.memory.store as memory_repo
 
+    own = failed is None
+    if failed is None:
+        failed = FailedMirrors("memory.touch")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2577,7 +2590,8 @@ async def _touch(
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
         # a patch part on the vector table); many keys go as one batch. Non-fatal: the
-        # loom.memory write above already committed.
+        # loom.memory write above already committed, and a failure is recorded for
+        # `projection_repair`, which copies each head's expiry onto its vectors.
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
@@ -2603,6 +2617,10 @@ async def _touch(
                 await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
+                # A replayed demote copies the head's expiry, confidence and tags.
+                failed.add([(key, versions[key[-1]], "demote") for key, _ in mirror], e)
+            if own:
+                await failed.record()
 
     results = [
         MemoryTouchResult(
