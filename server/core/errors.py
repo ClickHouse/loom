@@ -55,6 +55,12 @@ class ValidationError(LoomServerError):
     that changes the category or scenario, `fields` for `fields` sent with an action other
     than `correct`, `reason` for a `reason` sent with an action other than `reject`, and
     `review_history_full` for a decision past the review record limit.
+    `grants.create` answers it with `reason` `field_class_undefined`, with `field` and the
+    `defined` classes, for a field class the deployment does not define, and
+    `namespace.restore` for one a snapshot's grant lists; a source profile's apply, dry
+    run or add answers it with that reason for a facet rule's `field_class`, and with
+    `field_class_conflict`, with `field` and `classes`, for a field two rules, or another
+    source of the namespace, give two classes.
     `memory.reject` answers it with `reason` `use_decision_review` for a decision the
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
@@ -389,8 +395,7 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from; `unstored`, a label this build does not store (`limit` 0).
-    Not retryable."""
+    label is computed from. Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -870,6 +875,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     served, but to a bot registered with `require_audience`, refused whatever it names
     (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
     Ask without one; such a bot cannot ask yet.
+    `knowledge.download` answers `reason: field_class_not_granted` for an original file
+    whose item holds a value of a field class the caller's access does not include: its
+    bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
+    and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
+    holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
+    preview of `knowledge.source.update` (`dry_run`), and an `insights.query` that names
+    `doc_sets` or whose statement may read the documents table, in a namespace with a
+    field of such a class: they mask no value. A search's `facets` condition, and a
+    facets dataset's `where`, answer it, with `field`, for a facet field of such a class:
+    the items a filter keeps would confirm its value.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -2010,7 +2025,11 @@ class OverloadedError(LoomServerError):
     and, once every replica ran this one and an older build serves again, any content
     call, a write such as `memory.set` included, and any `run.begin` by a bot whose reads
     are recorded, before its handler runs (the same reason, retry and text; nothing was
-    stored or served); a `knowledge.source.held` release
+    stored or served); a `memory.set`, `memory.pin` or `knowledge.upsert` whose label
+    names a namespace while a live replica runs a build that does not store labelled rows,
+    or whose label drops a namespace for every reader of its target while one does not
+    apply removals (the same reason, retry and text; nothing was written); a
+    `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -2041,13 +2060,15 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
-    links or aliases before every live replica runs the link writers, a live source's
-    add, rotate or remove while a live replica lacks the live source tables, and a group
-    consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`); a live source's add, rotate or remove while another change of
-    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
-    written); an archive import while the org already runs
-    `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
+    links or aliases before every live replica runs the link writers, a `grants.create`
+    that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
+    a `namespace.restore` whose snapshot's grants list one before every live replica
+    serves field classes, a live source's add, rotate or remove while a live replica
+    lacks the live source tables, and a group consent
+    (`delegation.admin_consent.set`) or a member's opt-out of one (`delegation.revoke`); a
+    live source's add, rotate or remove while another change of the namespace's live
+    sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
+    while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
@@ -2074,7 +2095,11 @@ class OverloadedError(LoomServerError):
     text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
     `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
     private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `memory.record.write` of a record whose
+    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
+    whose status computation could not start before the status would be
+    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
+    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
+    refused status sent no read); a `memory.record.write` of a record whose
     schema declares a `link`, after its record is stored, while another write of its
     finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
     the link store failed or refused its link (`reason: "finding_unlinked"`),
@@ -2332,6 +2357,17 @@ class BackendUnavailableError(LoomServerError):
     be read; after it, for a read by a bot that can write and for a person's read whose
     run could not be marked either. Nothing the call found was sent, though a read
     refused after its handler may have left its audit row, so resend the call.
+
+    A knowledge read that masks field class values, or refuses the values it cannot mask,
+    and a page of a stored live result answer it with `reason: "field_classes_unavailable"`
+    and a 5 s wait when the org's field class declarations could not be read or are more
+    than one read takes, or a mirror's owner, the caller's grants or the values the items
+    hold under a classed field could not be read (docs/architecture/sharing.md, Field
+    classes): nothing was served, so resend the call. Values past one read's bound are
+    served: the items' texts read `masked` whole. A write that is stored (a metadata
+    update, a dataset approval, a draft decision, each corrections op but
+    `knowledge.corrections.get`) never answers it: its answer's texts read `masked` whole
+    and `degraded` names `field_classes_unread`.
 
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record

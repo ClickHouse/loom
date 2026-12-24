@@ -366,6 +366,11 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
+  the worker package sends a source's users and groups with it in an identity turn;
+  `loom call knowledge.source.worker.put_identities` with the worker subject's token;
+  over MCP, through `loom_op`, as `knowledge.source.worker.put`. Not in the dashboard:
+  no person sends them ([identity turns](#identity-turns)).
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -779,14 +784,17 @@ parsing, Check and Add go to the pick. A passed check shows the destination with
 see it, the account and what was found, then the server's rule under "Of the people who
 can see" the destination. Changing the pick asks for a new check and clears each
 statement given for the earlier pick, which the person gives again for the new one: a
-tracker's for every reader of the namespace, a github source's for its private
-repositories, and a slack source's that the members were told. Add reads who can see
+tracker's for every reader of the namespace, a GitHub source's for its private
+repositories, and a Slack source's that the members were told. Add reads who can see
 the pick once more: with the same people the source is added there; with other people,
-or when that read fails or is refused, nothing is added and the dialog says which. A
-source added to another place than the one in view is reported with the place's title
-and an **Open** action. A repository's card keeps its fixed destination. The dialog
-decides no access: the server authorizes every call on the place it names, and a
-collection revoked between Check and Add answers as a missing one does.
+or when that read fails or is refused, nothing is added and the dialog says which. Each
+of those outcomes also clears the tracker's and the GitHub source's statements, which
+name the readers the check listed, and the person gives them again before Add; the Slack
+statement stays, as its notice names the destination's title. A source added to another
+place than the one in view is reported with the place's title and an **Open** action. A
+repository's card keeps its fixed destination. The dialog decides no access: the server
+authorizes every call on the place it names, and a collection revoked between Check and
+Add answers as a missing one does.
 
 A person's **My files** hold no source, so their header's **Add a source** opens the
 dialog with no destination picked. The page reads no source list there; the dialog reads
@@ -1476,16 +1484,18 @@ nothing was written." and exits 2.
   (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
   least twice the sync interval and at most the cap
   `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
-  `access_rule` answers `source_permission_checked`, and a group admits nobody
-  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
-  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
-  the setting and its value. Inspect answers the bound reads apply as
-  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
-  above the cap: reads apply the cap until it is raised. At runtime a platform admin
-  changes the cap, and the governance journal records each change. `changed_since` on a
-  mirrored source answers `BAD_CONFIG` (422): it lists every document each turn. Until every
-  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
-  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  `access_rule` answers `source_permission_checked`. A group admits nobody
+  (`groups_not_expanded`) unless the source's [identity stream](#identity-turns) is on,
+  which stores its groups' members. The preview answers the deployment's limits on the
+  bound, and a bound above the cap answers `BAD_CONFIG` (422) with reason
+  `bound_above_cap`, naming the setting and its value. Inspect answers the bound reads
+  apply as `access_rule.permission_lag_bound_s`, and `capped: true` while the source's
+  own is above the cap: reads apply the cap until it is raised. At runtime a platform
+  admin changes the cap, and the governance journal records each change. `changed_since`
+  on a mirrored source answers `BAD_CONFIG` (422): it lists every document each turn.
+  Until every process runs the build that stores lists, `access: mirrored` answers
+  `OVERLOADED` (503, `rollout_incomplete`)
+  ([access lists on worker uploads](../architecture/access-lists.md)).
   The source worker reads a list through its mapping's access paths and sends it only on
   a mirrored turn of a server that stores lists; a document that carries a list is not
   uploaded to any other server, and the turn counts it `withheld_n1`
@@ -1805,6 +1815,50 @@ or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped p
 `rate_limited` after a turn that failed on a rate limit, `absence_check` after a turn
 whose time ended inside the absence check of its complete listing, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
+
+#### Identity turns
+
+A namespace administrator turns a source's identity stream on by assigning it with
+`identity_stream: true` (`loom knowledge source assign --identity-stream`);
+`identity_kind` (`--identity-kind`, default `person`) names the
+[entity kind](../architecture/access-lists.md#identity-stream) its users are recorded as,
+a kind the namespace's ontology defines. A call that leaves either out keeps the held
+source's value, and `knowledge.source.inspect` answers both. The worker then also claims
+identity turns for the source when its backend reads users and groups (the backends the
+worker package ships read none): its claim lists `identities` in `kinds` and sends
+`budget_want_rps`, the claim answers `turn_kind: identities`, and the worker reads the
+source's users and groups and sends them in pages with
+`knowledge.source.worker.put_identities` (experimental), at most 1,000 users and 500
+groups with 50,000 members in all a page, the last page with `done`.
+An identity turn draws on the source's upstream budget under its own method class,
+`identity`, and starts before a due document turn. One runs half the source's bound
+after the last whole one; a budget that grants nothing, or a turn that did not end
+whole, waits longer.
+
+- Each user becomes an entity record of the source's namespace, keyed by the upstream
+  id, with the user's address as its contact match value only when the upstream
+  verified it. `users_status` answers `kind_unknown` while the namespace defines no
+  such kind, and `records_pending` while records cannot be written; the next turn sends
+  them again.
+- On a mirrored source each group's members are stored with the turn's start as the
+  time they were read. An access list that names the group admits them while that time
+  is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
+  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
+  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
+  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+- The last page of a turn counts the readers in more of the source's groups than
+  `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
+  longer admits them, only an entry that names them. Until a source's first count, no
+  group entry of it admits anyone. The last page of a turn that sent every user and
+  group (`complete: true`) first retires the groups the turn did not send.
+
+`sync.identities` shows the identity clock of such a source: `read_at`, when the last
+whole turn started; `status` (`ok`, `partial`, `rate_limited`, `failed` or
+`no_identity_reader`); the users and groups the last turn sent; `users_status`, how it
+recorded its users; and `due_at`. A turn is `failed` from its claim until its last page
+lands, with the users and groups it sent so far: one whose last page never lands waits as
+a failed one before the next identity turn, and the source's document turns run
+meanwhile.
 
 #### The reader's report
 
@@ -2833,19 +2887,23 @@ check, the waves, the digest and the card lint's findings on the texts the card 
 and stores nothing. A field a column fills is checked only when the composite runs, where
 its value exists; so are the op's own limits, such as `knowledge_fetch_max_items`, and
 whether the caller reads a part's namespace. A request key the op's input has no field
-for is an error at `request.<key>`, since a call of the op would run without it: a stored
-request holds no key its op drops. That includes the keys a transport reads off a call
-itself, such as `consumer` and `traffic_class`: a part runs through no transport, so
-nothing would read them. When the keys cannot all be listed (an empty name, one that is not
-valid UTF-8, or names past 2,048 bytes together), one error at `request` names none of
-them. An error under a key inside a request field, such as an unknown key of `links`,
-judges that key alone: one that cannot be listed (an empty name, one that is not valid
-UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
-parent, `request.links`, and the message says a key's name is not shown. A sibling key
-that can be listed is still named, and each key that cannot gets an error of its own.
-The set's own 422 places its errors by the same rule, such as the error for a part's key
-other than `id`, `kind`, `request` and `bindings`
-([the error envelope](../reference/errors.md#the-error-envelope-over-http)). From the
+for is an error at its place, since a call of the op would run without it: at the top
+level `request.<key>`, and inside an object a field reads, such as a `query` part's group
+column, `request.group_by.0.column.<key>`. A stored request holds no key its op drops.
+That includes the keys a transport reads off a call itself, such as `consumer` and
+`traffic_class`: a part runs through no transport, so nothing would read them. When the
+keys cannot all be listed (an empty name, one that is not valid UTF-8, or names past
+2,048 bytes together), one error at `request` names none of them. An error the op's input
+gives under a key inside a request field is the op's own, such as an unknown key of
+`links`, which refuses one itself, or a `live` part's `params` key past 64 characters,
+and it judges that key alone: one that cannot be listed (an empty name, one that is not
+valid UTF-8, or one past 2,046 bytes as an answer lists it) ends the error's place at its
+parent, such as `request.links` or `request.params`, and the message says a key's name is
+not shown. A sibling key that can be listed is still named, and each key that cannot gets
+an error of its own. The set's own 422 places its errors by the same rule, such as the
+error for a part's key other than `id`, `kind`, `request` and `bindings`
+([the error envelope](../reference/errors.md#the-error-envelope-over-http)). Only a set
+checks the keys: a list or an approval reads a stored version as it was stored. From the
 command line, with the declaration in a file:
 
 ```bash
@@ -2910,7 +2968,13 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only.
+the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
+rows, and any version not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
+a sign-up or another identity's first write does not take it over: an approved version
+serves its card to the name's readers, a pending one is listed to the next admin through
+`include_pending`, and a superseded one can be approved again by its digest, which the
+audit log keeps.
 
 ### A source's contract
 
@@ -4606,9 +4670,9 @@ redirect to another of the store's hosts is read there once, without the token; 
 off the store's hosts, and a second redirect to another address, leaves the transcript
 unread until a later pass.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                           |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                                                                  |
+| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -4725,6 +4789,74 @@ Without `--participants-notified`, or with `--dry-run`, the command prints the n
 give and the command that adds the source with the flag, and writes nothing.
 `update --config FILE` replaces the config the same way.
 
+**Meeting transcripts and summaries.** Two more `config` options apply to every scope:
+
+- `transcripts`: `all` (the default) or `cloud`. With `all`, a meeting that has no cloud
+  transcript file is read from the store's meeting transcript, made without a cloud
+  recording. Its copy's revision is the meeting's start followed by `#meeting`, so a cloud
+  transcript listed later replaces it at the same address; an `ids` source reads such a
+  copy again only on a full listing. A meeting transcript the store is still making waits
+  like a cloud one, until two days after the meeting, and so does one the store says it
+  will never make while the meeting's cloud recording is still processing; one it will
+  never make for a meeting with no cloud recording, or has deleted, is given up at once.
+  With `cloud`, no meeting transcript is asked for. The credential needs
+  `cloud_recording:read:meeting_transcript:admin` (or the scope without `:admin`);
+  without it such a meeting is counted `no_transcript`.
+- `summaries`: `true` copies the store's summary of each meeting whose transcript is
+  stored, at the transcript's address with its last segment `meeting_summary` in place of
+  `recordings`. A summary is machine-authored (`author_kind` `bot`), of class `derived`,
+  and `derived_from` its transcript at the revision it was read after, and it is sent
+  again once the transcript has another revision (a cloud transcript that replaces a
+  meeting transcript, for instance); it is never mined for decisions, and it retires
+  with its transcript: a privacy removal, a rule or retention takes both, and a summary
+  whose transcript is gone, such as one a person deleted, is retired by the next full
+  turn of a source that holds a summary, or within an hour by another turn of a source
+  with summaries on. A new summary takes room under the source's document bound and the
+  org's documents limit as a new transcript does, and waits unread past either.
+  Judging a meeting's summary costs one document of the sync pass's bound: a stored
+  transcript's summary waits for a later turn once the pass is spent. A meeting whose
+  summary the store does not have, or that is withheld (below), is judged once in each
+  full listing, and again when its transcript or the summaries listing's change time
+  for it moves. The credential needs `meeting:read:summary:admin`, and a source read by
+  scope also `meeting:read:list_summaries:admin` (or the scopes without `:admin`);
+  without them no summary is asked for. With them a scope's walk lists each person's
+  summaries beside their recordings, one more request for each person's window, and a
+  meeting only the summaries name is read from its meeting transcript when `transcripts`
+  is `all` and the credential holds its scope; a person's recordings listing that names
+  the same meeting later in the turn reads it again from its cloud transcript. A
+  summaries listing the store refuses leaves the turn incomplete and keeps the person's
+  recordings. Turning summaries on for a source read by scope needs a new notice.
+  `false` (the default) asks the store for no summary.
+
+The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
+applies to a meeting transcript as to every recording copy: an opted-out person's turns
+read `Participant` and their name and email leave the turn map. A meeting that names an
+opted-out person has no summary copied, counted `summary_withheld`, since a summary is free
+text. A summary written before the person joined the list keeps its text; exclude its
+address with `knowledge.source.exclude` to retire it, and the meeting's summary is withheld
+from then on.
+
+A [speaker erasure](memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)
+keeps the person's turns out of every later transcript of the namespace, and a summary
+retells them, so a meeting whose speakers, participants or topic name the person has no
+summary copied either, counted `summary_withheld`, and its stored summary is retired. A
+stored transcript names the person no more, so its meeting is judged by the turns the
+erasure left as `[A turn was removed]` and by the participants the store gives for it then.
+A summary stored before the erasure rewrote its transcript is retired within an hour, by
+the source's first turn that looks (its next full turn with summaries off), when the
+person spoke in the meeting, and otherwise judged with the store's participants at the
+next full listing. One whose meeting names the person nowhere Loom can read (a person
+who never spoke, and no participant scope) stays; exclude its address to retire it.
+
+Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
+each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
+participant scope in `missing_scope`. The sync block counts the last turn's
+`summaries_written`, `summary_gone` (no summary at the store; a stored copy stays),
+`summary_withheld` and `no_transcript`. During an upgrade a config that sends either
+option with a value other than its default is written only once every Loom process reads
+it (`rollout_incomplete`, as above), and no meeting transcript or summary is read while an
+older process runs.
+
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a
 `next_turns_cursor` to read the next. In the Python SDK it is
@@ -4826,7 +4958,9 @@ not anyone watches, in up to 6 hours for 10,000 transcripts. A transcript counts
 deleted only on Zoom's word: Zoom answers that the recording or its transcript file is
 gone while the meeting's series is still visible to the source's credential. A refused
 request, a rate limit, a server error or a meeting the credential no longer sees is no
-evidence, and the transcript stays.
+evidence, and the transcript stays. A meeting transcript made without a cloud recording
+and a meeting's summary are not asked about: Zoom's recording answer says nothing of the
+first, and the second goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -5149,7 +5283,8 @@ loom knowledge source update --namespace eng --name tracker --item team:ENG --in
   on the Documents page, for the **Destination** picked, **My files** included, and in a
   repository card's Sources. The choice is not offered until the list of the place picked
   has answered, nor when that read fails. **Every reader of the namespace** comes with the
-  attestation to tick, given again after another **Destination** is picked. With the CLI:
+  attestation to tick, given again after another **Destination** is picked or after Add
+  could not confirm who can see it. With the CLI:
 
   ```bash
   # Each private team's issues for that team's members (needs sign-in and mirrored sources).
@@ -6017,7 +6152,8 @@ answer, so past the age their copies are withheld until the next listing:
    as a delegated or acting-for read: the live re-read answers for no audience. A group
    audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
-   owner's own session reads the account live.
+   owner's own session, and the owner's personal agent token that carries
+   `live_accounts`, read the account live.
 
 A copy Loom cannot read live, such as a Slack source's channel-day, or a shared source's
 copy whose live reader reads no access list, is the same: for such copies the age works as
@@ -7568,9 +7704,10 @@ answers one of two fields beside its copy:
   upstream held the call, `deadline`, `unavailable`, `not_permitted` (a connected source
   whose owner no longer has standing, such as an account removed, disabled or
   deprovisioned through SCIM, or a revoked sign-in; a connected source read other than in
-  its owner's own sign-in session; or a mirrored copy or a connected source's copy read
-  for an audience other than the caller or the person it reads as) or `excluded` (an
-  exclusion rule of the source removes the copy).
+  its owner's own sign-in session or under their personal agent token with live accounts
+  on; or a mirrored copy or a connected source's copy read for an audience other than the
+  caller or the person it reads as) or `excluded` (an exclusion rule of the source removes
+  the copy).
 
 ```bash
 loom call knowledge.get --namespace team-docs source_uri=https://docs.example.com/d/plan \
@@ -7943,7 +8080,9 @@ passages pass, and a mirrored item once, however many places hold its copy. The 
 `coverage.facet_counts_scope` is `filters` when it holds counts. The counts include the
 archived items `lifecycle: "exclude_archived"` leaves out of the hits, since archiving
 is judged as the hits are served. An item not yet embedded under the deployment's
-embedding model is not counted, as a search does not find it.
+embedding model is not counted, as a search does not find it. A field whose
+[class](../architecture/sharing.md#field-classes) your access does not include, in the
+namespace that stores an item, counts that item's values under the one value `masked`.
 
 A mirrored copy is counted only for a reader whose access plan admits its access list,
 as a search admits its passages. A count checks at most
@@ -7964,17 +8103,21 @@ each access list against its committed head, so a copy deleted or given another 
 its head can count until the change reaches ClickHouse; it is always a copy in a
 namespace the reader may search.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the search
-runs: `unknown_facet` for a field no active source in scope declares, with `declared`
-(at most 50 names) and `declared_more`; `facet_value_invalid` for a value no declared
-type parses or an enum value no source in scope lists; `facet_range_type` for a range
-over a field of another type; `facet_type_conflict` for a range over a field the sources
-declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
+**Refusals.** Each is refused before the search runs. A 422 `VALIDATION_FAILED` carries
+its `reason`: `unknown_facet` for a field no active source in scope declares, with
+`declared` (at most 50 names) and `declared_more`; `facet_value_invalid` for a value no
+declared type parses or an enum value no source in scope lists; `facet_range_type` for a
+range over a field of another type; `facet_type_conflict` for a range over a field the
+sources declare as two types (narrowing `sources`, `kinds` or `namespaces` to sources that
 declare it with one type clears it); `limit_exceeded` for more counted fields than the
 setting, naming it; and `facet_past_time` for either field beside `known_as_of` or
-`as_of`. A `live_sources` search refuses `facets`, which a live source cannot apply. A
-search whose `sources` or `kinds` select no source reads no declared field, so it refuses
-none of the first four and counts each asked field empty.
+`as_of`. A condition on a field whose [class](../architecture/sharing.md#field-classes)
+your access does not include, in a namespace whose items the search keeps (with `sources`
+or `kinds`, one a selected source is registered in), is a 403 `AUTH_INSUFFICIENT` with
+reason `field_class_not_granted` and `field`, as the items it keeps would confirm a value;
+counting the field is served. A `live_sources` search refuses `facets`, which a live
+source cannot apply. A search whose `sources` or `kinds` select no source reads no
+declared field, so it refuses none of the first four and counts each asked field empty.
 `search.query` refuses them as `knowledge.search` does, before any section runs.
 
 **On hits.** A search whose `fields` names `facets` (`knowledge.search`, or
@@ -7994,15 +8137,21 @@ filters count.
 `person_grouping_denied` where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off, naming the refused
 `fields` and the namespaces (`denied_in`), and each of those namespaces gets an audit
-row. A filter on one person still works there: `facets: {"assignee": "<address>"}`
-keeps that person's items, and the other fields are counted.
+row, whether or not the field's class is hidden from you. A filter on one person still
+works there, unless the field's class is hidden from you (403 `field_class_not_granted`):
+`facets: {"assignee": "<address>"}` keeps that person's items, and the other fields are
+counted. A filter on a hidden field is refused before the person-grouping check, so its
+403 writes no person-grouping audit row.
 
 `knowledge.source.list` answers `facet_fields`, each field the namespace's active
-sources declare with its declared `types` (null when they could not be read), and
+sources declare with its declared `types` and `masked: true` when its class is one your
+access does not include (null when they could not be read), and
 `facet_count_fields_max`, the most fields one search counts. The dashboard's **Find a
 passage** panel lists them beside its filters: each counted field's values with their
 counts, a value that filters by itself, "Other" and "No value" counts, and a control by
-type for a field it does not count.
+type for a field it does not count. A `masked` field's counts are shown as text, with no
+filter control, and a filter on it that the address carries is left out of the search and
+listed to remove.
 
 ```bash
 loom call knowledge.search query="checkout outage" \
@@ -8033,6 +8182,10 @@ declare for it, by its column, its filters and its coverage alike.
 | `avg`, `min`, `max` | number, duration, datetime | the value, or null over no value                                                       |
 | `p50`, `p95`        | number, duration, datetime | the exact quantile, interpolated between the two nearest values, or null over no value |
 
+A field whose [class](../architecture/sharing.md#field-classes) your access does not
+include in the namespace is a hidden column: a group by it answers the one group
+`masked`, its `count` the items holding a value, and every other aggregate of it null.
+
 An aggregate reads every value of the items in its group, so an item with two values of
 a measured field adds both. A datetime aggregate answers a UTC instant, measured to the
 millisecond. `p50` and `p95` apply only to a facets dataset.
@@ -8044,8 +8197,9 @@ each, and an item with none under no group. A datetime field groups by its insta
 `where` keeps the items that match every condition: `eq` and `in` compare a value as
 [facet filters](#facets) do, `lt`, `le`, `gt` and `ge` read a number, duration, datetime
 or version as a range does, and `is_null` and `not_null` keep the items without or with a
-value of the field. `order_by` names a result column; rows that tie come back in group
-order. `limit` caps the rows, and `truncated` says more groups matched.
+value of the field, a hidden column's too. `order_by` names a result column; rows that
+tie come back in group order. `limit` caps the rows, and `truncated` says more groups
+matched.
 
 The `receipt` holds the plan, the statement and its parameters, `items`, the items read,
 and `coverage`, the share of them holding each named field, from 0 to 1. Its `snapshots`
@@ -8055,17 +8209,22 @@ source states that could not be read, or a call that came near its deadline befo
 access list was checked. A plan that needs more rows, time or memory than one request may
 use fails with `422`, never part of an aggregate.
 
-**Refusals.** Each is a 422 `VALIDATION_FAILED` with its `reason`, before the read:
-`facet_dataset_alone` for a facets dataset beside another dataset, a join or `select`;
-`unknown_source`, with `index` and `nearest` as for a search's `sources`; `unknown_facet`
-for a field no selected source declares, with `declared` and `declared_more`;
-`facet_type_conflict` for a field the selected sources declare as two types, with `types`
-(`sources` names the ones that agree); `facet_filter_op` for a filter other than those
-above; `aggregate_type` for an aggregate over a field of a type it does not take, with
-`field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a search's facet
-filter; and `person_grouping_denied` for a `group_by` over a person field where the
-namespace turned [person grouping](namespaces-and-sharing.md#person-grouping) off, while a
-`where` on one person and an aggregate over the field are served.
+**Refusals.** Each is refused before the read. A 422 `VALIDATION_FAILED` carries its
+`reason`: `facet_dataset_alone` for a facets dataset beside another dataset, a join or
+`select`; `unknown_source`, with `index` and `nearest` as for a search's `sources`;
+`unknown_facet` for a field no selected source declares, with `declared` and
+`declared_more`; `facet_type_conflict` for a field the selected sources declare as two
+types, with `types` (`sources` names the ones that agree); `facet_filter_op` for a filter
+other than those above; `aggregate_type` for an aggregate over a field of a type it does
+not take, with `field` and `fn`; `facet_value_invalid` and `facet_range_type` as for a
+search's facet filter; and `person_grouping_denied` for a `group_by` over a person field
+where the namespace turned [person grouping](namespaces-and-sharing.md#person-grouping)
+off, a hidden column too. A `where` on one person and an aggregate over the field are no
+grouping and are served there, unless the `where` compares a hidden column's values; an
+aggregate of a hidden column answers as above. An `eq`, `in`, `lt`, `le`, `gt` or `ge` on
+a hidden column is a 403 `AUTH_INSUFFICIENT` with reason `field_class_not_granted` and
+`field`, as for a search's facet filter. That 403 comes before the person-grouping check
+and writes no person-grouping audit row.
 
 ```bash
 loom call knowledge.query \

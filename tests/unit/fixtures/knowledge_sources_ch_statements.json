@@ -458,7 +458,7 @@
  "assigned_across": [
   [
    "query_all",
-   "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, access FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY namespace, name LIMIT 2000",
+   "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, access, options_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored') AND worker_subject = {subject:String} AND worker_subject != '' ORDER BY namespace, name LIMIT 2000",
    "",
    {
     "org": "acme",

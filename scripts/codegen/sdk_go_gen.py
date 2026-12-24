@@ -34,6 +34,7 @@ from scripts.codegen.common import (  # noqa: E402
     every_agent_ops,
     past_time_ops,
     session_content_ops,
+    stores_content_ops,
 )
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
@@ -443,6 +444,13 @@ def build_sources() -> tuple[str, str]:
         "\n// Session-content operations: the client refuses to send one on its own once the\n"
         "// session protection store reads anything but clean.\n"
         "var sessionContentOperations = map[string]bool{\n" + session_content + "\n}\n"
+    )
+    stores_content = "\n".join(f"{json.dumps(name)}: true," for name in stores_content_ops())
+    client += (
+        "\n// Operations that store content under a label the server computes: a client\n"
+        "// built with RequireWriteLabels sends one only once the server reports labels\n"
+        "// enforced.\n"
+        "var storesContentOperations = map[string]bool{\n" + stores_content + "\n}\n"
     )
     asked = "\n".join(
         f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '

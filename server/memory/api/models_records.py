@@ -43,11 +43,12 @@ class SchemaFieldInput(BaseModel):
     # repaired.
     identity: bool = False
     enum_values: list[str] = Field(default_factory=list, fail_fast=True)
-    # Constraints enforced at memory.record.write. Strings:
-    # `pattern` (re.search, Python syntax), `min_length` / `max_length`.
-    # Numbers and integers: `min_value` / `max_value` (inclusive). A
-    # declaration on the wrong type, an uncompilable pattern, or inverted
-    # bounds is rejected at register.
+    # Constraints enforced at memory.record.write. Strings: `pattern` (RE2
+    # syntax, which has no backreference or lookaround; searched anywhere in
+    # the value, so `^...$` holds it to the whole value), `min_length` /
+    # `max_length`. Numbers and integers: `min_value` / `max_value`
+    # (inclusive). A declaration on the wrong type, a pattern RE2 refuses,
+    # or inverted bounds is rejected at register.
     pattern: str = ""
     min_length: int | None = Field(default=None, ge=0)
     max_length: int | None = Field(default=None, ge=0)

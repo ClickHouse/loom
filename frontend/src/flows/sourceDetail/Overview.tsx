@@ -12,6 +12,7 @@ import {
   kindLabel,
   LAST_FULL_LISTING,
   linearDataSetNames,
+  missingScopesLines,
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
@@ -119,6 +120,12 @@ export function Overview({
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
+      {detail.kind === "recording" &&
+        missingScopesLines(detail).map((line) => (
+          <p key={line} className="text-sm">
+            {line}
+          </p>
+        ))}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
         {archived && (

@@ -166,8 +166,10 @@ The section's `reason` is set when a gate refuses the whole request. Every outco
 reads `unavailable`, no store is read and the request is not marked:
 
 - `not_served`: the deployment, the token or the request cannot carry a live search.
-  Authentication or mirrored sources are off, an answer token does not mirror, or the
-  request has no required tail or work bag.
+  Authentication or mirrored sources are off, an answer token does not mirror, the token
+  is neither a person's sign-in session nor their personal agent token with
+  `live_accounts`, the request reads for an audience, or it has no required tail or work
+  bag.
 - `not_declared`: only the client's session protection declaration is missing. While
   mirrored sources are on, both transports refuse an undeclared `knowledge.search` with
   409 `SESSION_PROTECTION_REQUIRED` before the handler runs, so a served client does not

@@ -374,7 +374,9 @@ def _rendered(world: _World, uuid: str, *, first_file: bool = False) -> str:
     """The text the store's recording of `uuid` renders to now (with `first_file`, its
     first transcript file alone, as a build that read one file wrote it)."""
     session = source_sync_recording.Session("zoom", "tok", frozenset(ZOOM_SCOPES.split()))
-    source = source_sync_recording.ZoomDiscussionSource(_zoom_src(), session, recording_links=False)
+    source = source_sync_recording.ZoomDiscussionSource(
+        _zoom_src(), session, recording_links=False, fleet_reads_options=True
+    )
     described, rec = asyncio.run(source.describe(_listing(uuid)))
     texts = asyncio.run(source.download(rec))
     if first_file:

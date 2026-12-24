@@ -68,7 +68,8 @@ SDK_COMMANDS = {
     "hash; make a memory kept for one session, branch or person apply everywhere; list, "
     "dismiss and undecline user corrections; list the memories to consider removing, and "
     "expire them or lower their confidence; write a live copy of a memory into another "
-    "namespace now (`loom memory --help`).",
+    "namespace now; import a memory store exported as JSON lines in idempotent batches, "
+    "previewed with --dry-run and continued with --resume (`loom memory --help`).",
     "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
     "and apply its tune drafts, take a namespace up, join one and decide join requests "
     "(`loom namespace --help`).",

@@ -241,11 +241,12 @@ async def test_the_heads_read_stays_inside_the_read_scope() -> None:
     assert ["scope_sid" in p for _, p in recorded.reads] == [False, False, True]
 
 
-# What a head read for a hit's code state answers: the identity, the id and what the
-# links and a person's hold are judged by.
+# What a head read for a hit's code state answers: the identity, the id, what its links
+# and a person's hold are judged by, and its clear times (`code_change.clear_times`).
 _SERVED_HEAD = {
     "namespace", "agent", "user_id", "session_id", "memory_key", "mid", "tags", "files", "sha",
-    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256",
+    "pinned", "lock_mode", "lock_until", "verified_by", "verified_sha256", "verified_at",
+    "confirmed_at",
 }  # fmt: skip
 
 
