@@ -7003,11 +7003,17 @@ they say. Agents never read a marked passage:
   `property_equals` read is parsed with every such passage blanked. A passage a person
   shows to agents is served by `knowledge.get`, its properties with it, but stays blanked
   in the record, which no reader's choice changes.
-- A source profile's dry run (`knowledge.source.update` with `dry_run`) plans the text
-  without it: no match, link, key, facet value or count comes from it. A write still
-  derives links from it, so the dry run may list fewer links than the write adds, and a
-  match across the place it was cut can show a link, key or facet value the write does
-  not give.
+- A source profile reads the text without it: no link, mention or facet value comes
+  from it, so neither the `links` nor the `facets` of a `knowledge.get` name anything
+  only the passage states. The one exception is a
+  [machine block](../guides/source-profiles.md#machine-blocks) written as an HTML
+  comment outside any passage hidden for another reason, which a profile's block rules
+  read though a read leaves the comment out; in an ingested file, only one whose
+  paragraph is the comment alone. A key output reads none of a passage, even
+  one a person showed to agents, so no chunk holds a key from one. The profile's dry run
+  (`knowledge.source.update` with `dry_run`) plans each item the same way, so it lists
+  the links, keys and facet values a write would give, but for those of such a comment
+  block, which the dry run's text leaves out.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`
@@ -9880,8 +9886,9 @@ closed, and links to the report. It takes the writer role on the namespace that 
 item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 A search on the dashboard's Recall page that abstained or found nothing offers **Report
-missing knowledge…**, which files a report with no target that names the search, and an
-answered search of the Documents page's **Find a passage** offers it too.
+missing knowledge…**, unless your private notes are its only rows. The button files a report
+with no target that names the search. An answered search of the Documents page's **Find a
+passage** offers it too.
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

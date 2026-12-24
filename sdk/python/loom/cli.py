@@ -107,8 +107,9 @@ page at a time, and with `--patch` the whole diff for `git apply`, made without 
 the checkout changed (`loom rename-plan --help`).
 
 `loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
-where a name is defined, what calls it and what a file declares, from the code index, one
-place a line (`loom lookup --help`).
+where a name is defined, what calls it and what a file declares, from the code index of
+this checkout's repository or of the one `--namespace` names, one place a line
+(`loom lookup --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -602,7 +603,7 @@ def _run_token(args: argparse.Namespace) -> int:
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":
             raise
-        cli_output.report(_typed(args), e)
+        cli_output.report(_typed(args), e, args)
         # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
         print(
             "loom token create: --personal needs a signed-in session, not a token from "
@@ -1313,7 +1314,7 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(_typed(args), e)
+            cli_output.report(_typed(args), e, args)
             request_id = getattr(e, "request_id", "")
             if request_id and getattr(args, "show_request_id", False):
                 # A failure is the call a report most needs to name.

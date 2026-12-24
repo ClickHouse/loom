@@ -765,6 +765,64 @@ def test_a_refusal_with_a_reason_prints_it(wire, capsys) -> None:
         ]
 
 
+def _protected(**more: Any) -> dict[str, Any]:
+    """The refusal of a change to a protected memory."""
+    refused = {"code": "LOCKED", "message": "it is protected", "reason": "memory_protected"}
+    return {"detail": {**refused, **more}}
+
+
+def test_a_refused_change_prints_the_command_that_suggests_it(wire, capsys) -> None:
+    """Fails when the refusal's `next` is not printed, when the printed command loses the
+    run's session options, or when a shell and the parser do not read back from it the
+    exact arguments the server offered."""
+    offered = {
+        "org": "acme",
+        "namespace": "n",
+        "memory_id": "m-1",
+        "action": "text",
+        "if_version": "1766577600000000001",
+        "value": 'Don\'t deploy on "Fridays".\nAsk \x1b[2J\x7f José `first` $HOME',
+    }
+    session = ["--org", "acme", "--server", "http://loom.test"]
+    call = ["call", "memory.update", "memory_key=a/b/c", "value=x", "--namespace", "n", *session]
+    wire.status = 423
+    wire.body = _protected(next={"op": "memory.suggest_change", "arguments": offered})
+    assert cli.main(call) == 1
+    out, err = capsys.readouterr()
+    lead = "  to suggest the change instead: "
+    refused, reason, suggestion = err.splitlines()
+    assert (out, refused) == ("", "loom call: [LOCKED] it is protected")
+    assert reason == "  reason: memory_protected"
+    assert suggestion.startswith(f"{lead}loom call memory.suggest_change --data ")
+    command = suggestion.removeprefix(lead)
+    assert session_of(command) == ("acme", "http://loom.test", None)
+    wire.status, wire.body = 200, {"recorded": True}
+    assert cli.main(shlex.split(command)[1:]) == 0
+    method, path, sent = wire.seen[-1]
+    assert (method, path) == ("POST", "/v1/memory.suggest_change")
+    assert offered.items() <= sent.items()
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"rejected_on": "2030-01-02"},
+        {"next": {"op": "memory.delete", "arguments": {"memory_id": "m-1"}}},
+        {"next": {"op": "memory.suggest_change"}},
+        {"next": "memory.suggest_change"},
+    ],
+)
+def test_a_refusal_that_offers_no_suggestion_prints_none(wire, capsys, more) -> None:
+    """Fails when a change a person already rejected, or a call to another op that a server
+    names, is printed as a command to run."""
+    wire.status, wire.body = 423, _protected(**more)
+    assert cli.main(_SET) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "loom call: [LOCKED] it is protected",
+        "  reason: memory_protected",
+    ]
+
+
 def test_token_create_sends_the_namespaces_in_flag_order(wire) -> None:
     argv = ["token", "create", "--name", "ci", "--namespace-role", "support=writer"]
     argv += ["--namespace", "docs", "--namespace-role", "ops=viewer", "--ttl-days", "0"]

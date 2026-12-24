@@ -1913,8 +1913,9 @@ and in every scope.
   only a person may change.
 - **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
   rule). Only the person's own call changes it: a token they made for an agent would
-  otherwise turn it off and then change what it protects. `people` waits until every live
-  process runs `MEMORY_PROTECTION_MIGRATION`
+  otherwise turn it off and then change what it protects. The `loom` command asks at a
+  terminal before it sends the change, and sends nothing without one. `people` waits until
+  every live process runs `MEMORY_PROTECTION_MIGRATION`
   ([rolling-upgrade rule 705](rolling-upgrades.md#the-rules)). The write, its audit row
   (`namespace.memory_protection`) and the generations it moves are the review rule's.
 - **Sign-in off.** No call can be told from a person's, so the rule judges none, and the
@@ -2159,11 +2160,13 @@ changed; the rules a new child collection copies are audited as set ones, with
 
 What this does not stop: an agent that runs commands in a shell holding a person's
 `loom login` session acts as that person. `loom call` sends a person's act, or a
-confirm of a protected document, and `loom namespace set` a prefix change, only after
-asking at a terminal, and both exit 2 with no terminal; a program that drives a
-terminal or calls the HTTP API with the stored session gets past it. `namespace.get` tells a caller whose token writes as a person
-where protection does not hold its writes (`document_rules_note`). Give agents their own
-tokens.
+confirm of a protected document, and `loom namespace set` a change of the protected
+prefixes, Agent drafts, the classification or [memory protection](#memory-protection),
+only after asking at a terminal, and both exit 2 with no terminal
+([the full list](../reference/cli.md#calling-an-operation)); a program that drives a
+terminal or calls the HTTP API with the stored session gets past it. `namespace.get`
+tells a caller whose token writes as a person where protection does not hold its writes
+(`document_rules_note`). Give agents their own tokens.
 
 ### History policy
 
@@ -3705,16 +3708,19 @@ white text, an element styled `display:none`, invisible PDF text) is a way to pu
 in front of an agent that no person who read the file saw. The extractor marks it by
 formatting alone ([hidden text](living-documents.md#hidden-text)), and the server leaves
 those passages out of every agent read: search, `knowledge.get`, the outline, synthesis,
-grep, citation checks, list previews, a source profile's dry run (whose links, keys and
-facet values can therefore differ from a write's), the context pack and the text
-download. An agent is refused the original file of a document that holds them. Nothing
-judges what a passage says: a hidden passage is left out whatever it holds, and a visible
-one is served whatever it holds. Only a person's call over HTTP may read them, with
-`include_hidden` on the read; the server refuses it to an agent's token and to any call
-over MCP, where the answer reaches a model (403 `include_hidden_person_only`). That
-opt-in does not stop a person from pasting what they read into an agent's context. A
-hidden slide or sheet is served, labelled. Text an extractor did not check, or could not
-judge, is served as written.
+grep, citation checks, list previews, a source profile's dry run, the context pack and
+the text download. A source profile's derive reads the same text, so no link, mention,
+facet value or chunk key comes from a passage either
+([writing links](links.md#writing-links)), except from a machine block written as an
+HTML comment outside any other hidden passage, which its block rules read from the
+stored text and its dry run does not list. An agent is refused the original file of a
+document that holds them. Nothing judges what a passage says: a hidden passage is left
+out whatever it holds, and a visible one is served whatever it holds. Only a person's
+call over HTTP may read them, with `include_hidden` on the read; the server refuses it to
+an agent's token and to any call over MCP, where the answer reaches a model (403
+`include_hidden_person_only`). That opt-in does not stop a person from pasting what they
+read into an agent's context. A hidden slide or sheet is served, labelled. Text an
+extractor did not check, or could not judge, is served as written.
 
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
 keep asking, or the first 600 characters of an open missing-knowledge report, and

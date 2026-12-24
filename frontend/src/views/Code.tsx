@@ -11,8 +11,8 @@
  * since a point, oldest first), Access (who can read it, how tokens get
  * the claim), Agent use (how coding agents used the index, a lazy chunk). Any
  * PR opens in the review brief drawer at `?pr=`. A coding-agent session's
- * timeline opens at `?session=`, from the Agent use tab or a run, in the same
- * chunk.
+ * timeline opens at `?session=`, from the Agent use tab, a run or Usage, in the
+ * same chunk.
  */
 import {
   lazy,
