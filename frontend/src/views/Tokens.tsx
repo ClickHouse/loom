@@ -1403,6 +1403,14 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
             size="small"
             text="Copy it now: this is the only time it is shown. The same token works in every tool."
           />
+          {created.personal && created.live_accounts === undefined && (
+            // A replica of the previous build mints a personal token without the claim.
+            <Alert
+              state="info"
+              size="small"
+              text="This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on."
+            />
+          )}
           <div className="text-xs text-text-muted" data-testid="minted-token-scope">
             {createdScope(created, targets, writesAnywhere, label, readsAny)}
           </div>

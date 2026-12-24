@@ -147,6 +147,27 @@ describe("AccountClient", () => {
     expect(sent).toHaveLength(1);
   });
 
+  it.each([
+    ["absent", true, { token: "jwt" }, ["live_accounts"]],
+    ["false", true, { token: "jwt", live_accounts: false }, ["live_accounts"]],
+    ["true", true, { token: "jwt", live_accounts: true }, []],
+    ["absent, asked off", false, { token: "jwt" }, []],
+  ])(
+    "a personal token's live accounts echo %s throws NotAppliedError only when asked on and not echoed on",
+    async (_, liveAccounts, answer, dropped) => {
+      const { loom } = client(() => json(answer));
+      const out = await loom.account.createToken("*", { personal: true, liveAccounts }).catch((e: unknown) => e);
+      if (dropped.length === 0) {
+        expect(out).toEqual(answer);
+        return;
+      }
+      expect(out).toBeInstanceOf(NotAppliedError);
+      const e = out as NotAppliedError;
+      expect([e.fields, e.stored]).toEqual([dropped, true]);
+      expect(e.answer).toEqual(answer);
+    },
+  );
+
   it("takes any toolset the answer names, since the server judges the name", async () => {
     const { loom } = client(() => json({ token: "jwt", toolset: "context+coding" }));
     const out = await loom.account.createToken(["docs"], { toolset: "coding+context" });

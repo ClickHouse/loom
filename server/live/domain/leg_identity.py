@@ -3,8 +3,9 @@
 A `service` or `none` leg reads as its registration, for every caller its reach admits. A
 `connected` leg reads one person's own account, so it runs only for that person: in their
 own sign-in session, or under the personal agent token they minted for their own agent
-with the signed `live_accounts` claim, the check every other reader of a connected account
-makes (`connected_accounts.reading_subject`). Any other token is neither: one with no
+with the signed `live_accounts` claim (or that token's assistant answer token, which keeps
+the claim), the check every other reader of a connected account makes
+(`connected_accounts.reading_subject`). Any other token is neither: one with no
 sign-in session, one a person minted without that claim (a Standard token, or a personal
 token minted with it off or by a server that does not sign it), a delegation, which lets a
 bot read what the person reads in Loom but never drive their account, and a trusted caller
@@ -74,10 +75,11 @@ class ReachView:
     # person minted, one reading as its creator, a bot's and one reading as another user
     # are not.
     signed_in: bool = False
-    # The creator of a personal agent token that carries `live_accounts`
-    # (`live_accounts_subject`), by login handle: the person it reads live accounts as.
-    # '' for every other request, a person's own sign-in session included.
-    creator: str = ""
+    # The creator of a personal agent token that carries `live_accounts`, or of its
+    # assistant answer token (`live_accounts_subject`), by login handle: the person it
+    # reads live accounts as. '' for every other request, a person's own sign-in session
+    # and a token whose creator gave it no `live_accounts` included.
+    live_creator: str = ""
 
 
 def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegIdentity:
@@ -99,18 +101,20 @@ def identity_for(mode: CredentialMode, reach: ReachView, *, owner: str) -> LegId
         return SERVICE
     own = reach.mode == "own" and reach.signed_in and not reach.bot and bool(reach.person)
     # The token is the person's own agent's, signed to read their live accounts.
-    agent = reach.mode == "own" and not reach.signed_in and bool(reach.creator)
+    agent = reach.mode == "own" and not reach.signed_in and bool(reach.live_creator)
     if mode == "connected":
         if own and reach.person == owner:
             return LegIdentity(run=True, person=owner, audience=reach.audience)
-        if agent and reach.creator == owner:
+        if agent and reach.live_creator == owner:
             return LegIdentity(run=True, person=owner, audience=reach.audience)
-        carries = reach.person or reach.creator
+        carries = reach.person or reach.live_creator
         return LegIdentity(run=False, reason="owner" if carries else "identity")
     if own:
         return LegIdentity(run=True, person=reach.person, audience=reach.audience)
     if agent:
-        return LegIdentity(run=True, person=reach.creator, bot=reach.bot, audience=reach.audience)
+        return LegIdentity(
+            run=True, person=reach.live_creator, bot=reach.bot, audience=reach.audience
+        )
     if reach.mode == "delegated" and reach.delegation_id and reach.person and reach.bot:
         return LegIdentity(
             run=True,

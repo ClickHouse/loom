@@ -68,7 +68,8 @@ class AccountClient:
         the sign-in `loom.login()` stores (a token from elsewhere is refused).
         `live_accounts`: whether that token searches your connected accounts live as
         you (None: the server's default, on); only a `personal` token takes it, and
-        `ValueError` refuses it on any other before anything is sent."""
+        `ValueError` refuses it on any other before anything is sent. True with an
+        answer that does not echo it true raises `NotAppliedError` as for `toolset`."""
         if live_accounts is not None and not personal:
             raise ValueError("live_accounts applies to a personal token only")
         body: dict[str, Any] = {"namespaces": namespaces, "ttl_days": ttl_days}
@@ -84,10 +85,15 @@ class AccountClient:
             body["live_accounts"] = live_accounts
         route = "/v1/me/personal_tokens.create" if personal else "/v1/me/service_accounts.create"
         answer = await self._post(route, body)
-        # A server a release behind mints the token and leaves `toolset` out: the token
-        # stands, and the error hands it back.
+        # A server a release behind mints the token and leaves `toolset` and
+        # `live_accounts` out: the token stands, and the error hands it back.
+        missing = []
         if toolset is not None and answer.get("toolset") is None:
-            raise not_applied_error("token create", ("toolset",), stored=True, answer=answer)
+            missing.append("toolset")
+        if live_accounts and answer.get("live_accounts") is not True:
+            missing.append("live_accounts")
+        if missing:
+            raise not_applied_error("token create", tuple(missing), stored=True, answer=answer)
         return answer
 
     async def revoke_token(self, name: str) -> dict[str, Any]:

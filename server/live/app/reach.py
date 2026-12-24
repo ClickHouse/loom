@@ -129,7 +129,7 @@ class LiveReach:
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(session) and session == person,
-            creator=creator,
+            live_creator=creator,
         )
 
     async def _login_handle(self, subject: str) -> str:

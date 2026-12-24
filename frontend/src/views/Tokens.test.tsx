@@ -1317,6 +1317,30 @@ describe("the token form", () => {
     expect(await create()).toMatchObject({ personal: true, live_accounts: false });
   });
 
+  it("a My coding agent token made by a server still being upgraded says it does not search your accounts live", async () => {
+    // The previous build's answer has no `live_accounts`: its token carries no claim.
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const dialog = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(
+      within(dialog).getByText(
+        "This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(createToken).mockClear();
+    vi.mocked(createToken).mockResolvedValueOnce(created({ personal: true, live_accounts: true }));
+    render(<Setup />);
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    await userEvent.click(screen.getByRole("radio", { name: "My coding agent (acts as you)" }));
+    await create();
+    const echoed = await screen.findByRole("dialog", { name: "Token created" }, WAIT);
+    expect(within(echoed).queryByText(/does not search your connected accounts live/)).toBeNull();
+  });
+
   it("connect form preselects my coding agent for a signed-in person", async () => {
     vi.mocked(createToken).mockResolvedValueOnce(
       created({ namespaces: ["ns-c"], ns_roles: { "ns-c": "viewer" }, reads_everything: false, personal: true }),

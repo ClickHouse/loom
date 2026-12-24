@@ -1085,6 +1085,44 @@ def test_create_token_raises_not_applied_with_the_minted_answer(wire, body: dict
     assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
 
 
+@pytest.mark.parametrize(
+    ("asked", "body", "dropped"),
+    [
+        (True, {"token": "jwt"}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": False}, ("live_accounts",)),
+        (True, {"token": "jwt", "live_accounts": True}, ()),
+        (False, {"token": "jwt"}, ()),
+    ],
+)
+def test_a_personal_token_asked_to_read_live_accounts_raises_unless_the_answer_says_so(
+    wire, asked: bool, body: dict[str, Any], dropped: tuple[str, ...]
+) -> None:
+    """Fails when a server a release behind, which mints a personal token without the
+    claim and echoes none, answers `live_accounts=True` as if applied: the token list does
+    not show the claim, so the caller would never learn its agent reads no connected
+    account live. Asked off, a token without the claim is what was asked."""
+    from loom.errors import NotAppliedError
+
+    wire.body = body
+
+    async def go() -> NotAppliedError | None:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            await agent.account.create_token(personal=True, live_accounts=asked)
+        except NotAppliedError as e:
+            return e
+        finally:
+            await agent.close()
+        return None
+
+    err = asyncio.run(go())
+    if not dropped:
+        assert err is None
+        return
+    assert err is not None
+    assert (err.fields, err.stored, err.answer) == (dropped, True, body)
+
+
 def test_create_token_takes_any_toolset_the_answer_names(wire) -> None:
     """Fails when an answer that names the listing in a spelling of its own raises: the
     server judges the name, and an echo shows that it applied it."""

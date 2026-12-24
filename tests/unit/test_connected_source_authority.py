@@ -385,6 +385,27 @@ async def test_service_or_creator_attribution_cannot_select_the_persons_account(
     assert state.refresh_requests == [] and state.writes == []
 
 
+async def test_the_owners_personal_agent_token_cannot_probe_their_connected_source(world) -> None:
+    """A probe drives the account, so it takes the owner's own sign-in session: their
+    personal agent token with `live_accounts`, which reads the account live, is refused
+    before any refresh."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth(
+        subject="sa:laptop-ab12cd",
+        is_service_account=True,
+        session_id=None,
+        first_party=False,
+        parents=("primary-token",),
+        creator="person@example.com",
+        reads_as_creator=True,
+        live_accounts=True,
+    )
+    with acting_as(auth), pytest.raises(AuthInsufficientError):
+        await accounts.resolve_probe(state.source, deadline=time.monotonic() + 60)
+    assert state.refresh_requests == [] and state.writes == []
+
+
 async def test_source_metadata_and_keeper_fence_are_required_before_refresh(world) -> None:
     state, _http = world
     source = state.source

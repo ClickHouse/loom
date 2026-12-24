@@ -125,7 +125,7 @@ class ScriptedReach(LiveReach):
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(self.signed_in_subject) and self.signed_in_subject == self.person,
-            creator=self.live_creator,
+            live_creator=self.live_creator,
         )
 
 

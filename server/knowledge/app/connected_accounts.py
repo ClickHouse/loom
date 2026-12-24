@@ -200,7 +200,9 @@ def _primary(auth: AuthInfo | None) -> AuthInfo:
 async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
     """(org, login handle) of the person whose own sign-in session `auth` is, in
     standing: the one token their connected accounts are driven from (connected, added as
-    a source, its items changed, probed, retired)."""
+    a source, its items changed, probed, retired), and the one that reads their worker
+    sources (an MCP worker source's live read, its copies, the owner's view of the source
+    list). A connected account's live read takes `reading_subject` instead."""
     return await _subject_in_standing(auth, signed_in_subject(auth))
 
 

@@ -147,8 +147,8 @@ native search: Drive full-text, Notion titles and Linear documents in registered
 projects. It requires the existing session-protection contract and mirrored-source
 configuration. Another person's registration or a shared ingestion credential is
 never used for this leg. The asker is a person's own sign-in session, or their personal
-agent token ("My coding agent") that carries `live_accounts`
-([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)).
+agent token ("My coding agent") that carries `live_accounts` and that token's assistant
+answers ([whom a leg runs as](../architecture/live-broker.md#whom-a-leg-runs-as)).
 
 The optional `live` section contains hits marked `live=true`, with their provider,
 identifier, title and URL, and the connected source each came from (`source`: its

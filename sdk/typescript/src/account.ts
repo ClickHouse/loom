@@ -41,7 +41,8 @@ export interface CreateTokenOptions {
   personal?: boolean;
   /** Whether a `personal` token searches your connected accounts live as you; default: the
    *  server's, on. Only a `personal` token takes it: on any other it throws a `TypeError`
-   *  before anything is sent. */
+   *  before anything is sent. `true` with an answer that does not echo it `true` throws
+   *  `NotAppliedError` as for `toolset`. */
   liveAccounts?: boolean;
 }
 
@@ -155,10 +156,13 @@ export class AccountClient {
     if (options.liveAccounts !== undefined) body.live_accounts = options.liveAccounts;
     const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
     const answer = await this.transport.post<TokenCreated>(route, body, opts);
-    // A server a release behind mints the token and leaves `toolset` out: the token stands,
-    // and the error hands it back.
-    if (options.toolset !== undefined && answer.toolset == null) {
-      throw notAppliedError("token create", ["toolset"], true, { answer: { ...answer } });
+    // A server a release behind mints the token and leaves `toolset` and `live_accounts`
+    // out: the token stands, and the error hands it back.
+    const missing: string[] = [];
+    if (options.toolset !== undefined && answer.toolset == null) missing.push("toolset");
+    if (options.liveAccounts === true && answer.live_accounts !== true) missing.push("live_accounts");
+    if (missing.length > 0) {
+      throw notAppliedError("token create", missing, true, { answer: { ...answer } });
     }
     return answer;
   }

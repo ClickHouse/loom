@@ -310,7 +310,7 @@ async def test_a_personal_agent_token_minted_without_the_claim_runs_no_person_le
     )
     assert old.reads_as_creator and not old.live_accounts
     view = await _live(reach.for_token(old, ORG), old).view()
-    assert view is not None and view.creator == ""
+    assert view is not None and view.live_creator == ""
     assert identity_for("connected", view, owner=OWNER) == _skip("identity")
     assert identity_for("obo", view, owner=OWNER) == _skip("identity")
 
