@@ -10,6 +10,7 @@ import pytest
 
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerCounts
 from server.knowledge.domain import source_worker_schedule as schedule
+from server.settings import Settings
 
 NOW = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 INTERVAL = 900
@@ -130,6 +131,32 @@ def test_the_first_full_listing_s_times_are_set_once() -> None:
     assert again["first_full_at"] == _iso(done_at)
     changes_only = _ended({"last_full_at": _iso(NOW), "turn_version": VERSION})
     assert "changes_from" not in changes_only and "first_full_at" not in changes_only
+
+
+def test_a_claim_lists_everything_once_the_default_full_interval_passed() -> None:
+    """Fails when a claim under the default full interval lists only changes once that
+    interval passed since the last complete full listing, or everything before it: the
+    full listing is what finds a document a changed-since listing missed, so a cursor
+    that skipped one is caught up within it. A full request set after the claim is the
+    next turn's."""
+    full_interval = Settings.model_fields["knowledge_source_sync_full_interval_seconds"].default
+    state = _state(last_full_at=_iso(NOW - timedelta(seconds=full_interval)), turn_version=VERSION)
+
+    def claimed(state: schedule.TurnState, at: datetime) -> bool:
+        return schedule.claimed_full(
+            state, version=VERSION, full_interval=full_interval, claimed_at=at
+        )
+
+    assert not claimed(state, NOW - timedelta(seconds=1))
+    assert claimed(state, NOW)
+    asked = _state(
+        last_full_at=_iso(NOW - timedelta(seconds=60)),
+        turn_version=VERSION,
+        requested_at=_iso(NOW + timedelta(seconds=1)),
+        full=True,
+    )
+    assert not claimed(asked, NOW)
+    assert claimed(asked, NOW + timedelta(seconds=1))
 
 
 _TABLE = [

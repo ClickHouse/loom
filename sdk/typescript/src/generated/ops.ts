@@ -5025,7 +5025,7 @@ export interface ContextPackInput {
   section_token_budgets?: Record<string, number>;
   block_order?: string[];
   session_block?: string;
-  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary">;
+  only_sections?: Array<"working_memory" | "memory_stack" | "profile" | "memories" | "procedures" | "decisions" | "knowledge" | "conversations" | "runs" | "namespace_health" | "namespace_guide" | "mentor" | "other_namespaces" | "skills" | "vocabulary" | "private_notes">;
   include_decisions?: boolean;
   reviewed_only?: boolean;
   deadline_ms?: number;
@@ -10107,6 +10107,7 @@ export interface KnowledgeGetInput {
   draft?: "mine" | null;
   draft_id?: string | null;
   links?: LinksRequest | null;
+  explain?: "facets" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -10209,6 +10210,19 @@ export interface DiscussionParticipant {
   email?: string | null;
 }
 
+export interface KnowledgeFacetExplain {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  input: string;
+  span?: [number, number] | null;
+  excerpt?: string | null;
+  entry?: number | null;
+  generation?: string | null;
+  inputs?: string[] | null;
+}
+
 export interface FetchItemOut {
   namespace?: string | null;
   body_total?: number | null;
@@ -10278,6 +10292,8 @@ export interface FetchItemOut {
   set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  facets?: Record<string, string[]> | null;
+  facet_explain?: KnowledgeFacetExplain[] | null;
   deferred?: boolean;
 }
 
@@ -10403,6 +10419,8 @@ export interface KnowledgeGetOutput {
   set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  facets?: Record<string, string[]> | null;
+  facet_explain?: KnowledgeFacetExplain[] | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
   applied?: Applied[];
@@ -12329,7 +12347,7 @@ export interface KnowledgeSourcePrivateAccess {
 export interface SourceRetentionInput {
   /** Days after an item's own time its copy is deleted for good; 0 or unset: no source retention. */
   retention_days?: number | null;
-  /** discussions (meeting transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, all elsewhere; notion and linear need all) */
+  /** discussions (transcripts and Slack items) or all documents; unset: the kind's default (discussions on gdrive, else all; notion, linear and github need all). */
   retention_scope?: "discussions" | "all" | null;
   /** Recording sources: delete copies of transcripts Zoom deleted, on from the first sync pass (a new source stores nothing to check); unset: off. */
   follow_store?: boolean | null;
@@ -12364,6 +12382,7 @@ export interface SourceProfile {
   trust?: TrustEntry[];
   extractors?: Array<DefaultExtractor | ReferenceRule>;
   container?: ContainerRule | null;
+  facets?: FacetRule[];
 }
 
 export interface LinkFieldRule {
@@ -12468,6 +12487,86 @@ export interface KeyOutput {
 export interface ContainerRule {
   pattern: string;
   prefix: string;
+}
+
+export interface FacetRule {
+  id: string;
+  field: string;
+  type: "keyword" | "enum" | "number" | "version" | "datetime" | "duration" | "boolean" | "person" | "address";
+  values?: string[] | null;
+  multi?: boolean;
+  rule: FieldRule | LabelMapRule | PathMapRule | TemplateRule | TitleTagRule | SectionRule | DerivedRule | CaptureRule;
+}
+
+export interface FieldRule {
+  kind: "field";
+  path: string;
+}
+
+export interface LabelMapRule {
+  kind: "label_map";
+  path?: string;
+  entries: MapEntry[];
+}
+
+export interface MapEntry {
+  match: string[];
+  value: string;
+  prefix?: boolean;
+}
+
+export interface PathMapRule {
+  kind: "path_map";
+  input: PathInput;
+  entries: PathEntry[];
+}
+
+export interface PathInput {
+  source: "field" | "section";
+  path?: string | null;
+  heading?: string | null;
+}
+
+export interface PathEntry {
+  match: string[];
+  value: string;
+}
+
+export interface TemplateRule {
+  kind: "template";
+  generations: TemplateGeneration[];
+}
+
+export interface TemplateGeneration {
+  id: string;
+  detect: string[];
+  heading: string;
+}
+
+export interface TitleTagRule {
+  kind: "title_tag";
+  entries?: MapEntry[] | null;
+  keep_unmapped?: boolean;
+}
+
+export interface SectionRule {
+  kind: "section";
+  take: "heading" | "lines";
+  headings: string[];
+  pattern?: string | null;
+}
+
+export interface DerivedRule {
+  kind: "derived";
+  op: "duration" | "first_of";
+  inputs: string[];
+}
+
+export interface CaptureRule {
+  kind: "capture";
+  pattern: string;
+  input?: "text" | "title";
+  first?: boolean;
 }
 
 export interface KnowledgeSourceAddInput {
@@ -12965,6 +13064,12 @@ export interface KnowledgeSourceSync {
   links_capped?: number;
   /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, endpoint_type  */
   links_refused?: Record<string, number>;
+  /** The facet rows the last sync pass's writes stored: new values and values whose type, rule or source span changed. */
+  facets_written?: number;
+  /** The facet values the last sync pass's facet rules dropped: a value that did not parse to its type, one past a rule that keeps one value, and one past LOOM_KNOWL */
+  facets_dropped?: number;
+  /** Each facet rule's counts over the last sync pass, by rule id: `written` (the values it produced), `dropped`, and `unmatched` (the items no generation of a templ */
+  facet_rules?: Record<string, Record<string, number>>;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -13029,7 +13134,7 @@ export interface KnowledgeSourceRevocation {
 
 export interface KnowledgeSourceRepositoryState {
   repository: string;
-  status?: "ok" | "no_access" | "rate_limited" | "";
+  status?: "ok" | "no_access" | "rate_limited" | "withdrawn_pending" | "";
   reason?: string;
   reset_at?: string;
   last_synced_at?: string;
@@ -14165,6 +14270,7 @@ export interface PreviewItem {
   matches_total?: number | null;
   keys?: PreviewKey[] | null;
   keys_total?: number | null;
+  facets?: PreviewFacet[] | null;
 }
 
 export interface PreviewLink {
@@ -14192,6 +14298,14 @@ export interface PreviewKey {
   kind: string;
   value: string;
   span: [number, number];
+}
+
+export interface PreviewFacet {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  change: "added" | "removed" | "unchanged";
 }
 
 export interface RuleChanges {
@@ -22847,6 +22961,7 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+  no_access?: string[];
 }
 
 export interface OpsNoticeWaiting {
@@ -24442,6 +24557,7 @@ export interface RunCompleteOutput {
   duration_ms: number;
   already_closed?: boolean;
   used_applied?: number;
+  private_used?: number;
   undelivered?: number;
   evidence_applied?: number;
   harm_applied?: number;
@@ -24499,10 +24615,17 @@ export interface RunRow {
   used_versions?: string[];
   misled?: string[];
   likely_used?: string[];
+  private_signals?: PrivateSignal[];
   memories_written?: string[];
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+}
+
+export interface PrivateSignal {
+  memory_key: string;
+  signal: "used" | "misled" | "likely_used";
+  at: string;
 }
 
 export interface RequirementView {
@@ -24847,6 +24970,7 @@ export interface RunRetractCreditOutput {
   harm_retracted?: number;
   misled_retracted?: number;
   likely_used_retracted?: number;
+  private_retracted?: number;
   events_written?: number;
   more?: boolean;
   dry_run?: boolean;
@@ -28568,7 +28692,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "explain": "", "fresh": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "links": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": "", "audience": "audience"} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },

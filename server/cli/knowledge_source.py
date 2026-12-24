@@ -364,7 +364,7 @@ def _register_add(ssub: Any) -> None:
         "--retention-scope",
         choices=("discussions", "all"),
         help="What retention reaches: meeting transcripts and Slack items, or every document "
-        "(notion and linear need all); default the kind's",
+        "(notion, linear and github need all); default the kind's",
     )
     p_add.add_argument(
         "--rule-json",
@@ -3534,12 +3534,33 @@ def _key_line(key: Mapping[str, Any]) -> str:
     return _one_line(f"    key {key.get('kind')}:{key.get('value')} {_span(key)}")
 
 
+def _facet_line(facet: Mapping[str, Any]) -> str:
+    sign = {"added": "+", "removed": "-"}.get(str(facet.get("change")), " ")
+    return _one_line(
+        f"    {sign} facet {facet.get('field')}={facet.get('value')}  ({facet.get('rule_id')})"
+    )
+
+
+def _dropped_lines(dropped: Mapping[str, Any]) -> list[str]:
+    """An item's drops in a preview: the link and extractor reasons on one line, then a
+    line per facet rule and reason (`facet:<rule_id>:<reason>`)."""
+    from server.knowledge.domain.facets import COUNT_PREFIX
+
+    plain = {k: n for k, n in dropped.items() if not k.startswith(COUNT_PREFIX)}
+    lines = [f"    dropped: {_counted(plain)}"] if plain else []
+    for key, n in sorted(dropped.items()):
+        if key.startswith(COUNT_PREFIX):
+            rule, _, reason = key.removeprefix(COUNT_PREFIX).partition(":")
+            lines.append(_one_line(f"    dropped {rule}: {reason} {n}"))
+    return lines
+
+
 def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
     """A profile preview in words: how many items it read, the rule changes, the totals,
-    then each listed item with its added (+), rewritten (~) and removed (-) links, what
-    it dropped, its reference extractors' matches (*) and the exact keys its chunks
-    would get (key), then the stored items the apply's backfill would re-derive, where
-    the answer counts any."""
+    then each listed item with its added (+), rewritten (~) and removed (-) links, its
+    facet values (+ added, - removed, unchanged), what it dropped, its reference
+    extractors' matches (*) and the exact keys its chunks would get (key), then the
+    stored items the apply's backfill would re-derive, where the answer counts any."""
     sampled = int(preview.get("sampled") or 0)
     lines = [f"Previewed {sampled} item{'' if sampled == 1 else 's'}"]
     for key, changes in sorted((preview.get("rules") or {}).items()):
@@ -3554,9 +3575,11 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         lines += [_link_line("+", link) for link in item.get("added") or ()]
         lines += [_link_line("~", link) for link in item.get("changed") or ()]
         lines += [_link_line("-", link) for link in item.get("removed") or ()]
-        for word in ("refused", "invalid", "dropped"):
+        lines += [_facet_line(facet) for facet in item.get("facets") or ()]
+        for word in ("refused", "invalid"):
             if counts := item.get(word):
                 lines.append(f"    {word}: {_counted(counts)}")
+        lines += _dropped_lines(item.get("dropped") or {})
         matches = item.get("matches") or ()
         lines += [_match_line(m) for m in matches]
         if (more := int(item.get("matches_total") or 0) - len(matches)) > 0:
@@ -3566,7 +3589,7 @@ def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
         if (more := int(item.get("keys_total") or 0) - len(keys)) > 0:
             lines.append(f"    {more} more key{'' if more == 1 else 's'}")
     if preview.get("truncated"):
-        lines.append("  more items, links or keys than listed")
+        lines.append("  more items, links, facets or keys than listed")
     backfill = preview.get("backfill")
     n = backfill.get("items") if isinstance(backfill, dict) else None
     # 0 when no class changes, and where the source's sync counts are not shown

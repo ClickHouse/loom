@@ -14,6 +14,7 @@ from typing import Any
 from server.code.app.common import record_code_overlay
 from server.code.app.index import pr_overlay as po
 from server.code.domain.extract.chunker import _elide_bodies_rows, container_kinds
+from server.code.domain.extract.py_notebooks import is_notebook_path, notebook_source
 from server.code.domain.extract.registrations import Registration
 from server.code.domain.index.overlay_merge import OverlayChange
 from server.code.store.index.symbols import FUNCTION_KINDS
@@ -29,7 +30,8 @@ _BRACES = re.compile(r"(?P<unnamed>\bnamespace\s*)?\{|\}|\n")
 class SentFile:
     path: str
     lang: str
-    lines: tuple[str, ...]  # as the ingest counts them: a final newline starts one more
+    # Those the symbols count, a notebook's of its code cells; a final newline starts one more
+    lines: tuple[str, ...]
     code: tuple[str, ...]  # `lines` without their strings, comments and imports
     symbols: tuple[Any, ...]  # every kind, as the ingest parses them
     registrations: tuple[Registration, ...] | None = ()  # None: they could not be read
@@ -53,7 +55,7 @@ class SentFile:
         }
 
     def body(self, start: int, end: int) -> str:
-        """The lines `start`..`end`, as sent."""
+        """The lines `start`..`end`."""
         return "\n".join(self.lines[start - 1 : end])
 
     def skeleton(self, row: dict[str, Any]) -> str:
@@ -217,7 +219,9 @@ async def sent_tree(org: str, ns: str) -> SentTree | None:
         elif parsed.lang not in langs:
             unused[path] = po.LANGUAGE
         else:
-            lines, code = (tuple(t.split("\n")) for t in (text, parsed.code or text))
+            cells = notebook_source(source) if is_notebook_path(path) else None
+            shown = cells.decode("utf-8", "replace") if cells else text
+            lines, code = (tuple(t.split("\n")) for t in (shown, parsed.code or shown))
             files[path] = SentFile(
                 path, parsed.lang, lines, code, parsed.symbols, parsed.registrations
             )

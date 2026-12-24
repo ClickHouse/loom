@@ -8,7 +8,7 @@ instead of trusted: run an agent through a scripted investigation with the
 skill loaded, audit the namespace it leaves behind, and treat criticals as
 failures. Without this the next skill edit is again unmeasured.
 
-Six task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
+Eight task fixtures (`bench/skill_eval/tasks/*.md`), each a realistic brief
 that states the namespace it writes to and ends by saying the namespace will
 be audited. Three tempt the anti-patterns the audit names. The fourth,
 `shared_fact_report`, tempts an overwrite of another person's fact, and the
@@ -18,7 +18,10 @@ their rows exist only in the evaluation's stand-in server, and
 `namespace.audit` grades shapes, no report and no answer. The sixth,
 `spec_rests_on_decisions`, asks for a spec that follows two team decisions;
 the audit reads no document link, so its plugin evaluation case grades that
-the spec names both in `decisions`.
+the spec names both in `decisions`. The last two, `misleading_note_named` and
+`no_note_to_name`, end a session that Loom gave a memory: one that misled it,
+named once in `run.complete`, and one that changed nothing, named nowhere; their
+plugin evaluation cases grade the calls.
 
 Three more (`grade: calls`) grade where a Codex agent asks a question it
 cannot decide alone, from the session's own calls and reply, not from the

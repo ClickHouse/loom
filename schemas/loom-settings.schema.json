@@ -398,7 +398,7 @@
         "auth_required": {
           "default": true,
           "type": "boolean",
-          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. identity_provider=single-user forces auth off regardless."
+          "description": "True: every operation requires a valid bearer JWT. False (laptop demos only): missing tokens are not rejected, and the dashboard acts as the single user. Under the single-user identity provider, which auth off infers, an op call without one takes the install's org and acts as the single user where only this machine reaches the server (`server.auth.single_user`); under another, it names its org. Under either, a code call that names no org takes code_org, or over MCP, when it names no namespace either, its connection's code scope (X-Loom-Code-Scope); never the install's org. With neither, a read of one repository over MCP on a single-user server takes the org that holds every configured repository. identity_provider=single-user forces auth off regardless."
         },
         "auth_security_event_transmitters_json": {
           "default": "",
@@ -657,7 +657,7 @@
           "exclusiveMinimum": 0,
           "maximum": 5000,
           "type": "integer",
-          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit while a tick is already sending."
+          "description": "Longest wait, ms, of the usage-event flusher's ticks and shutdown drain, the write-mark timer's flush and the read-receipt sender's inserts, which no request waits on, except run.retract_credit, and a run.complete that waits for its labels, while a tick is already sending."
         },
         "ch_batched_insert_wait_max_ms": {
           "default": 50,
@@ -1965,7 +1965,7 @@
         "code_org": {
           "default": "",
           "type": "string",
-          "description": "The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own."
+          "description": "The scalar repository entry's loom org; empty is never a default for a code.* request, which then must name its own, but for a read of one repository over MCP with no token on a single-user server (`auth_required`)."
         },
         "code_org_readable": {
           "default": false,
@@ -4292,6 +4292,20 @@
           "type": "integer",
           "description": "The reference extractors one source profile runs, Loom's defaults it names included, 1 to 512; a profile past it is refused with 422 `extractors_max`."
         },
+        "knowledge_facet_rules_per_source_max": {
+          "default": 256,
+          "maximum": 2048,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The facet rules one source profile declares, 1 to 2,048; a profile past it is refused with 422 `facet_rules_max`."
+        },
+        "knowledge_facets_per_item_max": {
+          "default": 64,
+          "maximum": 1024,
+          "minimum": 8,
+          "type": "integer",
+          "description": "The facet values one item holds over all its profile's facet rules, 8 to 1,024; the rest are dropped and counted under their rule (`cap`)."
+        },
         "knowledge_fetch_fresh_max_items": {
           "default": 10,
           "maximum": 50,
@@ -4305,6 +4319,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "The most documents, 1 to 200, one knowledge.get reads of those it names in `items`. Without `links` a call naming more is refused with 422 `limit_exceeded`, which names this setting; with `links` a call may name up to knowledge_links_traverse_max_seeds, and those past this many are deferred under a `cap` cut whose `next` reads them."
+        },
+        "knowledge_frontmatter_properties_max": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The frontmatter properties a document's `properties` hold, 1 to 256; the rest are listed in its skipped properties."
         },
         "knowledge_gaps_enabled": {
           "default": false,

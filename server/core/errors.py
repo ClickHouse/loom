@@ -733,12 +733,12 @@ class SessionProtectionRequiredError(LoomServerError):
 
 
 class IdentityIncompleteError(LoomServerError):
-    """A scoped token was presented without org+namespace in the request
-    body, or a call without a token named a namespace but no org on a server
-    that is not single-user. NOT a permissions failure — the caller may be
-    authorized; the request did not say where. Distinct
-    from AUTH_INSUFFICIENT (403) so callers stop chasing their token when
-    the real fix is 'put org/namespace in the body'."""
+    """A scoped token named no org+namespace, a call with no token named a
+    namespace but no org on a server that is not single-user, or an MCP code
+    read named no namespace and cannot read the default. NOT a permissions
+    failure — the caller may be authorized; the request did not say where.
+    Distinct from AUTH_INSUFFICIENT (403) so callers stop chasing their token
+    when the real fix is 'put org/namespace in the body'."""
 
     code = "IDENTITY_INCOMPLETE"
     status_code = 400

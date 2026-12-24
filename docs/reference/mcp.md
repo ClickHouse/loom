@@ -420,14 +420,17 @@ What a client gets with and without a plugin is in
   on a single-user server, takes the install's namespace whatever org it names, as over
   HTTP, except a `code.*` call, which takes neither the install's namespace nor,
   where its `org` is optional, its org, and resolves to the code plane instead, and a
-  `tracker.*` call, which takes the install's org but never its namespace. A
-  `tracker.*` call that names no org acts in the caller's org, as other ops do, since a
-  tracker namespace belongs to one org. A tracker tool lists its `namespace` as
-  required and takes no default one, as over HTTP: it names a tracker index. On
-  the `assistant` toolset a read that names no `namespace` or no `agent`
-  follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
-  argument the token may not act in is refused (`ORG_MISMATCH`): a token acts in its
-  own org, an org-wide (`*`) token or a token that wields `platform_admin`
+  `tracker.*` call, which takes the install's org but never its namespace. Where
+  `LOOM_CODE_ORG` is empty, a call with no token on a single-user server to a tool that
+  reads one repository acts in the org that holds every configured repository, and is
+  refused when several orgs hold them. A `tracker.*` call that names no org acts in the
+  caller's org, as other ops do, since a tracker namespace belongs to one org. A tracker
+  tool lists its `namespace` as required and takes no default one, as over HTTP: it names
+  a tracker index. On the `assistant` toolset a read that names no `namespace` or no
+  `agent` follows that toolset's rules (see
+  [The assistant toolset](#the-assistant-toolset)). An `org` argument the token may
+  not act in is refused (`ORG_MISMATCH`): a token acts in its own org, an org-wide (`*`)
+  token or a token that wields `platform_admin`
   ([who wields platform_admin](../architecture/security.md#who-wields-platform_admin))
   in any org, the same rule as over HTTP (`authz.may_act_in_org`). The refusal names the
   org the call sent as an error names any name ([Errors](#errors)): whole when it can be
@@ -469,19 +472,21 @@ What a client gets with and without a plugin is in
   [Bind a client to a repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository).
 - **The repository of an unnamed code read.** A `code.*` read that names no namespace
   takes the code scope, else the repository `X-Loom-Repo` names, when it is a
-  repository the caller may be told of, else the deployment's default, else, on a
-  connection bound to none (the next item), the only repository the caller can read.
-  The answer's `source_basis` says which: `scope` for the first two,
-  `deployment_default` or `only_readable`. Where there is none and the connection named
-  its checkout, the call answers that the repository is not indexed
+  repository the caller may be told of, else the deployment's default. A connection bound
+  to none (the next item) takes that default only when the caller can read it, else the
+  only repository the caller can read. The answer's `source_basis` says which: `scope` for
+  the first two, `deployment_default` or `only_readable`. Where there is none and the
+  connection named its checkout, the call answers that the repository is not indexed
   ([code reads that find nothing](#code-reads-that-find-nothing)).
 - **A connection bound to no repository.** A client that sends no `X-Loom-Code-Scope`,
   no `X-Loom-Repo` and no coding-agent plugin's `X-Loom-Client` says nothing of the
-  checkout it works in. When its token reads one repository, that one answers its
-  unnamed code reads; the branches of a repository count as one. With several, such a
-  call is refused: the message names up to three of the caller's code namespaces and
-  tells the user to set `X-Loom-Code-Scope` in the project's own MCP config, not in a
-  user-wide one, and `namespaces` lists up to 20. On a toolset other than `assistant`
+  checkout it works in. When its caller reads one repository, that one answers its
+  unnamed code reads; the branches of a repository count as one. A call with no token on
+  a single-user server reads every repository, so it gets the only one configured; on any
+  other server it gets none. With several, such a call is refused: the message names up to
+  three of the caller's repositories, each by one code namespace, and tells the user to
+  set `X-Loom-Code-Scope` in the project's own MCP config, not in a user-wide one, and
+  `namespaces` lists up to 20, branches included. On a toolset other than `assistant`
   whose listing has code tools, the startup instructions say which repository answers,
   or that none is bound and up to three the caller can read, each with its namespace and
   its `repo:` tag. Where the namespace does not index the
@@ -489,15 +494,15 @@ What a client gets with and without a plugin is in
   operator marked `trunk`, else the one on `main` or `master`), they name the branch too,
   and so does each answer from a default. They say nothing of a repository to a caller
   with no token, no readable repository or a suspended org, nor where the deployment has
-  a default, which each answer names. What a caller can read is looked up within the
-  rate limit of `code.repos` and kept for 60 seconds, and authorization still runs on
-  every call. An `audience` may read less than the caller, so a call that names one, or
-  whose token is bound to one, is refused rather than answered from the only readable
-  repository, in the names both can read. The startup instructions name no repository to
-  a token bound to an audience, nor to a bot that must name one. `loom_search` and
-  `memory.set` take nothing from either default. A plugin's connection that names no
-  checkout is refused in the words of [any other
-  call](../features/code-index/operations.md#calling-a-code-op).
+  a default the caller can read, which each answer names. What a caller can read is looked
+  up within the rate limit of `code.repos` and kept for 60 seconds, and authorization
+  still runs on every call. An `audience` may read less than the caller, so a call that
+  names one, or whose token is bound to one, is refused rather than answered from the only
+  readable repository, in the names both can read. The startup instructions name no
+  repository to a token bound to an audience, nor to a bot that must name one.
+  `loom_search` and `memory.set` take nothing from either default. A plugin's connection
+  that names no checkout is refused in the words of
+  [any other call](../features/code-index/operations.md#calling-a-code-op).
 - **Namespace names.** A code or tracker tool's `namespace` that is no namespace runs
   on the one it names, and the result says so in `namespace_resolved` (`from`, `to`). A
   repository (`owner/name`), its name, or a code namespace without its `code-` prefix
@@ -1073,29 +1078,29 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-The default listing is 9 tools, 21,739 bytes (21.7 KB) and 5,434 tokens. The budget test counts it as 5,451 tokens and `estimate_value` as 5,775.
+The default listing is 9 tools, 21,755 bytes (21.8 KB) and 5,438 tokens. The budget test counts it as 5,455 tokens and `estimate_value` as 5,780.
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| Default: `core`, `standard` | 9 | 21,739 | 21.7 | 5,434 |
-| `core`, `compact` | 9 | 13,414 | 13.4 | 3,353 |
-| `core`, `full` | 9 | 102,783 | 102.8 | 25,695 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,603 | 35.6 | 8,900 |
-| `coding`, `standard` | 24 | 42,309 | 42.3 | 10,577 |
-| `coding`, `compact` | 24 | 29,645 | 29.6 | 7,411 |
+| Default: `core`, `standard` | 9 | 21,755 | 21.8 | 5,438 |
+| `core`, `compact` | 9 | 13,430 | 13.4 | 3,357 |
+| `core`, `full` | 9 | 102,896 | 102.9 | 25,724 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 35,619 | 35.6 | 8,904 |
+| `coding`, `standard` | 24 | 42,325 | 42.3 | 10,581 |
+| `coding`, `compact` | 24 | 29,661 | 29.7 | 7,415 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,117 | 16.1 | 4,029 |
 | `coding`, `plugin` | 21 | 26,754 | 26.8 | 6,688 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,436 | 10.4 | 2,609 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,185 | 16.2 | 4,046 |
 | `atomic`, `standard` | 11 | 23,644 | 23.6 | 5,911 |
 | `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
-| `tracker`, `standard` | 16 | 24,458 | 24.5 | 6,114 |
-| `readonly`, `standard` | 47 | 56,886 | 56.9 | 14,221 |
-| `assistant`, `standard` | 36 | 60,969 | 61.0 | 15,242 |
-| `all`, `standard` | 80 | 119,219 | 119.2 | 29,804 |
+| `tracker`, `standard` | 16 | 24,600 | 24.6 | 6,150 |
+| `readonly`, `standard` | 47 | 56,947 | 56.9 | 14,236 |
+| `assistant`, `standard` | 36 | 61,014 | 61.0 | 15,253 |
+| `all`, `standard` | 80 | 119,442 | 119.4 | 29,860 |
 | `context`, `standard` | 4 | 12,398 | 12.4 | 3,099 |
-| `core+context`, `standard` | 11 | 29,480 | 29.5 | 7,370 |
-| `coding+context`, `standard` | 26 | 51,102 | 51.1 | 12,775 |
+| `core+context`, `standard` | 11 | 29,496 | 29.5 | 7,374 |
+| `coding+context`, `standard` | 26 | 51,118 | 51.1 | 12,779 |
 
 Other combinations of the selectors:
 
@@ -1104,18 +1109,18 @@ Other combinations of the selectors:
 | `atomic`, `compact` | 11 | 18,540 | 18.5 | 4,635 |
 | `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
 | `tracker`, `compact` | 16 | 14,583 | 14.6 | 3,645 |
-| `readonly`, `compact` | 47 | 44,408 | 44.4 | 11,102 |
-| `assistant`, `compact` | 36 | 49,281 | 49.3 | 12,320 |
-| `all`, `compact` | 80 | 88,053 | 88.1 | 22,013 |
+| `readonly`, `compact` | 47 | 44,469 | 44.5 | 11,117 |
+| `assistant`, `compact` | 36 | 49,326 | 49.3 | 12,331 |
+| `all`, `compact` | 80 | 88,276 | 88.3 | 22,069 |
 | `context`, `compact` | 4 | 10,532 | 10.5 | 2,633 |
-| `core+context`, `compact` | 11 | 21,024 | 21.0 | 5,256 |
-| `coding+context`, `compact` | 26 | 39,130 | 39.1 | 9,782 |
-| `all`, `full` | 80 | 507,186 | 507.2 | 126,796 |
-| `coding+tracker`, `standard` | 34 | 53,367 | 53.4 | 13,341 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 141,986 | 142.0 | 35,496 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 79,653 | 79.7 | 19,913 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 43,344 | 43.3 | 10,836 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 143,021 | 143.0 | 35,755 |
+| `core+context`, `compact` | 11 | 21,040 | 21.0 | 5,260 |
+| `coding+context`, `compact` | 26 | 39,146 | 39.1 | 9,786 |
+| `all`, `full` | 80 | 509,101 | 509.1 | 127,275 |
+| `coding+tracker`, `standard` | 34 | 53,383 | 53.4 | 13,345 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 142,342 | 142.3 | 35,585 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 79,847 | 79.8 | 19,961 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 43,360 | 43.4 | 10,840 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 143,377 | 143.4 | 35,844 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,640 | 26.6 | 6,660 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,071 | 16.1 | 4,017 |
 

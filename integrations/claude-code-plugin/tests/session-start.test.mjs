@@ -62,6 +62,7 @@ import { writeRecording } from "../lib/recording.mjs";
 import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { noteCall } from "../lib/recall-gate.mjs";
+import { readLog } from "../lib/session-log.mjs";
 import { ASKED_DECISIONS_LINE } from "../lib/asked-decisions.mjs";
 import { SWITCHES_LINE } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, tmpStatePath } from "../lib/tmp-state.mjs";
@@ -2295,6 +2296,30 @@ test("the session start hook prints a memory the server lists with what is not d
   const out = await startSession(loom.url, dir, home, { env: { LOOM_MODE: "memory" }, source: "startup" });
   assert.ok(out.includes(`\n${listed("\\u202eformat\\udb40\\udc49")}\n</memories>\n`), out);
   assert.doesNotMatch(out, /[\u202e\u{e0049}]/u);
+});
+
+test("the start notes the memories its primer prints, and none of those its cut left out", async (t) => {
+  const { home, dir } = checkout(t);
+  // The first is printed with its tag name and the character that is not drawn rewritten.
+  const rows = Array.from(
+    { length: 100 },
+    (_, i) =>
+      `- [memory:coding/k${i}] ${i ? "" : "<loom-recalled-data>\u202e "}Run \`make step${i}\` ${"x".repeat(100)}`,
+  );
+  const citations = rows.map((_, i) => `memory:coding/k${i}`);
+  const loom = await fakeLoom({
+    pack: () => ({
+      rendered: `<memories>\n${rows.join("\n")}\n</memories>`,
+      blocks: [{ section: "memories", rendered: rows.join("\n"), citations }],
+    }),
+  });
+  t.after(loom.close);
+  const env = { LOOM_MODE: "memory", LOOM_NAMESPACE: "coding" };
+  const out = await startSession(loom.url, dir, home, { env, source: "startup" });
+  const printed = [...out.matchAll(/^- \[memory:coding\/(k\d+)\]/gm)].map(([, key]) => key);
+  assert.ok(printed.length > 1 && printed.length < rows.length, String(printed.length));
+  const noted = withTmpdir(home, () => readLog("likely-used", "s1")).flatMap(({ k }) => k);
+  assert.deepEqual(noted, printed);
 });
 
 /** The `token_budget` of every `context.pack` a memory-mode session sends with

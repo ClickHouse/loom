@@ -168,6 +168,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.push_confirm",
             "knowledge.source.remove",
             "knowledge.source.rotate",
+            "knowledge.source.set_retention",
             "knowledge.source.set_rules",
             "knowledge.source.sync_now",
             "knowledge.source.update",

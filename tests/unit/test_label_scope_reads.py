@@ -833,6 +833,10 @@ PLAIN_SCOPE: dict[str, str] = {
         "and a get of a note reads the row it names under the request's scope; it returns no "
         "value"
     ),
+    "server.memory.store.private_notes:keys_held": (
+        "whose each memory key of a run's report is, whatever the labels of the row: a key of "
+        "the team left out here would be taken for the caller's own; it returns the keys asked"
+    ),
     "server.memory.store.private_notes:tagged": (
         "whether a person holds a note about a team, which only says whether the reads of "
         "their notes are sent; it returns no row"

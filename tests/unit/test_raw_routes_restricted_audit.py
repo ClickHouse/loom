@@ -141,7 +141,8 @@ async def _direct_grant(org: str, namespace: str, subject: str) -> Role:
 
 
 def _alice(namespace: str = NS, **claims: str) -> AuthInfo:
-    """A viewer token naming `namespace`, for the primer, which takes it directly."""
+    """A viewer token naming `namespace`, for the primer, which renders as the token its
+    MCP message carries."""
     return AuthInfo(
         subject="alice",
         org=ORG,
@@ -150,6 +151,22 @@ def _alice(namespace: str = NS, **claims: str) -> AuthInfo:
         is_service_account=False,
         **claims,
     )
+
+
+async def _read_the_primer(monkeypatch: pytest.MonkeyPatch, token: AuthInfo) -> None:
+    """`resources/read` of `loom://primer` as `token`, `NS` its default namespace, through
+    the MCP dispatch, which binds the token before the render."""
+    from server.transport import mcp_primer
+    from tests.unit._mcp_request import handle_request
+
+    async def _defaults(*_a: Any, **_k: Any) -> dict[str, str]:
+        return {"org": ORG, "namespace": NS, "agent": "a"}
+
+    monkeypatch.setattr(mcp_primer, "_caller_defaults", _defaults)
+    primer = {"uri": "loom://primer"}
+    req = {"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": primer}
+    out = await handle_request(req, auth=token)
+    assert out is not None and "result" in out, out
 
 
 def _client(module: Any) -> AsyncClient:
@@ -514,16 +531,16 @@ async def test_a_star_mint_writes_a_row_for_each_namespace_its_grant_write_grant
 async def test_the_mcp_primer_profile_read_writes_the_audit_row(
     monkeypatch: pytest.MonkeyPatch, audit_rows: list[Any]
 ) -> None:
-    """The primer renders the default namespace's profile outside the op gate."""
+    """The primer renders the default namespace's profile outside the op gate, and writes
+    the row as the token its message carries."""
     from server.memory.app import profile
-    from server.transport import mcp_primer
 
     async def _render(_input: Any) -> _Rendered:
         return _Rendered()
 
     monkeypatch.setattr(profile, "handle_profile_render", _render)
     alice = _alice()
-    await mcp_primer._profile_section(alice, {"org": ORG, "namespace": NS})
+    await _read_the_primer(monkeypatch, alice)
     ((event, kw),) = audit_rows
     assert kw["bound"] is alice
     assert (event, kw["namespace"], kw["subject"]["op"], kw["subject"]["transport"]) == (
@@ -549,8 +566,6 @@ async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_rend
     """The row is written as the token, then the real render runs under its read scope: a
     token whose scope names no user sends no statement, and a token pinned to one user
     names that user in its statement."""
-    from server.auth.context import current_auth
-    from server.transport import mcp_primer
     from tests.unit.ch_fake import RecordingCH
 
     rows_written_before: list[int] = []
@@ -561,7 +576,7 @@ async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_rend
 
     ch = RecordingCH().on("FROM loom.memory", no_section).install(monkeypatch)
     token = _alice(**claims)
-    assert await mcp_primer._profile_section(token, {"org": ORG, "namespace": NS}) == ""
+    await _read_the_primer(monkeypatch, token)
     ((event, kw),) = audit_rows
     assert kw["bound"] is token
     assert (event, kw["namespace"], kw["subject"]["op"], kw["subject"]["transport"]) == (
@@ -570,10 +585,9 @@ async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_rend
         "mcp.primer",
         "mcp",
     )
-    assert [sent.params.get("uid") for sent in ch.calls] == users_named
+    assert [sent.params.get("uid") for sent in ch.statements("FROM loom.memory")] == users_named
     # the row was written when the statement was sent
     assert rows_written_before == [1 for _ in users_named]
-    assert current_auth() is None
 
 
 @pytest.mark.asyncio

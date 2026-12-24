@@ -468,6 +468,27 @@ fn a_live_source_status_this_build_does_not_know_reads_unknown() {
     assert_eq!(read("a_later_status"), LiveSourceOutcomeStatus::Unknown);
 }
 
+// A GitHub source's repository, as a newer server serves it: a status this build does not
+// know reads as `Unknown` instead of failing the source list.
+#[test]
+fn a_repository_status_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{KnowledgeSourceRepositoryState, KnowledgeSourceRepositoryStateStatus};
+    let read = |status: &str| -> KnowledgeSourceRepositoryStateStatus {
+        let value = json!({"repository": "acme/api", "status": status});
+        let state: KnowledgeSourceRepositoryState = serde_json::from_value(value).unwrap();
+        state.status
+    };
+    assert_eq!(
+        read("withdrawn_pending"),
+        KnowledgeSourceRepositoryStateStatus::WithdrawnPending
+    );
+    assert_eq!(read(""), KnowledgeSourceRepositoryStateStatus::Empty);
+    assert_eq!(
+        read("a_later_status"),
+        KnowledgeSourceRepositoryStateStatus::Unknown
+    );
+}
+
 // A source's budget, as a newer server serves it: a state this build does not know reads as
 // `Unknown`, the state the server sends for a budget with nothing recorded.
 #[test]

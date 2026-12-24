@@ -67,6 +67,7 @@
   {"op": "knowledge.source.push_confirm", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.remove", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "changed"},
   {"op": "knowledge.source.rotate", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "knowledge.source.set_retention", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "changed"},
   {"op": "knowledge.source.set_rules", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "changed"},
   {"op": "knowledge.source.sync_now", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.source.update", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "changed"},
