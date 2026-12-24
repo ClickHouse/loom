@@ -21,6 +21,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
+from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
 from server.core import leases, rmt_carry
@@ -473,12 +474,9 @@ def test_a_folder_config_naming_docx_is_stored_in_the_table_s_order_and_probed(
     assert fake.probes[-1][1]["include"] == ["pdf", "docx"]
 
 
-def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a source's revocation purge is left out of its sync block, when its
-    deferring holds are shown to a caller who is not an admin of the namespace, or when
-    a mirrored source's counts are shown to anyone but such an admin."""
+def _purged_source(fake: _Store) -> KnowledgeSource:
+    """A listed source whose revocation purge is done: 14 copies removed, 12 purged for
+    good and 2 that hold 3 defers."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     src = fake.rows[(ORG, NS, "design-decks")]
     learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
@@ -501,6 +499,16 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         hold_ids=(3,),
         done_at=datetime(2026, 4, 1, 9, 40, tzinfo=UTC),
     )
+    return src
+
+
+def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, when its
+    deferring holds are shown to a caller who is not an admin of the namespace, or when
+    a mirrored source's counts are shown to anyone but such an admin."""
+    src = _purged_source(fake)
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
     for admin in (True, False):
@@ -528,6 +536,54 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         )
         assert revocation is not None
         assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+
+
+def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_purge(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source read narrowed to an audience names the holds that defer a
+    revocation purge, in a source's sync block or on a source the list no longer holds,
+    when it answers the purge's state or counts otherwise, or when an admin's read for
+    the caller alone names no hold."""
+    src = _purged_source(fake)
+    done = fake.revocations[src.source_id]
+    # A source the list no longer holds, whose purge is pending again under the hold.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
+    )
+    monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=True))
+    monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=True))
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+
+    def read() -> dict[str, tuple[str, int, list[str] | None]]:
+        """The state, deferred count and holds of each revocation block answered."""
+        out = asyncio.run(app.handle_knowledge_source_list(listed))
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        blocks = {
+            "list": out.sources[0].sync.revocation,
+            "inspect": shown.sync.revocation,
+            **{f"revoked {r.name}": r.revocation for r in out.revoked_sources},
+        }
+        return {
+            where: (block.state, block.deferred, block.hold_ids)
+            for where, block in blocks.items()
+            if block is not None
+        }
+
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        narrowed = read()
+    assert narrowed == {
+        "list": ("done", 2, None),
+        "inspect": ("done", 2, None),
+        "revoked old-drive": ("pending", 2, None),
+    }
+    assert read() == {
+        "list": ("done", 2, ["H-3"]),
+        "inspect": ("done", 2, ["H-3"]),
+        "revoked old-drive": ("pending", 2, ["H-3"]),
+    }
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(

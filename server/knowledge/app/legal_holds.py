@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, machines, reach, sharing
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
@@ -1832,9 +1832,13 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
     """The held set of each namespace of `namespaces` the caller administers, from one
-    read of their active holds. A namespace whose holds could not be read (all of them
+    read of their active holds; none for a request narrowed to an audience, whoever the
+    caller and the audience are, as the hold ops answer no such request
+    (`NARROW_REFUSED_PREFIXES`). A namespace whose holds could not be read (all of them
     when the read fails) is left out, logged and noted in `degraded`: a read never fails
     on holds."""
+    if reach.narrowed():
+        return {}
     names = list(dict.fromkeys(namespaces))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
     mine = [n for n, ok in zip(names, admin, strict=True) if ok]

@@ -2034,8 +2034,8 @@ when it did.
 
 **Who sees it.** `knowledge.get`, `knowledge.list`, `knowledge.source.list` and
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
-`documents_on_hold`) to a namespace admin only. A writer's refused delete says a namespace
-admin preserves the document, and nothing more.
+`documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
+writer's refused delete says a namespace admin preserves the document, and nothing more.
 
 ```bash
 loom holds list --namespace legal

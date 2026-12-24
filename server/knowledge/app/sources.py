@@ -51,7 +51,7 @@ from collections.abc import (
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
-from server.auth import authz, machines
+from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.personal_namespace import is_own_namespace
@@ -1458,7 +1458,7 @@ def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool, counted: bool
 ) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin`."""
+    deferring holds to a namespace `admin` whose request is not narrowed to an audience."""
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
@@ -1467,7 +1467,7 @@ def _revocation_shown(
         removed=item.removed if counted else 0,
         purged=item.purged if counted else 0,
         deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin and not reach.narrowed() else None,
     )
 
 

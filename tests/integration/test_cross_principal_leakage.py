@@ -51,6 +51,7 @@ from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -17142,6 +17143,73 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
     listed = call(vera, a, "knowledge.legal_hold.list", namespaces=["*"])
     assert listed.status_code == 200, listed.text[:300]
     assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The legal hold fields of a document and of a source go to the admins of their
+    namespace. The person who made a collection reads them on its held document and on
+    its source (the positive control). The same person's document and source reads
+    narrowed to an audience that reads the collection, named in the body or in the
+    header, answer the document and the source and none of `on_hold`, `hold_ids`,
+    `documents_on_hold` or `deferred_deletions`, and a hold op refuses the audience."""
+    from tests.integration._sources import NAME, seed_source
+
+    org = unique_org("leak-holds-audience")
+    collection, uri = f"col-{uuid.uuid4().hex[:8]}", "doc://made-up/one"
+    token = person_token(mint_test_token, org, "ci")
+
+    def call(op: str, body: dict[str, Any], *, header: str | None = None) -> httpx.Response:
+        sent = {"org": org, "namespace": collection, **body}
+        headers = {"Authorization": f"Bearer {token}"}
+        if header is not None:
+            headers["X-Loom-Audience"] = header
+        return past_rate_limit_sync(
+            lambda: httpx.post(
+                f"{control_plane_url}/v1/{op}", json=sent, headers=headers, timeout=60
+            )
+        )
+
+    for op, body in (
+        ("collection.create", {}),
+        ("grants.create", {"subject": "everyone", "role": "viewer"}),
+    ):
+        made = call(op, body)
+        assert made.status_code == 200, f"{op}: {made.text[:300]}"
+        acl_change_adopted()
+    seed_source(ch_client, org, collection)
+    document = {"source_uri": uri, "content": "Held text.", "tags": [f"source:{NAME}"]}
+    added = call("knowledge.upsert", document)
+    assert added.status_code == 200, added.text[:300]
+    _seed_hold(ch_client, org, collection, "Matter 1", uri)
+
+    # The control: the caller administers the collection, and the hold is read.
+    doc = call("knowledge.get", {"source_uri": uri})
+    assert doc.status_code == 200 and doc.json()["hold_ids"] == ["H-1"], doc.text[:300]
+    (source,) = call("knowledge.source.list", {}).json()["sources"]
+    assert (source["name"], source["on_hold"]) == (NAME, False), source
+
+    hold_fields = ('"on_hold"', '"hold_ids"', '"documents_on_hold"', '"deferred_deletions"')
+    reads: list[tuple[str, dict[str, Any], str]] = [
+        ("knowledge.get", {"source_uri": uri}, uri),
+        ("knowledge.get", {"items": [{"source_uri": uri}]}, uri),
+        ("knowledge.list", {}, uri),
+        ("knowledge.list", {"fields": ["title"]}, uri),
+        ("knowledge.list", {"delimiter": "/", "uri_prefix": ["doc://made-up/"]}, uri),
+        ("knowledge.source.list", {}, NAME),
+        ("knowledge.source.inspect", {"name": NAME}, NAME),
+    ]
+    for op, body, named in reads:
+        for sent, header in (({**body, "audience": "everyone"}, None), (body, "everyone")):
+            r = call(op, sent, header=header)
+            how = f"{op} {body} header={header}"
+            assert r.status_code == 200 and named in r.text, f"{how}: {r.text[:300]}"
+            assert not [f for f in hold_fields if f in r.text], f"{how}: {r.text[:600]}"
+
+    refused = call("knowledge.legal_hold.get", {"hold_id": "H-1", "audience": "everyone"})
+    assert refused.status_code == 403, refused.text[:300]
+    assert "cannot keep its answer to an audience" in refused.json()["detail"]["message"]
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(

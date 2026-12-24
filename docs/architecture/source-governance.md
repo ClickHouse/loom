@@ -1532,8 +1532,9 @@ as `sync.revocation`: its state, times and, once done, counts. It is shown to wh
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
 a caller shown the source's details) and to a namespace admin, whose audit log holds the
 receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
-only for a source whose copies are not in a mirror. A source the list no longer shows, such
-as a connected source whose account was disconnected, has its pending entry in the list's
+only for a source whose copies are not in a mirror; a read narrowed to an audience names no
+hold. A source the list no longer shows, such as a connected source whose account was
+disconnected, has its pending entry in the list's
 `revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
 to every reader of the namespace, any other's to a namespace admin alone, as a stopped
 source's details are shown to no one. Once that purge is done it leaves the list, and its
