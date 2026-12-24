@@ -353,7 +353,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
         include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
-        include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
     )
     await M.get_by_id(

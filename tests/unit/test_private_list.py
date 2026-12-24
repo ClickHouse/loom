@@ -159,7 +159,7 @@ async def test_a_note_got_by_its_key_has_the_budget_of_both_reads(
     async def heads(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"agent": "helper"}]
 
-    async def get(input: MemoryGetInput) -> MemoryGetOutput:
+    async def get(input: MemoryGetInput, **_: Any) -> MemoryGetOutput:
         if input.namespace == HOME:
             note_budget_shape("decision")
         return MemoryGetOutput(found=input.namespace == HOME, memory_type="decision")
@@ -183,7 +183,7 @@ async def test_the_budget_of_a_missed_get_never_says_whether_a_note_is_held(
         assert holds, "a person who holds no note is sent no read of one"
         return []
 
-    async def get(_input: MemoryGetInput) -> MemoryGetOutput:
+    async def get(_input: MemoryGetInput, **_: Any) -> MemoryGetOutput:
         return missed
 
     missed = MemoryGetOutput(found=False)

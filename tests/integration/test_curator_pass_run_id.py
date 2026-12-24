@@ -5,7 +5,8 @@ and the row is no ungraded work and no run of the namespace's tally. The id of a
 for the curator's opinions (`curq-` and ten digits) is the server's alone too: `run.begin`
 opens no run under one, and `run.get` and `run.complete` answer as for an id no run holds.
 The server alone closes an MCP session's own run (`mcp-` and 40 hex digits): `run.complete`
-answers its id as for an id no run holds.
+answers its id as for an id no run holds, and a `session.brief_save` that names it fills
+no summary.
 
 The pass rows are planted through `ch_client`: no op writes one.
 Skips without LOOM_BASE_URL (tests/integration/conftest.py).
@@ -13,6 +14,7 @@ Skips without LOOM_BASE_URL (tests/integration/conftest.py).
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from collections.abc import Callable
@@ -173,6 +175,37 @@ async def test_a_sessions_run_is_not_completed_by_a_caller(
         parameters={"org": org, "ns": NS, "id": held},
     ).result_rows
     assert still == [("active", GOAL, 1)]
+
+
+@pytest.mark.asyncio
+async def test_a_brief_saved_under_a_sessions_run_leaves_its_row(
+    control_plane_url: str, ch_client: Any, mint_test_token: Callable[..., str]
+) -> None:
+    """A save that filled the summary of the run it names would write the row of an MCP
+    session's run. The same save under a run `run.begin` opened fills that run's."""
+    org = unique_org("curator-pass")
+    scope = {"org": org, "namespace": NS}
+    held = session_run_id(org, "sa:agent", uuid.uuid4().hex)
+    _plant(ch_client, org, held, status="active")
+    async with _client(control_plane_url, mint_test_token(org=org)) as c:
+        begun = await _ok(c, "run.begin", {**scope, "agent": "a", "goal": "work"})
+        for n, run_id in enumerate((held, begun["run_id"])):
+            brief = {**scope, "agent": "a", "brief_key": f"brief-{n}", "run_id": run_id}
+            sections = {"done": [{"what": "switched the reads"}]}
+            saved = await _ok(c, "session.brief_save", {**brief, "sections": sections})
+            assert saved["changed"] and not saved.get("degraded"), run_id
+    rows = dict(
+        (run_id, (summary, version))
+        for run_id, summary, version in ch_client.query(
+            "SELECT run_id, summary, version FROM loom.agent_runs FINAL WHERE org = {org:String} "
+            "AND namespace = {ns:String} AND run_id IN {ids:Array(String)}",
+            parameters={"org": org, "ns": NS, "ids": [held, begun["run_id"]]},
+        ).result_rows
+    )
+    # The planted version: any write an op made to the row would have replaced it.
+    assert rows[held] == ("", 1)
+    filled = json.loads(rows[begun["run_id"]][0])
+    assert (filled["done"], filled["from_brief"]) == ("switched the reads", True)
 
 
 @pytest.mark.asyncio

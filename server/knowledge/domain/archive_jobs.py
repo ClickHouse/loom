@@ -134,7 +134,13 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
         "source_full": (
             "The source reached its document limit; ask an operator to raise it, then import again"
         ),
+        "org_full": (
+            "The org reached its document limit; ask an operator to raise it, then import again"
+        ),
         "write_refused": "Refused when written",
+        "excluded: person": (
+            "Kept out after an erasure, stored at most as a placeholder that names no one"
+        ),
     },
     "live_status": {
         "not_held": "Not one of the source's channels; add it to the source, then import again",
@@ -233,8 +239,12 @@ ARCHIVE_WORDS: Final[Mapping[str, Mapping[str, str]]] = {
     },
 }
 # The setting behind a count, which the command line and the guide name as its remedy; the
-# dashboard asks for an operator instead.
-ARCHIVE_SETTINGS: Final[Mapping[str, str]] = {"source_full": "knowledge_source_max_documents"}
+# dashboard asks for an operator instead. `org_full`'s is the default an org's own limit
+# replaces (docs/architecture/org-quotas.md).
+ARCHIVE_SETTINGS: Final[Mapping[str, str]] = {
+    "source_full": "knowledge_source_max_documents",
+    "org_full": "org_default_max_documents",
+}
 
 
 @dataclass(frozen=True, slots=True)

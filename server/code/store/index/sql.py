@@ -12,6 +12,12 @@ from typing import Any
 from server.code.domain.search_scope import SearchScope
 from server.core.ch_params import chunks
 
+# A `loom.code_symbols` row's key within a namespace. The table sorts by it, not by path, so
+# a read that paths select reads these keys first (`final_reads.keyed_by_index`); a key's
+# versions may name different paths, so the read keeps exact mode on under FINAL.
+SYMBOL_KEY = "tier, qualified_name, symbol_id"
+
+
 # Ends a FINAL read whose conditions a skip index serves on sort-key columns alone: every
 # version of a key carries the same values there, so a granule the index passes over holds
 # no version of a key the read returns.

@@ -12,6 +12,7 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { toast } from "../components/Toast";
 import { errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { queueReadSignal } from "../views/admin/queueReadSignal";
 import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
@@ -22,6 +23,7 @@ import {
   problemLabel,
   stateLabel,
   stewardName,
+  reviewWriter,
   targetName,
 } from "../lib/stewardship";
 import { useOpReason } from "../lib/useOpReason";
@@ -45,14 +47,19 @@ export function StewardshipDialog({
   target,
   onClose,
   onChanged,
+  onSaved,
   onOpenDocument,
+  onChooseAnother,
 }: {
   org: string;
   namespace: string;
   target: StewardTarget;
   onClose: () => void;
   onChanged?: () => void;
+  /** A picker also needs to reveal an existing item when Save needs no write. */
+  onSaved?: (changed: boolean) => void;
   onOpenDocument?: () => void;
+  onChooseAnother?: () => void;
 }) {
   const mounted = useMounted();
   const assignReason = useOpReason("stewardship.assign", namespace);
@@ -71,7 +78,7 @@ export function StewardshipDialog({
 
   useAbortableEffect(
     (signal, live) => {
-      getStewardship({ org, namespace }, target, { signal })
+      getStewardship({ org, namespace }, target, { signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRead(r);
@@ -97,15 +104,17 @@ export function StewardshipDialog({
     if (named.toLowerCase() !== (item?.steward ?? "")) change.steward = named;
     if (forItem && interval !== (item?.review_every_days ?? 0)) change.review_every_days = interval;
     if (!Object.keys(change).length) {
+      onSaved?.(false);
       onClose();
       return;
     }
     setBusy(true);
     setFailure(null);
     try {
-      await assignStewardship({ org, namespace }, target, change);
+      const saved = await assignStewardship({ org, namespace }, target, change);
       onChanged?.();
       if (!mounted.current) return;
+      onSaved?.(saved.changed);
       toast(forItem ? "Owner and review date saved" : "Backup owner saved", "ok");
       onClose();
     } catch (e) {
@@ -126,7 +135,7 @@ export function StewardshipDialog({
       title={target.kind === "namespace" ? "Backup owner" : `Owner & review date · ${targetName(target)}`}
       description={
         forItem
-          ? `Who answers for this ${noun}, and how often it is reviewed.`
+          ? `Choose who checks this ${noun} for accuracy and how often.`
           : "Who acts on an item whose owner cannot review it."
       }
       className="w-full max-w-[480px]"
@@ -137,7 +146,15 @@ export function StewardshipDialog({
           void submit();
         }}
       >
-        <div className="space-y-4">
+        <div className="mt-3 flex flex-col gap-4">
+          {onChooseAnother && (
+            <Button type="secondary" htmlType="button" onClick={onChooseAnother} disabled={busy}>
+              Choose a different item
+            </Button>
+          )}
+          {target.kind === "memory" && (
+            <p className="m-0 break-all text-sm text-text-muted">Written by {reviewWriter(target.agent)}</p>
+          )}
           {readError ? (
             isOpAbsent(readError) ? (
               <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
@@ -189,13 +206,13 @@ export function StewardshipDialog({
                     </>
                   )}
                 </dl>
-              ) : (
+              ) : assignReason ? (
                 <p className="m-0 text-sm">
                   {forItem
                     ? "No review owner is assigned. A namespace admin can assign one."
                     : "No backup owner is named. A namespace admin can name one."}
                 </p>
-              )}
+              ) : null}
               {assignReason ? (
                 <p className="m-0 text-sm text-text-muted">{assignReason}</p>
               ) : (
@@ -203,6 +220,7 @@ export function StewardshipDialog({
                   <OwnerPicker
                     org={org}
                     namespace={namespace}
+                    allowGroup={forItem}
                     value={steward}
                     error={stewardError}
                     disabled={busy}
@@ -226,7 +244,15 @@ export function StewardshipDialog({
                         disabled={busy}
                       />
                       <p id="steward-days-hint" className="mt-1.5 text-xs text-text-muted">
-                        From {MIN_DAYS} to {MAX_DAYS} days.
+                        From {MIN_DAYS} to {MAX_DAYS} days.{" "}
+                        {!assigned &&
+                          !item?.last_review &&
+                          "The first review is due immediately. Confirming the content starts the interval."}
+                        {!assigned &&
+                          item?.last_review &&
+                          "Review history stays with this item. A confirmation of the current content still counts."}
+                        {!steward.trim() &&
+                          " Without an owner, the backup covers this item. With no backup, it stays unassigned."}
                       </p>
                     </div>
                   )}

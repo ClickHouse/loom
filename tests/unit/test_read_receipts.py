@@ -2388,7 +2388,6 @@ def test_a_stack_records_the_stored_revision_of_the_rows_it_selects(
     stored = {"memory_key": "k", "value": "v", "version": 6, "content_sha256": SHA}
     stored["memory_id"] = "00000000-0000-0000-0000-00000000000a"
     stored["redacted_at"] = _REDACTED_AT if redacted else None
-    stored["source_class"] = "asserted"
 
     async def handler(input: MemoryStackInput) -> Any:
         fill = stack._StackFill(budget=100)
