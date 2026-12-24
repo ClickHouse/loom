@@ -265,6 +265,63 @@ def _classed(source_class: str, **over: Any) -> Any:
     return SimpleNamespace(**(fields | over))
 
 
+def _disputed(claim_class: str) -> Any:
+    """A definition row written in Loom whose dispute lists one claim of `claim_class`."""
+    from server.memory.domain.use_guidance import DefinitionDisputeDetail
+
+    detail = DefinitionDisputeDetail(
+        state="confirmed",
+        names=["sla"],
+        applies_to={},
+        others=[_claim(claim_class)],
+        incomplete=False,
+    )
+    return _classed(
+        "asserted",
+        memory_key="definition/sla",
+        memory_type="definition",
+        use_guidance=SimpleNamespace(definition_dispute=detail),
+    )
+
+
+# Each input of `answer_class`, as (rows, passages), and the class an answer built on it
+# beside a row written in Loom names. Every input carries the class its row stores, or none:
+# '' is a row stored before rows kept a class, a statement that selects none, or a hit that
+# keeps none, so it fails closed as copied.
+_INPUTS: dict[str, tuple[Any, str]] = {
+    "own_rows": (
+        lambda: ([_classed(c) for c in ("asserted", "extracted", "observed", "derived")], []),
+        "",
+    ),
+    "own_claim": (lambda: ([_disputed("asserted")], []), ""),
+    "own_passage": (lambda: ([], [SimpleNamespace(source_class="asserted")]), ""),
+    "unclassed_row": (lambda: ([_classed("")], []), "imported"),
+    "unclassed_claim": (lambda: ([_disputed("")], []), "imported"),
+    "unclassed_passage": (lambda: ([], [SimpleNamespace(source_class="")]), "imported"),
+    # Hits that keep no class of their own: a chunk, a session summary, a code hit.
+    "chunk": (lambda: ([_classed("", memory_key="chunk:m:0", source="chunk")], []), "imported"),
+    "summary": (
+        lambda: ([_classed("", memory_key="summary:s1", source="summary")], []),
+        "imported",
+    ),
+    "code": (lambda: ([_classed("", memory_key="code:f.py", source="code_index")], []), "imported"),
+    # A search's computed aggregate over the facts of Loom's own memories names `derived`.
+    "own_aggregate": (lambda: ([_classed("derived", memory_key="derived_aggregate")], []), ""),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_INPUTS))
+def test_the_answer_class_reads_the_class_each_input_carries(name: str) -> None:
+    """Fails when an answer built on Loom's own rows, claims or passages names a copied
+    class, or when an input that carries no class (a row's stored '', a claim's, a
+    passage's, or a hit that keeps none) does not fail closed as copied."""
+    from server.memory.app.ask.result import answer_class
+
+    build, served = _INPUTS[name]
+    rows, passages = build()
+    assert answer_class([_classed("asserted"), *rows], passages) == served
+
+
 @pytest.mark.parametrize(
     "copied",
     ["ranked", "memories", "followed_from", "passages", "other_claims", "order", "nr", "deep"],

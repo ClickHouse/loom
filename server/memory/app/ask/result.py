@@ -162,8 +162,10 @@ class MemoryAskResult:
 def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     """The class an answer built from `rows` (memory hits), the other claims of the
     definitions among them and the knowledge `passages` is served under: the copied class
-    of the strictest of them (`provenance.copied_of`), a row that names no class counted
-    as copied, as a chunk, a session summary or a code hit does."""
+    of the strictest of them (`provenance.copied_of`). Each carries the class its row
+    stores, or none: a chunk, a session summary and a code hit keep none, and a row
+    stored before rows kept a class, or read by a statement that selects none, holds ''.
+    So '' is no class, and counts as copied."""
     listed = list(rows)
     held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
     return provenance.copied_of(*(str(getattr(r, "source_class", "") or "") for r in held))
