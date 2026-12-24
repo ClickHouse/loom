@@ -428,7 +428,7 @@ describe("the review of a document", () => {
     const box = await review();
     expect(
       await within(box).findByText(
-        "This item is unavailable: the document was deleted or moved. A namespace admin can end its stewardship.",
+        "This shared document is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
       ),
     ).toBeVisible();
     expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();

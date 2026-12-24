@@ -98,8 +98,21 @@ interface Shown {
 }
 
 /** What a read found: the content, or null for an item with nothing live to read. */
-function shownMemory(memory: MemoryDetail): Shown | null {
-  if (!memory.found) return null;
+function shownMemory(memory: MemoryDetail, namespace: string, agent: string): Shown | null {
+  // A key lookup can find another writer's row or a private note after the shared row disappears.
+  if (
+    !memory.found ||
+    memory.agent !== agent ||
+    memory.user_id !== "-" ||
+    memory.session_id !== "-" ||
+    (memory.namespace && memory.namespace !== namespace) ||
+    memory.private ||
+    memory.private_to ||
+    memory.sensitivity === "high" ||
+    memory.canonical_key ||
+    memory.resolved_from
+  )
+    return null;
   const sha = memory.content_sha256 || null;
   return {
     text: formatValue(memory.value),
@@ -109,8 +122,8 @@ function shownMemory(memory: MemoryDetail): Shown | null {
   };
 }
 
-function shownDocument(doc: KnowledgeDocument): Shown | null {
-  if (!doc.found) return null;
+function shownDocument(doc: KnowledgeDocument, namespace: string, uri: string): Shown | null {
+  if (!doc.found || doc.source_uri !== uri || (doc.namespace && doc.namespace !== namespace)) return null;
   const partial = coverageLine(doc.coverage);
   return {
     // The title is part of what the hash covers, so it is part of what is read.
@@ -178,15 +191,15 @@ export function StewardshipReviewDialog({
       const signal = queueReadSignal(cancel);
       const read =
         target.kind === "document"
-          ? getKnowledge(scope, target.uri, { signal }).then(shownDocument)
+          ? getKnowledge(scope, target.uri, { signal }).then((doc) => shownDocument(doc, namespace, target.uri))
           : // The shared row the target names: a review is of no one user's or session's row.
             getMemory({ org, namespace, agent: target.agent, user_id: "-", session_id: "-" }, target.key, {
               signal,
-            }).then(shownMemory);
+            }).then((memory) => shownMemory(memory, namespace, target.agent));
       Promise.all([read, getStewardship(scope, target, { signal })])
         .then(([c, s]) => {
           if (!live()) return;
-          setContent(c);
+          setContent(!s.found || !s.item || s.item.state === "missing" ? null : c);
           setReviews(s.reviews ?? []);
         })
         .catch((e: unknown) => live() && setReadError(e));
@@ -250,6 +263,9 @@ export function StewardshipReviewDialog({
       initialFocus="dialog"
     >
       <div className="space-y-4">
+        {target.kind === "memory" && target.agent !== "-" && (
+          <p className="m-0 break-all text-sm text-text-muted">Written by {target.agent}</p>
+        )}
         {readError ? (
           isOpAbsent(readError) ? (
             <p className="m-0 text-sm text-text-muted">{ABSENT}</p>
@@ -265,8 +281,8 @@ export function StewardshipReviewDialog({
         ) : !shown ? (
           <p className="m-0 text-sm">
             {document
-              ? "This item is unavailable: the document was deleted or moved. A namespace admin can end its stewardship."
-              : "This item is unavailable: the memory was deleted, renamed or replaced. A namespace admin can end its stewardship."}
+              ? "This shared document is unavailable for review. Refresh the list or ask a namespace admin to check the assignment."
+              : "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment."}
           </p>
         ) : (
           <>

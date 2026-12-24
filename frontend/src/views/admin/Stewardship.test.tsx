@@ -908,6 +908,35 @@ describe("the review", () => {
     vi.mocked(reviewStewardship).mockResolvedValue({ item: item("refund-window", { state: "current" }) });
   });
 
+  it.each([
+    { agent: "another-writer" },
+    { user_id: "personal" },
+    { session_id: "one-session" },
+    { namespace: "elsewhere" },
+    { private: true, private_to: "team" },
+    { sensitivity: "high" },
+    { canonical_key: "another-policy" },
+  ])("never offers a same-key substitute for review (%o)", async (over) => {
+    seed("writer");
+    vi.mocked(getMemory).mockResolvedValue(memory("A different claim", HASH_READ, over));
+    const box = await open(
+      "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
+    );
+    expect(box).not.toHaveTextContent("A different claim");
+    expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+  });
+
+  it("withholds even a successful lookup if the item disappeared while opening its review", async () => {
+    seed("writer");
+    vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item("refund-window", { state: "missing" }) });
+    vi.mocked(getMemory).mockResolvedValue(memory("Before removal", HASH_READ));
+    const box = await open(
+      "This shared memory is unavailable for review. Refresh the list or ask a namespace admin to check the assignment.",
+    );
+    expect(box).not.toHaveTextContent("Before removal");
+    expect(within(box).queryByRole("button", { name: "Record review" })).toBeNull();
+  });
+
   // Fails when the dialog reads the memory again at the click and sends that hash, when it
   // reads another row than the shared one, or when it records before a result is picked.
   it("records only the hash of the text shown", async () => {

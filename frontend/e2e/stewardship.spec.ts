@@ -460,6 +460,42 @@ test("a page without eligible items still leads to the next shared item", async 
   expect(await violations(page)).toEqual([]);
 });
 
+test("document search keeps successful results and a path cursor when the other search fails", async ({ page }) => {
+  await installApi(page);
+  await page.route("**/v1/stewardship.list", (route) =>
+    route.fulfill({ json: { items: [], counts: { total: 0 }, truncated: false } }),
+  );
+  await page.route("**/v1/knowledge.list", (route) => {
+    const { cursor, uri_prefix } = route.request().postDataJSON();
+    if (uri_prefix?.[0] === "reverse") return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({
+      json: cursor
+        ? { rows: [{ source_uri: "ops/two.md" }] }
+        : { rows: [{ source_uri: "ops/one.md" }], next_cursor: "second" },
+    });
+  });
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.request().postDataJSON().query === "reverse"
+      ? route.fulfill({ json: { results: [{ source_uri: "recovery.md" }] } })
+      : route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/admin/review_queue?tab=stewardship");
+  await page.getByRole("button", { name: "Add for review" }).click();
+  const picker = page.getByRole("dialog", { name: "Add for review" });
+  await picker.getByText("Documents", { exact: true }).click();
+  const search = picker.getByPlaceholder("Search documents by path or text");
+  await search.fill("ops/");
+  await expect(picker.getByText(/Text search is unavailable/)).toBeVisible();
+  await picker.getByRole("button", { name: "Load more" }).click();
+  await expect(picker.getByRole("button", { name: "ops/two.md" })).toBeFocused();
+  await expect(picker.getByRole("button", { name: "ops/one.md" })).toBeVisible();
+  await expect(picker.getByText(/Text search is unavailable/)).toBeVisible();
+  await search.fill("reverse");
+  await expect(picker.getByText(/Path search is unavailable/)).toBeVisible();
+  await expect(picker.getByRole("button", { name: "recovery.md" })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Load more" })).toHaveCount(0);
+});
+
 test("saving an existing schedule reveals the item without writing and Cancel keeps the filter", async ({ page }) => {
   await installApi(page);
   const item = {

@@ -73,7 +73,7 @@ async function memories(id: Identity, query: string, signal: AbortSignal, { offs
 async function documents(id: Identity, query: string, signal: AbortSignal, { cursor }: Position): Promise<Page> {
   // A path can be absent from the indexed text. Keep one choice per document even
   // when the search returned several passages.
-  const [page, hits] = await Promise.all([
+  const [paths, text] = await Promise.allSettled([
     listKnowledge(id, {
       limit: LIMIT,
       fields: ["namespace", "source_uri", "title"],
@@ -83,8 +83,10 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
     }),
     query && !cursor ? searchKnowledge(id, query, TEXT_LIMIT, { filters: { words: true }, signal }) : null,
   ]);
+  const page = paths.status === "fulfilled" ? paths.value : null;
+  const hits = text.status === "fulfilled" ? text.value : null;
   const matches: Match[] = [];
-  for (const row of [...page.rows, ...(hits?.results ?? [])]) {
+  for (const row of [...(page?.rows ?? []), ...(hits?.results ?? [])]) {
     // Both a shared copy and a mirror can name a source. Only the server can tell
     // whether this namespace holds the document when an admin assigns it.
     if (!row.source_uri || (row.namespace && row.namespace !== id.namespace)) continue;
@@ -93,10 +95,20 @@ async function documents(id: Identity, query: string, signal: AbortSignal, { cur
       preview: row.title || "",
     });
   }
-  const next = page.next_cursor;
+  const next = page?.next_cursor;
+  const more = next && next !== cursor ? { cursor: next } : undefined;
+  // A failed text search must not lose a path match or strand the next page.
+  if (paths.status === "rejected") {
+    if (!matches.length) throw paths.reason;
+    return { matches, hint: "Path search is unavailable. Showing only the top text matches." };
+  }
+  if (text.status === "rejected") {
+    if (!matches.length && !more) throw text.reason;
+    return { matches, next: more, hint: "Text search is unavailable. Showing only path matches." };
+  }
   return {
     matches,
-    next: next && next !== cursor ? { cursor: next } : undefined,
+    next: more,
     hint:
       hits && hits.results.length >= TEXT_LIMIT
         ? "Only the top text matches are shown. Search by path to find a specific document."
