@@ -2222,21 +2222,22 @@ def sources_moved_for(
     version's tree to another's, where `node_modules/@x` is a link to `packages`, moves it
     though neither tree changes, and so does a copy of a package of the checkout the
     window adds or deletes in a `node_modules`, or behind a link on the way to one, or
-    whose `package.json` there it changes (`_Links.copied`). Any other edit adds or
-    deletes nothing, and a file no resolution reaches, or under the rewrite one it reaches
-    after the file it takes, moves no alias. The files of a package also import it by its
-    own name, by its `exports`, and a `#` import by its `imports`, with no link and no
-    alias, under the resolutions that read them (`InEffect.package_scoped`, or where a
-    config's options are unknown), and through a link back to it in a `node_modules`
-    inside the package, or in or above its directory or that of a config it holds, from
-    any of its files, one whose nearest `package.json` is another, or one the compiler
-    reads as `{}`, among them: the configs the package holds innermost, whose directory
-    holds it, or whose `include` or `files`, its own or those its `extends` chain gives
-    it, reach into it, reach it so, whether it lies in a plain directory or in a
-    dot-directory (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own
-    suffixes, and the window moves their projects' imports where it adds or deletes a file
-    such an import can take (`_resolution_moved`, `by_name`), each form an export can be
-    emitted from among them, or changes a link on the way to one."""
+    whose `package.json` there it changes, or a file a link in a copy leads to
+    (`_Links.copied`). Any other edit adds or deletes nothing, and a file no resolution
+    reaches, or under the rewrite one it reaches after the file it takes, moves no alias.
+    The files of a package also import it by its own name, by its `exports`, and a `#`
+    import by its `imports`, with no link and no alias, under the resolutions that read
+    them (`InEffect.package_scoped`, or where a config's options are unknown), and through
+    a link back to it in a `node_modules` inside the package, or in or above its directory
+    or that of a config it holds, from any of its files, one whose nearest `package.json`
+    is another, or one the compiler reads as `{}`, among them: the configs the package
+    holds innermost, whose directory holds it, or whose `include` or `files`, its own or
+    those its `extends` chain gives it, reach into it, reach it so, whether it lies in a
+    plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
+    `_DotWalks`), each with its own suffixes, and the window moves their projects' imports
+    where it adds or deletes a file such an import can take (`_resolution_moved`,
+    `by_name`), each form an export can be emitted from among them, or changes a link on
+    the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
@@ -3300,19 +3301,16 @@ class _Links:
         # each last part of those names by its directory, less its extension (`_stem`), `.`
         # where that leaves none, as every name the compiler tries for `@x/.hidden` begins
         # with one (`.d.hidden.ts`); and in `@types` each name as the types of a package
-        # spell it, `x__lib` for `@x/lib`, as the compiler tries them before the package
-        stems: dict[str, set[str]] = {
-            group: {_stem(leaf) or "." for leaf in leaves} for group, leaves in self.groups.items()
-        }
-        # and each name whole by its directory, its types' in `@types` among them, which
-        # the compiler also reads as a directory there (`copied`)
-        places: dict[str, set[str]] = {group: set(leaves) for group, leaves in self.groups.items()}
+        # spell it, `x__lib` for `@x/lib`, as the compiler tries them before the package;
+        # each with the last parts it is the stem of
+        stemmed: dict[str, dict[str, set[str]]] = {}
         for group, leaves in self.groups.items():
-            typed = [f"{group[1:]}__{leaf}" if group else leaf for leaf in leaves]
-            stems.setdefault("@types", set()).update(_stem(name) or "." for name in typed)
-            places.setdefault("@types", set()).update(typed)
-        self.stems = {group: frozenset(names) for group, names in stems.items()}
-        self.places = {group: frozenset(names) for group, names in places.items()}
+            for leaf in leaves:
+                stemmed.setdefault(group, {}).setdefault(_stem(leaf) or ".", set()).add(leaf)
+                typed = f"{group[1:]}__{leaf}" if group else leaf
+                stemmed.setdefault("@types", {}).setdefault(_stem(typed) or ".", set()).add(typed)
+        self.stemmed = stemmed
+        self.stems = {group: frozenset(by_stem) for group, by_stem in stemmed.items()}
         self.held: dict[str, frozenset[str] | None] = {}
         self.read: dict[str, frozenset[Path]] = {}
         self.above: dict[str, frozenset[Path]] = {}
@@ -3463,17 +3461,20 @@ class _Links:
         here.
 
         A link on the way to such a name leads it elsewhere: where a nearer
-        `node_modules/@x` is a link to `vendor/`, `@x/lib` takes `vendor/lib/index.ts`
-        before the package (tsc 5.9.3), and so it does through a nearer `node_modules`
-        linked to `vendor/nm` (`vendor/nm/@x/lib/index.ts`), a `node_modules/@x/lib` linked
-        to `vendor/lib`, or a `node_modules/@types` linked to `vendor/types`
-        (`vendor/types/x__lib/index.d.ts`). So a path also counts at or below the real
-        path of a `node_modules/<name>`, or of its `@types/<types' name>`, in a
-        `node_modules` the check reads (`_behind`), by the whole name, but where that is
-        the package of its name, whose files the compiler takes by its entries
-        (`_resolution_moved`). Any path there counts, `vendor/lib/notes.txt` among them,
-        which rebuilds more than the compiler needs; the files it tries beside the name,
-        `vendor/lib.ts`, `_OwnAt` reads."""
+        `node_modules/@x` is a link to `vendor/`, `@x/lib` takes `vendor/lib/index.ts`, or
+        `vendor/lib.ts`, before the package (tsc 5.9.3), and so it does through a nearer
+        `node_modules` linked to `vendor/nm` (`vendor/nm/@x/lib/index.ts`), a
+        `node_modules/@x/lib` linked to `vendor/lib`, or a `node_modules/@types` linked to
+        `vendor/types` (`vendor/types/x__lib.d.ts`), whether a link reaches the package or
+        not. So a path also counts below the real path of a `node_modules` the check reads
+        (`at`), or of a scope directory there, at a name that begins so, but where the
+        entry there leads to the package of that name, whose own path `_OwnAt` reads and
+        whose files `_resolution_moved` does (`_unread`), and at or below what an entry at
+        such a name that leads elsewhere leads to (`_behind`, `_behind_a_link`): any path
+        there, `vendor/lib/notes.txt` among them, which rebuilds more than the compiler
+        needs. A link in a copy leads the compiler on in turn, as a copy's `index.ts`
+        linked to `shared/x.ts` does, so a path also counts at or below a name a link below
+        a copy at a package's name, or its types', leads through (`_linked_below`)."""
         for path in touched:
             parts = path.split("/")
             for at in (at for at, part in enumerate(parts[:-1]) if part == "node_modules"):
@@ -3486,44 +3487,100 @@ class _Links:
                     return True
         if not touched:
             return False
-        ends, scopes = self._behind()
-        for path in touched:
-            at = os.path.join(self.root, path)
-            while at != self.root and (parent := os.path.dirname(at)) != at:
-                name = at[len(parent) + 1 :]
-                if at in ends or any(
-                    name in names and os.path.join(scope, name) not in self.led
-                    for scope, names in scopes.get(parent, ())
-                ):
+        ends, copies, places = self._behind()
+        if any(self._behind_a_link(path, ends, places) for path in touched):
+            return True
+        if not copies:
+            return False
+        names = _linked_below(Path(self.root), map(Path, copies))
+        return any(name in names for path in touched for name in (path, *_directories([path])))
+
+    def _behind_a_link(
+        self, path: str, ends: set[str], places: dict[str, list[tuple[str, str]]]
+    ) -> bool:
+        """Whether the window's `path` lies at or below one of `ends`, or below one of
+        `places` at a name the compiler can take for a package's own path, or its types',
+        that no entry of the package's there reads (`_unread`), a scope directory below a
+        `node_modules`' real path by its own scope (`_behind`)."""
+        at, below = os.path.join(self.root, path), ""
+        while at != self.root and (parent := os.path.dirname(at)) != at:
+            if at in ends:
+                return True
+            name = at[len(parent) + 1 :]
+            for read_at, group in places.get(parent, ()):
+                scope, leaf = read_at, name
+                if not group and name.startswith("@"):
+                    group, scope, leaf = name, os.path.join(read_at, name), below
+                if self._unread(scope, group, leaf):
                     return True
-                at = parent
+            at, below = parent, name
         return False
 
-    def _behind(self) -> tuple[set[str], dict[str, list[tuple[str, frozenset[str]]]]]:
+    def _unread(self, scope: str, group: str, name: str) -> bool:
+        """Whether the compiler can take a file at `name` in the directory `scope`, where the
+        names of `group` lie, for a package's own path, or its types', that the check reads
+        nowhere else: `name` begins with the stem of such a name whose entry in `scope`
+        leads to no package of that name (`led`). Where one leads to the package, `_OwnAt`
+        reads the files the compiler tries beside it, `packages/lib.ts` beside
+        `packages/lib/` that `node_modules/@x` linked to `packages` leads `@x/lib` to, and
+        `_resolution_moved` those it takes in it."""
+        stemmed = self.stemmed.get(group, {})
+        return any(
+            os.path.join(scope, leaf) not in self.led
+            for end in range(1, len(name) + 1)
+            for leaf in stemmed.get(name[:end], ())
+        )
+
+    def _behind(self) -> tuple[set[str], set[str], dict[str, list[tuple[str, str]]]]:
         """Where the names `copied` reads lead in each `node_modules` read here (`at`),
-        there or a link that leads nowhere: the real path of each entry that leads to no
-        package of its name, and the real path of each directory a scope's names lie in
-        (`places`), with that directory and those names, `lib` in `<nm>/@x` and `x__lib`
-        in `<nm>/@types` for `@x/lib`. An entry the head lacks, as where the window deletes
-        all its directory held, lies at its name below the real path of its directory; a
-        link the window changes on the way counts by `passed`. Each directory's real path
-        is read once (`_directory`), and the entries of `@types`, which `at` does not read,
-        through its listing (`_listed`)."""
+        there or a link that leads nowhere at the head:
+
+        - the real path of each entry in such a `node_modules`, or a scope directory
+          there, `@types` among them, at a name the compiler can take for a package's own
+          path, or its types', that no entry of the package's there reads (`_unread`), and
+          of those at a package's whole name, or its types', the copies, directories a link
+          below which can lead the compiler on;
+        - the real path of each such `node_modules`, and of each scope directory there
+          that is a link, with the path it is read at and its scope, `""` for the
+          `node_modules`: a scope directory that is no link, or that the head lacks, as
+          where the window deletes all it held, lies at its name below the
+          `node_modules`' real path, and so does an entry that is no link below its
+          directory's; a link the window changes on the way counts by `passed`.
+
+        Each `node_modules` costs one real path, one link test for each scope its listing
+        holds and the listing of each (`_listed`), most of which `at` has read, so a
+        layout of many scopes, most of them in no `node_modules`, costs no more than its
+        listings."""
+        exact = {group: set().union(*by_stem.values()) for group, by_stem in self.stemmed.items()}
         ends = {real for entry, real in self.real.items() if entry not in self.led}
-        scopes: dict[str, list[tuple[str, frozenset[str]]]] = {}
+        copies: set[str] = set()
+        places: dict[str, list[tuple[str, str]]] = {}
         for directory in self.read:
             modules = os.path.join(directory, "node_modules")
             if not os.path.lexists(modules):
                 continue
-            for group, names in self.places.items():
-                scope = os.path.join(modules, group) if group else modules
-                scopes.setdefault(self._directory(scope), []).append((scope, names))
-                if group == "@types":
-                    listed = _listed(scope, self.held)
-                    for name in names if listed is None else names & listed:
-                        if (entry := os.path.join(scope, name)) not in self.led:
-                            ends.add(self.real.get(entry) or os.path.realpath(entry))
-        return ends, scopes
+            real, listed = self._directory(modules), _listed(modules, self.held)
+            places.setdefault(real, []).append((modules, ""))
+            groups = self.stems.keys() if listed is None else self.stems.keys() & {"", *listed}
+            for group in groups:
+                scope, behind = modules, real
+                if group:
+                    scope, behind = os.path.join(modules, group), os.path.join(real, group)
+                    if os.path.islink(scope):
+                        behind = os.path.realpath(scope)
+                        places.setdefault(behind, []).append((scope, group))
+                names = exact.get(group, set())
+                for name in _listed(scope, self.held) or ():
+                    if not self._unread(scope, group, name):
+                        continue
+                    entry = os.path.join(scope, name)
+                    if (end := self.real.get(entry)) is None:
+                        linked = os.path.islink(entry)
+                        end = os.path.realpath(entry) if linked else os.path.join(behind, name)
+                    ends.add(end)
+                    if name in names:
+                        copies.add(end)
+        return ends, copies, places
 
     def straight(self, path: str, real: str) -> bool:
         """Whether `path` is a link straight to its real path `real`, so the walk past it

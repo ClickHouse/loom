@@ -1298,15 +1298,20 @@ memory the workers process has. The full index of such a tree takes about an hou
   `src/node_modules/@x/lib/index.ts`, `src/node_modules/@x/lib.ts`,
   `src/node_modules/@x/chart.ts` for `@x/chart.js`, or
   `src/node_modules/@types/x__lib/index.d.ts`, and so does a change to the copy's
-  `package.json` alone, by any field, as its fields name the file the compiler takes.
-  Any other name that begins so counts too, which rebuilds more than the copy needs, as
-  for a dependency the checkout commits, `webpack/` for a package `web` or `typescript/`
-  for `types`. A link on the way to such a name leads it elsewhere, so a path the window
-  adds or deletes counts too at or below the real path of a `node_modules/<name>` a
-  member reads, or of its `@types` entry, by the whole name, unless that is the package
-  of its name: `vendor/lib/index.ts`, or any path below `vendor/lib/`, where a nearer
-  `node_modules/@x` is a link to `vendor/`, as for a nearer `node_modules` linked to
-  `vendor/nm` or a `node_modules/@x/lib` linked to `vendor/lib`. The check does not read a
+  `package.json` alone, by any field, as its fields name the file the compiler takes. Any
+  other name that begins so counts too, which rebuilds more than the copy needs, as for a
+  dependency the checkout commits, `webpack/` for a package `web` or `typescript/` for
+  `types`. A link on the way to such a name leads it elsewhere, whether a link reaches the
+  package or not, so a path the window adds or deletes counts too below the real path of a
+  `node_modules` a member reads, or of a scope directory there, `@types` among them, at a
+  name that begins so, unless the entry there leads to the package of that name, whose own
+  path and files the check reads as above, and at or below what an entry at such a name
+  that leads elsewhere leads to: `vendor/lib/index.ts`, `vendor/lib.ts` or any path below
+  `vendor/lib/` where a nearer `node_modules/@x` is a link to `vendor/`, and
+  `vendor/types/x__lib.d.ts` where a nearer `node_modules/@types` is one to
+  `vendor/types`, as for a nearer `node_modules` linked to `vendor/nm` or a
+  `node_modules/@x/lib` linked to `vendor/lib`. A link in such a copy counts by what it
+  leads to, `shared/x.ts` for a copy's `index.ts` linked to it. The check does not read a
   subpath import no entry of `exports` names, which the compiler resolves by path: under
   Node10, which reads no `exports`, under `bundler` with
   `resolvePackageJsonExports: false`, and for a package with no `exports` under any
