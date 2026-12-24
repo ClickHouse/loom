@@ -146,7 +146,7 @@ Close the run when the task ends; a later call keeps that close's status and add
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them: a token narrowed to one session resolves its scope from these, and completes only its own run. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | required | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | required | The run to close, by its id; it must be in this namespace. "-" names no run: the call is refused, unless it is an MCP call whose connection claims a run in an X-Loom-Run-Id header, which it then reports on and leaves open. |
 | `status` | `Literal['completed', 'failed', 'cancelled']` | required | How the run ended: `completed`, `failed` or `cancelled`; also picks the default `outcome`. |
 | `final_response` | `str` | `''` | The agent's final answer; stored on the run row. |
 | `confidence` | `float` | `0.0` | The agent's confidence in the result (0–1), stored on the run; 0 records the session outcome label at full confidence. |
@@ -206,7 +206,7 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | required | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | required | The run to read, by its id; "-" names no run and is refused. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -384,7 +384,7 @@ What run `run_id`, or the one request `request_id`, was served, at which revisio
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `run_id` | `str` | `''` | The run whose reads and report are listed. |
+| `run_id` | `str` | `''` | The run whose reads and report are listed; "" or "-" names none. |
 | `request_id` | `str` | `''` | List what this one request served instead of a run: the id its answer carried. |
 | `namespaces` | `list[str]` | *(computed)* | Also list what the run was served from these namespaces (`@me` is the end user's personal collection). |
 | `include_content` | `bool` | `False` | True adds, to each revision, the text the run was served where the history still holds it (`match`, `served`) and, to each item, what it says now (`now`); at most 200 items. |

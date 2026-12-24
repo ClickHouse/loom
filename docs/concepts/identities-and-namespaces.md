@@ -46,7 +46,12 @@ each one a call does not name. Where one of these fields filters a read (searche
 the startup pack, conversation and run listings, `memory.update`'s key lookup), `-`
 means no filter: a search that names no run reads every run's rows. Where the field is
 the row's address (`memory.get`, `memory.list`, `memory.stack`, working memory, profile
-writes, saved messages), `-` is the row written with no user, session or run.
+writes, saved messages), `-` is the row written with no user, session or run. On a
+`run.*` operation, `run_id` names the run the operation reads or acts on, and `-` names
+none: the operation answers as it does when the call leaves `run_id` out. `run.begin`
+makes an id; `run.get` and `run.progress` refuse the call, and so does `run.complete`,
+unless its MCP connection claims a run
+([one close a run](../features/runs.md#one-close-a-run)).
 
 **Reads span every author.** A read defaults to `agent="*"`: every row of the namespace,
 whoever wrote it. Passing an `agent` only narrows. `user_id` and `session_id` on a read
