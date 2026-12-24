@@ -8932,7 +8932,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
     named = {**at, "name": name}
 
     # Positive control: an admin of the namespace is shown the values and the confirmer.
-    for entry in _source_answers(control_plane_url, admin, at, name):
+    for entry in _source_answers_at(control_plane_url, admin, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["confirmed_by"]) == ("pc_1", confirmer), entry
         assert pending["next"] == {"retention_days": 30, "retention_scope": "all"}
@@ -8941,7 +8941,7 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
             2,
         ), entry
     # A viewer is shown the change, its count and time, and nothing an admin decides on.
-    for entry in _source_answers(control_plane_url, reader, at, name):
+    for entry in _source_answers_at(control_plane_url, reader, at, name):
         (pending,) = entry["pending_changes"]
         assert (pending["id"], pending["documents"]) == ("pc_1", 2), entry
         assert (pending["previous"], pending["next"], pending["confirmed_by"]) == (None,) * 3
@@ -9027,12 +9027,12 @@ def test_a_sources_exclusion_rules_are_shown_to_its_namespaces_admins_only(
     assert added.status_code == 200, added.text[:300]
 
     # Positive control: an admin of the namespace is shown the rule's value and note.
-    for entry in _source_answers(control_plane_url, admin, at, name):
+    for entry in _source_answers_at(control_plane_url, admin, at, name):
         (shown,) = entry["rules"]
         assert (shown["rule_id"], shown["value"], shown["note"]) == ("r_1", {"text": text}, nonce)
         assert entry["rule_counts"] == {"title_contains": 1}, entry
     # A viewer is shown how many rules there are, and nothing of what they say.
-    for entry in _source_answers(control_plane_url, reader, at, name):
+    for entry in _source_answers_at(control_plane_url, reader, at, name):
         assert entry["rule_counts"] == {"title_contains": 1}, entry
         assert entry.get("rules") is None
         assert nonce not in json.dumps(entry) and text not in json.dumps(entry)
@@ -9085,7 +9085,9 @@ async def _registered_sources(*found: Any) -> None:
             await sources.insert_source(src)
 
 
-def _source_answers(base: str, token: str, at: dict[str, str], name: str) -> list[dict[str, Any]]:
+def _source_answers_at(
+    base: str, token: str, at: dict[str, str], name: str
+) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer it."""
     listed = _post(base, token, "knowledge.source.list", at)
     assert listed.status_code == 200, listed.text[:300]
@@ -9123,14 +9125,14 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
     )
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
-    for answer in _source_answers(control_plane_url, admin, at, "handbook"):
+    for answer in _source_answers_at(control_plane_url, admin, at, "handbook"):
         assert answer["owner_subject"] == owner, answer
         assert answer["owned_by_caller"] is False and answer["items"] == []
         assert answer["created_by"] == "" and answer["sync"]["status"] == ""
         assert item not in json.dumps(answer)
     for role in ("viewer", "writer"):
         reader = mint_test_token(org=org, namespaces=[ns], roles=[role], subject="rita")
-        for answer in _source_answers(control_plane_url, reader, at, "handbook"):
+        for answer in _source_answers_at(control_plane_url, reader, at, "handbook"):
             assert answer["owner_subject"] == "" and nonce not in json.dumps(answer), role
 
 
@@ -9158,13 +9160,13 @@ async def test_an_administrator_reads_stale_on_a_shared_permission_checked_sourc
     at = {"org": org, "namespace": ns}
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="adele")
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="rita")
-    listed, seen = _source_answers(control_plane_url, admin, at, "policies")
+    listed, seen = _source_answers_at(control_plane_url, admin, at, "policies")
     rule = "source_permission_checked"
     assert seen["access_rule"]["reader_policy"] == rule, seen
     assert seen["permission_evidence"] == "stale", seen
     # The list answers no state to anyone.
     assert "permission_evidence" not in listed
-    listed, seen = _source_answers(control_plane_url, reader, at, "policies")
+    listed, seen = _source_answers_at(control_plane_url, reader, at, "policies")
     assert seen["access_rule"]["reader_policy"] == rule and seen["permission_evidence"] == ""
     assert "permission_evidence" not in listed
 
@@ -13532,7 +13534,7 @@ def _reaches_only_its_members(t: _PrivateThread) -> None:
             assert t.secret not in answer, (who, tool, answer[:300])
 
 
-def _thread_source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
+def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`."""
     listed = t.call(who, "knowledge.source.list", {})
     inspected = t.call(who, "knowledge.source.inspect", {"name": t.source})
@@ -13594,7 +13596,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     t = await _private_thread(control_plane_url, mint_test_token, ch_client)
     channel = f"channel:{_THREAD_CHANNEL}"
     for who in ("m", "p"):
-        for answer in _thread_source_answers(t, who):
+        for answer in _source_answers(t, who):
             [shown] = answer["channels"]
             assert (shown["id"], shown["name"], shown["documents"]) == (
                 _THREAD_CHANNEL,
@@ -13604,7 +13606,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
             assert [i["id"] for i in answer["items"]] == [_THREAD_CHANNEL], who
         [item] = _card_of(t, who)["items"]
         assert (item["key"], item["visibility"], item["documents"]) == (channel, "full", 1), who
-    for answer in _thread_source_answers(t, "a"):
+    for answer in _source_answers(t, "a"):
         [named] = answer["channels"]
         assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
         assert (named["name"], named["documents"], named["oldest_seen"]) == (
@@ -13615,7 +13617,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
         assert answer["items"] == [{"type": "channel", "id": _THREAD_CHANNEL}]
     [item] = _card_of(t, "a")["items"]
     assert (item["visibility"], item["documents"]) == ("name_only", None)
-    for answer in _thread_source_answers(t, "n"):
+    for answer in _source_answers(t, "n"):
         assert answer["channels"] == [] and answer["items"] == []
         assert not _names_the_channel(answer), answer
     card = _card_of(t, "n")
@@ -19784,7 +19786,7 @@ def _link_search(
     return _no_instant(dict(r.json()))
 
 
-def _hit_addresses(answer: dict[str, Any]) -> set[tuple[str, str]]:
+def _hits(answer: dict[str, Any]) -> set[tuple[str, str]]:
     """The namespace and address of each hit of a `knowledge.search` answer."""
     return {(hit["namespace"], hit["source_uri"]) for hit in answer["results"]}
 
@@ -19841,23 +19843,21 @@ async def test_a_link_filter_counts_no_link_the_caller_cannot_read(
         }
 
     before = probes()
-    assert _hit_addresses(before["no_fix"]) == {(pub, "issues/1.md"), (pub, "issues/2.md")}
+    assert _hits(before["no_fix"]) == {(pub, "issues/1.md"), (pub, "issues/2.md")}
     never = search(reader, linked_to={"address": "changes/never.md", "namespace": restricted})
     assert before["item_out_of_reach"] == never and never["results"] == []
     assert before["fixes_of_1"]["results"] == before["fixes_of_2"]["results"] == []
 
     write_links(ch_client, org, Link(restricted, "changes/9.md", "changes/9.md", "issues/1.md"))
     assert probes() == before
-    assert _hit_addresses(search(insider, **no_fix)) == {(pub, "issues/2.md")}
-    assert _hit_addresses(search(insider, **fixes_of("issues/1.md"))) == {
-        (restricted, "changes/9.md")
-    }
+    assert _hits(search(insider, **no_fix)) == {(pub, "issues/2.md")}
+    assert _hits(search(insider, **fixes_of("issues/1.md"))) == {(restricted, "changes/9.md")}
 
     third_party = Link(restricted, "notes/triage.md", "changes/7.md", "issues/2.md")
     write_links(ch_client, org, third_party)
     assert probes() == before
-    assert _hit_addresses(search(insider, **no_fix)) == set()
-    assert _hit_addresses(search(insider, **fixes_of("issues/2.md"))) == {(pub, "changes/7.md")}
+    assert _hits(search(insider, **no_fix)) == set()
+    assert _hits(search(insider, **fixes_of("issues/2.md"))) == {(pub, "changes/7.md")}
 
 
 async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller_out_of(
@@ -19906,11 +19906,11 @@ async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller
         return _link_search(control_plane_url, token, org, ns, word, **no_fix)
 
     before = search(outsider)
-    assert _hit_addresses(before) == _hit_addresses(search(owner)) == {(ns, "issues/1.md")}
+    assert _hits(before) == _hits(search(owner)) == {(ns, "issues/1.md")}
 
     write_links(ch_client, org, Link(copy.mirror, copy.uri, copy.public_uri, "issues/1.md"))
     assert search(outsider) == before
-    assert _hit_addresses(search(owner)) == set()
+    assert _hits(search(owner)) == set()
 
 
 async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
@@ -20030,7 +20030,7 @@ async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
         facet_counts=["component"],
         namespaces=[restricted],
     )
-    assert (restricted, "issues/hidden.md") in _hit_addresses(closed)
+    assert (restricted, "issues/hidden.md") in _hits(closed)
     assert closed["facet_counts"]["component"]["missing"] == 2
 
 
