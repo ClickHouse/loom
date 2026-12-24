@@ -130,10 +130,13 @@ export function Catalogue({
             adding === "offered"
               ? "Add a source from the Sources tab."
               : adding === "others"
-                ? `The ${noun}'s writers and admins add them.`
+                ? `The ${noun}'s writers and admins add sources.`
                 : undefined
           }
-          action={adding === "offered" ? { label: "Show Sources", onClick: onShowSources } : undefined}
+          // Secondary: the Library's header holds the page's primary action.
+          action={
+            adding === "offered" ? { label: "Show Sources", onClick: onShowSources, type: "secondary" } : undefined
+          }
         />
       ) : (
         <>

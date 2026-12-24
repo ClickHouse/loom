@@ -116,14 +116,14 @@ describe("the Catalogue tab", () => {
   // adding is turned off.
   it.each([
     ["offered", "Add a source from the Sources tab.", true],
-    ["others", "The namespace's writers and admins add them.", false],
+    ["others", "The namespace's writers and admins add sources.", false],
     [null, null, false],
   ] as const)("says how a source is added when there is none (adding %s)", async (adding, line, offered) => {
     answers = [page(EMPTY)];
     const { baseElement } = show(false, adding);
     expect(await screen.findByText("No source in this namespace yet", {}, WAIT)).toBeInTheDocument();
     if (line) expect(screen.getByText(line)).toBeVisible();
-    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add them."])
+    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add sources."])
       if (other !== line) expect(screen.queryByText(other)).toBeNull();
     expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
     const button = screen.queryByRole("button", { name: "Show Sources" });

@@ -3756,7 +3756,7 @@ describe("the empty Catalogue's words for adding a source", () => {
     history.replaceState(null, "", "/");
   });
   const OFFERED = "Add a source from the Sources tab.";
-  const OTHERS = "The namespace's writers and admins add them.";
+  const OTHERS = "The namespace's writers and admins add sources.";
 
   it("names the collection's writers and admins when a viewer opens its Catalogue", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
@@ -3775,7 +3775,7 @@ describe("the empty Catalogue's words for adding a source", () => {
         />,
       );
       expect(await within(panel).findByText("No source in this collection yet")).toBeInTheDocument();
-      expect(await within(panel).findByText("The collection's writers and admins add them.")).toBeInTheDocument();
+      expect(await within(panel).findByText("The collection's writers and admins add sources.")).toBeInTheDocument();
       expect(within(panel).queryByText(/namespace/i)).toBeNull();
       expect(within(panel).queryByRole("button", { name: "Show Sources" })).toBeNull();
     } finally {
@@ -3822,6 +3822,31 @@ describe("the empty Catalogue's words for adding a source", () => {
       expect(within(panel).getByRole("tab", { name: "Sources" })).toHaveAttribute("aria-selected", "true");
       expect(await within(panel).findByRole("button", { name: "Add a source" })).toBeInTheDocument();
     }
+    panel.remove();
+  });
+
+  // Fails when the empty Catalogue words adding a source before the Sources list has
+  // answered: what the Sources tab offers is not known yet.
+  it("says nothing of adding a source before the Sources list has answered", async () => {
+    sources.listKnowledgeSources.mockReturnValue(new Promise(() => {}));
+    history.replaceState(null, "", "/library?namespace=docs&sources=open&sources_tab=catalogue");
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    render(
+      <SourcesList
+        org="acme"
+        namespace="docs"
+        place={{ label: "docs", noun: "namespace" }}
+        manageable
+        connectedManageable
+        section="Sources"
+        panel={panel}
+      />,
+    );
+    expect(await within(panel).findByText("No source in this namespace yet")).toBeInTheDocument();
+    expect(sources.listKnowledgeSources).toHaveBeenCalled();
+    for (const line of [OFFERED, OTHERS]) expect(within(panel).queryByText(line)).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Show Sources" })).toBeNull();
     panel.remove();
   });
 });
