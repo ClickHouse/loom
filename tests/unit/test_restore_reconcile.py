@@ -6079,9 +6079,9 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
 def test_the_hold_of_the_heads_committed_since_leaves_out_those_of_purged_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The heads committed after the reconcile's start are read a page at a time, and the
-    one statement that holds them leaves out each head of a document whose privacy
-    removal record reads `purged`."""
+    """The heads committed after the point are read a page at a time, and the one
+    statement that holds them leaves out each head of a document whose privacy removal
+    record reads `purged`."""
     from server.knowledge.store import pg_documents
 
     since = _now()
@@ -6119,7 +6119,7 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
 ) -> None:
     """Neither hold of the reconcile sends a hold when the read of the privacy removal
     records fails: the error leaves the function. `which` is the hold of the heads
-    committed since the reconcile's start, or the one of the heads ClickHouse is behind."""
+    committed since the point, or the one of the heads ClickHouse is behind."""
     from server.knowledge.store import document_removals, pg_documents
 
     class _Unread(Exception):
@@ -6278,10 +6278,10 @@ def test_a_purged_heads_step_that_fails_says_what_the_run_may_have_left(
 def test_the_purged_heads_step_names_the_first_heads_its_commit_time_alone_matched_and_counts_the_rest(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, verb: str
 ) -> None:
-    """After its count line the step prints one line for each head of a purged document
-    that no record names by the document id it carries, with its org, its namespace and
-    its source address, then one line with how many more there are, in the dry run and
-    in the applied run alike. The step's rows are the heads."""
+    """After its count line the step prints one line for each of the first heads of a
+    purged document that no record names by the document id it carries, with its org, its
+    namespace and its source address, then one line with how many more there are, in the
+    dry run and in the applied run alike. The step's rows are the heads."""
     one = "doc://made-up/one"
 
     async def found(ch: Any, *, apply: bool) -> knowledge_reconcile.PurgedHeads:
