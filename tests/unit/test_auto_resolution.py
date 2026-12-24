@@ -609,7 +609,7 @@ async def _restatement_reinforces(monkeypatch, state: Any, verdict: Any) -> list
     result = _BulkSetResult(memory_key="k", version=1, memory_id=row["memory_id"])
     entry = _BulkSetEntry(memory_key="k", value="v")
     _keep_row(state, row, entry, result, own_level="", base_tags=[])
-    assert _bulk_skip_gate(entry, "s2", state, {})
+    assert _bulk_skip_gate(entry, "s2", state, None)
     plan = await bulk_set._apply_verdicts(None, state, [], {0: verdict})
     await bulk_set._bulk_settle_verdicts(None, _Input(), state, plan)
     return reinforced

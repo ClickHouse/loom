@@ -570,8 +570,16 @@ function SourceRegistration({
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
-          if (audience.kind === "changed") setAudienceChanged(true);
-          else setError(audience.words);
+          if (audience.kind === "changed") {
+            setAudienceChanged(true);
+            // The tracker's and the github source's statements name the earlier readers. The
+            // slack notice names the title, which did not change.
+            setForm((f) =>
+              f.privateTeamsAttested || f.privateAttested
+                ? { ...f, privateTeamsAttested: false, privateAttested: false }
+                : f,
+            );
+          } else setError(audience.words);
           return;
         }
       }

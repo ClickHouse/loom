@@ -303,6 +303,73 @@ async def test_a_nested_key_an_answer_can_show_is_named(world: _World) -> None:
     assert [(e.loc, e.msg) for e in out.parts[2].errors] == [("request.links.dept", _EXTRA)]
 
 
+async def test_a_key_inside_an_object_its_op_reads_without_a_field_is_refused(
+    world: _World,
+) -> None:
+    """Fails when a key the op's input has no field for passes because it sits inside an
+    object a field of the input reads, such as a query's group column or a fetch's line
+    range, whose model ignores such a key: the op would drop it at run, as a top-level one."""
+    raw = composite_decl()
+    raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
+    raw["parts"][1]["request"]["aggregates"][0]["colum"] = {"column": "target_branch"}
+    raw["parts"][2]["request"]["lines"] = {"start": 1, "end": 4, "stop": 9}
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(p.id, [(e.loc, e.msg) for e in p.errors]) for p in out.parts if not p.valid] == [
+        (
+            "branches",
+            [
+                ("request.group_by.0.column.datset", "knowledge.query has no such field"),
+                ("request.aggregates.0.colum", "knowledge.query has no such field"),
+            ],
+        ),
+        ("fixes", [("request.lines.stop", "knowledge.get has no such field")]),
+    ]
+
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_set(_set(parts=raw["parts"]))
+    assert refused.value.extra["reason"] == "invalid_part"
+    field = "request.group_by.0.column.datset"
+    assert (refused.value.extra["part"], refused.value.extra["field"]) == ("branches", field)
+    assert refused.value.message == mark_notes.refusal_text(
+        "composite_invalid_part", part="branches", field=f"'{field}'"
+    )
+    assert world.written == []
+
+    # Named together with the top-level ones or not at all: an empty name hides the others.
+    raw["parts"][1]["request"]["datasets"][0][""] = 1
+    out = await h.handle_set(_set(parts=raw["parts"], dry_run=True))
+    assert [(e.loc, e.msg) for e in out.parts[1].errors] == [
+        (
+            "request",
+            "The request holds keys knowledge.query has no field for; their names are not shown",
+        )
+    ]
+
+
+async def test_a_stored_request_with_a_key_its_op_drops_still_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a declaration stored without the check on a key its op has no field for
+    stops listing or approving: only a set refuses such a key, never a read of a row."""
+    raw = composite_decl()
+    raw["parts"][1]["request"]["group_by"][0]["column"]["datset"] = "d"
+    asked = _set(parts=raw["parts"])
+    decl = dom.parse(asked.model_dump(), max_parts=settings.knowledge_composite_max_parts)
+    digest = dom.digest(decl)
+    await store.write([h._new_row(asked, decl, digest, 1)])
+    monkeypatch.setattr(source_controls, "is_admin", AsyncMock(return_value=True))
+    out = await h.handle_list(CompositeListInput(org=ORG, namespace=NS, include_pending=True))
+    [entry] = out.composites
+    branches = next(p.model_dump() for p in entry.parts if p.id == "branches")
+    assert branches["request"]["group_by"] == [
+        {"column": {"column": "target_branch", "datset": "d"}}
+    ]
+    approved = await h.handle_approve(
+        CompositeApproveInput(org=ORG, namespace=NS, name="blocker_fixes", digest=digest)
+    )
+    assert approved.changed and world.state() == {digest: "approved"}
+
+
 def test_the_set_input_takes_a_clients_labels_and_refuses_a_parts_unknown_key() -> None:
     """Fails when the top level of `knowledge.composite.set` refuses the identity every
     SDK call carries, or when a part stops refusing a key it has no field for."""

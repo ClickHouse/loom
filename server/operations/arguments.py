@@ -4,19 +4,22 @@ These readers need the same answer: the transports name a key the op's model has
 for (`server.transport.arg_check`), `skill.check` reports an example call that passes one
 (`server.identity.app.skills`), the ledger keeps a call's arguments under the names its
 op declares (`server.observability.event_args`), and `knowledge.composite.set` refuses a
-part's request that holds such a key (`server.knowledge.app.composites`). The definition
-lives here, below them, because an `app` module may not import the transport.
+part's request that holds such a key at any depth (`unread_paths`,
+`server.knowledge.app.composites`). The definition lives here, below them, because an
+`app` module may not import the transport.
 `PerItemInput` is the field every content read but a rendered block takes
 (`server.operations.content.CENSUS`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import inspect
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
-from typing import Any, Literal
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
-from pydantic import BaseModel, Field, GetJsonSchemaHandler
+from pydantic import BaseModel, Field, GetJsonSchemaHandler, RootModel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 
@@ -70,6 +73,67 @@ def unread_keys(
     if known is None:
         return
     yield from (k for k in args if isinstance(k, str) and k not in known and k not in skip)
+
+
+def _held_model(annotation: Any) -> tuple[type[BaseModel], bool] | None:
+    """The model a field's value holds, and whether as a list of them: `Model` or
+    `list[Model]`, optional or annotated. None for another type, a root model, or a union
+    of several such shapes, whose value only validation picks."""
+    while get_origin(annotation) is Annotated:
+        annotation = get_args(annotation)[0]
+    origin = get_origin(annotation)
+    if origin is None:
+        held = inspect.isclass(annotation) and issubclass(annotation, BaseModel)
+        return (annotation, False) if held and not issubclass(annotation, RootModel) else None
+    if origin is list:
+        inner = _held_model(get_args(annotation)[0]) if get_args(annotation) else None
+        return (inner[0], True) if inner is not None and not inner[1] else None
+    if origin in (Union, UnionType):
+        shapes = {_held_model(a) for a in get_args(annotation) if a is not type(None)}
+        shapes.discard(None)
+        return shapes.pop() if len(shapes) == 1 else None
+    return None
+
+
+@lru_cache(maxsize=2048)
+def _nested_fields(model: type[BaseModel]) -> Mapping[str, tuple[type[BaseModel], bool]]:
+    """Each key `model` reads, by field name or plain alias, whose field holds a model or a
+    list of them (`_held_model`)."""
+    out: dict[str, tuple[type[BaseModel], bool]] = {}
+    for name, info in model.model_fields.items():
+        if (held := _held_model(info.annotation)) is None:
+            continue
+        for key in (name, info.alias, info.validation_alias):
+            if isinstance(key, str):
+                out[key] = held
+    return out
+
+
+def unread_paths(model: type[BaseModel], args: Any) -> Iterator[tuple[str | int, ...]]:
+    """The place of each key of `args`, at any depth, that `model` would silently drop, in
+    the call's order: a top-level key as `unread_keys` finds it with nothing skipped, and
+    under each key whose field holds a model or a list of them (`_nested_fields`), that
+    model's own, after the key and the item's index: `("where", 0, "opp")`. A model that
+    keeps or refuses extras drops none of its own keys (`known_fields`), and the fields it
+    reads are walked all the same."""
+    if not isinstance(args, dict):
+        return
+    known = known_fields(model)
+    nested = _nested_fields(model)
+    for key, value in args.items():
+        if not isinstance(key, str):
+            continue
+        if known is not None and key not in known:
+            yield (key,)
+            continue
+        if (held := nested.get(key)) is None:
+            continue
+        inner, listed = held
+        if not listed:
+            yield from ((key, *at) for at in unread_paths(inner, value))
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                yield from ((key, i, *at) for at in unread_paths(inner, item))
 
 
 class PerItemInput(BaseModel):
