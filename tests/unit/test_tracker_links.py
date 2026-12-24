@@ -923,6 +923,10 @@ class _TrackerSrc:
             for n in nums
         }
 
+    async def items_by_ref(self, org, ns, refs):
+        rows = await self.items_by_number(org, ns, [int(r.rpartition("#")[2]) for r in refs])
+        return {f"{REPO}#{n}": row for n, row in rows.items()}
+
     async def fix_prs_of_issue(self, org, ns, number):
         return list(self.fixes)
 
@@ -1040,10 +1044,12 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     assert out.paths == ["src/Storages/MergeTree/MergeTreeData.cpp"]
     assert out.fix_candidate["paths_used"] == out.paths and holder["src"].change_calls == [119348]
     assert holder["src"].scan["paths"] == out.paths and "fix_candidate" in out.model_dump()
-    # a caused_by edge: the graph names the culprit, no candidate is read
+    # a caused_by edge carries no provenance: it names no culprit, and the fix candidate
+    # is still read (the edge's number is an issue here, so it marks nothing either)
     holder["src"] = _TrackerSrc(
         edges=[
             {
+                "src_ref": f"{REPO}#115506",
                 "rel_type": "caused_by",
                 "direction": "out",
                 "dst_kind": "github_pr",
@@ -1054,8 +1060,9 @@ async def test_bisect_names_the_fix_candidate_and_scans_its_files_when_no_frame_
     out = await hbi.handle_code_bisect_candidates(
         CodeBisectCandidatesInput(org=ORG, namespace=CODE_NS, issue_number=115506, marks=False)
     )
-    assert out.named_by_graph == [100] and out.fix_candidate is None
-    assert "fix_candidate" not in out.model_dump()  # byte for byte the candidate-free payload
+    assert out.named_by_graph == [] and out.verdict != "graph_named"
+    assert out.fix_candidate is not None and out.fix_candidate["pr_number"] == 119348
+    assert all(c.get("named_by") != "caused_by_lead" for c in out.candidates)
 
 
 @pytest.mark.asyncio

@@ -2107,7 +2107,7 @@ does not list the silent keys.
 From a terminal, `loom memory health --namespace <ns>` prints the report, with
 `--window-days <n>` for `silent_after_days`, and `--json` prints the whole answer.
 
-A namespace whose rows had never been recalled or served answered `live` 9,
+A namespace whose rows had never been served answered `live` 9,
 `recalled_ever` 0, `used_ever` 0, `silent` 9, `silent_older` 0, `silent_share` 1.0
 and `top_recalled` `[]`.
 
