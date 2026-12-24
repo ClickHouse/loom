@@ -12460,7 +12460,7 @@ export interface KnowledgeSourceAddInput {
   name: string;
   /** The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker' */
   kind: string;
-  /** The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, 1-20 for notion  */
+  /** The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, for notion 1-20  */
   items?: Array<Record<string, unknown>> | null;
   /** Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link ref */
   links?: string[] | null;
@@ -12958,6 +12958,8 @@ export interface KnowledgeSourceSync {
   checks_held_total?: number;
   /** github only: each repository the source has read, as the sync passes left it, by name, those removed from its items included, whose copies stay. Empty for other */
   repositories?: KnowledgeSourceRepositoryState[];
+  /** notion with a workspace item only: where its reading of the workspace stands, the generation, its phase and counters. Null for other sources and before the firs */
+  traversal?: KnowledgeSourceTraversal | null;
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
@@ -13020,6 +13022,20 @@ export interface KnowledgeSourceRepositoryState {
   last_synced_at?: string;
   stamp?: string;
   documents?: number;
+}
+
+export interface KnowledgeSourceTraversal {
+  generation?: number;
+  phase?: "listing" | "retiring" | "done";
+  started_at?: string;
+  done_at?: string;
+  queue?: number;
+  checkpoint_at?: string;
+  incomplete?: boolean;
+  search_incomplete?: number;
+  partitioned_queries?: number;
+  excluded?: number;
+  ancestry_unknown?: number;
 }
 
 export interface DependencyHoldOut {
