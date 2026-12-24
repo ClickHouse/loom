@@ -2192,10 +2192,11 @@ is the end of the rotation's last lap, the same for every source and every calle
 check time of a row moves only when the row is looked up again, which happens to a target
 no namespace holds and never to one held only outside the admin's reach, so the report
 reads no row's own. The holder namespaces are cached a minute per namespace for every
-caller; the report is cached a minute per namespace, set of sources, set of readable
-namespaces and sample count, after the reach checks, so two admins with different reach
-never share an answer. Lists that miss the cache with the same key at once share one
-read.
+caller. The report is cached a minute per namespace, set of sources, set of readable
+namespaces, sample count, `complete` and `checked_at`, each read before the report: two
+admins with different reach never share an answer, and counts read before the first walk
+or a lap ended are never served as complete or with that lap's time. Lists that miss the
+cache with the same key at once share one read.
 
 **Who sees it.** A caller who is not a namespace admin gets the plain list, with no
 `unresolved` key on any entry, and the answer's `applied` names the field

@@ -2184,8 +2184,10 @@ class UnresolvedGroup(BaseModel):
 
 
 class KnowledgeSourceUnresolved(BaseModel):
-    """A source's unresolved-reference report: what its items link to that the caller
-    cannot read (docs/architecture/links.md#coverage-unresolved-references)."""
+    """A source's report of the links its items assert whose target the caller cannot read.
+
+    See docs/architecture/links.md#coverage-unresolved-references.
+    """
 
     links: int = Field(ge=0)
     unresolved: int = Field(ge=0)

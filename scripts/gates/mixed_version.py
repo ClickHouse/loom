@@ -379,6 +379,10 @@ Then it writes from each build and reads from the other, and checks:
   with a 422 naming `profile.unresolvable_schemes`; once N-1 stops N stores it, and N-1,
   started again, reads the source (skipped where N-1 has the link target checks or
   applies no profile);
+- `knowledge.source.list` with `unresolved` is applied by N: a report for the namespace
+  admin, and `applied` naming the field for a writer; a base build that does not know
+  the field answers the plain list and names it in `ignored_args`, so makes the Python
+  SDK raise `NotAppliedError` (a base build that knows it answers as N);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other

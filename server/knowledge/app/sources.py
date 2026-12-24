@@ -1833,7 +1833,6 @@ async def _fill_unresolved(
     (`link_checks.fill_unresolved`); the answer's `applied` entries."""
     if not input.unresolved:
         return []
-    note_budget_shape("unresolved")
     note = await link_checks.fill_unresolved(input.org, input.namespace, found, entries)
     return [] if note is None else [note]
 

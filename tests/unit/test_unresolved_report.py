@@ -8,15 +8,16 @@ bound not marked `truncated`; the samples setting not passed to the statement; h
 past the scan bound kept silently; `complete` read from anything but the worker's
 finished first walk; a check time read from anything but the rotation's last lap, which
 no reach changes; a cached report served to a caller with other reach, or a reach check
-skipped on a cache hit; the holder read run again within its minute, or shared across
-namespaces; lists that miss the cache at once each running the read; a cache past its
-byte bound."""
+skipped on a cache hit; a cached report served with a `complete` or check time its counts
+were read before; a list that reads no report priced as the `unresolved` shape; the
+holder read run again within its minute, or shared across namespaces; lists that miss the
+cache at once each running the read; a cache past its byte bound."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ from server.knowledge.domain.link_checks import (
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.observability import degradations
+from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
@@ -295,6 +297,18 @@ async def test_a_mirrored_source_keeps_no_report(checks: _Checks) -> None:
     assert "unresolved" not in entries[1].model_dump(mode="json")
 
 
+async def test_only_a_list_that_reads_a_report_is_priced_as_the_unresolved_shape(
+    checks: _Checks,
+) -> None:
+    checks.admin = False
+    await _fill([_source("tracker_a")])
+    checks.admin = True
+    await _fill([_source("drive", MIRRORED_ACCESS)])
+    assert current_budget_shape() == ""  # each is held to the plain list's budget
+    await _fill([_source("tracker_a")])
+    assert current_budget_shape() == "unresolved"
+
+
 async def test_only_mirrored_sources_read_nothing(checks: _Checks) -> None:
     note, entries = await _fill([_source("drive", MIRRORED_ACCESS)])
     assert note is None and entries[0].unresolved is None
@@ -362,19 +376,9 @@ async def test_a_report_is_cached_per_readable_set_and_reach_is_judged_every_cal
 ) -> None:
     checks.holders = ["ops"]
     checks.rows = [_row("tracker_a", "issue://example/app")]
-    checks.cursor = {}
     first = (await _fill([_source("tracker_a")]))[1][0].unresolved
-    checks.cursor = dict(WALKED)
     again = (await _fill([_source("tracker_a")]))[1][0].unresolved
-    assert len(checks.reports) == 1 and first is not None and again is not None
-    # the cached report takes each list's own `complete` and check time
-    assert (first.complete, first.checked_at, again.complete, again.checked_at) == (
-        False,
-        None,
-        True,
-        AT,
-    )
-    assert first.groups == again.groups
+    assert len(checks.reports) == 1 and again == first
     assert checks.reach_asked == [ENG, "ops", ENG, "ops"]
     # a caller who does not read `ops` gets a report of its own, never the cached one
     checks.reach = {"ops": False}
@@ -383,6 +387,29 @@ async def test_a_report_is_cached_per_readable_set_and_reach_is_judged_every_cal
     # another set of sources is another report
     await _fill([_source("tracker_a"), _source("tracker_b")])
     assert len(checks.reports) == 3
+
+
+async def test_a_report_cached_before_the_walk_or_a_lap_ended_is_read_again(
+    checks: _Checks,
+) -> None:
+    checks.rows = [_row("tracker_a", "issue://example/app")]
+    # the first walk runs, and the rotation has ended a lap of the rows it wrote
+    checks.cursor = WALKED | {"backfill": {"to": 9, "key": []}}
+    walking = (await _fill([_source("tracker_a")]))[1][0].unresolved
+    checks.cursor = dict(WALKED)
+    walked_ = (await _fill([_source("tracker_a")]))[1][0].unresolved
+    later = AT + timedelta(minutes=20)
+    checks.cursor = WALKED | {"lap_at": int(later.timestamp())}
+    lapped = (await _fill([_source("tracker_a")]))[1][0].unresolved
+    # counts read while the walk ran are never served as complete, nor older ones with a
+    # later lap's time
+    assert len(checks.reports) == 3 and walking and walked_ and lapped
+    assert [(r.complete, r.checked_at) for r in (walking, walked_, lapped)] == [
+        (False, AT),
+        (True, AT),
+        (True, later),
+    ]
+    assert checks.cursor_reads == [cursor_key(ORG, ENG)] * 3
 
 
 async def test_the_holder_list_is_read_once_a_minute_per_namespace_for_every_caller(

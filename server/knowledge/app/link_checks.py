@@ -96,6 +96,7 @@ from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import link_checks as store
 from server.knowledge.store import sources as source_store
 from server.observability import metrics
+from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -630,13 +631,11 @@ _HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
     REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
 )
 _HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
-# (org, namespace, sources, readable namespaces, samples): a report's cache key. The
-# readable set is judged before the read, so callers with different reach never share an
-# answer.
-type _ReportKey = tuple[str, str, tuple[str, ...], tuple[str, ...], int]
-# source name -> its report, without `complete` and `checked_at`: each list reads both
-# from the worker's cursor
-type _Reports = dict[str, KnowledgeSourceUnresolved]
+# (org, namespace, sources, readable namespaces, samples, complete, check time): a report's
+# cache key. Reach and the worker's cursor are read before the report, so callers with
+# different reach never share an answer and no report states a cursor newer than its counts.
+type _ReportKey = tuple[str, str, tuple[str, ...], tuple[str, ...], int, bool, datetime | None]
+type _Reports = dict[str, KnowledgeSourceUnresolved]  # source name -> its report
 # not a setting: a memory bound on the reports the minute keeps, by about the bytes their
 # groups and samples hold; a miss only reads again
 REPORT_CACHE_BYTES: Final = 32 << 20
@@ -664,7 +663,7 @@ async def fill_unresolved(
     `applied` entry that names the field. A link counts unresolved when its target is in
     no namespace the caller reads (a holder whose grant cannot be verified counts as
     unread), and a mirror never counts as a holder; a mirrored source has no check rows
-    and keeps no report."""
+    and keeps no report. A list that reads a report is priced as the `unresolved` shape."""
     from server.knowledge.app import source_controls  # it imports sources, which imports this
 
     if not await source_controls.is_admin(org, namespace):
@@ -672,28 +671,26 @@ async def fill_unresolved(
     names = tuple(s.name for s in found if s.access == NAMESPACE_ACCESS)
     if not names:
         return None
-    holders = await _holders(org, namespace)
-    readable = await authz.readable_among(
-        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
-    )
-    samples = int(settings.knowledge_unresolved_samples_max)
-    # The worker's cursor, read beside the reports: one keyed read, not cached, so the
-    # report says it is complete on the first list after the worker's first walk of the
-    # namespace ends. The check time is the rotation's last lap, which no caller's reach
-    # changes.
+    note_budget_shape("unresolved")
+    # Uncached, so `complete` turns true on the first list after the first walk ends.
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
-    reports, state = await asyncio.gather(
-        _reports((org, namespace, names, tuple(readable), samples)), cur.read()
+    readable, state = await asyncio.gather(_readable(org, namespace), cur.read())
+    samples = int(settings.knowledge_unresolved_samples_max)
+    reports = await _reports(
+        (org, namespace, names, tuple(readable), samples, walked(state), lapped_at(state))
     )
-    complete, lap = walked(state), lapped_at(state)
     for s, entry in zip(found, entries, strict=True):
         if s.access == NAMESPACE_ACCESS:
-            report = reports[s.name]
-            checked_at = lap if report.links else None
-            entry.unresolved = report.model_copy(
-                update={"complete": complete, "checked_at": checked_at}
-            )
+            entry.unresolved = reports[s.name]
     return None
+
+
+async def _readable(org: str, namespace: str) -> list[str]:
+    """The namespace and those of its holders the caller reads, sorted."""
+    holders = await _holders(org, namespace)
+    return await authz.readable_among(
+        org, {*holders, namespace}, unverified="unresolved_reach_unverified"
+    )
 
 
 async def _holders(org: str, namespace: str) -> list[str]:
@@ -735,7 +732,7 @@ async def _reports(key: _ReportKey) -> _Reports:
 async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
     """Each source's report of `key` from one `store.report`, kept with about the bytes it
     holds; zeros for a source with no check rows."""
-    org, namespace, names, readable, samples = key
+    org, namespace, names, readable, samples, complete, lap = key
     started = time.monotonic()
     rows = await store.report(
         org, namespace, names, readable, samples=samples, groups=REPORT_GROUPS
@@ -743,7 +740,7 @@ async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
     by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_source[str(row["source_name"])].append(row)
-    reports = {name: _report(by_source.get(name, [])) for name in names}
+    reports = {name: _report(by_source.get(name, []), complete, lap) for name in names}
     weight = sum(
         _GROUP_BYTES + sum(_SAMPLE_BYTES + len(a) for a in g.samples)
         for r in reports.values()
@@ -753,10 +750,13 @@ async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
     return weight, reports
 
 
-def _report(rows: Sequence[Mapping[str, Any]]) -> KnowledgeSourceUnresolved:
-    """One source's report from its rows of `store.report`; zeros for a source with none."""
+def _report(
+    rows: Sequence[Mapping[str, Any]], complete: bool, lap: datetime | None
+) -> KnowledgeSourceUnresolved:
+    """One source's report from its rows of `store.report`, with the cursor's `complete`
+    and its last lap as the check time; zeros and no check time for a source with none."""
     if not rows:
-        return KnowledgeSourceUnresolved(links=0, unresolved=0, unresolvable=0)
+        return KnowledgeSourceUnresolved(links=0, unresolved=0, unresolvable=0, complete=complete)
     first = rows[0]
     return KnowledgeSourceUnresolved(
         links=int(first["s_links"]),
@@ -775,4 +775,6 @@ def _report(rows: Sequence[Mapping[str, Any]]) -> KnowledgeSourceUnresolved:
             for r in rows
         ],
         truncated=int(first["s_groups"]) > len(rows),
+        checked_at=lap,
+        complete=complete,
     )

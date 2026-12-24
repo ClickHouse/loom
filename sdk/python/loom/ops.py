@@ -27845,7 +27845,7 @@ class SourceExtractor(TypedDict, total=False):
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):
-    "A source's unresolved-reference report: what its items link to that the caller"
+    "A source's report of the links its items assert whose target the caller cannot read."
 
     links: Required[int]
     unresolved: Required[int]

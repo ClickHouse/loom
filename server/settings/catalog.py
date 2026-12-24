@@ -10911,12 +10911,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # measured.
     "knowledge.restore": {"decisions": 3000},
     # "unresolved": a list with each source's unresolved-reference report: one admin
-    # check, the namespace's holder namespaces (cached a minute), a reach check per holder,
-    # then one aggregate over the namespace's check rows with FINAL (cached a minute per
-    # readable set) beside a keyed read of the check worker's cursor. Priced for a node on
-    # which ClickHouse runs a statement on 8 threads or more: 8 cores and 8 GiB of free
-    # server memory, since it gives a query one thread per GiB of it
-    # (`max_threads_min_free_memory_per_thread`). At 10 million check rows in one
+    # check, the namespace's holder namespaces (cached a minute) and a reach check per
+    # holder beside a keyed read of the check worker's cursor, then one aggregate over the
+    # namespace's check rows with FINAL (cached a minute per readable set and cursor
+    # state). Priced for a node on which ClickHouse runs a statement on 8 threads or more:
+    # 8 cores and 8 GiB of free server memory, since it gives a query one thread per GiB
+    # of it (`max_threads_min_free_memory_per_thread`). At 10 million check rows in one
     # namespace, a list that misses both caches (the holder read, then the aggregate)
     # measured p99 230 ms from one merged part, 410 ms with five recheck parts beside it
     # and 640 ms across six unmerged parts on 16 threads; 300, 540 and 830 ms on 8. On 4
