@@ -526,6 +526,34 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "source", "import-archive"],
+    "ops": ["knowledge.source.import_archive"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "import-archive",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "chat",
+      "--cancel",
+      "ai_000000000000000000000000",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.import_archive": {
+        "name": "chat",
+        "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
+        "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "update"],
     "ops": ["knowledge.source.update"],
     "json": true,
@@ -575,34 +603,6 @@
             "trust": { "added": ["own_fields"] }
           }
         }
-      }
-    }
-  },
-  {
-    "cli": "server",
-    "words": ["knowledge", "source", "import-archive"],
-    "ops": ["knowledge.source.import_archive"],
-    "json": true,
-    "refusal_exit": 1,
-    "example": [
-      "knowledge",
-      "source",
-      "import-archive",
-      "--org",
-      "acme",
-      "--namespace",
-      "docs",
-      "--name",
-      "chat",
-      "--cancel",
-      "ai_000000000000000000000000",
-      "--json"
-    ],
-    "answers": {
-      "knowledge.source.import_archive": {
-        "name": "chat",
-        "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
-        "starts_after": ""
       }
     }
   }
