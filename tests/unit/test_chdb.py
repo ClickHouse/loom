@@ -799,9 +799,10 @@ def test_a_driver_without_the_summaries_lite_replaces_is_refused_naming_the_rele
     client: Any, lacks: str
 ) -> None:
     """Fails when a clickhouse-connect release whose chDB client lacks a summary Loom
-    replaces stops Lite with a bare AttributeError, which the preflight does not catch,
-    starts it with one of the driver's counts left in place, or is refused without naming
-    the summaries it lacks or the release to install."""
+    replaces, or the `_backend` it reaches them through, stops Lite with a bare
+    AttributeError, which the preflight does not catch, starts it with one of the driver's
+    counts left in place, or is refused without naming what it lacks or the release to
+    install."""
     with pytest.raises(chdb.ChdbUnavailable) as refused:
         chdb._count_rows_written(client)
     assert str(refused.value) == (

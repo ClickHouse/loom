@@ -4,7 +4,8 @@ The hook imports hatchling, which the test environment does not install, so a st
 stands in for its base class. The server's Pillow, which the lock builds from source
 for the local-embedder extra, is here too: its pin, and the headers a workflow job
 installs before it installs that extra. So is the locked clickhouse-connect: its chDB
-client defines and calls the summaries Lite replaces."""
+client defines and calls the summaries Lite replaces, and reaches them through
+`ChdbClient._backend`."""
 
 from __future__ import annotations
 
