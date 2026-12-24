@@ -4901,6 +4901,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.update_metadata": OpSpec(
         "knowledge.update_metadata",
@@ -47461,19 +47462,46 @@ class TrackerSimilarOutput(TypedDict, total=False):
 
 
 class TrackerSourceAddInput(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: Required[str]
     name: Required[str]
-    host: Required[str]
+    host: NotRequired[str]
     port: NotRequired[int]
     secure: NotRequired[bool]
-    database: Required[str]
-    user: Required[str]
-    password: Required[str]
+    database: NotRequired[str]
+    user: NotRequired[str]
+    password: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
     namespaces: Required[list["TrackerSourceNamespaceSpec"]]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+
+
+class StoreSpec(TypedDict, total=False):
+    "What a tracker binding on Loom's store reads; only `read_namespaces` is required."
+
+    read_namespaces: Required[list[str]]
+    kinds: NotRequired[Optional[dict[str, "FamilySpec"]]]
+    columns: NotRequired[Optional[dict[str, str]]]
+    relations: NotRequired[Optional[dict[str, str]]]
+    tables: NotRequired[dict[str, "DerivedTable"]]
+
+
+class FamilySpec(TypedDict, total=False):
+    "A family's items: the source kind whose documents they are, and their address template."
+
+    kind: Required[str]
+    address: Required[str]
+
+
+class DerivedTable(TypedDict, total=False):
+    "A contract table built from one family's items, one row per item or per facet value."
+
+    family: Required[Literal["issue", "change"]]
+    explode: NotRequired[Optional[str]]
+    columns: NotRequired[dict[str, str]]
 
 
 class TrackerSourceNamespaceSpec(TypedDict, total=False):
@@ -47492,16 +47520,18 @@ class Audience(TypedDict, total=False):
 
 
 class TrackerSourceAddBody(TypedDict, total=False):
-    "Register a tracker source: a ClickHouse endpoint and database"
+    "Register a tracker source: an external database, or a binding over Loom's store."
 
     org: NotRequired[str]
     name: Required[str]
-    host: Required[str]
+    host: NotRequired[str]
     port: NotRequired[int]
     secure: NotRequired[bool]
-    database: Required[str]
-    user: Required[str]
-    password: Required[str]
+    database: NotRequired[str]
+    user: NotRequired[str]
+    password: NotRequired[str]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
     namespaces: Required[list["TrackerSourceNamespaceSpec"]]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
@@ -47519,6 +47549,8 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class AudienceCheck(TypedDict, total=False):
@@ -47569,6 +47601,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
     id_note: NotRequired[str]
     dangling_edges: NotRequired[Optional["DanglingEdges"]]
+    store: NotRequired[Literal["external", "loom"]]
 
 
 class DanglingEdges(TypedDict, total=False):
@@ -47728,6 +47761,8 @@ class TrackerSourceSetMappingInput(TypedDict, total=False):
     name: Required[str]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+    store: NotRequired[Optional[Literal["external", "loom"]]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class TrackerSourceSetMappingBody(TypedDict, total=False):
@@ -47737,6 +47772,8 @@ class TrackerSourceSetMappingBody(TypedDict, total=False):
     name: Required[str]
     mapping: NotRequired[Optional[dict[str, Any]]]
     dry_run: NotRequired[bool]
+    store: NotRequired[Optional[Literal["external", "loom"]]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
 
 
 class TrackerSourceSetMappingOutput(TypedDict, total=False):

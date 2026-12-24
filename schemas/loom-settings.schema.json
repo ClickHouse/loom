@@ -9915,6 +9915,13 @@
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
+        "tracker_loom_store_cache_ttl_s": {
+          "default": 30.0,
+          "maximum": 300.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "Seconds a tracker read over Loom's store serves its rows from the process cache; a deleted or erased document leaves tracker answers within this bound. 0 = no cache."
+        },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,

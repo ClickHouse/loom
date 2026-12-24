@@ -1198,7 +1198,10 @@ once its grant is revoked or the namespace closed; nothing is written for either
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs.
+(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
+answers from the documents its caller may read then and keeps none (`replays=False`).
+Whatever an op declares, a call that kept the proof of a mirrored copy for the check
+before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -1490,9 +1493,11 @@ read authority below, a call passes only when all of these hold:
 
 - the token's org is the namespace's (`*` does not count);
 - the token names the namespace literally;
-- the token's own role reaches the op's, a delegated token's (one with a `creator`)
-  counting as `writer` at most (`restricted_own_role`), so no token acting for a person
-  administers a restricted namespace;
+- the token's own role reaches the op's, a delegated token's (one with a `creator`,
+  which a strict trusted caller acting for a person also carries) counting as `writer` at
+  most (`restricted_own_role`), so no such token administers a restricted namespace; a
+  trusted caller acting for a person that is not strict (`X-Loom-On-Behalf-Of`) carries
+  no creator and keeps the role its operator gave it;
 - a live direct grant for the token's own subject reaches it (a service account does not
   inherit its creator's grant).
 
@@ -1778,8 +1783,8 @@ it lists the tables, columns and row counts the source's one credential reads, w
 admin of any of its namespaces already relies on, and returns no record. They decide a
 restricted namespace of the source by these rules but one: the token need not name the
 namespace, since the registrant's token is minted before the namespace exists. So a
-primary token and a delegated `*` claim admit there, while a scoped token's role map and
-a delegated token's namespace list must still hold the namespace. A write claim
+primary token admits there and a primary token's role map must still hold the namespace,
+while a delegated token never administers one (`authz.restricted_own_role`). A write claim
 (`ns_write`) that leaves it out refuses (`write_ceiling`), and a trusted caller acting for a
 person (`X-Loom-On-Behalf-Of`) keeps the naming rule, since it carries its own claims. A
 namespace the source registered as restricted counts as one until its directory row is

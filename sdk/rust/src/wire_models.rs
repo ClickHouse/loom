@@ -4416,6 +4416,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.source.worker_preview",
     "knowledge.source.worker_register",
     "knowledge.source.worker_resources",
+    "knowledge.synthesize",
     "memory.instructions_sync",
     "namespace.list",
     "org.create",
@@ -148613,6 +148614,55 @@ pub struct AudienceCheck {
     pub notes: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceAddOutputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FamilySpec {
+    pub kind: String,
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedTableFamily {
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "change")]
+    Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedTable {
+    pub family: DerivedTableFamily,
+    #[serde(default = "default_derived_table_explode")]
+    pub explode: Option<String>,
+    #[serde(default = "default_derived_table_columns")]
+    pub columns: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StoreSpec {
+    pub read_namespaces: Vec<String>,
+    #[serde(default = "default_store_spec_kinds")]
+    pub kinds: Option<std::collections::HashMap<String, FamilySpec>>,
+    #[serde(default = "default_store_spec_columns")]
+    pub columns: Option<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_store_spec_relations")]
+    pub relations: Option<std::collections::HashMap<String, String>>,
+    #[serde(default = "default_store_spec_tables")]
+    pub tables: std::collections::HashMap<String, DerivedTable>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceAddOutput {
@@ -148635,6 +148685,157 @@ pub struct TrackerSourceAddOutput {
     pub view_templates: std::collections::HashMap<String, String>,
     #[serde(default = "default_tracker_source_add_output_audiences")]
     pub audiences: Vec<AudienceCheck>,
+    #[serde(default = "default_tracker_source_add_output_store")]
+    pub store: TrackerSourceAddOutputStore,
+    #[serde(default = "default_tracker_source_add_output_store_spec")]
+    pub store_spec: Option<StoreSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceAddInputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceAddInputFamilySpec {
+    pub kind: String,
+    pub address: String,
+}
+impl TrackerSourceAddInputFamilySpec {
+    pub fn new(kind: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            address: address.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceAddInputDerivedTableFamily {
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "change")]
+    Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceAddInputDerivedTable {
+    pub family: TrackerSourceAddInputDerivedTableFamily,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub explode: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub columns: Option<std::collections::HashMap<String, String>>,
+}
+impl TrackerSourceAddInputDerivedTable {
+    pub fn new(family: TrackerSourceAddInputDerivedTableFamily) -> Self {
+        Self {
+            family,
+            explode: None,
+            columns: None,
+        }
+    }
+    pub fn explode(mut self, explode: impl Into<String>) -> Self {
+        self.explode = Some(Some(explode.into()));
+        self
+    }
+    pub fn explode_null(mut self) -> Self {
+        self.explode = Some(None);
+        self
+    }
+    pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceAddInputStoreSpec {
+    pub read_namespaces: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds: Option<Option<std::collections::HashMap<String, TrackerSourceAddInputFamilySpec>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub columns: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tables: Option<std::collections::HashMap<String, TrackerSourceAddInputDerivedTable>>,
+}
+impl TrackerSourceAddInputStoreSpec {
+    pub fn new(read_namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            read_namespaces: read_namespaces.into_iter().map(Into::into).collect(),
+            kinds: None,
+            columns: None,
+            relations: None,
+            tables: None,
+        }
+    }
+    pub fn kinds(
+        mut self,
+        kinds: std::collections::HashMap<String, TrackerSourceAddInputFamilySpec>,
+    ) -> Self {
+        self.kinds = Some(Some(kinds));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
+        self
+    }
+    pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
+        self.columns = Some(Some(columns));
+        self
+    }
+    pub fn columns_null(mut self) -> Self {
+        self.columns = Some(None);
+        self
+    }
+    pub fn relations(mut self, relations: std::collections::HashMap<String, String>) -> Self {
+        self.relations = Some(Some(relations));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn tables(
+        mut self,
+        tables: std::collections::HashMap<String, TrackerSourceAddInputDerivedTable>,
+    ) -> Self {
+        self.tables = Some(tables);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148759,7 +148960,12 @@ pub struct TrackerSourceAddInput {
     )]
     pub org: Option<String>,
     pub name: String,
-    pub host: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub host: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -148772,9 +148978,36 @@ pub struct TrackerSourceAddInput {
         deserialize_with = "present_value"
     )]
     pub secure: Option<bool>,
-    pub database: String,
-    pub user: String,
-    pub password: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub database: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub password: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub store: Option<TrackerSourceAddInputStore>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub store_spec: Option<Option<TrackerSourceAddInputStoreSpec>>,
     pub namespaces: Vec<TrackerSourceNamespaceSpec>,
     #[serde(
         default,
@@ -148790,23 +149023,18 @@ pub struct TrackerSourceAddInput {
     pub dry_run: Option<bool>,
 }
 impl TrackerSourceAddInput {
-    pub fn new(
-        name: impl Into<String>,
-        host: impl Into<String>,
-        database: impl Into<String>,
-        user: impl Into<String>,
-        password: impl Into<String>,
-        namespaces: Vec<TrackerSourceNamespaceSpec>,
-    ) -> Self {
+    pub fn new(name: impl Into<String>, namespaces: Vec<TrackerSourceNamespaceSpec>) -> Self {
         Self {
             org: None,
             name: name.into(),
-            host: host.into(),
+            host: None,
             port: None,
             secure: None,
-            database: database.into(),
-            user: user.into(),
-            password: password.into(),
+            database: None,
+            user: None,
+            password: None,
+            store: None,
+            store_spec: None,
             namespaces,
             mapping: None,
             dry_run: None,
@@ -148816,12 +149044,40 @@ impl TrackerSourceAddInput {
         self.org = Some(org.into());
         self
     }
+    pub fn host(mut self, host: impl Into<String>) -> Self {
+        self.host = Some(host.into());
+        self
+    }
     pub fn port(mut self, port: impl Into<Integer>) -> Self {
         self.port = Some(port.into());
         self
     }
     pub fn secure(mut self, secure: bool) -> Self {
         self.secure = Some(secure);
+        self
+    }
+    pub fn database(mut self, database: impl Into<String>) -> Self {
+        self.database = Some(database.into());
+        self
+    }
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+    pub fn password(mut self, password: impl Into<String>) -> Self {
+        self.password = Some(password.into());
+        self
+    }
+    pub fn store(mut self, store: TrackerSourceAddInputStore) -> Self {
+        self.store = Some(store);
+        self
+    }
+    pub fn store_spec(mut self, store_spec: TrackerSourceAddInputStoreSpec) -> Self {
+        self.store_spec = Some(Some(store_spec));
+        self
+    }
+    pub fn store_spec_null(mut self) -> Self {
+        self.store_spec = Some(None);
         self
     }
     pub fn mapping(mut self, mapping: std::collections::HashMap<String, Value>) -> Self {
@@ -148869,6 +149125,15 @@ pub struct DanglingEdges {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceCheckOutputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
@@ -148891,6 +149156,8 @@ pub struct TrackerSourceCheckOutput {
     pub id_note: String,
     #[serde(default = "default_tracker_source_check_output_dangling_edges")]
     pub dangling_edges: Option<DanglingEdges>,
+    #[serde(default = "default_tracker_source_check_output_store")]
+    pub store: TrackerSourceCheckOutputStore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149447,6 +149714,154 @@ pub struct TrackerSourceSetMappingOutput {
     pub written: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceSetMappingInputStore {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "loom")]
+    Loom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetMappingInputFamilySpec {
+    pub kind: String,
+    pub address: String,
+}
+impl TrackerSourceSetMappingInputFamilySpec {
+    pub fn new(kind: impl Into<String>, address: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            address: address.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceSetMappingInputDerivedTableFamily {
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "change")]
+    Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetMappingInputDerivedTable {
+    pub family: TrackerSourceSetMappingInputDerivedTableFamily,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub explode: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub columns: Option<std::collections::HashMap<String, String>>,
+}
+impl TrackerSourceSetMappingInputDerivedTable {
+    pub fn new(family: TrackerSourceSetMappingInputDerivedTableFamily) -> Self {
+        Self {
+            family,
+            explode: None,
+            columns: None,
+        }
+    }
+    pub fn explode(mut self, explode: impl Into<String>) -> Self {
+        self.explode = Some(Some(explode.into()));
+        self
+    }
+    pub fn explode_null(mut self) -> Self {
+        self.explode = Some(None);
+        self
+    }
+    pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TrackerSourceSetMappingInputStoreSpec {
+    pub read_namespaces: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub kinds:
+        Option<Option<std::collections::HashMap<String, TrackerSourceSetMappingInputFamilySpec>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub columns: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub relations: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tables: Option<std::collections::HashMap<String, TrackerSourceSetMappingInputDerivedTable>>,
+}
+impl TrackerSourceSetMappingInputStoreSpec {
+    pub fn new(read_namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            read_namespaces: read_namespaces.into_iter().map(Into::into).collect(),
+            kinds: None,
+            columns: None,
+            relations: None,
+            tables: None,
+        }
+    }
+    pub fn kinds(
+        mut self,
+        kinds: std::collections::HashMap<String, TrackerSourceSetMappingInputFamilySpec>,
+    ) -> Self {
+        self.kinds = Some(Some(kinds));
+        self
+    }
+    pub fn kinds_null(mut self) -> Self {
+        self.kinds = Some(None);
+        self
+    }
+    pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
+        self.columns = Some(Some(columns));
+        self
+    }
+    pub fn columns_null(mut self) -> Self {
+        self.columns = Some(None);
+        self
+    }
+    pub fn relations(mut self, relations: std::collections::HashMap<String, String>) -> Self {
+        self.relations = Some(Some(relations));
+        self
+    }
+    pub fn relations_null(mut self) -> Self {
+        self.relations = Some(None);
+        self
+    }
+    pub fn tables(
+        mut self,
+        tables: std::collections::HashMap<String, TrackerSourceSetMappingInputDerivedTable>,
+    ) -> Self {
+        self.tables = Some(tables);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceSetMappingInput {
@@ -149469,6 +149884,18 @@ pub struct TrackerSourceSetMappingInput {
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub store: Option<Option<TrackerSourceSetMappingInputStore>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub store_spec: Option<Option<TrackerSourceSetMappingInputStoreSpec>>,
 }
 impl TrackerSourceSetMappingInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -149477,6 +149904,8 @@ impl TrackerSourceSetMappingInput {
             name: name.into(),
             mapping: None,
             dry_run: None,
+            store: None,
+            store_spec: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -149493,6 +149922,22 @@ impl TrackerSourceSetMappingInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn store(mut self, store: TrackerSourceSetMappingInputStore) -> Self {
+        self.store = Some(Some(store));
+        self
+    }
+    pub fn store_null(mut self) -> Self {
+        self.store = Some(None);
+        self
+    }
+    pub fn store_spec(mut self, store_spec: TrackerSourceSetMappingInputStoreSpec) -> Self {
+        self.store_spec = Some(Some(store_spec));
+        self
+    }
+    pub fn store_spec_null(mut self) -> Self {
+        self.store_spec = Some(None);
         self
     }
     pub async fn send(
@@ -173686,6 +174131,30 @@ fn default_audience_check_notes() -> Vec<String> {
 fn default_tracker_source_add_output_audiences() -> Vec<AudienceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_tracker_source_add_output_store() -> TrackerSourceAddOutputStore {
+    serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_store_spec_kinds() -> Option<std::collections::HashMap<String, FamilySpec>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_store_spec_columns() -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_store_spec_relations() -> Option<std::collections::HashMap<String, String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_derived_table_explode() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_derived_table_columns() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_store_spec_tables() -> std::collections::HashMap<String, DerivedTable> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_tracker_source_add_output_store_spec() -> Option<StoreSpec> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_tracker_source_check_output_database() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -173725,6 +174194,9 @@ fn default_dangling_edges_note() -> String {
 }
 fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_tracker_source_check_output_store() -> TrackerSourceCheckOutputStore {
+    serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
