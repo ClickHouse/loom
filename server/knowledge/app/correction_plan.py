@@ -676,12 +676,12 @@ async def _existing(
     row: Mapping[str, Any], item: Mapping[str, Any]
 ) -> tuple[dict[str, Any] | None, bool | None]:
     """(what the row a `revise` changes holds now, whether the target moved), as the
-    reader reads it: `memory.get_by_id`'s own read, so its receipt and its audit of a
-    sensitive read apply. A row the reader cannot read and one that is gone are both
-    (None, None). An `add` has no row: its second value is whether the key holds one
-    now. A `procedure` is read by `memory.get`: the graph it serves with its revision,
-    digest and steps, and whether that digest is no longer the item's. A `revise` has
-    moved when its row is no longer what the item was written against
+    reader reads it: `memory.get_by_id`'s own read in the plan's namespace, so its receipt
+    and its audit of a sensitive read apply. A row the reader cannot read and one that is
+    gone are both (None, None). An `add` has no row: its second value is whether the key
+    holds one now. A `procedure` is read by `memory.get`: the graph it serves with its
+    revision, digest and steps, and whether that digest is no longer the item's. A
+    `revise` has moved when its row is no longer what the item was written against
     (`rules.holds_target`), as the accept's recheck judges it: a later version that
     holds the same content has not. A target that holds this plan's own write has not
     moved (`own_write`)."""
@@ -713,8 +713,11 @@ async def _existing(
         )
         now = await readable_version(key, exact=True)
         return None, now is not None and not mine(now)
-    out = await handle_memory_get_by_id(MemoryGetByIdInput(org=org, memory_id=target["memory_id"]))
-    if not out.found or out.namespace != namespace:
+    # In the plan's namespace: a namespace restored from it holds the same ids.
+    out = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=org, memory_id=target["memory_id"]), in_namespace=namespace
+    )
+    if not out.found:
         return None, None
     at = (int(out.version or 0), out.content_sha256)
     current = {"value": out.value, "version": at[0], "content_sha256": at[1]}
@@ -772,14 +775,17 @@ async def served(
     items: Sequence[Mapping[str, Any]],
     now: Mapping[str, int | None],
     checks: Sequence[Sequence[citation_passage.Passage]] | None = None,
+    *,
+    written: bool,
 ) -> list[dict[str, Any]]:
     """The stored `items` of the correction `row` as the current principal is served
     them. One quote check answers every stored token of the plan, with its passage;
     each target is read as `memory.get_by_id` reads it; `now` holds, for each
     supporting and conflicting reference as it is read, its revision for this reader or
     None. `checks` is that check's answers per item when this request already made it
-    for these items, which is the close that stored them: no second check is made.
-    Nothing here is stored."""
+    for these items, which is the close that stored them: no second check is made. Each
+    passage is masked for this reader (`citation_passage.masked`), whole where the
+    masking cannot be read when the call wrote (`written`). Nothing here is stored."""
     org, namespace = row["org"], row["namespace"]
     held = [rules.references(item, namespace) for item in items]
     if checks is None:
@@ -787,6 +793,7 @@ async def served(
             await citation_passage.passages(org, namespace, [r for refs in held for r in refs])
         )
         checks = [[next(made) for r in refs for _ in r["recheck"]] for refs in held]
+    checks = await citation_passage.masked(org, checks, written=written)
     existing = await each([partial(_existing, row, item) for item in items])
     note_budget_shape(PLAN_SHAPE)
     out = []

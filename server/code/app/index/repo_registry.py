@@ -166,7 +166,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235, 236 and 391): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 396): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""
@@ -802,7 +802,7 @@ async def _ls_remote(
     git_remote: str = "",
     proxy_identity: str = "",
 ) -> str:
-    """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
+    """`git ls-remote <flag> -- <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
@@ -835,7 +835,7 @@ async def _ls_remote(
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
-            ["git", "ls-remote", *upload_pack_args(remote), flag, remote, *refs],
+            ["git", "ls-remote", *upload_pack_args(remote), flag, "--", remote, *refs],
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,

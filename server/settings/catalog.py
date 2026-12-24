@@ -822,6 +822,31 @@ class AuthSettings(BaseModel):
     def trusted_callers_set(self) -> set[str]:
         return {s.strip() for s in self.trusted_callers.split(",") if s.strip()}
 
+    # Comma-separated custom field classes, beside the built-in contact, customer_id and
+    # security_posture: lowercase letters, digits and _, starting with a letter, at most 64
+    # characters and 64 names. A facet or grant naming a class defined in neither is refused
+    # (422). Removing a name refuses new uses only: stored ones still mask and unmask.
+    field_classes_custom: Annotated[str, LIVE] = ""
+
+    @field_validator("field_classes_custom")
+    @classmethod
+    def _check_field_classes(cls, value: str) -> str:
+        """The custom names, sorted and without the built-in ones; a bad name fails the boot,
+        so a typo never leaves a class undefined unnoticed."""
+        from server.core.field_classes import BUILTIN, CLASS_RE, CUSTOM_MAX
+
+        names = {s.strip() for s in value.split(",") if s.strip()}
+        if bad := sorted(n for n in names if not CLASS_RE.fullmatch(n)):
+            raise ValueError(
+                f"field_classes_custom: {bad[0]!r} is not a class name (lowercase letters, "
+                "digits and _, starting with a letter, at most 64 characters)"
+            )
+        if len(names) > CUSTOM_MAX:
+            raise ValueError(
+                f"field_classes_custom lists {len(names)} classes, more than {CUSTOM_MAX}"
+            )
+        return ",".join(sorted(names - BUILTIN))
+
     # The services that sign a short-lived token per end user (a chat app in
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
     # "https://…", "keys": {kid: RS256 public PEM}, "required_claims": {...}}}. `orgs`
@@ -3891,7 +3916,10 @@ class KnowledgeSettings(BaseModel):
     # pending and verified together; an alias past it is refused.
     knowledge_identity_alias_max_per_person: Annotated[int, LIVE] = Field(default=10, ge=1, le=50)
     # Groups of one person counted for an audience that names them; past it no group grant
-    # counts, only what the person's own grants and everyone's admit.
+    # counts, only what the person's own grants and everyone's admit. Also the groups of one
+    # mirrored source that admit one reader: past it no listed group of that source admits
+    # the reader, only an entry that names them, from the end of the source's next crawl
+    # publication or identity turn.
     knowledge_identity_max_groups_per_reader: Annotated[int, LIVE] = Field(
         default=2000, ge=1, le=100_000
     )
@@ -7533,6 +7561,9 @@ class ProviderSettings(ModelSettings):
     # A dashboard embedder can be in force while the LLM still follows the environment.
     _dashboard_embedding: bool = PrivateAttr(default=False)
     _dashboard_local_llm_root: str = PrivateAttr(default="")
+    # The fields a configuration saved in Models & keys with an LLM sets; empty under the
+    # environment's LLM.
+    _dashboard_llm_fields: frozenset[str] = PrivateAttr(default=frozenset())
     # Fields the env left unset and load filled in (the LLM pair, a local
     # model's width): assigning them marks them set, but they are not the env's.
     _inferred_fields: frozenset[str] = PrivateAttr(default=frozenset())
@@ -7794,6 +7825,11 @@ class ProviderSettings(ModelSettings):
         settings (`provider_runtime.apply_configuration`), with an LLM or without one: an
         embedding-only save keeps the environment's LLM and its source."""
         return self._dashboard_embedding
+
+    def dashboard_sets(self, name: str) -> bool:
+        """True while a configuration saved in Settings → Models & keys sets the model field
+        `name`, so its LOOM_* variable has no effect."""
+        return name in self._dashboard_llm_fields
 
     # Reasoning effort sent to OpenAI models. "" = the lowest the model accepts
     # (learned from its refusals, see server/llm/traits.py); set to pin one value
@@ -10098,6 +10134,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each a read and a write of the upstream budget's row, up to 1 s of store wait at
     # most.
     "knowledge.source.worker.put": 3000,
+    # One page of an identity turn: the turn's proof, one entity record write and one
+    # membership insert, then the state write under the namespace's sources lease. The
+    # last page of a turn of a mirrored source has its own shape below.
+    "knowledge.source.worker.put_identities": 3000,
     # The turn's proof (three reads), then the rate-limit answers it reports taught to
     # the upstream budget in one report and one reservation on it: each a read and a
     # write of the budget's row, up to 1 s of store wait at most.
@@ -10988,6 +11028,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.
     "knowledge.source.worker.commit": {"revoked": 12000},
+    # "last": the last page of an identity turn of a mirrored source, which also counts
+    # the readers past the per-reader group cap, a statement bounded at 60 s, and for a
+    # whole turn first retires the groups the turn did not send, in pages of 1,000. Not
+    # measured.
+    "knowledge.source.worker.put_identities": {"last": 65000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
@@ -11113,7 +11158,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "past_time": a page at another time, read from the version history (measured by
     # tests/integration/test_past_time_list_scale.py). "code_links": as memory.bulk_get's;
     # a page at another time reads no link. "private": the caller's own private notes were
-    # listed beside the page, cut at 300 ms (`private_notes.READ_S`). Not measured.
+    # listed beside the page, cut at 300 ms (`private_notes.READ_S`); priced as the page and
+    # its link read, which the private read runs beside. Not measured.
     "memory.list": {"past_time": 1500, "code_links": 400, "private": 400},
     # "definition": the namespace's claim around the name check and the writes.
     "memory.promote": {"definition": 150},

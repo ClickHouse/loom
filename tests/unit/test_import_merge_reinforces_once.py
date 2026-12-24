@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.cli import okf
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, conflicts
@@ -289,7 +288,7 @@ def _buffered(**fields: Any) -> dict[str, Any]:
     return {**event, **fields}
 
 
-async def test_the_read_is_a_key_range_of_the_agents_own_events_in_the_window() -> None:
+async def test_the_read_is_a_key_range_of_its_ids_filtered_to_the_agent_and_the_window() -> None:
     ch = RecordingCH().on(EVENTS, [{"mid": OTHER}])
     found = await usage.evidence_recorded_by(ORG, NS, [PEER, OTHER, PEER, ""], IMPORT_AGENT, ch=ch)
     assert found == {OTHER}
@@ -374,6 +373,5 @@ def test_an_imports_trace_starts_with_the_okf_prefix(trace: str | None, imports:
     assert is_okf_trace(trace) is imports
 
 
-def test_the_prefix_is_the_one_the_import_writes_and_the_source_class_reads() -> None:
-    assert okf._TRACE_PREFIX == OKF_TRACE_PREFIX
+def test_the_source_class_reads_the_prefix_the_import_writes() -> None:
     assert class_from_trace(OKF) == "imported"

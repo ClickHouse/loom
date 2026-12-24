@@ -581,12 +581,15 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_spelling_freq",
                 "loom.chunk_term_freq",
                 "loom.session_term_freq",
+                # A decision's lineage links its rebuilt set does not keep.
+                "loom.item_links",
+                "loom.item_link_ends",
             }
         ),
         "worker",
         reason=(
             "derived rows and term statistics rebuilt from the memories and documents they "
-            "come from"
+            "come from, and a decision's lineage links rebuilt from the decision"
         ),
     ),
     "authority.move": PathRule(
@@ -954,6 +957,16 @@ _PATHS: dict[str, PathRule] = {
             "run-read records past their expiry, which a reply writing their run key drops "
             "too, and conversation heads and ended tasks past their retention, which a "
             "restore brings back past it again"
+        ),
+    ),
+    "entity.suggestion_expiry": PathRule(
+        "housekeeping",
+        frozenset({"loom.entity_pairs"}),
+        "worker",
+        reason=(
+            "drops expired suggestions up to the dropped version of each pair, leaving "
+            "decisions and newer suggestions intact. Restored dropped suggestions remain "
+            "eligible for expiry"
         ),
     ),
     "store.settled": PathRule(

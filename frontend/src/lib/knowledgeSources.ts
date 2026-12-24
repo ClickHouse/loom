@@ -1384,8 +1384,9 @@ export interface KnowledgeSourceList {
   /** The reference extractors Loom ships, sorted by id; absent from an older server. */
   extractor_defaults?: ExtractorDefault[] | null;
   /** The facet fields the namespace's active sources declare, by name, each with its
-   *  declared value types; null when they could not be read, absent from an older server. */
-  facet_fields?: { field: string; types: string[] }[] | null;
+   *  declared value types and `masked` when its class is one the caller's access does not
+   *  include; null when they could not be read, absent from an older server. */
+  facet_fields?: { field: string; types: string[]; masked?: boolean }[] | null;
   /** The most fields one search counts; absent from a server that counts none. */
   facet_count_fields_max?: number | null;
 }
@@ -3141,7 +3142,7 @@ export const PRIVATE_TEAMS_WORDS = {
   change:
     "Set when the source was added; to change it, remove the source, which retires its copies, then add a new one.",
   withdraw:
-    "Set when the source was added; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
+    "Set when the source was added, with the statement that every reader of the namespace may read the private teams' issues; to withdraw the statement, remove the source, which retires its copies, then add a new one that leaves private teams out or keeps them for their members.",
 };
 
 /** A stored tracker source's private teams in words, by who reads them; "" leaves them

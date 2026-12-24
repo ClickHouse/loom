@@ -1,5 +1,5 @@
-"""Checked source metadata, discovery and exact-identity read statements, and the
-item link reads."""
+"""Checked source metadata, discovery and exact-identity read statements, the item
+link reads, and the reads of field-class masking."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.item_links import AuthorityTerms, LinkPosition
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import (
+    field_classes,
+    group_members,
     item_links,
     slack_removals,
     source_access,
@@ -40,7 +42,9 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_access.active_sources(ORG, [NS], ch=ch)
     await source_access.listings(ORG, [(_MIRROR, _SOURCE)], ch=ch)
     await source_access.metadata(ORG, [(_MIRROR, _URI)], ch=ch)
-    await source_access.group_members(ORG, [(_MIRROR, _SOURCE, "group")], ch=ch)
+    await source_access.group_members(
+        ORG, [(_MIRROR, _SOURCE, "group"), (_MIRROR, _SOURCE, "")], frozenset({"a@b.c"}), ch=ch
+    )
     # The sources of the org's collections, which a user erasure's status examines.
     await sources.collection_sources(ORG, hidden=[NS], limit=1001, ch=ch)
     # The sources that map a bot's identity labels: by label alone, as the bots listing
@@ -57,6 +61,19 @@ async def _access(ch: RecordingCH, _c: dict[str, Any]) -> None:
             with_principals=with_principals,
             ch=ch,
         )
+
+
+async def _field_classes(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    await field_classes.declarations(ORG, ch=ch)
+    await field_classes.item_values(ORG, [(NS, _URI)], [(NS, "customer")], limit=1001, ch=ch)
+
+
+async def _identity_groups(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An identity turn's statements on a source's memberships: whether it holds its
+    over-cap row, the groups a whole turn retires, and the readers past the cap."""
+    await group_members.holds_cap(ORG, _MIRROR, _SOURCE, ch=ch)
+    await group_members.older_than(ORG, _MIRROR, _SOURCE, _DATED, limit=1000, ch=ch)
+    await group_members.over_cap_members(ORG, _MIRROR, _SOURCE, cap=2000, bound=20_001, ch=ch)
 
 
 async def _chunks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -206,6 +223,14 @@ def cases() -> list[Case]:
             rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("mirror_access_reads", source_access.__name__, _access, {}),
+        Case("field_class_reads", field_classes.__name__, _field_classes, {}),
+        Case(
+            "identity_stream_groups",
+            group_members.__name__,
+            _identity_groups,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
+        ),
         Case(
             "mirror_chunk_reads",
             source_candidates.__name__,

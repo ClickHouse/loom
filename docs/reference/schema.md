@@ -252,7 +252,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `delete_version_checks` | `ReplacingMergeTree(updated_at)` | `(org, namespace, agent, user_id, session_id, memory_key, tombstone)` |  | `created_at + toIntervalDay(30)` |  |
 | `deployment_config` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `derived_facts` | `MergeTree` | `(org, namespace, subject, predicate, category)` | `toYYYYMM(created_at)` |  |  |
-| `discussion_turns` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, revision)` |  |  | 1 skip index (bloom_filter) |
+| `discussion_turns` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, revision)` |  |  | 2 skip index (bloom_filter) |
 | `document_anchors` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, source_uri, anchor_key)` |  |  | 3 skip index (bloom_filter) |
 | `document_blobs` | `ReplacingMergeTree(created_at)` | `(org, namespace, sha256)` |  |  |  |
 | `document_drafts` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, draft_id)` |  |  | 1 skip index (bloom_filter) |
@@ -279,7 +279,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `entity_hash_key` | `ReplacingMergeTree(version)` | `id` |  |  |  |
 | `entity_name_keys` | `ReplacingMergeTree` | `(org, namespace, kind, key, clen, name)` |  |  |  |
 | `entity_pairs` | `ReplacingMergeTree(version)` | `(org, namespace, kind, left_address, right_address, decision_id)` |  |  | 4 skip index (bloom_filter) |
-| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 4 skip index (bloom_filter, minmax) |
+| `entity_records` | `ReplacingMergeTree(version)` | `(org, namespace, kind, key)` |  |  | 5 skip index (bloom_filter, minmax) |
 | `entity_summaries` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, entity, embedding_model)` | `toYYYYMM(created_at)` |  |  |
 | `entity_triple_memories` | `ReplacingMergeTree(seen_at)` | `(org, namespace, subject, relation, object, memory_key)` | `toYYYYMM(seen_at)` |  |  |
 | `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter); 1 projection |

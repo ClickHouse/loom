@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.core import keyed_hash
 from server.core.datetimes import naive_utc_now
 from server.core.errors import PreconditionFailedError
 from server.core.listed_names import quoted_name
@@ -75,16 +76,74 @@ async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
         await step(run)
 
 
-def test_the_steps_run_suppress_decisions_rewrite_code_rows_receipts_then_purge() -> None:
+def test_the_steps_run_suppress_decisions_entities_rewrite_code_rows_receipts_then_purge() -> None:
     assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
         "speaker.suppress",
         "speaker.decisions",
+        "speaker.entities",
         "speaker.rewrite",
         "speaker.code_rows",
         "speaker.receipts",
         "speaker.purge_versions",
     ]
     assert speaker_saga.SPEAKER_STEP_NAMES == tuple(n for n, _ in speaker_saga.SPEAKER_STEPS)
+
+
+# ---- speaker.entities ----
+
+
+@pytest.mark.parametrize(("reach", "bound"), [("scope", [NS, "sales"]), ("org", None)])
+async def test_the_entities_step_keys_the_stored_emails_in_the_confirmations_reach(
+    world: World, reach: str, bound: list[str] | None
+) -> None:
+    """The stored scope holds each email as its person hash, the value a record's person
+    key is drawn from: the step keys those, and erases in every namespace of the org only
+    under an org-wide confirmation."""
+    world.entity_rows = {"loom.entity_records": 2, "loom.item_links": 3}
+    run = _run(
+        world, emails=[" Ana@Acme.com", "dee@example.com"], namespaces=[NS, "sales"], reach=reach
+    )
+    assert await speaker_saga.step_entities(run) == 5
+    stored = sorted(person_hash(sw.ORG, "email", e) for e in ("ana@acme.com", "dee@example.com"))
+    assert world.entity_scopes == [(keyed_hash.contact_keys(stored), bound)]
+    assert await speaker_saga.speaker_residue(run) == {}
+
+
+async def test_the_entities_step_of_a_scope_with_no_email_reads_nothing(world: World) -> None:
+    world.entity_rows = {"loom.entity_records": 1}
+    run = _run(world, emails=[], slack_ids=[SLACK_ID])
+    assert await speaker_saga.step_entities(run) == 0
+    assert "loom.entity_records" not in await speaker_saga.speaker_residue(run)
+    assert world.entity_scopes == [] and "entities" not in world.calls
+
+
+async def test_an_unloaded_entity_key_fails_the_entities_step_and_its_census(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the entity hash key no person key can be matched: the step and the census
+    fail, so the saga runs them again, and neither erases nor counts anything."""
+    from server.memory.app import entity_key
+
+    async def unloaded() -> None:
+        raise keyed_hash.EntityKeyUnavailable("not loaded")
+
+    monkeypatch.setattr(entity_key, "ensure", unloaded)
+    world.entity_rows = {"loom.entity_records": 1}
+    run = _run(world)
+    with pytest.raises(keyed_hash.EntityKeyUnavailable):
+        await speaker_saga.step_entities(run)
+    with pytest.raises(keyed_hash.EntityKeyUnavailable):
+        await speaker_saga.speaker_residue(run)
+    assert world.entity_scopes == [] and "entities" not in world.calls
+    assert world.entity_rows == {"loom.entity_records": 1}
+
+
+async def test_an_entity_row_left_reopens_the_entities_step(world: World) -> None:
+    run = _run(world)
+    world.entity_rows = {"loom.address_alias_owners": 1, "loom.entity_pairs": 2}
+    residue = await speaker_saga.speaker_residue(run)
+    assert residue == {"loom.address_alias_owners": 1, "loom.entity_pairs": 2}
+    assert census.steps_to_reopen(residue, "speaker") == {"speaker.entities"}
 
 
 # ---- speaker.receipts ----
@@ -431,6 +490,28 @@ async def test_a_silent_attendee_is_taken_off_the_participants(world: World) -> 
     assert head.text == silent.text
     assert [p.name for p in head.turn_map.participants] == ["Ben Ode"]
     assert world.recorded("document", NS)[STANDUP]["participants"] == 1
+
+
+async def test_a_nameless_attendee_matched_by_email_is_selected_as_unnamed_and_taken_off(
+    world: World,
+) -> None:
+    """An attendee listed by email alone, with no name and no turn, is listed under
+    `(unnamed)`: a selection of that label takes the entry off the participants, and one
+    that leaves the document out keeps it."""
+    nameless = sw.Participant("", sw.EMAIL, "")
+    attended = sw.meeting(STANDUP, [("Ben Ode", DEMO)], participants=(nameless, BEN))
+    ana = sm.ClearPerson.of([sw.EMAIL], [], [])
+    listed = sm.match_turn_map(ana, attended.turn_map, attended.text, selected=None)
+    assert (listed.labels, listed.participants, listed.turn_ids) == ((sm.UNNAMED,), (0,), ())
+    world.add(attended)
+    kept = _run(world, selection=_selected(STANDUP, labels=()))
+    assert await speaker_saga.step_rewrite(kept) == 0
+    assert world.head(STANDUP).turn_map.participants == (nameless, BEN)
+    run = _run(world, selection=_selected(STANDUP, labels=(sm.UNNAMED,)))
+    assert await speaker_saga.step_rewrite(run) == 1
+    head = world.head(STANDUP)
+    assert head.text == attended.text
+    assert [p.email for p in head.turn_map.participants] == [BEN.email]
 
 
 async def test_a_moved_head_is_read_again_planned_and_rewritten_once_more(

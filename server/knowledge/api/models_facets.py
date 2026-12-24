@@ -84,3 +84,7 @@ class FacetFieldDeclared(BaseModel):
     # The value types the sources declare it as, sorted; two or more is a type conflict,
     # which a range over the field refuses.
     types: list[str]
+    # Its class is one your access to the namespace does not include
+    # (docs/architecture/sharing.md#field-classes): its values count as `masked`, and a
+    # facet filter on it is refused (403 `field_class_not_granted`).
+    masked: bool = False

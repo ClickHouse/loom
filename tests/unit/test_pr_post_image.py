@@ -1787,10 +1787,10 @@ class _Index:
         self.reads.append("live_symbols_for_paths")
         return self._in(self.symbols, paths, tier)
 
-    async def ids_defined_outside(self, org: str, ns: str, keys: list[Any], paths: Any) -> Any:
+    async def ids_defined_outside(self, org: str, ns: str, keys: list[Any], excluded: Any) -> Any:
         self.reads.append("ids_defined_outside")
         ids = {symbol_id for _, symbol_id in keys}
-        return {r["symbol_id"] for r in self.symbols if r["path"] not in paths} & ids
+        return {r["symbol_id"] for r in self.symbols if r["path"] not in excluded} & ids
 
     async def live_call_misses_for_names(
         self, org: str, ns: str, names: list[str], *, limit: int = 0, paths: Any = None

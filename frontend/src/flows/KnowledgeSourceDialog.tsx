@@ -42,6 +42,7 @@ import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./Sour
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -298,7 +299,8 @@ type AddSourceProps = DialogProps & {
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
-   *  keep its private teams for each team's members. */
+   *  keep its private teams for each team's members. With a `destination`, the answer of the
+   *  list of the place picked. */
   linearPrivateTeamMembers?: boolean;
 };
 
@@ -456,10 +458,20 @@ function SourceRegistration({
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
+    // Each statement is given for the place picked: the tracker's and the github source's
+    // name its readers, and the notice the slack members were told names its title.
+    setForm((f) =>
+      f.privateTeamsAttested || f.privateAttested || f.membersNotified
+        ? { ...f, privateTeamsAttested: false, privateAttested: false, membersNotified: false }
+        : f,
+    );
   }, [picked]);
-  // Once the failed Add has let go of the buttons, Check is where the person goes next.
+  // Once the failed Add has let go of the buttons, the person goes next to the tracker's
+  // statement it cleared, which keeps Check off while the form shows it, else to Check.
   useEffect(() => {
-    if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
+    if (!audienceChanged || busy !== null) return;
+    const statement = document.getElementById(PRIVATE_TEAMS_ATTESTED_ID);
+    (statement ?? checkButton.current?.querySelector("button"))?.focus();
   }, [audienceChanged, busy]);
   // A worker subject's connection has no kind and no credential: only the name is the
   // add form's to check, once it holds text.
@@ -562,6 +574,14 @@ function SourceRegistration({
         if (!current()) return;
         if (audience.kind !== "same") {
           setChecked(null);
+          // The tracker's and the github source's statements were given for the readers the
+          // check listed, which this read did not confirm: they are given again. The slack
+          // notice names the title, which did not change.
+          setForm((f) =>
+            f.privateTeamsAttested || f.privateAttested
+              ? { ...f, privateTeamsAttested: false, privateAttested: false }
+              : f,
+          );
           if (audience.kind === "changed") setAudienceChanged(true);
           else setError(audience.words);
           return;

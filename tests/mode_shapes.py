@@ -48,6 +48,7 @@ from typing import Any, Literal
 from server.core.ch_statement_text import statement_shape
 from server.core.leases import LOCK_TABLE
 from server.erasure.store import steps_pg
+from server.knowledge.store.source_rules import TABLE as SOURCE_RULES
 
 # The releases cut since the last one before N, oldest first: append each release's
 # version once it is cut. A build above k + 1 of them is at N+k.
@@ -496,6 +497,15 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The org's field class declarations, which a process keeps until a profile apply
+    # moves their mark (`field_masking.org_classes`): the request that finds the copy cold
+    # sends the read.
+    *_kept(
+        ("knowledge.search", "knowledge.get"),
+        _seq("knowledge.store.field_classes.declarations", SOURCE_RULES.removeprefix("loom.")),
+        _CH_ROWS,
+        sent_by="some_request",
+    ),
     # The archive dates and grades of the source cards of a search's hits, read per request.
     *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
     # The operator edges of the rows a read serves, read for their upstream notes, the
@@ -602,6 +612,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "document_drafts",
                 "entity_decisions",
                 "entity_pairs",
+                "entity_records",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
@@ -648,6 +659,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "conversation_embeddings",
             ),
             *_seq("erasure.store.steps_ledgers.scrub_entity_pairs_by_user", "entity_pairs"),
+            # the entity records the user's entity step finds them by, every version
+            *_seq("memory.app.entity_person_erasure.plan", "entity_records"),
             *_seq(
                 "erasure.store.steps_ledgers.scrub_schema_checks_by_user", "knowledge_schema_checks"
             ),
@@ -678,6 +691,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_item_links.delete_links_by_user",
                 "item_link_ends",
                 "item_links",
+                "link_target_checks",
             ),
             *_seq(
                 "erasure.store.steps_item_links.delete_whole_keys",

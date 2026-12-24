@@ -17,6 +17,7 @@ from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
+from server.core import keyed_hash
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
@@ -32,7 +33,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
-from server.memory.app import speaker_decisions
+from server.memory.app import entity_key, speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.operations.base import Role
 from server.settings import settings
@@ -189,6 +190,13 @@ class World:
     # the change-history rows by login as stored: ns -> [(login, row)]
     stored: list[docs.StoredId] = field(default_factory=list)
     stored_cut: set[str] = field(default_factory=set)
+    # S10's rows: chat member ids by email, and other upstream ids; the namespaces past
+    # its bound, and the person keys -> email each read bound; an unloadable entity hash key
+    identified: list[docs.StoredId] = field(default_factory=list)
+    identified_upstream: list[docs.IdentifiedId] = field(default_factory=list)
+    identified_cut: set[str] = field(default_factory=set)
+    identified_keys: list[dict[str, str]] = field(default_factory=list)
+    key_unavailable: bool = False
     directory: dict[str, person_directory.MemberNames | Exception] = field(default_factory=dict)
     spaces: list[docs.SlackSpace] = field(default_factory=list)
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
@@ -359,6 +367,21 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         rows = [r for r in w.stored if r.namespace in namespaces and r.email in emails]
         return rows, frozenset(w.stored_cut & set(namespaces))
 
+    async def identified_ids(org: str, namespaces: Any, keyed: Any) -> docs.IdentifiedIds:
+        w.reads.append(("S10", ""))
+        w.identified_keys.append(dict(keyed))
+        emails = set(keyed.values())
+        return docs.IdentifiedIds(
+            tuple(r for r in w.identified if r.namespace in namespaces and r.email in emails),
+            tuple(u for u in w.identified_upstream if u.namespace in namespaces),
+            frozenset(w.identified_cut & set(namespaces)),
+        )
+
+    async def ensure_entity_key() -> None:
+        if w.key_unavailable:
+            raise keyed_hash.EntityKeyUnavailable("the entity hash key is being drawn; retry")
+        keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+
     async def member_names(
         space: docs.SlackSpace, ids: Any, *, deadline: float
     ) -> person_directory.MemberNames:
@@ -425,8 +448,11 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         "top_labels": top_labels,
         "label_counts": label_counts,
         "stored_ids": stored_ids,
+        "identified_ids": identified_ids,
     }.items():
         monkeypatch.setattr(docs, name, fn)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    monkeypatch.setattr(entity_key, "ensure", ensure_entity_key)
     monkeypatch.setattr(person_directory, "member_names", member_names)
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
