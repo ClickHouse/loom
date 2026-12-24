@@ -27,7 +27,8 @@ const LINKS_KEPT = 32;
  *  server decides it (`code_change.hidden` in server/memory/domain/code_change.py): every link
  *  is missing, none was cut, and neither a person's hold nor the namespace's
  *  `code_change_policy` keeps it. Any policy but `flag` hides, "" (the default) too. A mark
- *  somebody cleared counts as current. */
+ *  somebody cleared counts as current. True also for a memory search still serves for what no
+ *  answer says: a pending link, a shorter list that was cut, a server that keeps no links current. */
 export function hiddenForCode(detail: MemoryDetail, policy = ""): boolean {
   const links = detail.code ?? [];
   const served = !detail.status || detail.status === "active" || detail.status === "conflicted";

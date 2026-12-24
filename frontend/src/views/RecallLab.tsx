@@ -1123,7 +1123,7 @@ function RecallView({ reader, children }: { reader: Identity; children?: ReactNo
                 </div>
               )}
               {scoresTable}
-              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {/* The request's line stands under the rows, and goes when an abstained search holds back every one. */}
               {unfound && scoresTable && (
                 <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
                   <span>
