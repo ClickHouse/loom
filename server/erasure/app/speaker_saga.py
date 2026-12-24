@@ -1294,28 +1294,29 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
         found = await _saga_decisions(run, ns, sel, loaded, below)
         await record({f.key for f in found if _wanted(f, run.scope.include_naming_decisions)})
 
-    if not run.mirror(ns):
-        # The listed documents the live pages found no head of: the deleted pages judge
-        # those with none at all.
-        not_live: set[str] = set()
-        async for page in listed_pages(run, ns):
+    # The step records and purges what these reads answer.
+    with decision_reads():
+        if not run.mirror(ns):
+            # The listed documents the live pages found no head of: the deleted pages
+            # judge those with none at all.
+            not_live: set[str] = set()
+            async for page in listed_pages(run, ns):
+                live = await speaker_documents.load_current(run.org, ns, page)
+                not_live.update(u for u in page if u not in live)
+                await judge(live)
+            async for page in listed_pages(run, ns):
+                gone = await speaker_documents.load_deleted(run.org, ns, page)
+                await judge(gone, [u for u in page if u in not_live and u not in gone])
+        async for page in version_pages(run, ns):
             live = await speaker_documents.load_current(run.org, ns, page)
-            not_live.update(u for u in page if u not in live)
-            await judge(live)
-        async for page in listed_pages(run, ns):
-            gone = await speaker_documents.load_deleted(run.org, ns, page)
-            await judge(gone, [u for u in page if u in not_live and u not in gone])
-    async for page in version_pages(run, ns):
-        live = await speaker_documents.load_current(run.org, ns, page)
-        missing = [u for u in page if u not in live]
-        gone = await speaker_documents.load_deleted(run.org, ns, missing)
-        await judge({**live, **gone}, [u for u in missing if u not in gone])
-    async for rows in run.recorded("document", ns):
-        await record(
-            await speaker_decisions.late_edges(run.org, ns, _revisions(_by_key(rows)), _since(run))
-        )
-    if not run.mirror(ns):
-        await record(await _read_back(run, ns))
+            missing = [u for u in page if u not in live]
+            gone = await speaker_documents.load_deleted(run.org, ns, missing)
+            await judge({**live, **gone}, [u for u in missing if u not in gone])
+        async for rows in run.recorded("document", ns):
+            revisions = _revisions(_by_key(rows))
+            await record(await speaker_decisions.late_edges(run.org, ns, revisions, _since(run)))
+        if not run.mirror(ns):
+            await record(await _read_back(run, ns))
     return outside
 
 
@@ -1936,7 +1937,8 @@ async def step_purge_versions(run: SpeakerRun) -> int:
     recorded the document. A mirror's documents are counted on its line, each address
     once (`_purge_namespace`), the scope's in the receipt's counts; `decisions_purged`
     counts every decision the saga recorded, and `decisions_outside_scope` every one it
-    found outside the reach."""
+    found outside the reach. Each count, and each mirror line, is at least what an earlier
+    run reported (`_at_least`)."""
     purged = 0
     totals = dict.fromkeys(_DOCUMENT_COUNTS, 0)
     lines: dict[str, int] = {}
@@ -1957,27 +1959,35 @@ async def step_purge_versions(run: SpeakerRun) -> int:
         namespaces.update(ns for _kind, ns, _key, _value in rows)
         decisions += len(rows)
     await _drop_answer_caches(run.org, namespaces)
-    run.counts.update(totals)
+    run.counts.update(_at_least(run.counts, totals))
     if not run.replay:
         await _decision_counts(run, decisions)
     if lines:
-        run.detail["mirror_lines"] = lines
+        run.detail["mirror_lines"] = _at_least(run.detail.get("mirror_lines") or {}, lines)
     await run.save()
     await _mark_pg_step(run, "speaker.purge_versions")
     return purged
 
 
+def _at_least(stored: Mapping[str, Any], read: Mapping[str, int]) -> dict[str, int]:
+    """Each count of `read`, raised to the `stored` one. A step reads its counts again from
+    the saga's items, which end 90 days after the request (the table's TTL): a step run
+    after that reads less, so what it reads is a floor, never a total, and the receipt keeps
+    at least what an earlier run reported."""
+    return {key: max(int(stored.get(key) or 0), n) for key, n in read.items()}
+
+
 async def _decision_counts(run: SpeakerRun, purged: int) -> None:
-    """The receipt's decision counts, each never below the stored one: `decisions_purged`,
-    the `decision` items read (`purged`), and `decisions_outside_scope`, the
-    `decision_outside` items, each key once. The items end 90 days after the request (the
-    table's TTL), a step a census reopens finds again only what the purges left, and a
-    build that records no `decision_outside` item set its count alone."""
+    """The receipt's decision counts, at least the stored ones (`_at_least`):
+    `decisions_purged`, the `decision` items read (`purged`), and
+    `decisions_outside_scope`, the `decision_outside` items, each key once. A step a census
+    reopens finds again only what the purges left, and a build that records no
+    `decision_outside` item set its count alone."""
     outside = 0
     async for rows in run.recorded(speaker_items.OUTSIDE, None):
         outside += len(rows)
-    for key, n in (("decisions_purged", purged), ("decisions_outside_scope", outside)):
-        run.counts[key] = max(run.counts.get(key, 0), n)
+    read = {"decisions_purged": purged, "decisions_outside_scope": outside}
+    run.counts.update(_at_least(run.counts, read))
 
 
 async def _purge_namespace(run: SpeakerRun, ns: str) -> tuple[dict[str, int], int, int]:

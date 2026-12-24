@@ -1226,24 +1226,6 @@ async def test_the_version_purge_judges_the_decisions_below_a_head_first(
     assert run.counts["decisions_purged"] == 1
 
 
-# Fails when a resumed `speaker.purge_versions` sets `decisions_purged` to the decision
-# items it reads again: the items end 90 days after the request, and the receipt keeps
-# the count the run reported.
-async def test_a_resumed_version_purge_keeps_the_purged_count_once_the_items_ended(
-    world: World,
-) -> None:
-    _quoted_below_a_listed_head(world, deleted=False)
-    run = _from_preview(world)
-    await speaker_saga.step_suppress(run)
-    await speaker_saga.step_rewrite(run)
-    await speaker_saga.step_purge_versions(run)
-    assert run.counts["decisions_purged"] == 1
-    for item in [k for k in world.item_store if k[1] == "decision"]:
-        del world.item_store[item]
-    await speaker_saga.step_purge_versions(run)
-    assert run.counts["decisions_purged"] == 1
-
-
 # Fails when a decision outside the reach that only the version purge finds goes uncounted,
 # or one `speaker.decisions` counted already is counted again by the purge: it stays, and
 # the receipt counts it once.
@@ -1702,6 +1684,27 @@ def test_a_decision_in_an_included_mirror_is_in_a_namespace_admins_reach() -> No
     ).scope
     keys = {ns: (ns, "-", "-", "-", "d1") for ns in (NS, MIRROR, OTHER_MIRROR, "sales")}
     assert {ns for ns, k in keys.items() if speaker_saga.in_reach(scope, k)} == {NS, MIRROR}
+
+
+# Fails when a version purge run after the saga's items ended rebuilds the receipt's counts
+# or its mirror line from what is left: with every item kind gone it reads nothing, and the
+# receipt keeps at least what the earlier run reported.
+async def test_a_version_purge_after_the_items_ended_keeps_every_count(world: World) -> None:
+    copy = sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)], ns=MIRROR)
+    world.add(_planning(), copy)
+    world.preview(_planning())
+    world.live_mirrors = {NS: MIRROR}
+    d = sw.decision("k1", PLANNING)
+    world.quoting[PLANNING] = [d]
+    world.stored_keys.add(d.key)
+    run = _from_preview(world, mirrors={MIRROR: "include"})
+    await _all_steps(run)
+    counts, lines = dict(run.counts), dict(run.detail["mirror_lines"])
+    assert (counts["documents_rewritten"], counts["decisions_purged"]) == (1, 1)
+    assert lines == {MIRROR: 1}
+    world.item_store.clear()
+    await speaker_saga.step_purge_versions(run)
+    assert run.counts == counts and run.detail["mirror_lines"] == lines
 
 
 @pytest.mark.parametrize("choice", ["include", "leave"])
