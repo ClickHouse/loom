@@ -740,6 +740,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/legal_holds.py": "hold",
     # After a Postgres restore, whether any document under a mirror's name is left.
     "server/knowledge/store/mirrors.py": "count",
+    # A source's group evidence preview counts the access-list groups its copies in the
+    # namespace's mirror name, and names no document.
+    "server/knowledge/store/org_identity.py": "mirror, count",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
