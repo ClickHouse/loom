@@ -466,7 +466,8 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     its tool calls run in the class the answer was classed in. An answer reads mirrored
     lists as its caller does: as the person the caller's token reads as
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
-    declares (`reads_as_bot`)."""
+    declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
+    where the caller's token does and the answer reads as that token's person."""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
     if single_user(auth):
@@ -496,11 +497,13 @@ async def answer_token(auth: AuthInfo, org: str, namespace: str, *, mirrored: bo
     from server.auth.reader_identity import bot_name, reader_subject
 
     reader = reader_subject(auth)
+    reads_as_creator = bool(reader and reader == delegated.creator)
     return delegated.mint(
         auth.subject,
         consumer=ASSISTANT_CONSUMER,
         jti=jti,
-        reads_as_creator=bool(reader and reader == delegated.creator),
+        reads_as_creator=reads_as_creator,
+        live_accounts=reads_as_creator and auth.live_accounts,
         reads_as_bot=bool(bot_name(auth)),
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),

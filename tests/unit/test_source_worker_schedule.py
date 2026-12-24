@@ -726,3 +726,130 @@ def test_the_sync_block_shows_what_the_field_profile_did() -> None:
     assert shown["profile_changed"] is False
     plain = _ended({"counts": {"listed": 3, "uploaded": 3}})
     assert schedule.shown(plain, version=VERSION, interval=INTERVAL, now=NOW)["fields"] is None
+
+
+IDENTITY_BOUND = 3600
+
+
+def _identities(detail: dict[str, Any]) -> schedule.IdentityState:
+    return schedule.identity_state(detail)
+
+
+def test_an_identity_turn_is_due_at_once_then_half_the_bound_after_the_last_whole_one() -> None:
+    never = _identities({})
+    assert schedule.identities_due_at(never, bound_s=IDENTITY_BOUND, now=NOW) == NOW
+    read = _identities({"identities": {"read_at": _iso(NOW - timedelta(seconds=60))}})
+    at = NOW - timedelta(seconds=60) + timedelta(seconds=IDENTITY_BOUND // 2)
+    assert schedule.identities_due_at(read, bound_s=IDENTITY_BOUND, now=NOW) == at
+    later = NOW + timedelta(hours=3)
+    held = _identities(
+        {"identities": {"read_at": _iso(NOW - timedelta(seconds=60)), "not_before": _iso(later)}}
+    )
+    assert schedule.identities_due_at(held, bound_s=IDENTITY_BOUND, now=NOW) == later
+
+
+def _claimed(detail: dict[str, Any], turn: str = "1.a", **changes: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "now": NOW - timedelta(seconds=30),
+        "lapse_s": 600,
+        "interval": INTERVAL,
+        "bound_s": IDENTITY_BOUND,
+    }
+    return schedule.identities_claimed(detail, turn=turn, **{**args, **changes})
+
+
+def _identity_end(detail: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    """`detail`, of an identity turn claimed 30 seconds ago, once the turn ended now."""
+    args: dict[str, Any] = {
+        "claimed_at": NOW - timedelta(seconds=30),
+        "complete": True,
+        "error": "",
+        "interval": INTERVAL,
+        "bound_s": IDENTITY_BOUND,
+        "now": NOW,
+    }
+    return schedule.identities_ended(detail, **{**args, **changes})
+
+
+def test_a_claimed_identity_turn_waits_as_a_failed_one_until_its_last_page() -> None:
+    """Fails when a claim leaves the source due again as soon as its lease lapses, when
+    a lapsed turn's next claim waits no longer than the first, or when a claim keeps an
+    earlier turn's end as its status beside its own counts."""
+    ended = {"identities": {"status": "ok", "users": 5, "groups": 2, "users_status": "ok"}}
+    first = _identities(_claimed(ended))
+    wait = min(INTERVAL, IDENTITY_BOUND // 2) * 2
+    held = NOW - timedelta(seconds=30) + timedelta(seconds=600 + wait)
+    assert (first.turn, first.seq, first.done, first.failures) == ("1.a", 0, False, 1)
+    assert (first.status, first.users, first.groups, first.users_status) == ("failed", 0, 0, "")
+    assert first.not_before == _iso(held)
+    assert schedule.identities_due_at(first, bound_s=IDENTITY_BOUND, now=NOW) == held
+    # A turn that lapsed with no last page is counted when the next one is claimed.
+    again = _identities(_claimed(_claimed({}), turn="1.b"))
+    assert (again.turn, again.failures) == ("1.b", 2)
+    assert again.not_before > first.not_before
+
+
+def test_only_a_whole_identity_turn_moves_the_clock_and_never_back() -> None:
+    whole = _identities(_identity_end(_claimed({})))
+    assert (whole.read_at, whole.status, whole.not_before, whole.failures) == (
+        (NOW - timedelta(seconds=30)).isoformat(),
+        "ok",
+        "",
+        0,
+    )
+    partial = _identities(
+        _identity_end(_claimed({"identities": {"read_at": whole.read_at}}), complete=False)
+    )
+    assert (partial.read_at, partial.status, partial.failures) == (whole.read_at, "partial", 1)
+    wait = min(INTERVAL, IDENTITY_BOUND // 2) * 2
+    assert partial.not_before == _iso(NOW + timedelta(seconds=wait))
+    failed = _identities(_identity_end(_claimed({}), complete=False, error="timeout"))
+    assert (failed.read_at, failed.status, failed.failures) == ("", "failed", 1)
+    limited = _identities(_identity_end(_claimed({}), complete=False, error="rate_limited"))
+    assert limited.status == "rate_limited"
+    # A turn claimed before the last whole one ended leaves the later clock.
+    earlier = _identities(
+        _identity_end(
+            _claimed({"identities": {"read_at": _iso(NOW)}}),
+            claimed_at=NOW - timedelta(seconds=90),
+        )
+    )
+    assert earlier.read_at == _iso(NOW)
+
+
+def _put(detail: dict[str, Any], turn: str = "1.a", **changes: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "seq": 1,
+        "done": False,
+        "users": 0,
+        "groups": 0,
+        "users_status": "ok",
+        "overflow": False,
+    }
+    return schedule.identities_put(detail, turn=turn, **{**args, **changes})
+
+
+def test_a_turn_that_overflowed_the_groups_does_not_end_whole() -> None:
+    put = _put(_claimed({}), users=2, groups=3, overflow=True)
+    put = _put(put, seq=2, done=True, users=1)
+    state = _identities(put)
+    assert (state.seq, state.users, state.groups, state.overflow) == (2, 3, 3, True)
+    assert _identities(_identity_end(put)).status == "partial"
+    # Another turn's put starts the counts again.
+    other = _identities(_put(put, turn="1.b", users=1, groups=1))
+    assert (other.users, other.groups, other.overflow) == (1, 1, False)
+
+
+def test_a_turn_keeps_the_first_users_status_that_was_not_ok() -> None:
+    """Fails when a later page's `ok` hides that the turn recorded no user, or when a
+    claim keeps the last turn's status."""
+    pending = _put(_claimed({}), users_status="kind_unknown")
+    later = _identities(_put(pending, seq=2, users_status="ok"))
+    assert later.users_status == "kind_unknown"
+    assert _identities(_claimed(pending, turn="1.b")).users_status == ""
+    assert _identities(_put(_claimed({}), users_status="ok")).users_status == "ok"
+
+
+def test_a_document_turns_end_keeps_the_identity_state() -> None:
+    detail = _identity_end(_claimed({}))
+    assert _ended(detail)["identities"] == detail["identities"]

@@ -198,10 +198,11 @@ module ClickHouse
 
       alias stored? stored
 
-      def initialize(op, fields, stored, status:, request_id:)
+      # +text+ replaces the message for a call the client held back before sending it.
+      def initialize(op, fields, stored, status:, request_id:, text: nil)
         done = stored ? "stored the write" : "answered"
-        @text = "#{op}: this server does not support #{fields.join(", ")}; it #{done} without " \
-                "#{fields.size == 1 ? "it" : "them"}"
+        @text = text || "#{op}: this server does not support #{fields.join(", ")}; it #{done} without " \
+                        "#{fields.size == 1 ? "it" : "them"}"
         super(@text, op: op, status: status, code: CODE, category: "dependency", retryable: !stored,
                      request_id: request_id)
         @fields = fields.freeze

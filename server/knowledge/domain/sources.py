@@ -362,6 +362,10 @@ DOCUMENT_MAPS = frozenset(
 FIRST_FULL_KEY = "first_full_at"
 
 
+# The entity kind a source's identity stream records its users as, unless it names
+# another.
+DEFAULT_IDENTITY_KIND = "person"
+
 # `KnowledgeSource.access`: who a source's documents are shown to.
 NAMESPACE_ACCESS = "namespace"  # every reader of the namespace
 MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's mirror
@@ -462,6 +466,11 @@ class KnowledgeSource:
     # Stored under PAUSED in a native row's options only when on; a worker row keeps its
     # own pause in its registration or assignment, and reads False here.
     paused: bool = False
+    # Whether the source's worker reads its upstream's users and groups in identity turns,
+    # and the entity kind its users are recorded as; set by a namespace administrator on a
+    # source assigned to a worker, stored in the row's options only when not the default.
+    identity_stream: bool = False
+    identity_kind: str = DEFAULT_IDENTITY_KIND
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1549,11 +1558,14 @@ def access_rule(
             return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
         if not auth_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
-        # No group membership is read for an assigned source: a group admits nobody.
+        # Only a source's identity stream stores group memberships, and a stored row
+        # admits its group's members while the stream is on and the row is within the
+        # source's bound. The limit follows the option: whether the worker reads the
+        # groups shows in the source's sync answer (`identities`).
         return AccessRule(
             POLICY_SOURCE_PERMISSION_CHECKED,
             stores_copy=True,
-            limits=(LIMIT_GROUPS_NOT_EXPANDED,),
+            limits=() if src.identity_stream else (LIMIT_GROUPS_NOT_EXPANDED,),
         )
     if is_worker_source(src):
         # That module imports this one.
@@ -1849,6 +1861,24 @@ def takes_recheck(src: KnowledgeSource) -> bool:
     connected credential, the two a live re-read reads with. A crawl's copies are never
     re-read live, and a worker's are judged by their own list's bound instead."""
     return mirror_synced(src) and src.credential_mode in {"shared", "connected"}
+
+
+# The keys of a source's stored options (`options_json`) that turn its identity stream on
+# and name the entity kind its users are recorded as; each written only when not the
+# default.
+IDENTITY_STREAM = "identity_stream"
+IDENTITY_KIND = "identity_kind"
+IDENTITY_KIND_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,31}")
+
+
+def identity_options(options: Mapping[str, Any]) -> tuple[bool, str]:
+    """(`identity_stream`, `identity_kind`) as a row's stored options (`json_object` of the
+    column) set them: the stream is on only for true, and a kind that is no kind's name
+    reads as the default."""
+    kind = options.get(IDENTITY_KIND)
+    if not isinstance(kind, str) or IDENTITY_KIND_PATTERN.fullmatch(kind) is None:
+        kind = DEFAULT_IDENTITY_KIND
+    return options.get(IDENTITY_STREAM) is True, kind
 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
@@ -2325,6 +2355,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DEFAULT_IDENTITY_KIND",
     "DERIVE_ALIASES_KEY",
     "DERIVE_ALIAS_REPAIR_KEY",
     "DERIVE_CONTROL_PREFIX",
@@ -2340,6 +2371,9 @@ __all__ = [
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "IDENTITY_KIND",
+    "IDENTITY_KIND_PATTERN",
+    "IDENTITY_STREAM",
     "IDS_STATUSES",
     "IGNORE_LISTS",
     "ITEM_FIELDS",
@@ -2440,6 +2474,7 @@ __all__ = [
     "has_home",
     "home",
     "id_list_config",
+    "identity_options",
     "include_in",
     "include_mime_types",
     "is_assigned",

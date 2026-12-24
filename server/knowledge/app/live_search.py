@@ -20,6 +20,7 @@ from server.auth import reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.auth.reader_identity import live_accounts_subject, signed_in_subject
 from server.auth.session_protection import protected_for
 from server.clients._checked_access import CheckedAccess
 from server.core import request_tail, request_work
@@ -264,10 +265,12 @@ def _expired(deadline: float) -> bool:
 def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
     """Why this request gets no live search: `not_served` when the deployment, the token
     or the request cannot carry one (a connected account reads as one person, never for
-    an audience), `not_declared` when only the client's session protection declaration
-    is missing, '' when nothing refuses."""
+    an audience, and only for a token that names one: a sign-in session, or a personal
+    agent token with `live_accounts`), `not_declared` when only the client's session
+    protection declaration is missing, '' when nothing refuses."""
     if (
         auth is None
+        or not (signed_in_subject(auth) or live_accounts_subject(auth))
         or reach.narrowed()
         or auth.org != org
         or not settings.auth_actually_required()
@@ -358,6 +361,7 @@ def _connected_runner(
                 source.namespace,
                 source.name,
                 deadline=deadline,
+                live_read=True,
                 expected_source_id=source.source_id,
             )
         except ValidationError:  # the account or its standing, not the provider
@@ -502,7 +506,7 @@ async def search(
     with private_work():
         try:
             async with asyncio.timeout_at(deadline):
-                actual_org, subject = await connected_accounts.own_subject(auth)
+                actual_org, subject = await connected_accounts.reading_subject(auth)
                 if actual_org != org:
                     return None
                 sources = await source_store.connected_sources(org, subject)
@@ -534,7 +538,7 @@ async def search(
 async def _own_sources(auth: AuthInfo, org: str) -> tuple[str, list[KnowledgeSource]] | None:
     """The caller's canonical subject and connected registrations, once the session is
     admitted; None for a subject of another org."""
-    actual_org, subject = await connected_accounts.own_subject(auth)
+    actual_org, subject = await connected_accounts.reading_subject(auth)
     if actual_org != org:
         return None
     sources = await source_store.connected_sources(org, subject)

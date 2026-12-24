@@ -239,8 +239,9 @@ async def refuse_outranked(
     """What a refused retirement leaves (`kept`: `kept_entries`): each row and the row
     that would have retired it are flagged `conflicted` for review, then recorded
     (`record_refusals`). Nothing kept writes nothing. Returns the successors the flag
-    landed on: not one whose flag raised, or that was replaced or retired first. Never
-    raises: both rows stay live either way."""
+    landed on: not one whose flag raised, that was replaced or retired first, or that is
+    stored in a derived shadow, whose rows are recorded but never flagged
+    (`mark_peers_conflicted`). Never raises: both rows stay live either way."""
     from server.memory.app.conflicts import mark_peers_conflicted
 
     by_successor: dict[str, list[str]] = {}

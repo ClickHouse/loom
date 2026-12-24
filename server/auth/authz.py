@@ -38,7 +38,7 @@ from server.auth.fail_closed import (
     reset,
     unreadable,
 )
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
@@ -1048,6 +1048,22 @@ async def _check_creator(
             )
 
 
+async def lists_as_flat_admin(auth: AuthorizationClaims, org: str) -> bool:
+    """Whether a listing counts `auth` a flat admin of `org`, shown what only an admin may
+    find there (a closed namespace, the adopt path): a flat role of admin or above and, on
+    a delegated token, a creator who holds an admin grant on some namespace of the org,
+    the cap `_check_creator` puts on an op that names none, so a token whose creator
+    administers nothing there lists nothing an admin would."""
+    if not auth.has_role(Role.ADMIN):
+        return False
+    if not auth.creator:
+        return True
+    from server.auth.delegation import creator_best_grant
+
+    best = await creator_best_grant(org or auth.org, auth.creator)
+    return best is not None and best.value >= Role.ADMIN.value
+
+
 async def _check_delegated(
     auth: AuthorizationClaims,
     required_role: Role,
@@ -1075,7 +1091,7 @@ async def _check_delegated(
     async def _grant() -> Role | None:
         if known_grant is not _UNKNOWN_GRANT:
             return known_grant
-        return await _creator_grant(org, namespace, auth.creator)
+        return await creator_grant(org, namespace, auth.creator)
 
     def denied() -> str:
         # Built where it is raised, so an admitted call does not build it.
@@ -1211,7 +1227,7 @@ async def _creator_join_admits_member(auth: AuthorizationClaims, org: str, names
     return await _lookup_grant(org, namespace, auth.subject) is not None
 
 
-async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
+async def creator_grant(org: str, namespace: str, creator: str) -> Role | None:
     """`grant_role_for` for a delegated token's creator, read once per request."""
     from server.auth.context import creator_grant_memo
 
@@ -1228,7 +1244,10 @@ async def _creator_grant(org: str, namespace: str, creator: str) -> Role | None:
 async def may_be_restricted(org: str, namespace: str) -> bool:
     """A directory that cannot be read denies: the caller
     treats True as "run the restricted check", and the restricted check
-    itself re-raises the outage as a refusal."""
+    itself re-raises the outage as a refusal. A derived shadow is restricted: its rows
+    came from reads its target's readers need not hold."""
+    if naming.is_shadow(namespace):
+        return True
     try:
         return await directory().is_restricted(org, namespace)
     except ClassificationUnavailable:
@@ -2155,9 +2174,11 @@ __all__ = [
     "check_authorized",
     "claim_cap",
     "claims_reach",
+    "creator_grant",
     "grant_rank",
     "grant_role",
     "grant_role_for",
+    "lists_as_flat_admin",
     "live_claims",
     "may_be_restricted",
     "names_namespace",

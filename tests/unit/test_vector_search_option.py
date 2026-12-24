@@ -66,6 +66,7 @@ from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embe
 
 # The state reads themselves, before `install` replaces them with the world's.
 _SLOT_VALUES, _NAMESPACE_SLOTS = index_state.slot_values, index_state.namespace_slots
+_FRESH_SLOT_VALUES = index_state.fresh_slot_values
 
 
 @pytest.fixture
@@ -639,6 +640,7 @@ async def test_a_set_reads_the_state_with_sequential_consistency(
         return [{"namespace": n, "slot": k, "value": v, "detail": "{}"} for (n, k), v in held]
 
     monkeypatch.setattr(index_state, "slot_values", _SLOT_VALUES)
+    monkeypatch.setattr(index_state, "fresh_slot_values", _FRESH_SLOT_VALUES)
     monkeypatch.setattr(index_state, "namespace_slots", _NAMESPACE_SLOTS)
     monkeypatch.setattr(index_state, "read_state", read_state)
     monkeypatch.setattr(ch, "get_client", lambda: object())

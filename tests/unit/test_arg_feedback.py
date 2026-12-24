@@ -754,8 +754,10 @@ def test_the_example_keeps_a_value_that_is_no_credential() -> None:
     assert masked(model, kept) == kept
 
 
-# A key of the characters whose escaped forms are the longest, with a line break.
-_WIDE_KEY = "\U0001f600" * 63 + "\n"
+# A key of the characters whose escaped forms are the longest, with a line break: 170 of
+# them, the most a listed name holds, since each takes 12 bytes as JSON with ASCII escapes
+# (`\ud83d\ude00`) and the line break and the quotes 4 more, within 2,046.
+_WIDE_KEY = "\U0001f600" * 170 + "\n"
 
 
 @pytest.mark.parametrize(

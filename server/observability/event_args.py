@@ -1721,8 +1721,8 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "incomplete": "why the result may not cover the source, one reason per dataset",
     },
     "grants.list": {
-        "defined_field_classes": "the field class names the deployment defines, which a "
-        "grant may list: its settings, not the grants of `rows`",
+        "defined_field_classes": "the field classes the deployment defines, built in and "
+        "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
     "namespace.validate": {"skipped": _SKIPPED},

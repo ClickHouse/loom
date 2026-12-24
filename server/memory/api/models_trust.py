@@ -133,11 +133,24 @@ class ReviewEntry(BaseModel):
     note: Annotated[str, CONTENT] = ""
     # withdraw only: the review_id it undoes.
     withdraws: str = ""
+    # correct only: `imported` or `external` when the version before or after the
+    # correction was copied from outside Loom, by that version's own class; '' otherwise,
+    # where the decision's class stands for the record.
+    source_class: str = ""
 
     @classmethod
-    def of(cls, r: ReviewRecord, *, writer: bool, texts: Mapping[str, str | None]) -> ReviewEntry:
-        """The served form of a record; `texts` maps a correction's hashes to its texts."""
+    def of(
+        cls,
+        r: ReviewRecord,
+        *,
+        writer: bool,
+        texts: Mapping[str, str | None],
+        copied: Mapping[str, str],
+    ) -> ReviewEntry:
+        """The served form of a record; `texts` maps a correction's hashes to its texts,
+        and `copied` the hash of each version copied from outside Loom to its class."""
         correction = r.action == "correct"
+        versions = (r.sha256_before, r.sha256_after) if correction else ()
         return cls(
             review_id=r.review_id,
             action=r.action,
@@ -151,6 +164,7 @@ class ReviewEntry(BaseModel):
             reason=r.reason if writer else "",
             note=r.note if writer else "",
             withdraws=r.withdraws,
+            source_class=next((copied[h] for h in versions if h in copied), ""),
         )
 
 

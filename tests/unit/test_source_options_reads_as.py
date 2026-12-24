@@ -24,7 +24,7 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     decode_assigned_source,
     encode_assigned_source,
-    with_discovery,
+    with_options,
     with_reads_as,
 )
 from server.knowledge.domain.sources import (
@@ -156,19 +156,23 @@ def _assigned(**changes: Any) -> KnowledgeSource:
     )
 
 
-def test_an_assigned_row_keeps_its_mapping_and_discovery_in_its_history_options() -> None:
+def test_an_assigned_row_keeps_its_mapping_and_options_in_its_history_options() -> None:
     mapping = {"support": ("group:eng",)}
-    row = with_reads_as(with_discovery(_assigned(), True), mapping)
+    on = with_options(_assigned(), discover_org_wide=True, identity_stream=True)
+    row = with_reads_as(on, mapping)
     decode_assigned_source(row)
     back = _round_trip(row)
-    assert back.reads_as == mapping and back.discover_org_wide
-    # A discovery switch keeps the mapping, and a mapping cleared keeps the switch.
-    off = _round_trip(with_discovery(row, False))
-    assert off.reads_as == mapping and not off.discover_org_wide
+    assert back.reads_as == mapping and back.discover_org_wide and back.identity_stream
+    # A discovery switch keeps the mapping and the identity stream, and a mapping cleared
+    # keeps the switches.
+    off = _round_trip(with_options(row, discover_org_wide=False))
+    assert off.reads_as == mapping and not off.discover_org_wide and off.identity_stream
     cleared = with_reads_as(row, {})
     assert cleared.worker_history is not None
-    assert cleared.worker_history.options_json == '{"discover_org_wide":true}'
-    assert _assigned(reads_as=mapping, discover_org_wide=True) == row
+    assert cleared.worker_history.options_json == (
+        '{"discover_org_wide":true,"identity_stream":true}'
+    )
+    assert _assigned(reads_as=mapping, discover_org_wide=True, identity_stream=True) == row
 
 
 def test_a_retired_row_holds_no_mapping() -> None:

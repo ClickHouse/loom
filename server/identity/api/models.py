@@ -506,7 +506,8 @@ class ProtectedCounts(BaseModel):
 
 class NamespaceGetOutput(AudienceEcho):
     # False when the namespace has no registry row; every other field is then None, or
-    # 0 and false for the recording change time and the ownership fields.
+    # 0 and false for the recording change time and the ownership fields, false for
+    # `memory_protection_ready` and '' for `document_rules_note`.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
@@ -678,7 +679,8 @@ class NamespaceBrowseInput(ReplyResume, PerItemInput, AudienceInput):
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
     # where the caller, or a delegated token's creator, holds a grant or request, or to a
-    # flat admin.
+    # flat admin (a delegated token only where its creator holds an admin grant in the
+    # org).
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
@@ -920,7 +922,7 @@ class _SnapshotMemoryRow(BaseModel):
     memory_type: str
     value: str  # already-serialized JSON
     confidence: float
-    source_trace: str
+    source_trace: Annotated[str, CONTENT]
     pinned: bool
     pinned_by: str = ""
     expires_at: datetime | None = None

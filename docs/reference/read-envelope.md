@@ -151,7 +151,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `access_lists`            | Too many access lists to check; the items of the rest are left out.             | no      |
 | `cards_unread`            | Source cards could not be read.                                                 | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.                      | no      |
-| `owner`                   | The live source is a connected account that only its owner's own session reads. | yes     |
+| `owner`                   | The live source is a connected account, which no one except its owner may read. | yes     |
 | `kind`                    | The live source's kind is not searched live.                                    | no      |
 | `budget`                  | The org ran too many live legs at once.                                         | no      |
 | `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |

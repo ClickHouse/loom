@@ -39,7 +39,9 @@ copies withheld for a stale access list and documents not stored without one. `a
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
-the command prints the preview and the command that confirms it, and exits 2. `exclude`
+the command prints the preview and the command that confirms it, and exits 2.
+`--identity-stream` turns on the identity turns that read the source's users and groups,
+and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
 in. `remove` retires a source of any kind and sends nothing unless the name is typed
 again. A pause, a resume, a refresh and a removal of a worker source, and the pause of a
@@ -200,6 +202,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="SECONDS",
         help="With --access mirrored: seconds a copy's access list is trusted after the worker "
         "read it; left out, the deployment's default",
+    )
+    p_assign.add_argument(
+        "--identity-stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Whether the worker also reads the source's users and groups, in identity turns "
+        "of their own: users become entity records of --identity-kind, and with --access "
+        "mirrored a group entry admits the group's members. Left out: off for a new source, "
+        "and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--identity-kind",
+        default=None,
+        metavar="KIND",
+        help="The entity kind the source's users are recorded as, one the namespace defines. "
+        "Left out: person for a new source, and an assigned source keeps its own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -2820,9 +2838,12 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--max-documents", args.max_documents),
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
+        ("--identity-kind", args.identity_kind),
     ):
         if given is not None:
             words += option(flag, str(given))
+    if args.identity_stream is not None:
+        words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -2895,11 +2916,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
-    # Sent only when given: a re-sent assignment keeps the source's access and bound.
-    if args.access is not None:
-        body["access"] = args.access
-    if args.permission_lag_bound_s is not None:
-        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # Sent only when given: a re-sent assignment keeps the source's access, bound and
+    # identity options.
+    for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and

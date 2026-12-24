@@ -56,10 +56,13 @@ holds:
   format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
-id, and `non_human` for a bot, app, integration or webhook account), the meeting's
-topic, the recording start and a passcode-free recording link. The map is the one home
-of these fields: the document's metadata carries none of them. `non_human` is identity
-data: no read serves it, and it is not a speaker key.
+id, `non_human` for a bot, app, integration or webhook account, and `person_keys`, the
+person keys of its own verified identifiers), the meeting's topic, the recording start
+and a passcode-free recording link. The map is the one home of these fields: the
+document's metadata carries none of them. `non_human` and `person_keys` are identity
+data: no read serves them, and neither is a speaker key. The row's `person_keys` column
+holds the union of its participants' keys, which a speaker preview reads
+([person identities](entity-identity.md#person-identities)).
 
 How precisely a turn is placed in time is the map's `time_precision`:
 
@@ -261,8 +264,9 @@ costs a second Keeper round trip after the row read's, so the request is priced 
 author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
 of a row a build without the column wrote, reads `''` for every turn, and a kind the
 reading build does not know reads `''`; the document's next write fills the array. The
-`participants` JSON holds `non_human: true` only for such a participant, so a map without
-one is written byte for byte as a map without the key.
+`participants` JSON holds `non_human: true` only for such a participant, and
+`person_keys` only for a participant that has keys, so a map without either is written
+byte for byte as a map without the key.
 
 ## Writes
 
@@ -478,16 +482,19 @@ version it writes names them, and the versions below it are purged with their ch
 
 ## Rolling upgrade
 
-Nothing is gated: a build that predates the table writes and reads no map, and its
-documents read `section` until the [backfill](#backfill) of a newer build maps them, or
-a sync writes them again ([rule 301](rolling-upgrades.md)). The backfill runs only on a
-newer leader and writes only maps and its own state rows, which the older build does not
-read. A build that predates hit turns names
-`include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
-`discussion` on hits and no turn labels. A build that does not keep turn authors writes
-no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_human`;
-it also renders a Slack message's text alone, so while it runs Slack turns beside a
-newer build, a channel-day whose attachments or blocks add a line is written again by
-each in turn ([rule 511](rolling-upgrades.md#the-rules)). Readers know the `issue_thread`
-and `email_thread` item types before any source writes one, so a build that predates
-them never meets an issue or email thread's map.
+Nothing is gated but a participant's keys (below): a build that predates the table writes
+and reads no map, and its documents read `section` until the [backfill](#backfill) of a
+newer build maps them, or a sync writes them again ([rule 301](rolling-upgrades.md)). The
+backfill runs only on a newer leader and writes only maps and its own state rows, which
+the older build does not read. A build that predates hit turns names `include_turns` in
+`ignored_args` (the SDKs raise `NotAppliedError`) and serves no `discussion` on hits and
+no turn labels. A build that does not keep turn authors writes no `turn_author_kind`,
+which reads as unknown, and ignores a participant's `non_human`; it also renders a Slack
+message's text alone, so while it runs Slack turns beside a newer build, a channel-day
+whose attachments or blocks add a line is written again by each in turn
+([rule 511](rolling-upgrades.md#the-rules)). A build that predates person identities
+ignores a participant's `person_keys` and writes the column's default `[]`, so no writer
+stamps a participant's keys until every live replica runs migration 395
+([rule 779](rolling-upgrades.md#the-rules)). Readers know the `issue_thread` and
+`email_thread` item types before any source writes one, so a build that predates them
+never meets an issue or email thread's map.

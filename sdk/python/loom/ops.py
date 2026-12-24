@@ -24,6 +24,7 @@ __all__ = [
     "OP_NAMES",
     "PAST_TIME_OPS",
     "REPLY_CHARS_MAX",
+    "STORES_CONTENT",
     "TOOLSET_MAX_CHARS",
     "OpName",
     "OpSpec",
@@ -333,6 +334,7 @@ OpName = Literal[
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.put_identities",
     "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
@@ -937,6 +939,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.put_identities",
     "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
@@ -4588,6 +4591,19 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerPutInput",
         "KnowledgeSourceWorkerPutBody",
         "KnowledgeSourceWorkerPutOutput",
+        False,
+        "writer",
+        "experimental",
+        3000,
+        False,
+        False,
+        replays=False,
+    ),
+    "knowledge.source.worker.put_identities": OpSpec(
+        "knowledge.source.worker.put_identities",
+        "KnowledgeSourceWorkerPutIdentitiesInput",
+        "KnowledgeSourceWorkerPutIdentitiesBody",
+        "KnowledgeSourceWorkerPutIdentitiesOutput",
         False,
         "writer",
         "experimental",
@@ -9503,6 +9519,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
     "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
     "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+    "loom_knowledge_source_worker_put_identities": "knowledge.source.worker.put_identities",
     "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
     "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",
     "loom_knowledge_source_worker_resources": "knowledge.source.worker_resources",
@@ -9862,6 +9879,16 @@ REPLY_CHARS_MAX = 1_000_000
 
 # The longest toolset value a token mint takes.
 TOOLSET_MAX_CHARS = 64
+
+# The writes that store content under a label the server computes: a client built
+# with `require_write_labels` sends one only once the server reports labels enforced.
+STORES_CONTENT: frozenset[str] = frozenset(
+    {
+        "knowledge.upsert",
+        "memory.pin",
+        "memory.set",
+    }
+)
 
 
 def spec(name: str) -> Optional[OpSpec]:
@@ -21605,6 +21632,8 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "listed_domain",
                 "listed_group",
                 "membership_stale",
+                "group_cap_exceeded",
+                "group_cap_unknown",
                 "not_listed",
                 "not_discoverable",
             ]
@@ -27811,6 +27840,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
     reads_as_unchecked: NotRequired[Optional[list[str]]]
+    identity_stream: NotRequired[bool]
+    identity_kind: NotRequired[str]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -27950,6 +27981,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     flagged_pinned: NotRequired[int]
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
+    identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -28061,6 +28093,17 @@ class FailedCountsOut(TypedDict, total=False):
     item: NotRequired[int]
     dependency: NotRequired[int]
     queued: NotRequired[int]
+
+
+class KnowledgeSourceIdentities(TypedDict, total=False):
+    "The identity clock of a source whose worker reads its users and groups."
+
+    read_at: NotRequired[str]
+    status: NotRequired[str]
+    users: NotRequired[int]
+    groups: NotRequired[int]
+    users_status: NotRequired[str]
+    due_at: NotRequired[str]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -29226,6 +29269,7 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
     features: NotRequired[list[str]]
+    kinds: NotRequired[list[Literal["documents", "identities"]]]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -29236,6 +29280,7 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     profile_digests: Required[list[str]]
     budget_want_rps: NotRequired[Optional[float]]
     features: NotRequired[list[str]]
+    kinds: NotRequired[list[Literal["documents", "identities"]]]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -29247,6 +29292,7 @@ class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
     attention: NotRequired[list["KnowledgeSourceWorkerAttention"]]
     server_features: NotRequired[list[str]]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+    turn_kind: NotRequired[Literal["documents", "identities"]]
 
 
 class KnowledgeSourceWorkerTurn(TypedDict, total=False):
@@ -29544,6 +29590,72 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
+class KnowledgeSourceWorkerPutIdentitiesInput(TypedDict, total=False):
+    "Send one page of a claimed identity turn: the source's users become entity records"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    seq: Required[int]
+    users: NotRequired[list["KnowledgeSourceWorkerIdentityUser"]]
+    groups: NotRequired[list["KnowledgeSourceWorkerIdentityGroup"]]
+    done: NotRequired[bool]
+    complete: NotRequired[bool]
+    error: NotRequired[str]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerIdentityUser(TypedDict, total=False):
+    "One upstream user of a source."
+
+    id: Required[str]
+    name: NotRequired[str]
+    email: NotRequired[str]
+    email_verified: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerIdentityGroup(TypedDict, total=False):
+    "One upstream group of a source and its members."
+
+    id: Required[str]
+    members: NotRequired[list[str]]
+    complete: NotRequired[bool]
+
+
+class KnowledgeSourceWorkerPutIdentitiesBody(TypedDict, total=False):
+    "Send one page of a claimed identity turn: the source's users become entity records"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    seq: Required[int]
+    users: NotRequired[list["KnowledgeSourceWorkerIdentityUser"]]
+    groups: NotRequired[list["KnowledgeSourceWorkerIdentityGroup"]]
+    done: NotRequired[bool]
+    complete: NotRequired[bool]
+    error: NotRequired[str]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerPutIdentitiesOutput(TypedDict, total=False):
+    status: NotRequired[str]
+    users_status: NotRequired[str]
+    users_written: NotRequired[int]
+    users_unchanged: NotRequired[int]
+    users_unverified: NotRequired[int]
+    users_refused: NotRequired[int]
+    groups_written: NotRequired[int]
+    groups_incomplete: NotRequired[int]
+    groups_skipped: NotRequired[int]
+    groups_retired: NotRequired[int]
+    next_due_s: NotRequired[int]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
 class KnowledgeSourceWorkerRenewInput(TypedDict, total=False):
     "Renew a claimed turn's share of its source's upstream budget, and report the"
 
@@ -29712,6 +29824,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    identity_stream: NotRequired[Optional[bool]]
+    identity_kind: NotRequired[Optional[str]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -29744,6 +29858,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    identity_stream: NotRequired[Optional[bool]]
+    identity_kind: NotRequired[Optional[str]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -29781,6 +29897,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    identity_stream: NotRequired[Optional[bool]]
+    identity_kind: NotRequired[Optional[str]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -29807,6 +29925,8 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    identity_stream: NotRequired[Optional[bool]]
+    identity_kind: NotRequired[Optional[str]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -30708,6 +30828,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     last_decision: NotRequired[Optional["LastDecisionOut"]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     doc_id: Required[str]
     chunks_created: Required[int]
     chunks_superseded: Required[int]
@@ -32898,6 +33019,7 @@ class ReviewEntry(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     withdraws: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -33021,6 +33143,7 @@ class ChainRow(TypedDict, total=False):
     memory_type: Required[str]
     label: NotRequired[str]
     excerpt: NotRequired[str]
+    source_class: NotRequired[str]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     state_by: NotRequired[str]
@@ -36402,6 +36525,7 @@ class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
     label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     version: Required[int]
     pinned: NotRequired[bool]
     memory_id: NotRequired[str]

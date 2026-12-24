@@ -80,6 +80,9 @@ class ConflictPeer:
     # The peer's tags its scope is read from (`fact_scope.scope_tag_subset`): one that
     # another repository alone is served stands for no write.
     scope_tags: tuple[str, ...] = ()
+    # Where the peer is stored: the write's namespace, or a derived shadow of it a
+    # labelled write is judged beside.
+    namespace: str = ""
 
 
 def conflict_peer(row: Any) -> ConflictPeer:
@@ -96,6 +99,7 @@ def conflict_peer(row: Any) -> ConflictPeer:
         user_id=str(row.user_id),
         session_id=str(row.session_id),
         run_id=str(getattr(row, "run_id", "-") or "-"),
+        namespace=str(getattr(row, "namespace", "") or ""),
     )
 
 
