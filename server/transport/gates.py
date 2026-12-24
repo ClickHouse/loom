@@ -644,6 +644,8 @@ async def authorize(
             ) from None
         raise refused from None
     except PermissionError as e:
+        if (unnamed := await _default_not_read(op, e, auth, target, transport)) is not None:
+            raise unnamed from None
         await _end_with_instead(op, e, auth, target)
         raise
     _note_admitted(target)
@@ -679,6 +681,35 @@ async def _end_with_instead(
     refusal.args = (f"{said}{'' if said.endswith('.') else '.'} {op.refused_instead}",)
 
 
+async def _default_not_read(
+    op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target, transport: str
+) -> IdentityIncompleteError | None:
+    """What answers a code read over MCP in place of the gate's `refusal` of the
+    deployment's default, where neither the call nor its client named a repository: those
+    the caller reads. None for any other call, for one whose check could not run or whose
+    audience decides, and for a caller that reads none, whom the refusal tells how to get
+    in."""
+    from server.code.app.source import unbound_connection
+
+    if (
+        transport != "mcp"
+        or not (op.name.startswith("code.") and op.read_only)
+        or not target.org
+        or target.named_namespace
+        or getattr(refusal, "unverified", False)
+        or reach.narrowed()
+        or not unbound_connection()
+    ):
+        return None
+    readable, remedy = await _namespaces_to_name(auth, target.org, transport)
+    if not readable:
+        return None
+    return IdentityIncompleteError(
+        f"no code namespace given and you cannot read this deployment's default; {remedy}",
+        **namespaces_field(readable),
+    )
+
+
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
     """The code namespaces of `org` the caller reads, for a refusal that tells it which to
     name: the entries `code.repos` lists to it as readable, so never one it is refused.
@@ -703,15 +734,16 @@ async def _namespaces_to_name(
     """What the refusal of a code call in `org` that names no namespace ends with: the
     code namespaces the caller reads there, which its body lists as `namespaces` where they
     were read, and the words that say to name one (`name_a_namespace`). An MCP client that
-    says nothing of where it works (`unbound_connection`) is told three of them
-    (`readable_code`), and how to bind it to one."""
+    says nothing of where it works (`unbound_connection`) is told one for each repository,
+    at most three (`readable_code`), and how to bind it to one."""
     from server.code.app.source import readable_code, unbound_connection
     from server.transport.code_answers import bind_remedy
 
     if transport == "mcp" and unbound_connection():
         known = await readable_code(auth, org)
-        readable = known.namespaces if known is not None else None
-        return readable, bind_remedy(org, readable)
+        if known is None:
+            return None, name_a_namespace()
+        return known.namespaces, bind_remedy(org, [r.namespace for r in known.repositories])
     readable = await _readable_code_namespaces(auth, org)
     return readable, name_a_namespace(readable)
 

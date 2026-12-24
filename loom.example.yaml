@@ -846,7 +846,9 @@ settings:
   # the server (`server.auth.single_user`); under another, it names its org. Under
   # either, a code call that names no org takes code_org, or over MCP, when it names no
   # namespace either, its connection's code scope (X-Loom-Code-Scope); never the
-  # install's org. identity_provider=single-user forces auth off regardless. [restart]
+  # install's org. With neither, a read of one repository over MCP on a single-user
+  # server takes the org that holds every configured repository.
+  # identity_provider=single-user forces auth off regardless. [restart]
   # auth_required: true
 
   # Where a call without a token that names no namespace lands on a single-user server,

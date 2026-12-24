@@ -11,9 +11,9 @@ the `X-Loom-Code-Scope: <org>/<namespace>` header the coding-agent plugins send 
 current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
-read is refused, never widened. With no default set, a code read of an MCP client that
-says nothing of its checkout runs on the only repository its token reads, and the answer
-says so ([a connection bound to no
+read is refused, never widened. With no default set, or one the caller cannot read, a code
+read of an MCP client that says nothing of its checkout runs on the only repository its
+caller reads, and the answer says so ([a connection bound to no
 repository](../../reference/mcp.md#sessions-and-identity)). Any other call that names no
 namespace is refused with a validation error, or with `IDENTITY_INCOMPLETE` for a
 namespace-scoped token. Either refusal names the code namespaces the caller can read in
