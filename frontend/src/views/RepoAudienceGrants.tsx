@@ -1,13 +1,14 @@
 /**
  * A repository's audience grants, on its card for every reader of the trunk: the groups
  * (`group:<id>`), or `public`, that read the repository under an audience, each with who set
- * it, and a line saying who may set them. Whom the op's gate admits on the trunk adds and
+ * it, and a line saying who may set them. Whoever the op's gate admits on the trunk adds and
  * removes groups, each change one call that sends the whole list (`code.repo.set_access`
- * with `audience_grants` alone). On a restricted repository only an org admin with a direct
+ * with `audience_grants` alone); a save that another change had moved the list under names
+ * what it put back or took away. On a restricted repository only an org admin with a direct
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, then its confirm with the dry run's hash, offered by
  * `publicGrantAllowed`. A list the deployment's repository configuration sets is read-only.
- * A server that ignores the field says the change was not applied, as a failure.
+ * A server a release behind refuses the call, and the card says it was not applied.
  */
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -21,28 +22,41 @@ import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/grantSubject";
 import { canCallOn } from "../lib/namespaceUpdate";
-import { requireApplied } from "../lib/notApplied";
+import { NotAppliedError, refusedField, requireApplied, unknownToServer } from "../lib/notApplied";
 import {
   PUBLIC_CHANGED_LINE,
   PUBLIC_DRY_RUN_TITLE,
   PUBLIC_GRANT_ACTION,
   PUBLIC_RESTRICTED_REASON,
+  PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
 import { hasOrgAdminClaim, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/role";
 import { useStore } from "../lib/state";
 
 const OP = "code.repo.set_access";
 const PUBLIC = "public";
-// The words a not-applied line names each sent field by.
-const LABELS = { audience_grants: "audience grants", dry_run: "the dry run", preview_sha256: "the confirm" };
+// A server without `dry_run` or `preview_sha256` refuses the key, so an answer can name only
+// the list as not applied.
+const SENT = ["audience_grants"];
+const APPLIED = { governance: true };
 
 export const STANDARD_WHO_SETS =
   "Maintainers add and remove groups. Readable outside the org needs a maintainer who is also an org admin, or a platform admin.";
 export const RESTRICTED_GROUP_REASON = "Only an org admin with a direct grant on this repository adds a group.";
-export const RESTRICTED_WHO_SETS = `${RESTRICTED_GROUP_REASON} Its maintainers remove them. ${PUBLIC_RESTRICTED_REASON}`;
+export const RESTRICTED_WHO_SETS = `${RESTRICTED_GROUP_REASON} Its maintainers remove groups. ${PUBLIC_RESTRICTED_REASON}`;
 export const CONFIG_NOTE = "Set in the deployment's repository configuration";
-/** Why the group field takes no `public`: that addition has a dry run of its own. */
-export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`;
+/** A group save that would put back `public`, which another change removed: the server
+ *  answers it as the dry run of that addition, and stores nothing. */
+export const PUBLIC_REMOVED_LINE =
+  "Another change made it no longer readable outside the org, so nothing was saved. The list shows what is stored now.";
+
+/** Whether `e` is a server a release behind refusing the call, with nothing stored: it asks
+ *  for the classification and join policy its access call takes, or does not know a dry
+ *  run's key. */
+const releaseBehind = (e: unknown): boolean =>
+  refusedField(e, ["classification", "join_policy"]) !== null ||
+  unknownToServer(e, "dry_run") ||
+  unknownToServer(e, "preview_sha256");
 
 /** What a public addition's dry run counts, in words, its namespaces by name. */
 function countLines(counts: RepoAudienceCounts): string[] {
@@ -62,6 +76,22 @@ export const appliedLine = (c: RepoAudienceCounts): string =>
 const sameGrants = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((g) => b.includes(g));
 
+/** What a save did past its own change when another change had moved the list since `read`,
+ *  the list the save started from: the entries it put back that `before`, the list it
+ *  replaced, no longer held, and those added meanwhile that `after` leaves out. Null when
+ *  nothing had moved. */
+export function movedLine(read: readonly string[], before: readonly string[], after: readonly string[]): string | null {
+  const restored = after.filter((g) => read.includes(g) && !before.includes(g));
+  const removed = before.filter((g) => !read.includes(g) && !after.includes(g));
+  const did = [
+    ...(restored.length ? [`restored ${andList(restored)}`] : []),
+    ...(removed.length
+      ? [`removed ${andList(removed.map((g) => (g === PUBLIC ? "the grant readable outside the org" : g)))}`]
+      : []),
+  ];
+  return did.length ? `Another change had moved the list since it was read: this save ${did.join(", and ")}.` : null;
+}
+
 type Asked = { next: string[]; counts: RepoAudienceCounts; hash: string };
 
 /** One entry as a person reads it: a group by name with its spelling in code beside it. */
@@ -76,14 +106,11 @@ function EntryName({ entry }: { entry: string }) {
 
 export function RepoAudienceGrants({
   trunk,
-  served,
   busy,
   onSaved,
 }: {
   /** The trunk's row, whose grants every branch that takes its readers reads. */
   trunk: CodeRepoSummary;
-  /** The trunk's audience grants as `code.repos` listed them. */
-  served: string[];
   /** Another write of the card is out. */
   busy: boolean;
   /** The op stored a change: read the repositories again. */
@@ -100,8 +127,11 @@ export function RepoAudienceGrants({
   const [adding, setAdding] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What the last save did past its own change, kept until the next write.
+  const [moved, setMoved] = useState<string | null>(null);
   const [preview, setPreview] = useState<Asked | null>(null);
 
+  const served = trunk.audience_grants ?? [];
   const key = served.join("\n");
   const grants = stored?.over === key ? stored.grants : served;
   const config = trunk.audience_grants_source === "config";
@@ -119,14 +149,13 @@ export function RepoAudienceGrants({
   // An open confirm holds the list it previewed: nothing else changes it meanwhile.
   const locked = busy || saving || preview !== null;
 
-  /** One call that sends `next` as the whole list, its sent keys checked applied. */
-  const send = async (next: string[], opts: { dryRun?: boolean; previewSha256?: string } = {}) =>
-    requireApplied(
-      OP,
-      await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, opts),
-      ["audience_grants", ...(opts.dryRun ? ["dry_run"] : []), ...(opts.previewSha256 ? ["preview_sha256"] : [])],
-      { governance: true, labels: LABELS },
-    );
+  /** One call that sends `next` as the whole list; a server that did not apply it fails. */
+  const send = async (next: string[], opts: { dryRun?: boolean; previewSha256?: string } = {}) => {
+    const answer = await setCodeRepoAudienceGrants(trunk.org, trunk.namespace, next, opts).catch((e: unknown) => {
+      throw releaseBehind(e) ? new NotAppliedError(OP, SENT, APPLIED) : e;
+    });
+    return requireApplied(OP, answer, SENT, APPLIED);
+  };
 
   /** Shows `list`, the one the server holds, until the repositories are read again. */
   const show = (list: string[]) => setStored({ over: key, grants: list });
@@ -135,6 +164,7 @@ export function RepoAudienceGrants({
   const write = async (call: () => Promise<void>) => {
     setSaving(true);
     setError(null);
+    setMoved(null);
     try {
       await call();
     } catch (e) {
@@ -144,10 +174,15 @@ export function RepoAudienceGrants({
     }
   };
 
-  /** Stores `next`: a group added, or an entry removed. */
+  /** Stores `next`, the list shown with a group added or an entry removed. The server
+   *  replaces what it stores with `next` whatever the card read, so the answer's list before
+   *  the save says when another change had moved it, and what this save undid of it. */
   const save = (next: string[]) =>
     write(async () => {
-      show((await send(next)).audience_grants);
+      const answer = await send(next);
+      show(answer.audience_grants);
+      if (answer.audience_preview) throw new Error(PUBLIC_REMOVED_LINE);
+      setMoved(movedLine(grants, answer.previous_audience_grants, answer.audience_grants));
       toast("Saved the audience grants", "ok");
       setAdding("");
       onSaved();
@@ -249,6 +284,7 @@ export function RepoAudienceGrants({
         </div>
       )}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      {moved && <Alert role="status" state="warning" size="small" text={moved} />}
       {preview && (
         <section aria-label={PUBLIC_DRY_RUN_TITLE} className="space-y-1">
           <h3 className="m-0 text-sm font-medium">{PUBLIC_DRY_RUN_TITLE}</h3>

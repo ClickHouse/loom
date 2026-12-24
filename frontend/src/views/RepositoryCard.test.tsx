@@ -166,7 +166,7 @@ function actions() {
     onAddBranch: vi.fn(),
     onRefresh: vi.fn(),
     onRemove: vi.fn(),
-    onDocumentsChanged: vi.fn(),
+    onRepoOptionChanged: vi.fn(),
   };
   const record: RecordActionProps = {
     onOpen: vi.fn(),
@@ -1277,7 +1277,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       set_at: SAVED_AT,
     });
     await user.click(toggle());
-    await waitFor(() => expect(out.code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(out.code.onRepoOptionChanged).toHaveBeenCalledOnce());
     return { ...out, reread, toggle };
   }
 
@@ -1614,7 +1614,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     // attached-documents list says where the files went.
     expect(await within(section()).findByLabelText("Paths")).toHaveValue("docs/**/*.md\nREADME.md");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onRepoOptionChanged).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining("brings its Markdown files over as documents"),
       "ok",
@@ -1653,7 +1653,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
       "Not applied by this server: Excluded paths. Try again after the upgrade.",
     );
     expect(toast).not.toHaveBeenCalled();
-    expect(code.onDocumentsChanged).toHaveBeenCalledOnce();
+    expect(code.onRepoOptionChanged).toHaveBeenCalledOnce();
     expect(within(section()).getByRole("switch", { name: "Automatic anchors" })).not.toBeChecked();
     expect(within(section()).getByLabelText("Excluded paths")).toHaveValue(" docs/archive/** \n");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
@@ -1807,7 +1807,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledOnce());
     // The row says what was saved; then the option is turned off elsewhere.
     reread(ON);
     reread({ ...ON, enabled: false });
@@ -1824,7 +1824,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledOnce());
     // One process answers with the saved option; another still serves the status it cached before.
     reread(ON);
     reread(OFF);
@@ -1838,7 +1838,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Link template"));
     await user.paste(TEMPLATE);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledTimes(2));
     reread(OFF);
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
@@ -1851,7 +1851,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Paths"));
     await user.paste("README.md");
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledTimes(3));
     reread({ ...ON, link_template: TEMPLATE });
     expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
@@ -1958,7 +1958,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue("http://example.com/{path}");
     expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled();
-    expect(code.onDocumentsChanged).not.toHaveBeenCalled();
+    expect(code.onRepoOptionChanged).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Documents" })).toBeNull();
     // The next save clears the message while it runs.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
@@ -2007,7 +2007,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
     await user.click(toggle);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledOnce());
     // Save is disabled on the clean form and cannot hold the focus it had.
     expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
     expect(toggle).toHaveFocus();
@@ -2029,7 +2029,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const more = screen.getByRole("button", { name: "More actions for ClickHouse/ClickHouse" });
     more.focus();
     settle(stored({}));
-    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onRepoOptionChanged).toHaveBeenCalledOnce());
     await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
     expect(more).toHaveFocus();
   });

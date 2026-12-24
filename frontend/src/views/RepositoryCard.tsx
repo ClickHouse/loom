@@ -414,7 +414,7 @@ export interface CodeActions {
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
   /** The card stored a repository option (its Markdown files as documents, its PR decision
    *  switches, its audience grants): read the repositories again. */
-  onDocumentsChanged?: () => void;
+  onRepoOptionChanged?: () => void;
   /** The registered records the binding picks from, and the register dialog (absent when
    *  the deployment turned self-service off). */
   trackerSources?: TrackerSource[];
@@ -1070,9 +1070,8 @@ export const RepositoryCard = memo(function RepositoryCard({
               <FacetRow icon="users" label="Audience grants">
                 <RepoAudienceGrants
                   trunk={trunk}
-                  served={trunk.audience_grants}
                   busy={anyBusy}
-                  onSaved={() => code.onDocumentsChanged?.()}
+                  onSaved={() => code.onRepoOptionChanged?.()}
                 />
               </FacetRow>
             )}
@@ -1085,7 +1084,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                 prDecisions={prDecisions}
                 onPrDecisionsSaved={(answer) => {
                   setStoredSwitches(answer);
-                  code.onDocumentsChanged?.();
+                  code.onRepoOptionChanged?.();
                 }}
               />
             )}
@@ -1112,7 +1111,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                     onSaved={(answer) => {
                       // What the save replaced: the row, and the answer the card showed over it.
                       if (row) setStored({ answer, replaced: [...(stored?.replaced ?? []), row, documents] });
-                      code.onDocumentsChanged?.();
+                      code.onRepoOptionChanged?.();
                     }}
                   />
                 )}

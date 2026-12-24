@@ -12,3 +12,6 @@ export const PUBLIC_DRY_RUN_TITLE = "Make this readable outside the org?";
 export const PUBLIC_RESTRICTED_REASON = "Restricted content cannot be readable outside the org.";
 /** A public grant's confirm refused because what it rests on changed since its dry run. */
 export const PUBLIC_CHANGED_LINE = "Access changed since the dry run. Run it again.";
+/** Why a field that names a subject or a group takes no `public`: that grant has a dry run of
+ *  its own, behind `PUBLIC_GRANT_ACTION`. */
+export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`;

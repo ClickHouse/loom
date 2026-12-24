@@ -40,7 +40,7 @@ import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
 import { requireApplied, unknownToServer } from "../lib/notApplied";
-import { PUBLIC_CHANGED_LINE, PUBLIC_DRY_RUN_TITLE, PUBLIC_GRANT_ACTION } from "../lib/publicGrantWords";
+import { PUBLIC_CHANGED_LINE, PUBLIC_DRY_RUN_TITLE, PUBLIC_GRANT_ACTION, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/role";
 
 /** What Remove's confirm says: who still gets in once the grant here goes. Sign-in off serves
@@ -149,7 +149,7 @@ async function previewWithheld(
 /** How many rows of a place the confirm names: its estimate, a lower bound while one of the
  *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
  *  one row either way, and the sentence after it is singular too. */
-function rowsWords(p: Withheld["places"][number]): string {
+function rowsWords(p: Pick<Withheld["places"][number], "rows" | "counted">): string {
   const noun = p.rows === 1 ? "row" : "rows";
   if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
   return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
@@ -167,9 +167,6 @@ function withheldWords(w: Withheld | "unsupported" | null, name: string): string
   return lines.join("");
 }
 
-// The words a not-applied line names each request option of a public grant by.
-const PUBLIC_LABELS = { dry_run: "the dry run", preview_sha256: "the confirm" };
-
 /** What a public grant's dry run counts, one line each, with its places by title. A count
  *  this dashboard has no words for is shown by name. */
 export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
@@ -183,7 +180,7 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
       : "No source writes into it.",
     ...p.lapsed_withheld.map(
       (w) =>
-        `${rowsWords({ title: "", rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org.`,
+        `${rowsWords({ rows: w.rows, counted: w.counted !== false })} in ${title(w.namespace)} ${w.rows === 1 ? "stays" : "stay"} withheld from readers outside the org.`,
     ),
     ...(p.lapsed_withheld_truncated ? ["More places hold such rows than shown."] : []),
     ...(p.shadow_rows_withheld
@@ -217,7 +214,7 @@ function PublicGrant({
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState<{ hash: string; lines: string[]; counts: PublicGrantCounts } | null>(null);
   const id = { org, namespace };
-  const opts = { governance: true, labels: PUBLIC_LABELS };
+  const opts = { governance: true };
 
   const dryRun = async () => {
     const answer = requireApplied(
@@ -550,7 +547,7 @@ export function MembersDialog({
     if (!subj || busy === "__add__") return;
     // A grant to the public takes its dry run first, which its own control runs.
     if (isCollection && subj.toLowerCase() === "public") {
-      setErr(`To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`);
+      setErr(PUBLIC_TYPED);
       return;
     }
     setBusy("__add__");
