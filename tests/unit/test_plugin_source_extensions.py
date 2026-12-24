@@ -1,11 +1,13 @@
-"""The plugin's list of source extensions against the server's parsers.
+"""The plugin's lists of source extensions against the server's parsers.
 
 After a list of callers the plugin's `loom-code-note` hook names the changed source
 files the list does not hold (`SOURCE_EXTENSIONS`, lib/code-note.mjs), and with the
 person's consent sends them. A file the server only searches as text holds no call the
 index could have listed, so each extension names a language the server parses. A changed
 file whose calls the index lists and the plugin does not know is passed over in silence,
-so each extension of such a language is in the list.
+so each extension of such a language is in the list. The secret check of a file to send
+takes a bare word as a value in the shells and the Go templates (`BARE_WORDS_RE`,
+lib/loom-client.mjs), so it knows the extensions of both.
 """
 
 from __future__ import annotations
@@ -18,15 +20,18 @@ from server.code.domain.extract.lang_detect import LANG_BY_EXTENSION, SHELL_EXTE
 from server.code.domain.extract.overlay_sites import lists_calls
 from server.code.domain.extract.treesitter import _CPP_EXTS
 
-_NOTE = (
-    Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/lib/code-note.mjs"
-).read_text(encoding="utf-8")
+_LIB = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/lib"
+
+
+def _declared(file: str, pattern: str) -> str:
+    found = re.search(pattern, (_LIB / file).read_text(encoding="utf-8"), re.DOTALL)
+    assert found
+    return found[1]
 
 
 def _source_extensions() -> set[str]:
-    declared = re.search(r"SOURCE_EXTENSIONS = new Set\((.*?)\);", _NOTE, re.DOTALL)
-    assert declared
-    extensions = set(re.findall(r"\.[\w.]+(?=[ \"])", declared[1]))
+    declared = _declared("code-note.mjs", r"SOURCE_EXTENSIONS = new Set\((.*?)\);")
+    extensions = set(re.findall(r"\.[\w.]+(?=[ \"])", declared))
     assert {".py", ".ts", ".go", ".sh.in", ".proto"} <= extensions
     return extensions
 
@@ -42,5 +47,12 @@ def test_each_extension_whose_calls_the_index_lists_is_a_source_extension() -> N
         parsed, _ = parse_for_ingest(f"src/file{extension}", b"")
         return parsed is not None and lists_calls(parsed.lang)
 
-    known = LANG_BY_EXTENSION.keys() | SHELL_EXTENSIONS | _CPP_EXTS
+    # `.component.html` is a rule of `detect_by_extension`, in none of the tables
+    known = LANG_BY_EXTENSION.keys() | SHELL_EXTENSIONS | _CPP_EXTS | {".component.html"}
     assert sorted(filter(calls_listed, known - _source_extensions())) == []
+
+
+def test_the_secret_check_takes_a_bare_word_in_every_shell_and_go_template() -> None:
+    bare_words = re.compile(_declared("loom-client.mjs", r"BARE_WORDS_RE = /(.*?)/i;"), re.I)
+    templates = {e for e, lang in LANG_BY_EXTENSION.items() if lang == "gotemplate"}
+    assert sorted(e for e in SHELL_EXTENSIONS | templates if not bare_words.search(f"a{e}")) == []

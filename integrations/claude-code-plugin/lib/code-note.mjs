@@ -22,11 +22,12 @@ import { removeFile, sessionStatePath, tmpStatePath } from "./tmp-state.mjs";
 export const SOURCE_EXTENSIONS = new Set(
   (
     ".c .h .cc .cpp .cxx .hpp .hxx .inl .ipp .py .pyi .pyw .ipynb .js .jsx .mjs .cjs .ts .tsx .mts .cts " +
-    ".vue .svelte .astro .go .rs .java .kt .kts .cs .php .rb .rake .gemspec .swift .scala .sc .lua " +
-    ".jsonnet .libsonnet .tpl .tmpl .gotmpl .sh .sh.in .bash .bats .command .dash .ksh .mksh .tmux .tool .zsh .proto"
+    ".vue .svelte .astro .component.html .go .rs .java .kt .kts .cs .php .rb .rake .gemspec .swift .scala .sc " +
+    ".lua .jsonnet .libsonnet .tpl .tmpl .gotmpl .sh .sh.in .bash .bats .command .dash .ksh .mksh .tmux .tool .zsh " +
+    ".proto"
   ).split(" "),
 );
-const EXTENSION_RE = /\.(?:sh\.in|[^./]+)$/;
+const EXTENSION_RE = /\.(?:sh\.in|component\.html|[^./]+)$/;
 
 /** Whether the code index reads the calls of `p`, by its extension and the indexed prefixes. */
 export const isSource = (p, prefixes) =>

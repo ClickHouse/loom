@@ -267,6 +267,12 @@ test("source that names a secret without holding one is sent", () => {
   assert.equal(holds(notebook("import os\n", `token = "${value}"`), "a.ipynb"), true, "its quotes are escaped");
   assert.equal(holds(notebook('API_KEY = """\n', `    ${value}\n`, '"""'), "a.ipynb"), true);
   assert.equal(holds(notebook("token = read()\n", "password: str"), "a.ipynb"), false);
+  for (const text of [`local token = [[${value}]]`, `t["token"]=[==[\n${value}\n]==]`])
+    assert.equal(holds(text, "a.lua"), true, text);
+  assert.equal(holds("local token = [[]] .. read(index0001)", "a.lua"), false, "the literal ends at its brackets");
+  assert.equal(holds("local token = seen[ids[index0001]]", "a.lua"), false);
+  assert.equal(holds(`{ password: |||\n    ${value}\n  ||| }`, "a.libsonnet"), true);
+  assert.equal(holds("{ password: |||\n    ${secret2024}\n  ||| }", "a.jsonnet"), false);
 });
 
 const line = (rows, over = {}, about = {}) =>

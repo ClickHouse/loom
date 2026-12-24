@@ -627,13 +627,13 @@ generated from the same schemas.
 - **Structural ops answer with a verdict.** `code.impact`, `code.outline` (`verdict`)
   and `code.verify` (`index_verdict`) say why an empty walk is empty:
 
-  | Verdict             | Meaning                                                              | `abstain` |
-  | ------------------- | -------------------------------------------------------------------- | --------- |
-  | `no_indexed_paths`  | no path in the request declares anything (tests, data, config, docs) | false     |
-  | `no_seeds_in_hunks` | every hunk falls outside every function                              | false     |
-  | `no_static_callers` | the seeds resolved and nothing calls, inherits or overrides them     | false     |
-  | `not_covered`       | a source path the index does not hold                                | true      |
-  | `no_match`          | nothing resolved and the index cannot say why                        | true      |
+  | Verdict             | Meaning                                                                  | `abstain` |
+  | ------------------- | ------------------------------------------------------------------------ | --------- |
+  | `no_indexed_paths`  | no path in the request declares anything (tests, data, config, docs)     | false     |
+  | `no_seeds_in_hunks` | every hunk falls outside every function                                  | false     |
+  | `no_static_callers` | the seeds resolved and no static call, subclass or override reaches them | false     |
+  | `not_covered`       | a source path the index does not hold                                    | true      |
+  | `no_match`          | nothing resolved and the index cannot say why                            | true      |
 
   The first three are answers; no fallback grep is needed. `no_static_callers` does not mean
   unused: `registrations` on `code.symbol` and `code.callers` says whether a table, an event

@@ -1590,6 +1590,14 @@ const BARE_WORDS_RE = /\.(?:sh|sh\.in|bash|bats|command|dash|ksh|mksh|tmux|tool|
  *  so a quote in it is escaped. */
 const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, char) => char ?? "\n");
 
+/** `text` of the file at `path` with its literals in the quotes SECRET_LITERAL_RE reads, where
+ *  the format writes others: a notebook, Lua's `[[…]]`, a jsonnet text block. */
+function plainQuotes(text, path) {
+  if (/\.ipynb$/i.test(path)) return notebookText(text);
+  if (/\.lua$/i.test(path)) return text.replace(/\[=*\[/g, '"""').replace(/\]=*\]/g, '"');
+  return /\.(?:jsonnet|libsonnet)$/i.test(path) ? text.replace(/\|\|\|-?/g, '"""') : text;
+}
+
 /** Whether source `text`, the file at `path`, holds a secret: the shapes redactSecrets
  *  takes out, less what only looks like one in source. That removes a value it is unsure
  *  of (`token = read()`, `password: str`) and costs a word; here the whole file would be
@@ -1597,7 +1605,7 @@ const notebookText = (json) => json.replace(/\\(?:n(?:",\s*")?|(["\\]))/g, (_, c
  *  and a digit among them, that is no placeholder. Best effort, as redactSecrets is.
  *  sdk/testdata/secret_vectors.json holds the cases. */
 export function holdsSecret(text, { path = "", token = foundToken().token } = {}) {
-  const s = /\.ipynb$/i.test(path) ? notebookText(String(text ?? "")) : String(text ?? "");
+  const s = plainQuotes(String(text ?? ""), path);
   if (token && token.length >= 8 && s.includes(token)) return true;
   if (WHOLE_SECRET_RES.some((re) => s.search(re) >= 0) || redactJwts(s) !== s) return true;
   const values = (re) => [...s.matchAll(re)].map((m) => (m[2] ?? m[0].slice(m[1].length)).trim());

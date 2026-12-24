@@ -100,7 +100,8 @@ test("a list lacks no file that can hold no call the index reads", () => {
     text([], changed, callers({ prefixes: ["src/"] })),
     /^Loom: 1 file you changed is not in this list: src\/B\.TSX\./,
   );
-  assert.match(text([], { "run.sh.in": "edit", "a.c.in": "edit" }, callers()), /^Loom: 1 file .* list: run\.sh\.in\./);
+  const suffixes = { "run.sh.in": "edit", "a.c.in": "edit", "x.component.html": "edit", "index.html": "edit" };
+  assert.match(text([], suffixes, callers()), /^Loom: 2 files .* list: run\.sh\.in, x\.component\.html\./);
   // Changed on both sides to the same text: the index has it.
   assert.equal(text([], {}, callers({ mine: new Set(["src/same.py"]) })), "");
 });

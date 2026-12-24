@@ -3800,7 +3800,8 @@ A call you added since the indexed commit is not in a list of callers. So after
 `loom_code_callers`, `loom_code_callees` and `loom_code_impact` another line names the source
 files you changed that the list does not hold, every time (a `summary_only` answer and the
 refusal of an ambiguous name hold no list, and get no such line). It knows a source file by
-its extension, so it does not name a script without one, such as a `Rakefile`:
+its extension, so it does not name a script without one, such as a `Rakefile`, nor a template
+with a general one, such as a Helm chart's `templates/*.yaml`:
 
 ```text
 Loom: 2 files you changed are not in this list: src/c.py, src/d.py (new). Grep them for retry before you rely on it.

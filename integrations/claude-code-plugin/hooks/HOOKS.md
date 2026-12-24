@@ -1628,8 +1628,9 @@ in.
     changed source files under the indexed prefixes that the list does not
     name, each time: a call added in one of them is not in the index. A source
     file is known by its extension (`SOURCE_EXTENSIONS`), so a script without
-    one is left out, as a deleted file is. An answer without a list gets no
-    such line: a summary (`summary_only`) or an ambiguous name.
+    one and a templated `.yaml` manifest are left out, as a deleted file is. An
+    answer without a list gets no such line: a summary (`summary_only`) or an
+    ambiguous name.
   - once a session, that Loom cannot compare the checkout: git did not answer
     in time, over 20,000 files differ, the checkout does not hold the indexed
     commit and no hook asked the server what changed, or it lacks the commit
