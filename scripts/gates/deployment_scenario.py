@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed a Loom deployment with one of each kind of state, then check it is all still there.
+r"""Seed a Loom deployment with one of each kind of state, then check it is all still there.
 
 The same scenario runs before and after a change of the deployment: an upgrade, a move
 to other stores, a switch of memory authority or a merge of installations. `seed` writes
@@ -245,9 +245,11 @@ def seed(
     owner: str,
     volume: Volume = NO_VOLUME,
     label_from: str = "",
+    require_label: bool = False,
 ) -> dict[str, Any]:
     """Write one of each kind of state into every namespace, and `volume` more; with
-    `label_from`, a memory derived from that namespace into each other one; return what to
+    `label_from`, a memory derived from that namespace into each other one, which with
+    `require_label` must land in the derived shadow (`add_labelled`); return what to
     expect."""
     exp: dict[str, Any] = {"org": org, "tag": tag, "namespaces": {}}
     for ns in namespaces:
@@ -349,7 +351,7 @@ def seed(
             "volume": _seed_volume(api, base, agent, tag, ns, volume),
         }
         if label_from and label_from != ns:
-            add_labelled(api, exp, ns, label_from)
+            add_labelled(api, exp, ns, label_from, required=require_label)
     return exp
 
 
@@ -635,6 +637,11 @@ def main(argv: list[str] | None = None) -> int:
                 default="",
                 help="a seeded namespace: each other namespace takes a memory derived from it",
             )
+            s.add_argument(
+                "--require-label",
+                action="store_true",
+                help="fail unless the build stores that memory in the derived shadow",
+            )
         else:
             s.add_argument("--expect", action="append", required=True)
             s.add_argument("--rename", action="append", default=[], help="OLD=NEW")
@@ -647,15 +654,20 @@ def main(argv: list[str] | None = None) -> int:
     api = _api(args)
     _wait_ready(api)
     if args.cmd == "seed":
-        exp = seed(
-            api,
-            org=args.org,
-            tag=args.tag,
-            namespaces=args.namespaces or list(DEFAULT_NAMESPACES),
-            owner=args.owner_email,
-            volume=Volume(args.users, args.memories, args.documents),
-            label_from=args.label_from,
-        )
+        try:
+            exp = seed(
+                api,
+                org=args.org,
+                tag=args.tag,
+                namespaces=args.namespaces or list(DEFAULT_NAMESPACES),
+                owner=args.owner_email,
+                volume=Volume(args.users, args.memories, args.documents),
+                label_from=args.label_from,
+                require_label=args.require_label,
+            )
+        except Unlabelled as e:
+            print(f"seed: {e}", file=sys.stderr)
+            return 1
         with open(args.out, "w") as f:
             json.dump(exp, f, indent=2)
         print(f"wrote {args.out}")
@@ -666,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             add_labelled(api, exp, args.namespace, args.label_from, required=True)
         except Unlabelled as e:
-            print(f"label: {e}")
+            print(f"label: {e}", file=sys.stderr)
             return 1
         with open(args.expect, "w") as f:
             json.dump(exp, f, indent=2)

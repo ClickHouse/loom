@@ -2509,7 +2509,8 @@ class _Deployment(deployment_scenario.Api):
     search and other read answers. A memory written in a run that read another namespace
     is kept in its namespace's derived shadow, which a keyed read of the namespace reads
     and a listing or search does not, as for a reader who holds every namespace; with
-    `labels` off, as on a release without labels, it is kept in the namespace."""
+    `labels` off, as on a release without labels, it is kept in the namespace; with
+    `serve_shadow` off, a keyed read does not find it there."""
 
     def __init__(self) -> None:
         super().__init__("http://loom.test", "")
@@ -2520,6 +2521,7 @@ class _Deployment(deployment_scenario.Api):
         self.read_in_run: dict[str, set[tuple[str, str]]] = {}
         self.after: list[tuple[tuple[str, str], str, set[tuple[str, str]]]] = []
         self.labels = True
+        self.serve_shadow = True
         self._ids = itertools.count(1)
 
     def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
@@ -2548,7 +2550,8 @@ class _Deployment(deployment_scenario.Api):
             return {}
         if op in ("memory.get", "memory.history"):
             shadow = (key[0], f"{key[1]}~derived", *key[2:])
-            key = shadow if key not in self.memories and shadow in self.memories else key
+            if self.serve_shadow and key not in self.memories and shadow in self.memories:
+                key = shadow
             if key not in self.memories:
                 return {"found": False}
             row = self.memories[key]
@@ -2672,6 +2675,32 @@ def test_a_derived_memory_this_build_stores_unlabelled_fails_the_label_step() ->
     assert "labelled" not in expected["namespaces"]["notes"]
 
 
+def test_a_derived_memory_that_does_not_read_back_fails_the_label_step() -> None:
+    deployment, expected = _seeded(("team", "notes"))
+    deployment.serve_shadow = False
+    with pytest.raises(deployment_scenario.Unlabelled, match="labelled-a-0 .* does not read back"):
+        deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
+    assert "labelled" not in expected["namespaces"]["notes"]
+
+
+def test_a_seed_by_this_build_requires_its_derived_memory_in_the_shadow() -> None:
+    """A deployment serving this checkout with sign-in on is seeded with
+    `--require-label`: an unlabelled derived memory fails the seed, where the absorbs of
+    its orgs would otherwise carry no shadow while every check passed."""
+    deployment = _Deployment()
+    deployment.labels = False
+    with pytest.raises(deployment_scenario.Unlabelled, match=r"label \[\]"):
+        deployment_scenario.seed(
+            deployment,
+            org="acme",
+            tag="a",
+            namespaces=["team", "notes"],
+            owner="owner@example.com",
+            label_from="team",
+            require_label=True,
+        )
+
+
 def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2684,11 +2713,20 @@ def test_the_label_command_adds_the_derived_memory_to_the_expectation_file(
     assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 0
     [[key, _, names]] = json.loads(path.read_text())["namespaces"]["notes"]["labelled"]
     assert (key, names) == ("labelled-a-0", ["team"])
-    # A write the build stored unlabelled fails the step and leaves the file as it was.
+
+
+def test_the_label_command_refuses_a_memory_stored_unlabelled_and_keeps_the_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    deployment, expected = _seeded(("team", "notes"))
     deployment.labels = False
-    before = path.read_text()
+    monkeypatch.setattr(deployment_scenario, "_api", lambda args: deployment)
+    monkeypatch.setattr(deployment_scenario, "_wait_ready", lambda api: None)
+    path = tmp_path / "exp-a.json"
+    path.write_text(json.dumps(expected))
+    args = ["--url", "http://a", "--expect", str(path), "--namespace", "notes"]
     assert deployment_scenario.main(["label", *args, "--label-from", "team"]) == 1
-    assert path.read_text() == before
+    assert json.loads(path.read_text()) == expected
 
 
 def test_a_merged_source_holds_no_derived_memory() -> None:
@@ -2717,7 +2755,7 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     def scenario(mode: str, url: str, token: str, *args: str) -> None:
         ns, out = args[args.index("--namespace") + 1], Path(args[args.index("--out") + 1])
         label = args[args.index("--label-from") + 1] if "--label-from" in args else ""
-        ran.append((token, ns, label))
+        ran.append((token, ns, label + ("!" if "--require-label" in args else "")))
         out.write_text(json.dumps({"org": "acme", "tag": "a", "namespaces": {ns: {"n": ns}}}))
 
     monkeypatch.setattr(deployment_moves, "scenario", scenario)
@@ -2733,6 +2771,13 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     minted = iter(["third", "fourth"])
     deployment_moves.seed("http://a", lambda: next(minted), "--org", "acme", out=out, label=False)
     assert ran == [("third", "team", ""), ("fourth", "notes", "")]
+    # A deployment serving this checkout must store it in the shadow (`!`).
+    ran.clear()
+    minted = iter(["fifth", "sixth"])
+    deployment_moves.seed(
+        "http://a", lambda: next(minted), "--org", "acme", out=out, this_build=True
+    )
+    assert ran == [("fifth", "team", ""), ("sixth", "notes", "team!")]
 
 
 def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
