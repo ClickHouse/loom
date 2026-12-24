@@ -21,9 +21,11 @@ from typing import Any, Literal
 
 from server.core import label_scope
 from server.core.ch_params import fitting
+from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import (
+    MAX_DEDUP_CONFIRM_KEY,
     MemoryDedupCollapseInput,
     MemoryDedupCollapseOutput,
     MemoryDedupListInput,
@@ -321,19 +323,26 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
             )
             for d in row.dups
         ]
+        revision = ""
+        if (
+            whole
+            and canon
+            and 1 <= len(canon.memory_key) <= MAX_DEDUP_CONFIRM_KEY
+            and not canon.held
+            and not row.held
+            and row.dup_count == len(duplicates)
+        ):
+            # The list has no fixed order and a rewrite preserves the memory's id.
+            revision = sha256_value(
+                [canonical_id, canon.version, sorted((str(d[0]), int(d[4])) for d in row.dups)]
+            )
         clusters.append(
             _DedupCluster(
                 canonical_id=canonical_id,
                 canonical_key=canon.memory_key if canon else "",
                 canonical_agent=canon.agent if canon else "",
                 canonical_created_at=canon.created_at if canon else None,
-                bulk_reviewable=bool(
-                    whole
-                    and canon
-                    and not canon.held
-                    and not row.held
-                    and row.dup_count == len(duplicates)
-                ),
+                bulk_revision=revision,
                 dup_count=row.dup_count,
                 duplicates=duplicates,
             )

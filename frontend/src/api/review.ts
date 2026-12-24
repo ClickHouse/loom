@@ -123,7 +123,7 @@ export interface MemoryDuplicateCluster {
   canonical_agent: string;
   canonical_created_at?: string | null;
   /** Absent on servers that do not check the whole group for bulk review. */
-  bulk_reviewable?: boolean;
+  bulk_revision?: string;
   dup_count: number;
   duplicates: { memory_id: string; memory_key: string; agent: string; created_at?: string | null }[];
 }

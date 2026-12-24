@@ -57,7 +57,7 @@ class OrphanDuplicate:
 @dataclass(frozen=True, slots=True)
 class DuplicateCluster:
     """One canonical id and the duplicates naming it: each duplicate is
-    (memory_id, memory_key, agent, created_at)."""
+    (memory_id, memory_key, agent, created_at, version)."""
 
     canonical_id: str
     dup_count: int
@@ -81,6 +81,7 @@ class CanonicalRef:
     memory_key: str
     agent: str
     created_at: datetime | None
+    version: int
     held: bool
 
     @classmethod
@@ -89,6 +90,7 @@ class CanonicalRef:
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
             created_at=r.get("created_at"),
+            version=int(r["version"]),
             held=bool(r.get("held")),
         )
 
@@ -282,8 +284,8 @@ async def find_orphan_duplicates(
     return [OrphanDuplicate.from_row(r) for r in rows]
 
 
-# A group with a pinned, locked or sensitive member needs individual review.
-_HELD = "(pinned OR lock_mode != '' OR sensitivity = 'high')"
+# Promoting an expired copy would leave the group out of search.
+_HELD = "(pinned OR lock_mode != '' OR sensitivity = 'high' OR ifNull(expires_at <= now64(3), 0))"
 
 
 async def find_duplicate_clusters(
@@ -308,7 +310,7 @@ async def find_duplicate_clusters(
             duplicate_of AS canonical_id,
             count() AS dup_count,
             max({_HELD}) AS held,
-            groupArray(50)((memory_id, memory_key, agent, created_at)) AS dups
+            groupArray(50)((memory_id, memory_key, agent, created_at, version)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -339,7 +341,7 @@ async def canonical_refs(
     in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, agent, created_at,
+        SELECT toString(memory_id) AS mid, memory_key, agent, created_at, version,
                ({_HELD} OR status != 'active') AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}

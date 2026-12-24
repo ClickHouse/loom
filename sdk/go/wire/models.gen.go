@@ -8135,7 +8135,7 @@ type DedupCluster struct {
 	CanonicalKey       *string           `json:"canonical_key,omitempty"`
 	CanonicalAgent     *string           `json:"canonical_agent,omitempty"`
 	CanonicalCreatedAt Optional[string]  `json:"canonical_created_at,omitempty"`
-	BulkReviewable     *bool             `json:"bulk_reviewable,omitempty"`
+	BulkRevision       *string           `json:"bulk_revision,omitempty"`
 	DupCount           int64             `json:"dup_count"`
 	Duplicates         *[]DedupDuplicate `json:"duplicates,omitempty"`
 }

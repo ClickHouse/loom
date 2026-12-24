@@ -32,30 +32,9 @@ function plan(group: MemoryDuplicateCluster, policy: Policy) {
   return { group, keep, remove: members.filter((m) => m !== keep) };
 }
 
-// A refresh can return the same copies in a different order.
-function matchesPreview(before: MemoryDuplicateCluster, now: MemoryDuplicateCluster) {
-  return (
-    now.bulk_reviewable &&
-    now.canonical_key === before.canonical_key &&
-    now.canonical_agent === before.canonical_agent &&
-    now.canonical_created_at === before.canonical_created_at &&
-    now.dup_count === before.dup_count &&
-    now.duplicates.length === before.duplicates.length &&
-    before.duplicates.every((d) =>
-      now.duplicates.some(
-        (m) =>
-          m.memory_id === d.memory_id &&
-          m.memory_key === d.memory_key &&
-          m.agent === d.agent &&
-          m.created_at === d.created_at,
-      ),
-    )
-  );
-}
-
 export function DuplicateReview({
   scope,
-  groups,
+  groups: loaded,
   held,
   onDone,
 }: {
@@ -64,14 +43,17 @@ export function DuplicateReview({
   held: boolean;
   onDone: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  // A background refresh must never add a group to a pending confirmation.
+  const [preview, setPreview] = useState<MemoryDuplicateCluster[] | null>(null);
+  const open = preview !== null;
+  const groups = preview ?? loaded;
   const [policy, setPolicy] = useState<Policy>("canonical");
   const [excluded, setExcluded] = useState(new Set<string>());
   const [progress, setProgress] = useState<number | null>(null);
   const mounted = useMounted();
   const eligible = groups.filter(
     (g) =>
-      g.bulk_reviewable && g.canonical_id && g.canonical_key && g.dup_count > 0 && g.dup_count === g.duplicates.length,
+      g.bulk_revision && g.canonical_id && g.canonical_key && g.dup_count > 0 && g.dup_count === g.duplicates.length,
   );
   const plans = eligible.map((g) => plan(g, policy)).filter((p) => p !== null);
   const selected = plans.filter((p) => !excluded.has(p.group.canonical_id));
@@ -98,7 +80,7 @@ export function DuplicateReview({
     let firstError: unknown;
     const results = await inTurn(selected, 3, async ({ group, keep }) => {
       const now = current.get(group.canonical_id);
-      if (!now || !matchesPreview(group, now)) return false;
+      if (now?.bulk_revision !== group.bulk_revision || now?.dup_count !== group.dup_count) return false;
       try {
         // The other copies name the original. Promote its replacement only after
         // every sibling is gone, or a failed decision would orphan those siblings.
@@ -129,7 +111,7 @@ export function DuplicateReview({
       failed ? "error" : "ok",
     );
     setProgress(null);
-    setOpen(false);
+    setPreview(null);
     onDone();
   };
 
@@ -142,14 +124,14 @@ export function DuplicateReview({
         onClick={() => {
           setPolicy("canonical");
           setExcluded(new Set());
-          setOpen(true);
+          setPreview(loaded);
         }}
       >
         Review all duplicate memories
       </Button>
       <Modal
         open={open}
-        onOpenChange={(next) => !busy && setOpen(next)}
+        onOpenChange={(next) => !busy && !next && setPreview(null)}
         title="Review duplicate memories"
         initialFocus="dialog"
         className="max-w-[680px]"
@@ -171,8 +153,8 @@ export function DuplicateReview({
         />
         {plans.length < groups.length && (
           <p className="text-sm text-text-muted">
-            {groups.length - plans.length} left for individual review. These groups are incomplete, have a protected or
-            unavailable memory, or lack a clear winner.
+            {groups.length - plans.length} left for individual review. These groups are incomplete, include a protected,
+            expired or unavailable memory, or lack a clear winner.
           </p>
         )}
         <ul className="mt-4 max-h-[40vh] space-y-3 overflow-auto">
@@ -214,7 +196,7 @@ export function DuplicateReview({
           </p>
         )}
         <ModalFooter>
-          <Button htmlType="button" type="secondary" disabled={busy} onClick={() => setOpen(false)}>
+          <Button htmlType="button" type="secondary" disabled={busy} onClick={() => setPreview(null)}>
             Cancel
           </Button>
           <Button

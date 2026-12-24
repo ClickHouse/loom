@@ -403,7 +403,7 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     from server.memory.app.dedup import handle_memory_dedup_list
 
     readable = "00000000-0000-0000-0000-000000000002"
-    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1))
+    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1), 1)
     clusters = [
         dedup.DuplicateCluster(canonical_id=canonical, dup_count=1, dups=(dup,))
         for canonical in (MID, readable)
@@ -413,7 +413,10 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
         return clusters
 
     ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
-    ch.on("LIMIT 1 BY memory_id", [{"mid": readable, "memory_key": "canon", "agent": "bot"}])
+    ch.on(
+        "LIMIT 1 BY memory_id",
+        [{"mid": readable, "memory_key": "canon", "agent": "bot", "version": 1}],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     out = await handle_memory_dedup_list(MemoryDedupListInput(org=ORG, namespace=NS))
@@ -421,7 +424,7 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
         ("", "", 1),
         (readable, "canon", 1),
     ]
-    assert not any(c.bulk_reviewable for c in out.clusters)
+    assert not any(c.bulk_revision for c in out.clusters)
     statement, refs = ch.calls
     assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
     assert TESTS in refs.sql and refs.params["ids"] == [readable]

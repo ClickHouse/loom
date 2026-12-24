@@ -95463,8 +95463,8 @@ pub struct DedupCluster {
     pub canonical_agent: String,
     #[serde(default = "default_dedup_cluster_canonical_created_at")]
     pub canonical_created_at: Option<String>,
-    #[serde(default = "default_dedup_cluster_bulk_reviewable")]
-    pub bulk_reviewable: bool,
+    #[serde(default = "default_dedup_cluster_bulk_revision")]
+    pub bulk_revision: String,
     pub dup_count: Integer,
     #[serde(default = "default_dedup_cluster_duplicates")]
     pub duplicates: Vec<DedupDuplicate>,
@@ -164570,8 +164570,8 @@ fn default_dedup_cluster_canonical_agent() -> String {
 fn default_dedup_cluster_canonical_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_dedup_cluster_bulk_reviewable() -> bool {
-    serde_json::from_str("false").expect("schema default")
+fn default_dedup_cluster_bulk_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_dedup_duplicate_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

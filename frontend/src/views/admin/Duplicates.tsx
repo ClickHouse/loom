@@ -20,6 +20,7 @@ import { errorLine } from "../../lib/errorWords";
 import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
 import { useIdentity } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
+import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useMemoryById } from "../../lib/useMemoryById";
@@ -99,6 +100,13 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
     listMemoryDuplicates(scope, { signal }).then((r) => r.clusters ?? []),
   );
   const section = useRef<HTMLElement>(null);
+  const copies = () => Array.from(section.current?.querySelectorAll<HTMLElement>("[data-copy-id]") ?? []);
+  const markShown = useLastPageFocus({
+    loading: list.busy,
+    more: visible < (list.rows?.length ?? 0),
+    rows: () => copies().map((el) => [el.dataset.copyId ?? "", el]),
+    fallback: () => section.current,
+  });
   const settled = () => {
     // The row that was decided unmounts; focus goes to the section.
     section.current?.focus();
@@ -131,7 +139,14 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
             ))}
           </ul>
           {visible < list.rows.length && (
-            <Button htmlType="button" type="secondary" onClick={() => setVisible((n) => n + 5)}>
+            <Button
+              htmlType="button"
+              type="secondary"
+              onClick={() => {
+                markShown(copies().map((el) => el.dataset.copyId ?? ""));
+                setVisible((n) => n + 5);
+              }}
+            >
               Show more groups ({visible} of {list.rows.length})
             </Button>
           )}
@@ -164,7 +179,7 @@ function MemoryCluster({
   // The canonical was deleted: its duplicates point at nothing and no pair can be settled.
   if (!cluster.canonical_key) {
     return (
-      <li>
+      <li tabIndex={-1} data-copy-id={cluster.duplicates[0]?.memory_id}>
         <Panel>
           <p className="text-sm">
             {cluster.dup_count} duplicate{cluster.dup_count === 1 ? "" : "s"} of{" "}
@@ -256,6 +271,7 @@ function DuplicateRow({
       <div className="flex items-center gap-2">
         <button
           ref={key}
+          data-copy-id={d.memory_id}
           type="button"
           aria-expanded={comparing}
           aria-controls={comparing ? texts : undefined}

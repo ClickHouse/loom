@@ -17,8 +17,11 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("key", "eligible"), [("k" * 256, True), ("k" * 257, False)])
 async def test_memory_dedup_list_enriches_with_canonical(
     monkeypatch: pytest.MonkeyPatch,
+    key: str,
+    eligible: bool,
 ) -> None:
     from server.core import ch as ch_module
     from server.memory import store as memory_repo
@@ -31,8 +34,8 @@ async def test_memory_dedup_list_enriches_with_canonical(
                 canonical_id="canon-uuid-1",
                 dup_count=2,
                 dups=(
-                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18)),
-                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18)),
+                    ("dup-uuid-A", "key_A", "agent-1", datetime(2026, 5, 18), 1),
+                    ("dup-uuid-B", "key_B", "agent-2", datetime(2026, 5, 18), 1),
                 ),
             ),
             DuplicateCluster(canonical_id="gone", dup_count=1, dups=()),
@@ -43,8 +46,9 @@ async def test_memory_dedup_list_enriches_with_canonical(
         [
             {
                 "mid": "canon-uuid-1",
-                "memory_key": "canonical_key",
+                "memory_key": key,
                 "agent": "canonical-agent",
+                "version": 1,
                 "created_at": datetime(2026, 5, 17),
             }
         ],
@@ -60,15 +64,15 @@ async def test_memory_dedup_list_enriches_with_canonical(
     )
     assert len(out.clusters) == 2
     assert out.clusters[1].canonical_key == ""
-    assert not out.clusters[1].bulk_reviewable
-    assert out.clusters[0].bulk_reviewable
+    assert not out.clusters[1].bulk_revision
+    assert bool(out.clusters[0].bulk_revision) is eligible
     (read,) = ch.calls
     assert set(read.params["ids"]) == {"canon-uuid-1", "gone"}
     assert "value" not in read.sql
     assert out.clusters[0].canonical_created_at == datetime(2026, 5, 17)
     c = out.clusters[0]
     assert c.canonical_id == "canon-uuid-1"
-    assert c.canonical_key == "canonical_key"
+    assert c.canonical_key == key
     assert c.canonical_agent == "canonical-agent"
     assert c.dup_count == 2
     assert [d.memory_key for d in c.duplicates] == ["key_A", "key_B"]

@@ -927,10 +927,11 @@ duplicate's slot, `memory.list` skips duplicates, and `memory.get` names the can
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. Keep the canonical memory or choose the newest by first write time
 (`canonical_created_at` and each copy's `created_at`). The latter leaves ties and missing
-times for individual review. Only groups marked `bulk_reviewable` can be selected.
-These have an active canonical, every copy listed and no pinned, locked or sensitive member.
+times for individual review. Only groups with a `bulk_revision` can be selected.
+These have an active canonical with a key the resolver accepts, every copy listed and
+no expired, pinned, locked or sensitive member.
 The preview names each memory to keep and delete. After confirmation, the dashboard
-checks the members and eligibility again and skips changed groups. It settles each pair
+checks each member’s version and eligibility again and skips changed groups. It settles each pair
 with `memory.dedup_resolve`, replacing the canonical last. A failure
 stops that group. Earlier decisions stand. Documents and model-assisted merges are separate.
 

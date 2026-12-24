@@ -33627,7 +33627,7 @@ class DedupCluster(TypedDict, total=False):
     canonical_key: NotRequired[str]
     canonical_agent: NotRequired[str]
     canonical_created_at: NotRequired[Optional[str]]
-    bulk_reviewable: NotRequired[bool]
+    bulk_revision: NotRequired[str]
     dup_count: Required[int]
     duplicates: NotRequired[list["DedupDuplicate"]]
 

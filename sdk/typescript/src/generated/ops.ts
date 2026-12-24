@@ -18203,7 +18203,7 @@ export interface DedupCluster {
   canonical_key?: string;
   canonical_agent?: string;
   canonical_created_at?: string | null;
-  bulk_reviewable?: boolean;
+  bulk_revision?: string;
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }

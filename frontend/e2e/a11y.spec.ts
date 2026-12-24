@@ -118,7 +118,7 @@ for (const width of [1400, 375]) {
             clusters: [
               {
                 canonical_id: "mem-canonical",
-                bulk_reviewable: true,
+                bulk_revision: "before",
                 canonical_key: "profile/home_city",
                 canonical_agent: "claude-code",
                 dup_count: 1,
