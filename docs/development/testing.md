@@ -430,7 +430,11 @@ version alone does not prove that the head is unchanged.
 Admission tests cover the derived effects too. A definite refusal before a memory send
 leaves its search documents and existing search data unchanged. Test known commits and
 uncertain sends separately: privacy cleanup and lease retention depend on whether a send
-may have committed. Preserve the original backend exception, including cancellation.
+may have committed. Preserve the original backend exception, including cancellation. A
+memory write that fails with no ClickHouse attempt counted (`ch.write_attempts`)
+releases its fences, so a fake client that models an uncertain send raises inside
+`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as the real
+client does.
 
 Pause fence release after the database acknowledges a write, then cancel the caller or
 fail the release. Verify that every owed audit receipt, announcement and privacy cleanup

@@ -210,6 +210,19 @@ def refused_a_row(e: BaseException) -> bool:
     return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
 
 
+# The server's access checks, which it makes before a statement reads or writes its first
+# block: 164 READONLY, 497 ACCESS_DENIED, 516 AUTHENTICATION_FAILED
+_ACCESS_REFUSAL_CODES = frozenset({164, 497, 516})
+
+
+def refused_before_it_ran(e: BaseException) -> bool:
+    """ClickHouse refused the statement at an access check (a missing grant, a read-only
+    user, a sign-in it does not accept), which it makes before the statement's first
+    block: the statement wrote nothing and none of it runs on. It is the answer to one
+    attempt, and says nothing of an attempt sent before it."""
+    return isinstance(e, DatabaseError) and error_code(e) in _ACCESS_REFUSAL_CODES
+
+
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
 _ERROR_NAME = re.compile(r"\(([A-Z][A-Z0-9_]*)\) \(version ")
 
@@ -324,5 +337,6 @@ __all__ = [
     "is_transient_network_error",
     "no_answer",
     "refused_a_row",
+    "refused_before_it_ran",
     "store_wide",
 ]

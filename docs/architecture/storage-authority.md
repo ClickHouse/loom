@@ -1197,14 +1197,25 @@ claim is held back, due again in 0.2 s.
 With ClickHouse alone, a fenced send treats any error after it passed its refusal fences (a
 timeout, a late start, a ClickHouse refusal, even a refusal known to precede the send) as
 one that may have started the insert, so it leaves its fences to expire, about 142 s at the
-defaults, and logs the error that left it uncertain. A write that meets a stripe left to
-expire takes another stripe of that scope. A deletion of that scope that meets one waits for
-it as for a write in flight until the stripe has gone unrenewed past its holder's block
-deadline, about a minute at the defaults. From then the deletion releases what it holds, so
-writes are not held back meanwhile; when the stripe expires within its wait it waits for
-that and takes everything again, and otherwise a forget answers 503 with `retry_after_s` and
-an erasure step fails without spending one of the saga's attempts. Under Postgres no send
-takes these fences ([content deliveries](#content-deliveries)).
+defaults, and logs the error that left it uncertain. A memory version write
+(`write_fence.checked_write`) releases them at once when no insert of it can still land. It
+counts every attempt of its inserts and statements, reads aside (`ch.write_attempts`): a
+retry's, a resend's, and each send of a batch that the driver makes again by itself after a
+peer close. It releases when it failed with none started, or with each one answered by a
+ClickHouse access refusal (497 `ACCESS_DENIED`, 164 `READONLY`, 516
+`AUTHENTICATION_FAILED`), which ClickHouse raises before a statement's first block. An
+attempt that ended any other way keeps the fences, whatever a later attempt was answered: an
+access refusal that answers a resend, or a reconnect, says nothing of an earlier send that
+got no answer. The process's carry acknowledgement (`loom.carry_acks`), which a write renews
+first when it finds it stale, is not counted: it is no send of the write's rows. A write
+that meets a stripe left to expire takes another stripe of that scope. A deletion of that
+scope that meets one waits for it as for a write in flight until the stripe has gone
+unrenewed past its holder's block deadline, about a minute at the defaults. From then the
+deletion releases what it holds, so writes are not held back meanwhile; when the stripe
+expires within its wait it waits for that and takes everything again, and otherwise a forget
+answers 503 with `retry_after_s` and an erasure step fails without spending one of the
+saga's attempts. Under Postgres no send takes these fences
+([content deliveries](#content-deliveries)).
 
 A publication lane's send takes no fence. Its memory rows, search documents and old
 vectors' retirement are a delivery's sends (`refusals.publication(delivered=True)`): each
@@ -1293,6 +1304,10 @@ a line tells:
   deletion released everything, slept until it expired, which `slept_s` counts, and took
   everything again. An earlier send's `fences left to expire` line names `<id>` and why,
   or a process that stopped left it, which logs no line.
+- No `fences left to expire` line follows a memory write that sent nothing, or whose every
+  attempt ClickHouse refused for access, such as a write by a user without the `INSERT`
+  grant on `loom.memory`. That write answers 500 `INTERNAL_ERROR` and holds no fence, so
+  the next write of its key is not held back, and lands once the grant is restored.
 
 A `memory.set` answers at its commit, before its publication, unless it states relations,
 writes a `high` row, or writes a profile section or over one; a revision answers there too.

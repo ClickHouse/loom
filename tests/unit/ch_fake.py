@@ -17,7 +17,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -70,6 +70,16 @@ def chdb_error(message: str, code: int = 395) -> DatabaseError:
     Lite): the engine's `Code: <n>. DB::Exception: <message>`, with no driver prefix
     (`chdb_backend.ChdbBackend._wrap_exception`, which needs chdb-core to import)."""
     return DatabaseError(f"Code: {code}. DB::Exception: {message}", code=code)
+
+
+def write_attempt() -> AbstractContextManager[None]:
+    """One attempt of a write, counted as the real client counts each of its own
+    (`ch.write_attempts`). A fake client that models a send whose outcome is unknown
+    raises inside it: a memory write that fails with no attempt counted releases its
+    fences, as one that sent nothing."""
+    from server.core import ch
+
+    return ch._counted_attempt("write")
 
 
 @dataclass(frozen=True)

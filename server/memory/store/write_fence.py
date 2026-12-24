@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from server.core import lease_writes
-from server.core.ch import write_limit_s
+from server.core.ch import write_attempts, write_limit_s
 from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
@@ -49,6 +49,11 @@ async def checked_write(
 
     A failed send retains its Keeper holders until all admitted inserts expire;
     an old process cannot send an insert after another holder starts its check.
+    A write that fails with nothing sent, or with every attempt it sent refused by
+    ClickHouse before the statement ran (`ch.write_attempts`), has no insert that can
+    still land, and releases them at once. The count is read when the body fails, so it
+    holds for a body that awaits each statement it sends and starts no task, as the one
+    caller's does (`insert_memory_versions`, one insert).
     An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
@@ -99,7 +104,18 @@ async def checked_write(
                 raise AdmissionContendedError("the memory changed while it was read")
         await refusals.check_clickhouse(ch, rows)
         mark(True)
-        if refuse_values:
-            await refusals.record_clickhouse(ch, rows)
-        yield
+        with write_attempts() as attempts:
+            try:
+                if refuse_values:
+                    await refusals.record_clickhouse(ch, rows)
+                yield
+            except BaseException:
+                # Counted per attempt: the error that ends the write is not proof, since
+                # it can answer a resend, or a reconnect, after a send that got no answer.
+                # No attempt starts after this reading: the refusal record above and the
+                # one insert of `insert_memory_versions` are each awaited, and neither
+                # starts a task.
+                if attempts.none_may_land():
+                    mark(False)
+                raise
         mark(False)
