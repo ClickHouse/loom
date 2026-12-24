@@ -235,7 +235,8 @@ CAPTURE_TIMEOUT_S = 300.0
 HEALTH_TIMEOUT_S = 10.0
 DEFERRED_POLL_S = 2.0
 DEFERRED_WAIT_S = 900.0
-# How long a read of a namespace's ledger waits for every capture's row, and between reads:
+# How long the reads of a namespace's ledger go on for every capture's row (a read that
+# starts before then runs to its answer), and the pause between reads:
 # the server's event queue writes a row within a fraction of a second of its request or
 # worker pass ending, so two reads this far apart that agree hold every row.
 LEDGER_WAIT_S = 10.0
@@ -1555,31 +1556,34 @@ def ledger_of(summary: Mapping[str, Any], captures: int, replays: int) -> Ledger
     )
 
 
+def ledger_request(scope: Mapping[str, str], since: date, group_by: str) -> dict[str, Any]:
+    """The cost.summary body that reads the namespace of `scope` by `group_by`, from a day
+    before the UTC day `since` to a day after today: the server dates each row by its own
+    clock, and the namespace is the run's alone."""
+    return {
+        "org": scope["org"],
+        "namespace": scope["namespace"],
+        "from_date": (since - timedelta(days=1)).isoformat(),
+        "to_date": (utc_today() + timedelta(days=1)).isoformat(),
+        "group_by": [group_by],
+        "include_cache": False,
+    }
+
+
 async def read_ledger(
     post: Post, scope: Mapping[str, str], since: date, captures: int, replays: int
 ) -> tuple[Ledger | None, str]:
     """What the ledger booked to the namespace of `scope` since the UTC day `since`, once it
     holds every row (`ledger_of`) and a second read LEDGER_POLL_S later agrees: a worker books
     a failed attempt too, so a batch's last attempt may still be on its way when the counts
-    are met. Past LEDGER_WAIT_S the last read that held every row is taken as it is.
-    (None, why) when no read held them, `why` the last read's refusal when it was refused."""
+    are met. Once a read ends past LEDGER_WAIT_S the last read that held every row is taken
+    as it is; (None, why) when no read held them, `why` the last read's refusal when it was
+    refused."""
     deadline = time.monotonic() + LEDGER_WAIT_S
     last: Ledger | None = None
     while True:
         try:
-            summary = await post(
-                "/v1/cost.summary",
-                {
-                    "org": scope["org"],
-                    "namespace": scope["namespace"],
-                    # A day either side: the server dates each row by its own clock, and
-                    # the namespace is the run's alone.
-                    "from_date": (since - timedelta(days=1)).isoformat(),
-                    "to_date": (utc_today() + timedelta(days=1)).isoformat(),
-                    "group_by": ["operation"],
-                    "include_cache": False,
-                },
-            )
+            summary = await post("/v1/cost.summary", ledger_request(scope, since, "operation"))
         except (httpx.HTTPError, ValueError) as e:
             # A refused read, such as a roll-up refresh's 503, is a ledger not read yet.
             ledger, why = None, _error_text(e)
@@ -2130,17 +2134,7 @@ async def preflight_ledger(
     if not ledger.unpriced_ops:
         return ledger
     try:
-        by_model = await post(
-            "/v1/cost.summary",
-            {
-                "org": scope["org"],
-                "namespace": scope["namespace"],
-                "from_date": (since - timedelta(days=1)).isoformat(),
-                "to_date": (utc_today() + timedelta(days=1)).isoformat(),
-                "group_by": ["model"],
-                "include_cache": False,
-            },
-        )
+        by_model = await post("/v1/cost.summary", ledger_request(scope, since, "model"))
     except (httpx.HTTPError, ValueError) as e:
         raise SetupError(MSG_NO_MODELS.format(answer=_error_text(e))) from e
     unpriced = sorted(

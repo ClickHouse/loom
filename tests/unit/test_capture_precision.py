@@ -2496,16 +2496,21 @@ async def test_a_case_ledger_not_read_keeps_its_replies_price(
     book: Callable[[str, list[dict[str, Any]]], Any],
 ) -> None:
     """A case whose ledger read is refused, or whose ledger holds a failed row in place of
-    a capture's, keeps its replies' price, and the run goes on. Fails when the refusal
-    withholds the run's paid work, or the failed row stands for a capture's."""
+    a capture's, keeps its replies' price, scaled by the preflight's ledger figure over its
+    reply's price, and the run goes on. Fails when the refusal withholds the run's paid
+    work, the failed row stands for a capture's, or the preflight does not set the scale."""
     monkeypatch.setattr(cp, "LEDGER_WAIT_S", 0.0)
     server = StubServer()
+    # The preflight's ledger books ten times its reply's price: a dear verifier.
     server.book = lambda namespace, replies: (
-        booked(namespace, replies) if "preflight" in namespace else book(namespace, replies)
+        ledger_reply(len(replies), usd=10 * CAPTURE_USD * len(replies))
+        if "preflight" in namespace
+        else book(namespace, replies)
     )
     assert await run_live(tmp_path, server, "--repeats", "1") == cp.EXIT_MISS  # nothing stored
     cost = _cost_line(capsys.readouterr().out)
-    assert f"~${8 * CAPTURE_USD:.2f} of $6.00" in cost
+    # The preflight and 7 replies, each at 10 x CAPTURE_USD.
+    assert f"~${80 * CAPTURE_USD:.2f} of $6.00" in cost
     assert cost.endswith("(5 namespaces priced from their replies, not the ledger)")
 
 
