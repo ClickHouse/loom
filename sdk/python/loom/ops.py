@@ -26777,6 +26777,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -26808,6 +26809,14 @@ class KnowledgeSourceRepository(TypedDict, total=False):
     id: NotRequired[int]
     private: NotRequired[bool]
     installed: NotRequired[bool]
+
+
+class KnowledgeSourceCheck(TypedDict, total=False):
+    "One line of a check's checklist, in the order the check ran its steps."
+
+    name: Required[str]
+    outcome: Required[Literal["passed", "refused", "attention"]]
+    detail: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -26867,6 +26876,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
     repositories: NotRequired[list["KnowledgeSourceRepository"]]
+    checks: NotRequired[list["KnowledgeSourceCheck"]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):

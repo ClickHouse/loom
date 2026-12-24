@@ -67366,6 +67366,26 @@ pub struct KnowledgeSourceRepository {
     pub installed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceCheckOutcome {
+    #[serde(rename = "passed")]
+    Passed,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "attention")]
+    Attention,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceCheck {
+    pub name: String,
+    pub outcome: KnowledgeSourceCheckOutcome,
+    #[serde(default = "default_knowledge_source_check_detail")]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceProbe {
@@ -67389,6 +67409,8 @@ pub struct KnowledgeSourceProbe {
     pub users: Option<Integer>,
     #[serde(default = "default_knowledge_source_probe_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
+    #[serde(default = "default_knowledge_source_probe_checks")]
+    pub checks: Vec<KnowledgeSourceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69842,6 +69864,8 @@ pub struct KnowledgeSourceCheckOutput {
     pub users: Option<Integer>,
     #[serde(default = "default_knowledge_source_check_output_repositories")]
     pub repositories: Vec<KnowledgeSourceRepository>,
+    #[serde(default = "default_knowledge_source_check_output_checks")]
+    pub checks: Vec<KnowledgeSourceCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157883,8 +157907,14 @@ fn default_knowledge_source_repository_installed() -> bool {
 fn default_knowledge_source_probe_repositories() -> Vec<KnowledgeSourceRepository> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_check_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_probe_checks() -> Vec<KnowledgeSourceCheck> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_source_add_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_add_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -158002,6 +158032,9 @@ fn default_knowledge_source_check_output_users() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_check_output_repositories() -> Vec<KnowledgeSourceRepository> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_check_output_checks() -> Vec<KnowledgeSourceCheck> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
@@ -159562,7 +159595,7 @@ fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourc
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_rotate_output_rotated_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -159727,7 +159760,7 @@ fn default_knowledge_source_update_output_author_tag_types() -> Option<Vec<Strin
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
-    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[]}").expect("schema default")
+    serde_json::from_str("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\",\"users\":null,\"repositories\":[],\"checks\":[]}").expect("schema default")
 }
 fn default_knowledge_source_update_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")

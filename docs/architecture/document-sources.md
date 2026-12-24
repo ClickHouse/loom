@@ -4328,6 +4328,20 @@ installation of a GitHub App that the deployment's operator creates and installs
   that is no rate limit) or answers moved refuses an add `SOURCE_UNREACHABLE` with
   reason `repository_unreadable`, naming each such repository in `repositories`; a check
   answers `reachable: false`.
+- **The checklist.** A probe answers one line for each step it ran, in order, in the
+  probe's `checks` on a dry run, an add and a check: `credential` (the App's key signs
+  and the installation answers), `permissions` (each one the installation holds),
+  `repositories` (how many answer), `private_repositories` (none private, `Attested`,
+  or `attention` naming each private one no attestation covers), `issues` (how many the
+  sample's first page listed) and `mode`, the mode the source reads at as its kind's
+  proven words and its terms allow, `index` for a read-only installation. Each line is
+  `passed`, `refused` or `attention` with a short detail that names no key, token,
+  title or issue text. A refusal carries the lines it reached in its `detail.checks`,
+  ending at the refused one: `permissions` for `permission_refused`, `repositories` for
+  `repository_unreadable`, `private_repositories` for `private_not_attested` (an add or
+  update without the attestation, where a dry run answers `attention`), and
+  `credential` for a credential in another form or one GitHub refuses. A check answers
+  the reached lines with `reachable: false`.
 - **Documents.** Each issue, pull requests left out, is one `issue_thread` document at
   `github://<owner>/<repo>/issues/<number>`, titled `#<number> <title>` and linked to the
   issue's page, with its comments as turns (`kinds.issues.compose_issue`). Its
@@ -4448,8 +4462,9 @@ installation of a GitHub App that the deployment's operator creates and installs
     is no evidence: each repository it did not name is looked up, and no withdrawal is
     counted. The probe asks each page once, so a check never waits on the retries.
 - **Per-repository state.** The sync state's `github_repositories` holds, by
-  repository, its id, status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`),
-  reason, the end of a rate limit's pause, the start of its last listing that reached its
+  repository, its id, whether it was private when a turn last found it (`private`), its
+  status (`ok`, `no_access`, `rate_limited` or `withdrawn_pending`), reason, the end of
+  a rate limit's pause, the start of its last listing that reached its
   end (`listed_at`, which `synced_at` reads for each copy), its stamp, its full listing's
   cursor, phase (`list`, then `sweep`) and start (`full_started_at`), the start of its
   last one that reached its end (`full_listed_at`), its sweep's cursor (`swept_after`),
@@ -4536,6 +4551,29 @@ installation of a GitHub App that the deployment's operator creates and installs
   (`reset_at`); no other status is set and no lookup retires anything. A turn during the
   pause is refused at its first draw of the paused class, and after it each repository
   resumes from its stamp, its full listing's cursor or its sweep's.
+- **A live read.** `knowledge.get` with `fresh` reads a cited issue's own lookup now
+  through the source's installation (`read_item_github.read_github_item`), its redirect
+  never followed. The address must name an issue of one of the source's repositories,
+  and the sync state must hold GitHub's id of that repository and show it readable as a
+  turn reads it, public as its last turn found it (an entry left `private_unattested`
+  is not) or private under a statement that covers its id, before any request goes
+  out. An address outside them, a repository no
+  turn has listed and a private one no statement covers read `no_access` with nothing
+  sent: the credential reads nothing past what a turn reads, and the id is what tells a
+  transfer (`moved`) from a rename of its own repository (`unknown`). A present issue
+  answers its state, `#<number> <title>`, its link and its revision as the turn stamps
+  the copy, ignore lists' digest included, so an unchanged issue reads unchanged; its
+  text (body and comments composed as a turn composes them) is read only when asked for
+  and when the issue's revision differs from the copy's. A 404 or 410 reads `gone` and a transfer
+  `moved`, which ask the source's sync to run; only the sync's own lookup retires a
+  copy. A 403 that is no rate limit reads `no_access`. A rate limit answers
+  `fresh_unavailable: rate_limited`; a refused credential, an installation that holds
+  more than reads and any other failure answer `unavailable`, and the copy is served as
+  stored. A read costs the lookup, and the comment query when the text is read; the
+  installation's token is minted at most once every 30 minutes for each org and
+  credential in a process and kept only in its memory, and a refused credential drops
+  it, so the next read mints the token again and checks the permissions again. Nothing
+  is written. A build with no `github` reader answers `no_binding`.
 - **Private repositories.** A private repository's audience is its collaborators, which a
   namespace's readers are not, so it is read only on a person's statement that they are
   its intended audience: the person-only kind option `private_repositories_attested`. An

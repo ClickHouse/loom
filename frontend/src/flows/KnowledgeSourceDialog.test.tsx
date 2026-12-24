@@ -779,7 +779,7 @@ describe("AddSourceDialog's kinds", () => {
     const kinds = within(screen.getByRole("radiogroup", { name: "Kind" }))
       .getAllByRole("radio")
       .map((r) => r.getAttribute("aria-label"));
-    expect(kinds).toEqual(["Google Drive", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
+    expect(kinds).toEqual(["Google Drive", "GitHub issues", "Linear", "Notion", "Zoom transcripts", "Slack channels"]);
     expect(screen.getByRole("radio", { name: "Google Drive" })).toHaveAttribute("aria-checked", "true");
   });
 
