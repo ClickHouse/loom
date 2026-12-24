@@ -183,7 +183,14 @@ for (const width of [1400, 375]) {
     await check();
     await visit("curator");
     await expect(page.getByText("Schedule off")).toBeVisible();
-    await expect(button("Copy team review command")).toBeVisible();
+    const copy = button("Copy team review command");
+    await expect(copy).toBeVisible();
+    // The copy button can wrap below the command. It must stay in the same row container.
+    const command = page.locator("code").filter({ hasText: "loom curator run" });
+    const row = await command.locator("..").boundingBox();
+    const box = await copy.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(row!.y);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(row!.y + row!.height);
     await expect(button("hint:current")).toHaveCount(0);
     await check();
     await button("Out of date (1)").press("Enter");
