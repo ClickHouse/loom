@@ -699,6 +699,36 @@ def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
     )
 
 
+def test_review_verifies_only_the_selected_writer_when_the_agent_is_blank(
+    control_plane_url: str, mint_test_token
+) -> None:
+    team = _Team(control_plane_url, mint_test_token, "steward-blank")
+    key = "policy/returns"
+    for agent, days in (("-", 14), ("", 30)):
+        team.call(
+            "memory.set", agent=agent, memory_key=key, value=f"Returns close after {days} days."
+        )
+    team.grant("ana@example.com")
+    target = {"target_kind": "memory", "target_key": key, "agent": ""}
+    team.call("stewardship.assign", **target, steward="ana@example.com", review_every_days=90)
+    before = team.call("memory.get", agent="-", memory_key=key)
+    selected = team.call("memory.get", agent="", memory_key=key)
+    team.call(
+        "stewardship.review",
+        team.person("ana@example.com"),
+        **target,
+        result="confirmed",
+        if_match_sha256=selected["content_sha256"],
+    )
+    attested = team.call("memory.get", agent="", memory_key=key)
+    untouched = team.call("memory.get", agent="-", memory_key=key)
+    assert attested["verified_by"] == "human:ana@example.com"
+    review = team.call("stewardship.get", **target)["item"]["last_review"]
+    assert review["target_version_text"] == attested["version_text"]
+    assert untouched["version_text"] == before["version_text"]
+    assert untouched["verification"] == "none"
+
+
 def test_review_round_trip_and_an_edit_outdates_it(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:

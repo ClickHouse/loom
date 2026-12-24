@@ -857,17 +857,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "human | process | stale | none."
     ),
     "stewardship.assign": (
-        "Assign a review owner to a shared memory or document and schedule regular "
-        "checks (namespace admin). Use for a policy or runbook that can go stale. "
+        "Assign a review owner to a shared memory or document and schedule "
+        "checks as namespace admin (pass the memory writer's agent and key). "
+        "Use for a policy or runbook that can go stale. "
         "Set review_every_days from 30 to 730 "
-        "to add an item. The first review is due immediately. For a memory send its writing "
-        "agent and key. For a document send its source_uri as target_key. Preview with "
+        "to add an item. The first review is due immediately. "
+        "For a document send its source_uri as target_key. Preview with "
         "dry_run=true. A namespace backup owner covers existing items only."
     ),
     "stewardship.get": (
-        "See who should check whether a shared memory or document is still accurate, "
-        "its next review date and who reviewed each version. Read the content with "
-        "memory.get using the writing agent and key, or knowledge.get using the source_uri."
+        "See who should check if a memory or document is accurate and who reviewed "
+        "the last version (pass the memory writer's agent and key). "
+        "See the next review date and full review history. Read the content with "
+        "memory.get using that agent and key, or knowledge.get using the source_uri."
     ),
     "stewardship.list": (
         "Show shared memories and documents scheduled for review, their owners and "
@@ -875,8 +877,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "items added for review appear here."
     ),
     "stewardship.review": (
-        "Record the signed-in person's review of a memory or a document under "
-        "stewardship: `confirmed`, `correction_requested` or `needs_evidence`. Call it "
+        "Record the signed-in person's review of a memory or document "
+        "(pass the memory writer's agent and key). "
+        "Set result to `confirmed`, `correction_requested` or `needs_evidence`. Call it "
         "only when the user read the content in this conversation and said so — "
         "never on your own judgement. For a memory under stewardship use it "
         "instead of memory.verify: a confirm also verifies the memory and sets "
