@@ -89,26 +89,24 @@ export async function readReviewWork(
         namespace: id.namespace,
         kinds: REVIEW_KINDS.slice(at, at + KINDS_PER_READ),
         count_only: true,
-        ...(opts.fresh ? { fresh: true } : {}),
+        fresh: opts.fresh || undefined,
       }),
     );
   const answers = await Promise.all(reads);
   const counts: Record<string, KindCount> = {};
-  for (const k of answers.flatMap((r) => r.kinds ?? []))
-    counts[k.kind] = {
-      n: k.open_conflicts ?? k.groups_total ?? k.total,
-      capped: k.capped === true,
-      settleRole: k.settle_role ?? "",
-    };
-  const notListed = answers.flatMap((r) => r.not_listed ?? []);
-  return {
-    counts,
-    hidden: notListed.filter((k) => k.cause === "role").map((k) => k.kind),
-    unknown: [
-      ...notListed.filter((k) => k.cause !== "role").map((k) => k.kind),
-      ...answers.flatMap((r) => r.unknown_kinds ?? []),
-    ],
-  };
+  const hidden: string[] = [];
+  const unknown: string[] = [];
+  for (const answer of answers) {
+    for (const k of answer.kinds ?? [])
+      counts[k.kind] = {
+        n: k.open_conflicts ?? k.groups_total ?? k.total,
+        capped: k.capped === true,
+        settleRole: k.settle_role ?? "",
+      };
+    for (const k of answer.not_listed ?? []) (k.cause === "role" ? hidden : unknown).push(k.kind);
+  }
+  for (const answer of answers) unknown.push(...(answer.unknown_kinds ?? []));
+  return { counts, hidden, unknown };
 }
 
 /** Whether `role` settles a kind whose settling role is `settleRole`. */
