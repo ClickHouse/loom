@@ -80,11 +80,15 @@ mapping and no tool channel.
 - A result the mapping cannot read refuses with `protocol`. No value is guessed.
 - Only values the mapping names reach a call: the document id, the cursor, the time and
   the scope, each at its placeholder.
-- The reader reports no absence. A page's `gone` list is empty, and `complete` is true
-  only on the last page of an unfiltered listing that the mapping declares complete and
-  that one call read from its start.
-- `removed` answers `gone` only for the mapped not-found answer, and only when the scope
-  answered the same reader before that answer and answers it again after.
+- The reader reports no absence. A page's `gone` list names only items its listing's
+  `tombstone` marks removed, and `complete` is true only on the last page of an
+  unfiltered listing that the mapping declares complete and that one call read from its
+  start.
+- `removed` answers `gone` only for a `tombstone` the mapping declares, or for the
+  mapped not-found answer when the scope answered the same reader before that answer
+  and answers it again after.
+- The engine retires nothing on a version 2 mapping's removals until the claim names
+  the word that proves them.
 - The engine is the only caller of a reader and of the Loom client, and a reader imports
   neither. The engine acts only on the source its claim answered.
 - The engine sends one op at a time, holds one document in memory, writes no file, keeps
@@ -491,14 +495,22 @@ the scope already gave it:
   asked about, the answer is `unknown`: the reader tries no earlier document.
 
 A reader that has neither listed an item nor read a document answers `unknown`, and so
-does one whose evidence no longer reads. A `gone` answer takes at least one call after
-the fetch.
+does one whose evidence no longer reads. A `gone` answer to the not-found answer takes
+at least one call after the fetch.
 
-A version 2 mapping proves no removal yet: `removed` answers `unknown` for every id and
-makes no call, and the reader says `removal_needs_proof`, so the turn retires no copy a
-complete listing leaves unnamed. A listed item its listing's `tombstone` marks removed
-is skipped, and a fetch whose result its fetch's `tombstone` marks is `not_found`: each
-costs that document and retires nothing.
+A version 2 mapping may also declare a `tombstone`. A listed item its listing's
+`tombstone` marks removed is not fetched, and the page reports its id `gone`. A fetch
+whose result its fetch's `tombstone` marks is `not_found`. `removed` answers `gone` for
+an id this reader read either way, with no further call, and fetches any other id to
+read its tombstone.
+
+A version 2 mapping's removals are evidence only once the
+[conformance harness](source-contract.md) proved them for its spec, so the reader says
+`removal_needs_proof`. The turn acts on its `gone` answers, a page's and `removed`'s,
+only when the claim's `proven` names `removal_evidence`, and retires a copy a complete
+listing leaves unnamed only when it names `complete_enumeration`
+([the engine's turn](#the-engines-turn)). Until then a tombstoned item is skipped and a
+tombstoned fetch costs its document, and neither retires anything.
 
 ## Transports and deadlines
 
@@ -550,8 +562,11 @@ an error tool result is `protocol`, and an HTTP answer reads as the table says.
 | 403                            | `denied`               | the document             |
 | 404, 410                       | `not_found`            | the document; no removal |
 | 429, or 503 with `Retry-After` | `rate_limited`         | the turn                 |
-| 500 and above                  | `upstream_unavailable` | the turn                 |
+| 500 and above                  | `upstream_unavailable` | the document at a fetch  |
 | any other, a redirect included | `protocol`             | the document             |
+
+An `upstream_unavailable` or `timeout` fetch costs its document, and three in a row end
+the turn ([what is counted](#the-engines-turn)); at a listing either ends the turn.
 
 A rate limit carries the answer's status and rate-limit headers alone to the server.
 
@@ -585,6 +600,10 @@ an HTTP listing has.
 | `upstream_disabled` | An answer matches an `upstream_disabled` error state                           |
 | `protocol`          | Any other error result, a not-found answer to `fetch`, or an unreadable result |
 | `timeout`           | A call did not answer by its deadline                                          |
+
+A code raised by a follow-up call of a fetch is marked `follow_up`: it says nothing of
+the document itself, so the turn counts the document `follow_up_failed` and takes it as
+no denial and no removal.
 
 A `ToolCaller` raises the same error for its own failures, with one of the remaining
 codes: `reconnect_required`, `access_revoked`, `tool_not_allowed`, `server_off`,
@@ -876,17 +895,18 @@ A turn, in order:
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
-   `absence_cut` when the turn's time cut the absence check and `absence_checked` when
-   that check ran to its end; a server that does not read them names them in
+   `absence_cut` when the turn's time cut the absence check, `absence_checked` when
+   that check ran to its end and `held` when the turn kept its cursor
+   ([a held cursor](#the-engines-turn)); a server that does not read them names them in
    `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
-| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+| Observation | Evidence                                                                                                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` or `not_found` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
+| `denied`    | Its fetch, not a follow-up call of it, failed with `denied`                                                                                                                                 |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                                             |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -926,14 +946,19 @@ over, so each such turn can read it whole.
 A `listed` source whose full listing does not fit one turn therefore reports no
 `absent`: a document that left its listing keeps its copy until a full turn reads the
 listing in one call.
-A reader that says `removal_needs_proof`, a version 2 mapping's, reports no `absent`
-either, whatever its listing named.
+A reader that says `removal_needs_proof`, a version 2 mapping's, reports `gone` only
+when the claim's `proven` names `removal_evidence`, and `absent` only when it names
+`complete_enumeration`: the words the conformance harness proved for the spec. A server
+that names no `proven` proves nothing, and the turn retires nothing on such a reader's
+word.
 
 What is counted and what ends the turn:
 
 | Event                                                                                                                       | Result                                                                                                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A fetch fails with `protocol`, `denied` or `not_found`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                       |
+| A fetch fails with `upstream_unavailable`, or with `timeout` before the turn's deadline                                     | `failed` counts the document and the turn goes on; the third such fetch in a row ends the turn with its code, the page it was on not committed                                          |
+| A follow-up call of a fetch fails                                                                                           | `failed` counts the document under `follow_up_failed`, with no `denied` or `gone`                                                                                                       |
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`                  | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                |
 | `put` answers `over_cap`                                                                                                    | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                         |
 | `put` answers `over_budget`                                                                                                 | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                  |
@@ -951,7 +976,27 @@ A `timeout` at or past the turn's deadline, once a commit of the turn landed, is
 bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
 request that never answers backs the source off instead of cutting every turn at the
 same place.
-A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
+A fetched text that is not UTF-8 also counts its document `failed`. Each commit once a
+document failed carries `failed_reasons`, the turn's failed documents by reason so far:
+the fetch's code, `follow_up_failed`, `invalid_text` for a text that is not UTF-8, or the
+refusal of the `put` in lower case (`checks_required`, `source_address_taken`,
+`validation_failed`). The source's `sync.failed_reasons` shows the last turn's.
+
+The upstream's rate limit ends the turn at any call. The page it was on is not
+committed, so neither its removals nor its cursor are, and the turn's last commit
+carries the upstream's answer (`rate_limit_answers`). A document it cut is not counted.
+
+**A held cursor.** A document that failed with `upstream_unavailable` or `timeout` may
+read at the next pass. When the claim answers `cursor_hold_left` above 0, the page it
+was on commits its removals with the checkpoint the page started from, the turn ends
+with `listing: partial`, and its last commit says `held`: the next turn lists the page
+again. The server counts the turns in a row that held one cursor and answers
+`cursor_hold_left` as 3 less that count, so after three of them the turn commits the
+page and moves on, the document counted failed until a listing names it again. A
+commit that moves the checkpoint gives the passes back, and a server that answers no
+`cursor_hold_left` holds no cursor.
+
+After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has
 `listing: partial` and no error, so the next claim goes on from the checkpoint. While

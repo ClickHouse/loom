@@ -1566,6 +1566,18 @@ or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped p
 whose time ended inside the absence check of its complete listing, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
 
+`sync.failed_reasons` says why the last turn's `failed` documents failed, documents by
+reason: the fetch's code (`protocol`, `denied`, `not_found`, `upstream_unavailable`,
+`timeout`), `follow_up_failed` when a follow-up call of the fetch failed, `invalid_text`
+for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`,
+`source_address_taken`, `validation_failed`). It is empty for a worker that does not
+report reasons and for a mirrored source, whose counts are shown to none. A document
+that failed with `upstream_unavailable` or `timeout` may read at the next pass, so the
+worker lists its page again at the next turn, three turns in a row at most, and the
+source shows `importing` meanwhile. Three such fetches in a row end the turn `failed`
+with that reason
+([what is counted](../architecture/source-mapping.md#the-engines-turn)).
+
 #### The reader's report
 
 The last commit of a turn, the one with `done`, may carry what the worker's reader

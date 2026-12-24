@@ -42,8 +42,23 @@ A reader whose upstream answers that an upstream admin turned its API off ends t
 only against a server that lists `upstream_disabled` among its `server_features`. Any
 other server knows no such error: the turn ends `upstream_unavailable`.
 
-A reader that proves no removal by its listing (`removal_needs_proof`) retires nothing a
-complete listing leaves unnamed.
+A fetch that fails for its one document costs that document: it is counted `failed`
+under its reason, which every commit of the turn carries once one failed
+(`failed_reasons`), and the turn goes on. A fetch whose failure the next pass may not
+meet, an upstream outage or a call past its deadline (`TRANSIENT`), costs its document
+too, and CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn with the last one's
+code, the page they were on not committed. A page with such a failure keeps the cursor
+where it was, so the next turn lists the page again, as many turns in a row as the
+claim's `cursor_hold_left` allows; the last commit then says `held`. Past them the turn
+moves on and the document stays counted failed. The upstream's rate limit ends the turn
+at once at any call: the page it was on is not committed, so neither its removals nor
+its cursor are, and the last commit reports the limit.
+
+A reader that says `removal_needs_proof` proves a removal only once the conformance
+harness proved it for the spec, as the claim's `proven` names: the turn acts on its
+`gone` answers only under `removal_evidence`, and reports the copies a complete listing
+leaves unnamed only under `complete_enumeration`. A server that names neither proves
+nothing, and the turn retires nothing on such a reader's word.
 
 A claim whose turn names `qualify`, from a server that lists `contract_v2` among its
 `server_features`, has the conformance harness qualify the source's spec before the
@@ -74,6 +89,7 @@ import json
 import logging
 import random
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -91,6 +107,7 @@ from .sync_types import (
     Listed,
     Page,
     Profiled,
+    ReaderCode,
     ReaderError,
     ReportsOptions,
     SourceReader,
@@ -128,6 +145,25 @@ PUT_DATES = "put_dates"
 # The word that says a commit takes the error `upstream_disabled` and its
 # `disabled_action`.
 UPSTREAM_DISABLED = "upstream_disabled"
+# The capability words of a claim's `proven` that make a reader's removals evidence when
+# it says `removal_needs_proof`: its `gone` answers, and what its complete listing leaves
+# unnamed.
+REMOVAL_EVIDENCE = "removal_evidence"
+COMPLETE_ENUMERATION = "complete_enumeration"
+# The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
+# call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
+TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
+# not a setting: fetches in a row that fail with a code of TRANSIENT read as an outage of
+# the upstream, which ends the turn.
+CONSECUTIVE_TRANSIENT_MAX = 3
+# The reason a document is counted `failed` under when a follow-up call of its fetch
+# failed.
+FOLLOW_UP_FAILED = "follow_up_failed"
+# The reason of a document whose text is not UTF-8.
+INVALID_TEXT = "invalid_text"
+# The fetch failures after which the reader's own removal check is asked about a copy:
+# an answer that holds no document, or says it is not there, is no removal by itself.
+_ASKS_REMOVED = frozenset({"protocol", "not_found"})
 
 _COUNTS = (
     "listed",
@@ -173,8 +209,8 @@ _TURN_ERRORS = frozenset(
 # A put the server refused for the one document it carries: the address is taken, the
 # document is invalid or its source's secret policy refuses a value in it, or a required
 # regression suite holds its text until results for it are recorded. The document is
-# counted failed, the turn goes on, and it is sent again when a listing names it: the next
-# full listing at the latest.
+# counted failed under the code in lower case, the turn goes on, and it is sent again
+# when a listing names it: the next full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
@@ -212,6 +248,11 @@ class TurnReport:
     listing: str = ""
     error: str = ""
     counts: dict[str, int] = field(default_factory=dict)
+    # Why the turn's failed documents failed, by reason.
+    failed_reasons: dict[str, int] = field(default_factory=dict)
+    # Whether the turn kept its cursor on a page with a document that may read at the
+    # next pass.
+    held: bool = False
     # Copies the turn's commits retired.
     retired: int = 0
     # The reader's own counts for the turn, from a reader that reports them.
@@ -425,13 +466,15 @@ async def run_turn(
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
-        "source turn: source=%r outcome=%s listing=%s error=%s counts=%s retired=%d "
-        "reader_stats=%s",
+        "source turn: source=%r outcome=%s listing=%s error=%s held=%s counts=%s "
+        "failed_reasons=%s retired=%d reader_stats=%s",
         turn.source,
         report.outcome,
         report.listing,
         report.error,
+        report.held,
         report.counts,
+        report.failed_reasons,
         report.retired,
         report.reader_stats,
     )
@@ -488,6 +531,23 @@ class _Turn:
         self._deadline = now() + _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
         self._seq = 0
         self._counts = dict.fromkeys(_COUNTS, 0)
+        # Why the turn's failed documents failed, by reason.
+        self._failed_reasons: Counter[str] = Counter()
+        # The fetches in a row that failed with a code of TRANSIENT, and whether one of
+        # the page being read did.
+        self._transient_run = 0
+        self._page_transient = False
+        # The turns that may still keep the cursor on a page with such a failure; an
+        # older server names none, and the cursor moves on. Whether this turn kept it.
+        hold_left = source.get("cursor_hold_left")
+        self._hold_left = hold_left if type(hold_left) is int and hold_left > 0 else 0
+        self._cursor_held = False
+        # The capability words proven for the spec; a server that names none, or the
+        # generic op tool that leaves an empty list out, proves none.
+        proven = source.get("proven")
+        self._proven = frozenset(
+            one for one in (proven if isinstance(proven, list) else []) if isinstance(one, str)
+        )
         self._puts = 0
         self._retired = 0
         # After the first `over_cap` no new address is sent; after the first
@@ -567,6 +627,16 @@ class _Turn:
         digest = self._profiled.fields_digest if self._profiled is not None else ""
         return field_profile.revision(revision, digest)
 
+    def _fail(self, reason: str) -> None:
+        """Count one document `failed`, under `reason`."""
+        self._counts["failed"] += 1
+        self._failed_reasons[reason] += 1
+
+    def _removes(self, reader: SourceReader, word: str) -> bool:
+        """Whether the turn retires a copy on what `reader` reports of a removal, which
+        `word` proves: a reader that needs no proof, or the claim names `word` proven."""
+        return not reader.removal_needs_proof or word in self._proven
+
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
     ) -> TurnReport:
@@ -576,6 +646,8 @@ class _Turn:
             listing=listing,
             error=error,
             counts=self._counted(),
+            failed_reasons=dict(self._failed_reasons),
+            held=self._cursor_held,
             retired=self._retired,
             reader_stats=self._reports.counters() if self._reports is not None else {},
         )
@@ -731,10 +803,13 @@ class _Turn:
         never carries one that a failed commit asked for. The last commit carries the
         reader's options and counts, from a reader that reports them, `absence_cut` when
         the deadline cut the absence check, and `absence_checked` when that check ran to
-        its end. Each commit once the reader is bound names the digest of its field
-        profile, '' for none (`fields_digest`). A server that does not read these names
-        them ignored and records the rest. `disabled_action`, sent only when set, says
-        what an upstream admin does to turn the API on again after `upstream_disabled`."""
+        its end, and `held` when the turn kept its cursor on a page with a document that
+        may read at the next pass. Each commit once the reader is bound names the digest
+        of its field profile, '' for none (`fields_digest`), and each once a document
+        failed says why the turn's failed so far (`failed_reasons`). A server that does
+        not read these names them ignored and records the rest. `disabled_action`, sent
+        only when set, says what an upstream admin does to turn the API on again after
+        `upstream_disabled`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -760,6 +835,10 @@ class _Turn:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+        if done and self._cursor_held:
+            arguments["held"] = True
+        if self._failed_reasons:
+            arguments["failed_reasons"] = dict(self._failed_reasons)
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if self._fields_digest is not None:
@@ -864,6 +943,9 @@ class _Turn:
         seen: set[str] = set()
         observed: list[tuple[str, str]] = []
         complete = more = False
+        # A removal the reader reports before the harness proved its removals is no
+        # evidence.
+        gone_counts = self._removes(reader, REMOVAL_EVIDENCE)
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
@@ -879,10 +961,13 @@ class _Turn:
                     except StopAsyncIteration:
                         break
                     page = self._kept(listed)
+                    if not gone_counts:
+                        page = dataclasses.replace(page, gone=[])
                     self._counts["listed"] += len(page.items)
                     complete, more = page.complete, page.more
                     stored = await self._held(page)
                     observed = [(gone, "gone") for gone in page.gone if gone in stored]
+                    self._page_transient = False
                     for item in page.items:
                         seen.add(item.id)
                         kind, moved = await self._document(reader, item, stored.get(item.id))
@@ -892,6 +977,13 @@ class _Turn:
                             seen.add(moved)
                         if kind:
                             observed.append((item.id, kind))
+                    if self._page_transient and self._hold_left:
+                        # The next turn lists the page again, for a document the upstream
+                        # may serve by then: its removals are committed, its cursor not.
+                        if observed:
+                            await self._page(observed, self._checkpoint)
+                        self._cursor_held = True
+                        return "partial"
                     await self._page(observed, page.checkpoint)
                     observed = []
                     # Past the last page the deadline cuts only the absence check.
@@ -920,7 +1012,7 @@ class _Turn:
             and complete
             and self._binding.selection == "listed"
             and seen
-            and not reader.removal_needs_proof
+            and self._removes(reader, COMPLETE_ENUMERATION)
         ):
             try:
                 copies = await self._stored()
@@ -1053,8 +1145,13 @@ class _Turn:
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
-            if e.code not in ONE_DOCUMENT:
+            transient = e.code in TRANSIENT
+            if not (transient or e.code in ONE_DOCUMENT) or (
+                # The turn's own time bound, not the document's (`_bound`).
+                e.code == "timeout" and self._now() >= self._deadline
+            ):
                 raise
+            self._transient_run = self._transient_run + 1 if transient else 0
             # A fetch that failed after the document moved still names where it lives
             # now, so the absence check keeps a copy there.
             moved = (self._mover.moved_to(item.id) if self._mover is not None else None) or ""
@@ -1065,14 +1162,21 @@ class _Turn:
                 # Nothing of the record leaves: the copy it holds stays as it is.
                 self._profile_refused += 1
                 return "", moved
-            if held and e.code == "protocol":
+            # A follow-up's failure says nothing of the document itself.
+            own = not e.follow_up
+            if held and own and e.code in _ASKS_REMOVED and self._removes(reader, REMOVAL_EVIDENCE):
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
                 await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved
-            counts["failed"] += 1
-            return ("denied" if held and e.code == "denied" else ""), moved
+            self._fail(e.code if own else FOLLOW_UP_FAILED)
+            if transient:
+                if self._transient_run >= CONSECUTIVE_TRANSIENT_MAX:
+                    raise  # an outage: the turn ends, the page uncommitted
+                self._page_transient = True
+            return ("denied" if held and own and e.code == "denied" else ""), moved
+        self._transient_run = 0
         if self._profiled is not None:
             if document.fields_digest != self._profiled.fields_digest:
                 self._profile_refused += 1
@@ -1120,7 +1224,7 @@ class _Turn:
                 ),
             }
         except UnicodeError:  # text that is not UTF-8 is no document
-            counts["failed"] += 1
+            self._fail(INVALID_TEXT)
             return False
         most = self._limits.max_put_bytes
         if most is not None and len(json.dumps(arguments)) > most:
@@ -1139,7 +1243,7 @@ class _Turn:
                 return False
             if e.code not in _ONE_PUT:
                 raise
-            counts["failed"] += 1
+            self._fail(e.code.lower())
             return False
         status = answer.get("status")
         if status == "stored":

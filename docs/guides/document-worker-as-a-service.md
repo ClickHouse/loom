@@ -561,8 +561,8 @@ HTML: code blocks, tables and headings as their author wrote them. With
   500 or another media type, is compressed, is over `max_page_bytes` or names a
   character set the reader does not decode leaves the page to be read as HTML, as
   without the option. A page with a query has no source, and a source `robots.txt`
-  disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
-  turn, as for a page.
+  disallows is not requested. A 429 or a 503 with `Retry-After` ends the turn, and
+  another 5xx is an outage, as for a page.
 - **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, for its Markdown
   links on the origin, a relative link read against `index_path`, and counts its links
   to another origin, by `http` or `https`. An index that is not found, fails, is
@@ -721,16 +721,16 @@ does not hold.
 
 ### What ends a turn and what is counted
 
-| At the origin                                                                                             | Result                                                                                        |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                   |
-| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.                                           |
-| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule. |
-| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                         |
-| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                     |
-| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                               |
-| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                  |
-| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                  |
+| At the origin                                                                                             | Result                                                                                                                                                                                                                                                                                        |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                                                                                                                                                                                                                   |
+| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | Reading the sitemap, the turn ends `failed` with `upstream_unavailable`. Reading a page, the page is counted `failed` and the next turn reads again from the checkpoint before it, three turns in a row at most; three such pages in a row end the turn `failed` with `upstream_unavailable`. |
+| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule.                                                                                                                                                                                                 |
+| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                                                                                                                                                                                                                         |
+| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                                                                                                                                                                                                                     |
+| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                                                                                                                                                                                                                               |
+| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                                                                                                                                                                                                                  |
+| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                                                                                                                                                                                                                  |
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.
@@ -779,10 +779,15 @@ other key.
   state. `upstream_disabled` reaches a Loom server that lists it among the claim's
   `server_features`, with the mapping's `action` for the upstream's admin; any other
   server records `upstream_unavailable`. Otherwise a `401` ends the turn
-  `reconnect_required`, a `429` or an outage ends it as a wait or `upstream_unavailable`,
-  and a `403`, `404` or `410` costs that one document.
-- A version 2 mapping retires no copy its complete listing leaves unnamed, and an item
-  its listing marks removed is neither fetched nor taken as proof of a removal.
+  `reconnect_required` and a `429` ends it as a wait. An outage or a call past its
+  deadline costs that one document at a fetch, until three in a row end the turn, and
+  ends the turn at a listing. A `403`, `404` or `410` costs that one document, and so
+  does a failed follow-up call, counted `follow_up_failed` in `sync.failed_reasons`.
+- A version 2 mapping retires a copy only on a removal the
+  [conformance harness](#qualify-a-profile) proved for its spec: an item its listing or
+  fetch marks removed once `removal_evidence` is proven, and a copy its complete listing
+  leaves unnamed once `complete_enumeration` is. Until then a marked item is not
+  fetched and proves nothing.
 
 ## A table of documents in a team's own ClickHouse
 

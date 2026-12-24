@@ -593,12 +593,18 @@ generation, profile digest, selection, items, whether to list everything (`full`
 source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
 documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
 which the turn skips, and the source's `access` with, for a mirrored source, its
-`permission_lag_bound_s`. Each
-commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
-and the turn's counts so far. A commit whose `seq` the state already holds answers
-`ok` and writes nothing, so a retried commit is safe, the last one included. The last
-commit says `done` with `listing: complete` or `partial` and, when the turn failed, one
-error code.
+`permission_lag_bound_s`. It also answers `proven`, the capability words the stored
+[qualification](source-contract.md#qualification) proved for the assigned profile's
+digest, empty for none, and `cursor_hold_left`, the turns in a row that may still keep
+the checkpoint on a page whose document failed with `upstream_unavailable` or `timeout`:
+3, less the turns that kept it since a commit last moved it. Each
+commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes,
+the turn's counts so far and, once a document failed, `failed_reasons`: the failed
+documents by reason, each one of a closed set, at most 16, with any other reason refused 422. A commit whose `seq` the state already holds answers `ok` and writes nothing, so a
+retried commit is safe, the last one included. The last commit says `done` with
+`listing: complete` or `partial`, `held` when the turn kept its checkpoint for such a
+document ([a held cursor](source-mapping.md#the-engines-turn)) and, when the turn
+failed, one error code.
 
 **What a turn uploads.** `put` carries one document: its `document_id` and `revision`
 on the host, a `title`, a `source_link`, a `mime_type` (`text/plain` or

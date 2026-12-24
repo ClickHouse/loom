@@ -52,6 +52,7 @@ class _Site:
     between turns. A page's revision is its text's length and first word."""
 
     budgeted = True
+    removal_needs_proof = False
 
     def __init__(self, profile: Profile) -> None:
         self.pages: dict[str, str] = dict(profile.config["pages"])

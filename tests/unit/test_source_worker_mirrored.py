@@ -296,8 +296,8 @@ def test_a_mirrored_sources_copies_are_withheld_by_its_list_bound_and_never_coun
 
 def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -> None:
     """Fails when every reader of the namespace is shown how many documents a mirrored
-    source listed, uploaded, retired, refused or holds: each copy is for the readers its
-    list admits, as a native mirrored source's counts are shown to none."""
+    source listed, uploaded, retired, refused, failed or holds: each copy is for the
+    readers its list admits, as a native mirrored source's counts are shown to none."""
     from server.knowledge.app import sources
 
     src = _mirrored(world)
@@ -309,13 +309,16 @@ def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -
         "absent_held": 3,
         "copies": 9,
         "reader_stats": {"pages": 4},
+        "failed_reasons": {"timeout": 2},
     }
     shown = sources._assigned_sync(src, detail, ops.START)
     assert (shown.documents_seen, shown.changed, shown.removed) == (0, 0, 0)
     assert (shown.unconverted, shown.unconverted_reasons) == (0, {})
     assert (shown.absent_held, shown.copies, shown.reader_stats) == (0, 0, {})
+    assert shown.failed_reasons == {}
     plain = sources._assigned_sync(world.assign("guide"), detail, ops.START)
     assert (plain.documents_seen, plain.changed, plain.removed) == (7, 5, 2)
+    assert plain.failed_reasons == {"timeout": 2}
 
 
 def test_a_bound_left_out_outlives_the_turn_that_reads_each_list_again(

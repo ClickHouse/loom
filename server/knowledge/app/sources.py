@@ -766,6 +766,7 @@ _MIRRORED_COUNTS = (
     "removed",
     "unconverted",
     "unconverted_reasons",
+    "failed_reasons",
     "absent_held",
     "copies",
     "reader_stats",

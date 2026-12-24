@@ -4,10 +4,11 @@ the profile's credential reaches alone.
 
 A request is the one the mapping pins: its method, its path parts and query keys, its
 fixed headers and its body, with only the mapping's placeholders filled in. A POST goes
-only where the mapping marks it a read. An answer keeps its class: a rate limit and an
-outage end the turn, and a denial or a missing document costs that document
-(`upstream_http.classify`). The error states of the mapping are matched first, against
-the answer's status of 400 or more as its error flag and its body as its one text.
+only where the mapping marks it a read. An answer keeps its class: a rate limit ends the
+turn, an outage at a fetch costs that document until such fetches in a row end it, and
+a denial or a missing document costs that document (`upstream_http.classify`). The
+error states of the mapping are matched first, against the answer's status of 400 or
+more as its error flag and its body as its one text.
 """
 
 from __future__ import annotations

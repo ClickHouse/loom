@@ -231,20 +231,41 @@ def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None
     assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
 
 
+def test_a_held_cursor_counts_its_passes_until_it_moves() -> None:
+    """Fails when a held turn on an unmoved cursor adds no pass, when the passes go past
+    the bound, when a moved cursor keeps them, or when a stored count that does not read
+    answers a claim a value outside the op's bounds."""
+    detail: dict[str, Any] = {"checkpoint": "page-3"}
+    left = []
+    for _ in range(schedule.CURSOR_HOLD_PASSES + 1):
+        detail = schedule.cursor_noted(detail, checkpoint="page-3", held=True, now=NOW)
+        left.append(schedule.cursor_hold_left(detail))
+    assert left == [2, 1, 0, 0]
+    assert detail["cursor_held"] == {"passes": schedule.CURSOR_HOLD_PASSES, "at": _iso(NOW)}
+    kept = schedule.cursor_noted(detail, checkpoint="page-3", held=False, now=NOW)
+    assert schedule.cursor_hold_left(kept) == 0
+    moved = schedule.cursor_noted(detail, checkpoint="page-4", held=False, now=NOW)
+    assert "cursor_held" not in moved
+    assert schedule.cursor_hold_left(moved) == schedule.CURSOR_HOLD_PASSES
+    for stored in ("2", {"passes": "2"}, {"passes": True}, {"passes": -1}, {"passes": 9}):
+        assert 0 <= schedule.cursor_hold_left({"cursor_held": stored}) <= 3
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired, the retirement it holds or the reader's own counts land
-    under another name than the sync block's, or the copies a held count was measured
-    against are shown when nothing is held."""
+    copies the turn retired, the retirement it holds, why documents failed or the
+    reader's own counts land under another name than the sync block's, or the copies a
+    held count was measured against are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
-            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
+            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 2},
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
             "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
+            "failed_reasons": {"timeout": 1, "denied": 1},
         },
         listing="partial",
         error="rate_limited",
@@ -266,8 +287,9 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "documents_seen": 9,
         "changed": 4,
         "removed": 5,
-        "unconverted": 3,
-        "unconverted_reasons": {"too_large": 1, "over_cap": 2},
+        "unconverted": 5,
+        "unconverted_reasons": {"too_large": 1, "over_cap": 2, "failed": 2},
+        "failed_reasons": {"timeout": 1, "denied": 1},
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
         "profile_changed": False,
         "fields": None,
@@ -281,7 +303,10 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     assert shown["last_full_at"] == listed["last_full_at"] != ""
     # A state no reader reported counts in, or one whose counts do not read, shows none:
     # a count that does not read is left out, never shown as 0.
-    assert shown["reader_stats"] == {}
+    assert shown["reader_stats"] == {} and shown["failed_reasons"] == {}
+    mixed_reasons = {"failed_reasons": {"timeout": "2", "denied": -1, "protocol": 3}}
+    shown_reasons = schedule.shown(mixed_reasons, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown_reasons["failed_reasons"] == {"protocol": 3}
     for stored in (
         "2",
         ["markdown_fallback"],

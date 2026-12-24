@@ -425,7 +425,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
+    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats", "failed_reasons"}
     assigned_only |= {"profile_changed", "fields"}
     # Derived from the setting when shown, never stored; empty with no revoked token.
     derived = {"revoked_purge_at"}

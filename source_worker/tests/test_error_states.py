@@ -137,20 +137,24 @@ async def test_the_first_state_that_matches_wins(transport: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("transport", "denied", "status"),
-    [("tool", None, 403), ("tool", "Forbidden", 403), ("http", None, 403), ("http", None, 500)],
+    ("transport", "denied", "status", "reason"),
+    [
+        ("tool", None, 403, "protocol"),
+        ("tool", "Forbidden", 403, "denied"),
+        ("http", None, 403, "denied"),
+        ("http", None, 500, "upstream_unavailable"),
+    ],
 )
 async def test_an_answer_no_state_matches_keeps_its_class(
-    transport: str, denied: str | None, status: int
+    transport: str, denied: str | None, status: int, reason: str
 ) -> None:
     """Fails when an error answer that matches no state ends the turn when it concerns
     one document, or loses the class it has: a mapped denial and an HTTP 403 cost the
-    document, as does a tool error; an HTTP outage still ends the turn."""
+    document, as does a tool error, and an HTTP outage costs it under
+    `upstream_unavailable`."""
     upstream = _Upstream(transport, "Forbidden: this page is archived", status)
     changed = {"denied": {"is_error": True, "text_prefix": denied}} if denied else {}
     loom, report = await _turn(upstream.reader(**changed), ["upstream_disabled"])
-    if status == 500:
-        assert report.error == "upstream_unavailable"
-        return
     assert (report.error, report.counts["failed"], report.counts["uploaded"]) == ("", 1, 1)
+    assert report.failed_reasons == {reason: 1}
     assert upstream.log()[-1] == ("get two" if transport == "tool" else "/v1/pages/two")

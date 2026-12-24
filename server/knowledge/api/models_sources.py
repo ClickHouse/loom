@@ -938,6 +938,16 @@ class KnowledgeSourceSync(BaseModel):
     # over_budget (the model gateway refused the embedding call for the namespace's
     # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
+    failed_reasons: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: why the last sync pass's "
+        "`failed` documents failed, documents by reason: the fetch's code (`protocol`, "
+        "`denied`, `not_found`, `upstream_unavailable`, `timeout`), `follow_up_failed` for a "
+        "follow-up call of the fetch, `invalid_text` for a text that is not UTF-8, or the "
+        "server's refusal of the upload (`checks_required`, `source_address_taken`, "
+        "`validation_failed`). Empty when none failed, for a worker that does not report "
+        "them, for a source whose copies are in a mirror, and for every other source.",
+    )
     too_large: int = Field(
         default=0,
         description="How many of the source's files are given up for their size: past "

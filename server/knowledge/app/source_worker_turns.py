@@ -171,6 +171,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.source_contract import WORDS
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -595,6 +596,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
     reason = conformance.qualify_due(started.detail, config.profile_digest, now=now)
+    caps = conformance.capabilities_for(src, started.detail, admin=True)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -622,6 +624,10 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=KnowledgeSourceWorkerQualify(reason=reason) if reason else None,
+            proven=[word for word in WORDS if caps.proven(word)],
+            cursor_hold_left=schedule.cursor_hold_left(started.detail)
+            if same
+            else schedule.CURSOR_HOLD_PASSES,
         ),
         budget=started.budget,
     )
@@ -778,10 +784,12 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, before any read."""
+    """Refuse a commit whose error code, failure reason, checkpoint or count of
+    observations is out of bounds, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
+    if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
+        raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -849,7 +857,13 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
+        # Only a turn's last commit says it kept its cursor, so a turn counts once.
+        after = schedule.cursor_noted(
+            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            checkpoint=input.checkpoint,
+            held=input.done and input.held,
+            now=now,
+        )
         if input.done:
             after = schedule.ended(
                 after,
@@ -875,6 +889,7 @@ async def _commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            failed_reasons=input.failed_reasons,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count.

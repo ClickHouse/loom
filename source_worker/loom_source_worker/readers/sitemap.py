@@ -628,8 +628,9 @@ class SitemapReader:
             media_types=_HTML_TYPES,
         )
         # A 500 is the page's own failure: the origin answered, and the pages after
-        # this one may be read. Any other answer that asks for a wait or reports an
-        # outage ends the turn.
+        # this one may be read. An answer that asks for a wait ends the turn, and one
+        # that reports an outage is `upstream_unavailable`, which the turn counts for
+        # the page until such pages in a row read as the origin's outage.
         if answer.status != 500:
             answer.refuse()
         return answer

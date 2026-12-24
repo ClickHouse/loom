@@ -79,6 +79,28 @@ _FIELD_COUNTS = {
     "redactions_drop": "drop",
 }
 EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
+# The turns in a row that may keep the cursor on a page where a document failed for a
+# reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
+# them moves on, the document counted failed.
+CURSOR_HOLD_PASSES = 3  # not a setting: the claim op's wire contract
+# What a turn's commit says it did on a held cursor, `{"passes": <turns>, "at": <time>}`,
+# until a commit moves the cursor.
+_CURSOR_HELD = "cursor_held"
+# Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
+# failed, a text that is not UTF-8, or the server's refusal of its upload.
+FAILED_REASONS = (
+    "checks_required",
+    "denied",
+    "follow_up_failed",
+    "invalid_text",
+    "not_found",
+    "protocol",
+    "source_address_taken",
+    "timeout",
+    "upstream_unavailable",
+    "validation_failed",
+)
+_FAILED_REASONS = "failed_reasons"
 
 
 def _text(value: Any) -> str:
@@ -382,6 +404,43 @@ def fields_read(
     return after
 
 
+def cursor_hold_left(detail: dict[str, Any]) -> int:
+    """The turns that may still keep the stored cursor on a page with a document that
+    failed for a reason the next pass may not meet: CURSOR_HOLD_PASSES, less those that
+    kept it since it last moved. A count that does not read is none."""
+    held = detail.get(_CURSOR_HELD)
+    passes = _number(held.get("passes")) if isinstance(held, dict) else 0
+    return CURSOR_HOLD_PASSES - min(max(passes, 0), CURSOR_HOLD_PASSES)
+
+
+def cursor_noted(
+    detail: dict[str, Any], *, checkpoint: str, held: bool, now: datetime
+) -> dict[str, Any]:
+    """The sync state `detail` once a commit carrying `checkpoint` landed, `held` when
+    the turn it ended kept its cursor: a cursor that moved drops the count of the turns
+    that kept it, and a turn that kept it adds one, CURSOR_HOLD_PASSES at most."""
+    after = dict(detail)
+    if checkpoint != _text(detail.get("checkpoint")):
+        after.pop(_CURSOR_HELD, None)
+    if held:
+        passes = min(CURSOR_HOLD_PASSES - cursor_hold_left(after) + 1, CURSOR_HOLD_PASSES)
+        after[_CURSOR_HELD] = {"passes": passes, "at": now.replace(microsecond=0).isoformat()}
+    return after
+
+
+def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
+    """Why the last turn's documents failed, by reason, as its commits counted them; a
+    count that is no whole number of 0 or more is left out, never shown as 0."""
+    reasons = detail.get(_FAILED_REASONS)
+    if not isinstance(reasons, dict):
+        return {}
+    return {
+        reason: count
+        for reason, count in reasons.items()
+        if isinstance(reason, str) and type(count) is int and count >= 0
+    }
+
+
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
     """The profile mark of `detail` when it was set by the time a turn was claimed at
     `claimed_at`, so that turn read under the changed profile; None otherwise."""
@@ -531,8 +590,9 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
-    names them, the counts its reader last reported, whether a changed profile is still
-    to be rewritten, and what the turn's field profile did (None for nothing)."""
+    names them, why its failed documents failed, the counts its reader last reported,
+    whether a changed profile is still to be rewritten, and what the turn's field profile
+    did (None for nothing)."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -563,6 +623,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
+        "failed_reasons": failed_reasons(detail),
         "reader_stats": reader_stats(detail),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
@@ -600,9 +661,11 @@ def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
 
 __all__ = [
     "BLOCKED",
+    "CURSOR_HOLD_PASSES",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "FAILED_REASONS",
     "HEALTHY",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
@@ -616,11 +679,14 @@ __all__ = [
     "accepts_absent",
     "backoff_seconds",
     "claimed_full",
+    "cursor_hold_left",
+    "cursor_noted",
     "cut_reason_of",
     "due",
     "due_at",
     "ended",
     "expired_within",
+    "failed_reasons",
     "fields_read",
     "full",
     "gap_seconds",

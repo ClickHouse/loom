@@ -230,8 +230,11 @@ async def test_host_backend_never_sees_a_token(
     host.fetch_raises.clear()
     read = await _run(host, tmp_path)
 
-    assert [turn.error for turn in failed.turns] == ["upstream_unavailable"]
-    assert [turn.counts["uploaded"] for turn in read.turns] == [4]
+    # The failure costs its page alone, which the next turn reads.
+    assert [(turn.error, turn.failed_reasons) for turn in failed.turns] == [
+        ("", {"upstream_unavailable": 1})
+    ]
+    assert [turn.counts["uploaded"] for turn in failed.turns + read.turns] == [4, 1]
     # Each function was given the connection, the tool and its arguments, and no more.
     assert {(name, len(args), len(kwargs)) for name, args, kwargs in host.received} == {
         ("list_tools", 1, 0),
@@ -521,9 +524,24 @@ async def test_each_channel_refusal_has_its_code(
 
     (turn,) = (await _run(host, tmp_path, raw=raw)).turns
 
-    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
     last = server.commits[-1]
-    assert (last["done"], last["error"]) == (True, committed) and server.observed() == []
+    assert last["done"] and server.observed() == []
+    # A fetch the upstream may answer at the next pass costs its document, and only
+    # CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn. A selected source lists
+    # the tools inside each fetch until a listing succeeds.
+    if committed in sync.TRANSIENT and at == "call":
+        assert (turn.outcome, turn.error, turn.listing) == ("done", "", "complete")
+        assert turn.failed_reasons == {committed: 1} == last["failed_reasons"]
+        assert sorted(server.copies) == [page for page in _PAGES if page != "page-2"]
+        return
+    assert (turn.outcome, turn.error, turn.listing) == ("done", committed, "partial")
+    assert last["error"] == committed
+    if committed in sync.TRANSIENT and selection == "selected":
+        assert host.upstream_calls() == [("list_tools",)] * sync.CONSECUTIVE_TRANSIENT_MAX
+        assert turn.counts == {**_NO_COUNTS, "listed": 3, "failed": 3}
+        assert turn.failed_reasons == {committed: 3}
+        assert sorted(server.copies) == chosen
+        return
     if at == "listing":
         # The tools are listed once and no tool is called after a listing that was
         # refused or failed: no document is counted, uploaded or retired.

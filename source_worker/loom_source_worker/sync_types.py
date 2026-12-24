@@ -42,7 +42,10 @@ class ReaderError(Exception):
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
     is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again."""
+    `upstream_disabled`, what an upstream admin does to turn the API on again.
+    `follow_up` says a fetch failed in a call after its first, one that reads more of
+    the document: the document is counted under that reason, and the failure says
+    nothing of whether the document is there or readable."""
 
     def __init__(
         self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
@@ -50,6 +53,7 @@ class ReaderError(Exception):
         self.code = code
         self.observation = observation
         self.detail = detail
+        self.follow_up = False
         super().__init__(code)
 
 
@@ -153,8 +157,10 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
-    # True: the reader's answers prove no removal yet, so the turn retires no copy its
-    # full listing leaves unnamed, and `removed` answers no `gone`.
+    # True: the reader's answers prove a removal only once the conformance harness proved
+    # them for its spec. The turn acts on its `gone` answers, `removed`'s and a page's,
+    # only when its claim names `removal_evidence` proven, and retires a copy its full
+    # listing leaves unnamed only when the claim names `complete_enumeration`.
     removal_needs_proof: bool
 
     def list_since(
