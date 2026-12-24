@@ -174,6 +174,7 @@ import httpx
 from server.code.domain.index.remote import reference_tag
 from server.code.store import run_links
 from server.code.store.index import CodeRepo
+from server.core import label_scope
 from server.core.ch import get_client, own_write_reads, query_tag
 from server.core.ch_names import database
 from server.core.datetimes import naive_utc_now_ms
@@ -651,10 +652,7 @@ def decision_record_rows(
                 "updated_at": at,
                 "tombstoned_at": None,
                 # No label: a seeded record derives from no read of another namespace.
-                "input_namespaces": [],
-                "label_set_id": 0,
-                "reach_removed": [],
-                "derived_from_run": "",
+                **label_scope.head_defaults(),
             }
         )
     return rows
