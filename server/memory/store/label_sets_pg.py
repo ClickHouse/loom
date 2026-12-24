@@ -72,9 +72,8 @@ SET_COLUMNS: Final = (*SET_KEY, "input_namespaces", "first_at", "actor", "remove
 REMOVAL_KEY: Final = ("org", "namespace", "removed_namespace", "incarnation", "rule")
 REMOVAL_TEXT_KEY: Final = ("org", "namespace", "removed_namespace", "rule")
 REMOVAL_COLUMNS: Final = (*REMOVAL_KEY, "est_rows", "counted_at", "cleared", "actor")
-# A set's entries travel as the text of a JSON array each, cast in SQL: asyncpg binds a list
-# of lists as a two-dimensional array, which must be rectangular and which `unnest`
-# flattens, and the pool's jsonb codec would encode a str a second time.
+# Each set's entries travel as JSON text: asyncpg makes a list of lists a 2-D array, which
+# `unnest` flattens, and the jsonb codec would encode a str twice.
 _COPY_SETS: Final = (
     f"INSERT INTO loom.label_sets ({', '.join(SET_COLUMNS)}) "
     "SELECT org, namespace, label_set_id, "

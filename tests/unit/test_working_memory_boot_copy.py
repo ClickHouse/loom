@@ -203,7 +203,8 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     inserted, calls = _page(monkeypatch, [_block(**label), _block(block_key="plain")], [])
     assert set(label) <= set(calls[0]["args"][3])
-    assert [r[12:] for r in inserted] == [
+    # Each label list as the text of one JSON array (`pg_working_memory._COPY`).
+    assert [(json.loads(r[12]), r[13], json.loads(r[14]), r[15]) for r in inserted] == [
         (["finance#7", "user:alice"], 5 - 2**63, ["hr#3:declassified"], "run-1"),
         ([], 0, [], ""),
     ]

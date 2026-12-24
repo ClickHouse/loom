@@ -38,7 +38,9 @@ def _forget() -> None:
 
 
 @contextlib.asynccontextmanager
-async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+async def _own_postgres(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The Postgres authority on a database of the test's own, and an admin connection to
+    it."""
     import asyncpg
 
     async with own_database() as dsn:
@@ -46,14 +48,23 @@ async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(pg, "_expected", None)
-        _forget()
         admin = await asyncpg.connect(dsn)
+        try:
+            yield admin
+        finally:
+            await admin.close()
+            await pg.close_pool()
+
+
+@contextlib.asynccontextmanager
+async def _authority(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """`_own_postgres` with the stores a labelled write reads, and nothing known stored."""
+    async with _own_postgres(monkeypatch) as admin:
+        _forget()
         try:
             async with _in_process.stores():
                 yield admin
         finally:
-            await admin.close()
-            await pg.close_pool()
             _forget()
 
 
@@ -154,27 +165,9 @@ MIXED = [
 ]
 
 
-@contextlib.asynccontextmanager
-async def _copy_target(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    """The Postgres authority on a database of the test's own, needing no ClickHouse: the
-    copy's walk is given the rows ClickHouse holds."""
-    import asyncpg
-
-    async with own_database() as dsn:
-        monkeypatch.setattr(settings, "storage_authority", "postgres")
-        await pg.close_pool()
-        monkeypatch.setattr(settings, "pg_dsn", dsn)
-        monkeypatch.setattr(pg, "_expected", None)
-        admin = await asyncpg.connect(dsn)
-        try:
-            yield admin
-        finally:
-            await admin.close()
-            await pg.close_pool()
-
-
 async def _copy(monkeypatch: pytest.MonkeyPatch, held: list[dict[str, Any]]) -> int:
-    """Run `heads_copied:label_sets` over one page holding `held`; the rows it inserted."""
+    """Run `heads_copied:label_sets` over one page holding `held`, given to its walk in place
+    of a ClickHouse read; the rows it inserted."""
 
     async def walk(
         _ch: Any, table: str, _key: Any, _columns: Any, after: Any
@@ -210,7 +203,7 @@ async def test_the_boot_copy_stores_each_set_as_clickhouse_holds_it(
     """Each set reads back field by field as ClickHouse held it. A run again, as after a
     Postgres restore to before the step passed, inserts nothing and changes no stored set,
     though ClickHouse's rows differ now."""
-    async with _copy_target(monkeypatch) as admin:
+    async with _own_postgres(monkeypatch) as admin:
         assert await _copy(monkeypatch, held) == len(held)
         assert await _stored(admin) == _as_copied(held)
 

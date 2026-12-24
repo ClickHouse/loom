@@ -208,9 +208,8 @@ async def session_blocks(
     return await _newest(where, args, scope, limit, org=org, namespace=namespace)
 
 
-# The copy's insert. Each block's label lists ride as the text of a JSON array each, cast in
-# SQL: asyncpg binds a list of lists as a two-dimensional array, which must be rectangular
-# and which `unnest` flattens, and the pool's jsonb codec would encode a str a second time.
+# The copy's insert. Each block's label lists travel as JSON text: asyncpg makes a list of
+# lists a 2-D array, which `unnest` flattens, and the jsonb codec would encode a str twice.
 _COPY = (
     f"INSERT INTO loom.working_memory ({', '.join(COPIED)}) "
     "SELECT org, namespace, agent, user_id, session_id, run_id, block_key, content, "
