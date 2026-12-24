@@ -163,12 +163,16 @@ async def test_the_server_accepts_the_fixture_request(
         assert preview_id == fixture["saved"]["answer"]["preview_id"]
         return record.get(ns)
 
+    async def none_identified(org: str, preview_id: str, *a: Any, **kw: Any) -> frozenset[str]:
+        return frozenset()
+
     monkeypatch.setattr(speaker_entries, "active_count", no_entries)
     monkeypatch.setattr(speaker_saga, "_narrowed", unchanged)
     monkeypatch.setattr(speaker_items, "read_preview", read_preview)
     monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
     monkeypatch.setattr(machines, "require_fleet", fleet)
     monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
+    monkeypatch.setattr(speaker_items, "read_identified", none_identified)
     body = ErasureRequestInput(org="acme", **fixture["request"])
     stored = await speaker_saga.prepare(body, decisions_reach="scope")
     assert stored.preview_sha256 == ""

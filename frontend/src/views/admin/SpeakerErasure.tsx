@@ -43,7 +43,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
   issue_thread: ["issue", "issues"],
 };
 const STEPS: Record<MatchStep, string> = {
-  email: "stored beside the email",
+  email: "found from the email (stored beside it, or in the participant's stored identity)",
   slack_id: "found from the email by the Slack workspace",
   supplied: "given",
 };
@@ -60,7 +60,7 @@ const LEFT_OUT_HELP =
 // Why a namespace goes unchecked, the causes `unchecked_namespaces` covers, and what to do
 // about those that previewing it again at once does not change.
 const UNCHECKED_WHY =
-  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
+  "A namespace goes unchecked when the preview ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its Slack accounts hold one of the emails (a shared address), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found for the emails there, with those of the namespaces checked before it, would pass the 20 one erasure takes. Documents waiting for delivery land in a moment: preview again then. One still unchecked when previewed alone holds more member IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs or names without the email, which leaves out what matches only by the email.";
 const NOTHING_TO_ERASE =
   "This preview matched no account and was given no email, Slack member ID or name, so an erasure would name no one. Preview again with one of them.";
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
@@ -336,8 +336,9 @@ export function matchedAccounts(answer: SpeakerPreview): MatchedAccount[] {
 }
 
 /** The member IDs each workspace's lookup found for an email, each line once. A line with
- *  no workspace holds IDs only a stored chat holds beside the email: `matched_ids` shows
- *  those, with how they were found. */
+ *  no workspace holds IDs only a stored chat holds beside the email or on a participant
+ *  whose stored identity holds its person key: `matched_ids` shows those, with how they
+ *  were found. */
 export function resolvedLines(answer: SpeakerPreview): SpeakerResolved[] {
   const out = new Map<string, SpeakerResolved>();
   for (const b of answer.namespaces) {

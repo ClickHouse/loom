@@ -3,8 +3,9 @@ definitions: S7's map keys per bound (address, revision), S0 and S1 over the hea
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
 map of a head, unmerged versions included, S6a's addresses any version of which names a
-person, S8's ids stored beside an email, and S9's copies below a head within the
-characters one read carries. Skips without the `clickhouse` binary."""
+person, S8's ids stored beside an email, S9's copies below a head within the characters
+one read carries, and S10's ids on a participant whose person identity holds a key.
+Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -485,12 +486,14 @@ def _people_map(
     *,
     revision: int = 1,
 ) -> str:
-    """A map with no turns whose participants are `people`, keyed by `keys`."""
+    """A map with no turns whose participants are `people`, keyed by `keys`, its person
+    keys the union of theirs."""
+    person_keys = sorted({k for p in people for k in p.get("person_keys", ())})
     return (
         "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
-        "item_type, time_precision, speaker_keys, participants, version) VALUES ('acme', "
-        f"'{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', {keys!r}, "
-        f"{json.dumps(people)!r}, 1)"
+        "item_type, time_precision, speaker_keys, person_keys, participants, version) VALUES "
+        f"('acme', '{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', "
+        f"{keys!r}, {person_keys!r}, {json.dumps(people)!r}, 1)"
     )
 
 
@@ -686,3 +689,84 @@ def test_s9_cuts_a_multibyte_row_to_the_whole_characters_within_its_cap_bytes() 
     texts, partial = found["chat://a"]
     assert sorted(texts) == sorted(["é" * 50, "a" + "é" * 49]) and partial
     assert sum(len(t.encode()) for t in texts) <= 200
+
+
+def _s10_params(namespaces: list[str], keys: list[str], *, limit_by: int) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "nss": namespaces,
+        "chat_items": ["slack_channel_day", "slack_thread"],
+        "keys": keys,
+        "limit_by": limit_by,
+    }
+
+
+def _held(name: str, store_id: str, *keys: str) -> dict[str, Any]:
+    """A participant with no email whose person identity is `keys`."""
+    return {"name": name, "email": "", "store_id": store_id, "person_keys": list(keys)}
+
+
+def _s10(rows: list[dict[str, Any]]) -> list[tuple[str, str, list[str]]]:
+    return [(r["namespace"], r["id"], sorted(r["keys"])) for r in rows]
+
+
+def test_s10_answers_the_member_ids_whose_own_participant_holds_a_key_per_namespace() -> None:
+    """Fails when S10 answers another participant of a map that holds the person's keys,
+    reads a map of another item type, or drops a key one of an id's maps holds."""
+    ben = _held("Ben", "U99", "kb")
+    rows = _rows(
+        [
+            _people_map("eng", "slack://1", "slack_thread", [], [_held("Ana", "U07", "k1"), ben]),
+            _people_map("eng", "slack://2", "slack_thread", [], [_held("Ana", "U07", "k2")]),
+            _people_map("ops", "slack://1", "slack_channel_day", [], [_held("Ana", "W09", "k2")]),
+            # A map that holds none of the keys is not read.
+            _people_map("eng", "slack://3", "slack_thread", [], [ben]),
+            # A map of another item type is not expanded, whatever its participants hold.
+            _people_map("eng", "issue://1", "issue_thread", [], [_held("Ana", "U55", "k1")]),
+            # A participant with no id answers nothing.
+            _people_map("eng", "slack://4", "slack_thread", [], [_held("Ana", "", "k1")]),
+            # A participant written before identities were held answers nothing.
+            _people_map(
+                "eng",
+                "slack://5",
+                "slack_thread",
+                ["email:ana@acme.com"],
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U66"}],
+            ),
+        ],
+        sm.IDENTIFIED_IDS,
+        _s10_params(["eng", "ops"], ["k1", "k2"], limit_by=10),
+    )
+    assert _s10(rows) == [("eng", "U07", ["k1", "k2"]), ("ops", "W09", ["k2"])]
+
+
+def test_s10_bounds_each_namespace_on_its_own() -> None:
+    busy = [
+        _people_map("a", f"slack://{i}", "slack_thread", [], [_held("Ana", f"U{i:02d}", "k1")])
+        for i in range(5)
+    ]
+    quiet = _people_map("b", "slack://1", "slack_thread", [], [_held("Ana", "U07", "k1")])
+    rows = _rows([*busy, quiet], sm.IDENTIFIED_IDS, _s10_params(["a", "b"], ["k1"], limit_by=3))
+    assert [(r["namespace"], r["id"]) for r in rows] == [
+        ("a", "U00"),
+        ("a", "U01"),
+        ("a", "U02"),
+        ("b", "U07"),
+    ]
+
+
+def test_s10_reads_each_map_at_its_latest_revision_holding_a_key() -> None:
+    """Fails when every revision of a rewritten channel day is parsed, or when a revision
+    after the last one holding the key hides the ids it holds."""
+    day = "slack_channel_day"
+    rows = _rows(
+        [
+            _people_map("eng", "slack://1", day, [], [_held("Ana", "U01", "k1")]),
+            _people_map("eng", "slack://1", day, [], [_held("Ana", "U02", "k1")], revision=2),
+            # Revision 3 no longer holds the key: revision 2 is the one read.
+            _people_map("eng", "slack://1", day, [], [_held("Ben", "U99", "kb")], revision=3),
+        ],
+        sm.IDENTIFIED_IDS,
+        _s10_params(["eng"], ["k1"], limit_by=10),
+    )
+    assert _s10(rows) == [("eng", "U02", ["k1"])]

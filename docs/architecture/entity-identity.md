@@ -240,6 +240,33 @@ never changes the key. A leaked key exposes only what an unkeyed hash would: eac
 becomes as strong as an org-salted hash of its value, the strength of the person keep-out entries,
 so a reader of the tables can test a guessed value but still reads none.
 
+## Person identities
+
+A turn map's participant can hold a person identity: the sorted person keys of its own
+verified identifiers (`Participant.person_keys`), never one found by a name. The map's
+participant list holds each participant's keys, and the row's `person_keys` column, with
+its index `idx_person_keys`, their union, which only a speaker preview reads. A key is
+drawn from an email's person hash, as a record's contact key is
+(`server/memory/domain/person_identity.py`, `email_keys`), so a participant and a person
+record that hold one verified email share its key, and the email hashes a stored speaker
+scope holds give the keys of the clear emails (`saga_steps.scope_entity_keys`).
+
+A person's erasure removes a participant with its keys. The speaker preview finds every
+chat member whose stored identity holds one of the person's keys and matches it by its own
+member id, which the confirmation adds to its stored scope
+([speaker erasure](speaker-erasure.md#upstream-ids-and-how-they-were-found)), so the
+keep-out entries and a hold's release match that participant as they match any other, and
+no later sync stores it again.
+
+Only a Slack thread's or channel-day's participant, whose store id is a member id, is
+found by its keys: the preview and the stored scope carry no other upstream id kind. A
+participant whose keys come from its own email, which it also stores, needs no such
+lookup: an erasure by that email matches it and removes its keys with it. So a writer
+stamps a participant's keys only in those two cases. Keys linked through another upstream
+id kind wait until the preview reads that kind: a participant holding them and no email
+of the person's would be found by no erasure path, and its turns would outlive the
+person's erasure.
+
 ## Resolving a mention
 
 `server/memory/app/entity_read.py` is the read API other planes call. A link to an entity address
@@ -594,9 +621,11 @@ answers links without `entity` and never reads `loom.entity_pairs`; no suggestio
 entity addresses is written until every live replica runs migration 379
 ([rule 745](rolling-upgrades.md#the-rules)). A build that predates the person erasure's entity step
 leaves a person's entity rows behind; no person kind's record is written until every live replica
-runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build without the entity
-suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as the
-rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
+runs migration 391 ([rule 771](rolling-upgrades.md#the-rules)). A build that predates person
+identities ignores a participant's `person_keys`; no participant's keys are written until every
+live replica runs migration 395 ([rule 779](rolling-upgrades.md#the-rules)). A build without the
+entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
+the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and
 writes nothing; the call succeeds on a replica of this build. What an older build does with
 decisions, and what an erasure it runs leaves, while it serves beside this one is in

@@ -221,10 +221,15 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     assert (
         "ran out of time, past the first 500 namespaces, past the first 200 mirrors whose "
         "copies it counts, when its chats store more than 100 Slack member ids beside the "
-        "emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or "
+        "emails, when more than 100 of its Slack accounts hold one of the emails (a shared "
+        "address), when more than 1,000 of its documents wait for delivery to ClickHouse, or "
         "when the Slack member ids found" in lines[0]
     )
     assert "Documents waiting for delivery land in a moment: preview again then." in lines[0]
+    assert (
+        "holds more member ids for the emails than one erasure takes, or shares an email "
+        "among more than 100 accounts: preview it by --slack-user-id" in lines[0]
+    )
     assert lines[0].endswith(
         "preview it by --slack-user-id or --speaker-name without --email, which leaves out "
         "what matches only by the email."
@@ -534,7 +539,10 @@ def test_upstream_ids_are_sent_and_each_matched_id_is_printed_with_its_step(
     lines = out.splitlines()
     assert "Matched: github octo-ana  given  in code-app" in lines
     [chat] = [line for line in lines if "slack U07" in line]
-    assert chat.startswith("Matched: slack U07  stored beside the email  no display name")
+    assert chat.startswith(
+        "Matched: slack U07  found from the email (stored beside it, or in the participant's "
+        "stored identity)  no display name"
+    )
     assert chat.endswith("  in code-app")
     assert "Forms a text may name them by: ana@acme.com, octo-ana, @octo-ana" in lines
     at = lines.index(
@@ -581,7 +589,8 @@ def test_an_account_and_a_lookup_answered_in_many_namespaces_print_once(
         "Resolved: ana@acme.com -> U01 (acme)"
     ]
     assert [line for line in lines if line.startswith("Matched:")] == [
-        'Matched: slack U07  stored beside the email  as "Ana Ruiz"  '
+        "Matched: slack U07  found from the email (stored beside it, or in the participant's "
+        'stored identity)  as "Ana Ruiz"  '
         "in 7 namespaces (ns-0, ns-1, ns-2, ns-3, ns-4, ...)"
     ]
 

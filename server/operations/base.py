@@ -248,7 +248,9 @@ class Operation:
     # What an `audit=True` row records, from the input and the response; None records
     # the input as `audit.input_subject` shapes it (naming fields as sent, other values
     # as their length). `loom.audit_log` outlives erasures, so an op whose input carries
-    # a credential leaves it out.
+    # a credential leaves it out. Both transports pass it the input object the handler was
+    # given, so a handler may leave what it read there on a private attribute
+    # (`ErasureRequestInput._found_slack_ids`).
     audit_subject: Callable[[Any, Any], dict[str, Any]] | None = None
     # The namespace an `audit=True` row is filed under, from the input and the
     # response, when the op picks it (a collection created from its title); None

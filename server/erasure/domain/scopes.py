@@ -822,13 +822,17 @@ def hash_speaker_scope(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]],
     decisions_reach: DecisionReach,
     report: tuple[str, str] = ("", ""),
+    found_slack_ids: Collection[str] = (),
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
-    `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
-    Sorted keys, compact: the text the ledger and every fence reader hold. The upstream
-    ids and the mirror choices are stored only when there are any, `mirror_versions` only
-    when a mirror is included, and `scope_versions` always."""
+    `person_hash`, the title token hashes added; `narrowed` holds name hashes already, and
+    `found_slack_ids` the `slack_id` hashes of the chat member ids the preview found by the
+    person's stored identity, added to the request's. Sorted keys, compact: the text the
+    ledger and every fence reader hold. The upstream ids and the mirror choices are stored
+    only when there are any, `mirror_versions` only when a mirror is included, and
+    `scope_versions` always."""
     identifiers = hashed_identifiers(org, scope)
+    identifiers["slack_user_ids"] = sorted({*identifiers["slack_user_ids"], *found_slack_ids})
     if not identifiers[_UPSTREAM_IDS]:
         del identifiers[_UPSTREAM_IDS]
     stored: dict[str, Any] = {

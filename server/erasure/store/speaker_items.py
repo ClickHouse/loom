@@ -45,12 +45,16 @@ KINDS = (
 # document it listed, one with the keyed hashes of the person's words in each listed
 # document that holds any, one per derived row it found (listed, past its cap or outside
 # the requester's reach), and one with the hashes of the upstream ids it matched there. A
-# saga copies them under its own erasure id, the marker last.
+# saga copies them under its own erasure id, the marker last. Beside them, one row per chat
+# member id the preview found by the person's stored identity, in each namespace whose
+# block answers the chat member ids: its `slack_id` person hash, which a confirmation adds
+# to the stored scope and no saga copies.
 PREVIEW_NAMESPACE = "preview_namespace"
 PREVIEW_DOC = "preview_doc"
 PREVIEW_RUNS = "preview_runs"
 PREVIEW_DERIVED = "preview_derived"
 PREVIEW_IDS = "preview_ids"
+PREVIEW_IDENTIFIED = "preview_identified"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED, PREVIEW_IDS)
 # not a setting: rows one insert or one page read carries
@@ -435,6 +439,44 @@ async def preview_marker(
     return rows[0] if rows and _younger(rows[0][3], younger_than) else None
 
 
+def identified_item(namespace: str, slack_id_hash: str) -> Item:
+    """The record's row of a chat member id the preview found by the person's stored
+    identity in `namespace`'s block: its `slack_id` person hash, never the id."""
+    return (PREVIEW_IDENTIFIED, namespace, slack_id_hash, "")
+
+
+async def read_identified(
+    org: str,
+    preview_id: str,
+    namespaces: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> frozenset[str]:
+    """The `slack_id` person hashes the preview record holds in any of `namespaces`
+    (`identified_item`), at most `limit`; none of a record too old to confirm
+    (PREVIEW_CONFIRMABLE), which `read_preview` answers as gone: every row of a record
+    carries the stamp its markers hold. One statement."""
+    if not namespaces:
+        return frozenset()
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT key FROM {TABLE} WHERE org = {{org:String}}"
+            " AND erasure_id = {id:UUID} AND kind = {kind:String}"
+            " AND namespace IN {nss:Array(String)} AND requested_at > {since:DateTime}"
+            " ORDER BY key LIMIT {limit:UInt32}",
+            {
+                "org": org,
+                "id": preview_id,
+                "kind": PREVIEW_IDENTIFIED,
+                "nss": sorted(set(namespaces)),
+                "since": naive_utc_now() - PREVIEW_CONFIRMABLE,
+                "limit": limit,
+            },
+        )
+    return frozenset(str(r["key"]) for r in rows)
+
+
 async def read_preview(
     org: str, preview_id: str, namespace: str, *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]] | None:
@@ -466,6 +508,7 @@ __all__ = [
     "PREVIEW_COPYABLE",
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
+    "PREVIEW_IDENTIFIED",
     "PREVIEW_IDS",
     "PREVIEW_NAMESPACE",
     "PREVIEW_ROWS",
@@ -479,6 +522,7 @@ __all__ = [
     "PreviewWriter",
     "decision_item",
     "dumps",
+    "identified_item",
     "insert_items",
     "key_of",
     "key_text",
@@ -487,6 +531,7 @@ __all__ = [
     "preview_marker",
     "preview_page",
     "preview_values",
+    "read_identified",
     "read_preview",
     "values",
     "write_preview",

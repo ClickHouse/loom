@@ -16,8 +16,9 @@ export type UncheckedReason =
   | "no_author_ids"
   | "edits_unattributed";
 
-/** How a matched upstream id was found: stored beside an email, by the chat workspace's
- *  lookup of an email, or given. */
+/** How a matched upstream id was found: stored beside an email or held on a participant
+ *  whose stored identity holds its person key, by the chat workspace's lookup of an email,
+ *  or given. */
 export type MatchStep = "email" | "slack_id" | "supplied";
 
 /** What the person is to a document: a speaker of a meeting or chat, the author of a
@@ -125,7 +126,8 @@ export interface SpeakerMirrorLine {
 export interface SpeakerResolved {
   email: string;
   /** The workspace whose lookup found them; "" for the IDs only a stored chat holds beside
-   *  the email, which `matched_ids` also answers. */
+   *  the email or on a participant whose stored identity holds its person key, which
+   *  `matched_ids` also answers. */
   workspace: string;
   member_ids: string[];
 }
@@ -197,6 +199,7 @@ export interface SpeakerPreview {
   truncated: boolean;
   /** Left unsearched: past the deadline, past the 500 namespaces of `["*"]`, holding more
    *  chat member IDs stored beside the person's emails than one read answers a namespace,
+   *  holding more than 100 accounts whose identity names the person's email (a shared address),
    *  holding more documents waiting for delivery to ClickHouse than one read lists,
    *  holding a mirror past the 200 whose copies one preview counts, or
    *  whose chat member IDs would take the person's past the 20 an erasure request takes. */

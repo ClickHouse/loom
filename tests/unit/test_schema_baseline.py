@@ -28,6 +28,7 @@ from server.memory.domain.entity_kinds import (
     ENTITY_PERSON_MIGRATION,
     ENTITY_RECORDS_MIGRATION,
 )
+from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
@@ -484,6 +485,7 @@ def test_the_journal_files() -> None:
         "392_speaker_unnamed_label_gate.sql",
         "393_grant_field_classes.sql",
         "394_write_labels_gate.sql",
+        "395_person_identities.sql",
     ]
 
 
@@ -507,6 +509,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{RECORDING_SCOPE_MIGRATION}_recording_scope_gate.sql").is_file()
     assert (MIGRATIONS / f"{USAGE_FORMULA_MIGRATION}_usage_formula_gate.sql").is_file()
     assert (MIGRATIONS / f"{WRITE_LABELS_MIGRATION}_write_labels_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

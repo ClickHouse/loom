@@ -68,7 +68,7 @@ _ITEM_NOUNS: Final[Mapping[str, tuple[str, str]]] = {
 }
 # How a matched account was found.
 _STEPS: Final[Mapping[str, str]] = {
-    "email": "stored beside the email",
+    "email": "found from the email (stored beside it, or in the participant's stored identity)",
     "slack_id": "found from the email by the workspace",
     "supplied": "given",
 }
@@ -436,13 +436,15 @@ def _capped(lines: list[str], limit: int, noun: str) -> list[str]:
 _UNCHECKED_WHY = (
     "A namespace goes unchecked when the preview ran out of time, past the first 500 "
     "namespaces, past the first 200 mirrors whose copies it counts, when its chats store "
-    "more than 100 Slack member ids beside the emails, when more than 1,000 of its documents "
-    "wait for delivery to ClickHouse, or when the Slack member ids found for the emails "
-    "there, with those of the namespaces checked before it, would pass the 20 one erasure "
-    "takes. Documents waiting for delivery land in a moment: preview again then. One still "
-    "unchecked when previewed alone holds more member ids for the emails than one erasure "
-    "takes: preview it by --slack-user-id or --speaker-name without --email, which leaves "
-    "out what matches only by the email."
+    "more than 100 Slack member ids beside the emails, when more than 100 of its Slack "
+    "accounts hold one of the emails (a shared address), when more than 1,000 of its "
+    "documents wait for delivery to ClickHouse, or when the Slack member ids found for the "
+    "emails there, with those of the namespaces checked before it, would pass the 20 one "
+    "erasure takes. Documents waiting for delivery land in a moment: preview again then. One "
+    "still unchecked when previewed alone holds more member ids for the emails than one "
+    "erasure takes, or shares an email among more than 100 accounts: preview it by "
+    "--slack-user-id or --speaker-name without --email, which leaves out what matches only "
+    "by the email."
 )
 
 
@@ -518,7 +520,8 @@ def render(answer: Mapping[str, Any], *, limit: int) -> list[str]:
 def _resolved_lines(blocks: Sequence[Mapping[str, Any]]) -> list[str]:
     """Each workspace's lookup of an email once: every block the chat member ids key
     repeats it. A line with no workspace holds ids only a stored chat holds beside the
-    email, which the account lines show with how they were found."""
+    email or on a participant whose stored identity holds its person key, which the
+    account lines show with how they were found."""
     out: list[str] = []
     for b in blocks:
         for r in b.get("resolved") or []:

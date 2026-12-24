@@ -20,6 +20,7 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.erasure.store import speaker_items
 from server.erasure.store.speaker_items import After, Item
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.speaker_world import ERASURE_ID, NS, ORG, WHEN
 
 # Values as the saga writes them: sorted keys, compact.
@@ -241,6 +242,38 @@ async def test_a_record_too_close_to_its_ttl_or_with_no_stamp_holds_none_of_it(
     assert await speaker_items.read_preview(ORG, PREVIEW_ID, NS, ch=stores) is None  # type: ignore[arg-type]
     stores.ch_rows = [(speaker_items.PREVIEW_NAMESPACE, NS, "", ""), _preview_doc(1)]
     assert await speaker_items.read_preview(ORG, PREVIEW_ID, NS, ch=stores) is None  # type: ignore[arg-type]
+
+
+async def test_the_ids_found_by_identity_are_read_in_one_bounded_statement() -> None:
+    """Fails when a confirmation reads another preview's ids, another kind's keys, a
+    namespace its request does not name or a record too old to confirm, or reads them
+    without a bound."""
+    ch = RecordingCH().on("SELECT DISTINCT key", [{"key": "h1"}, {"key": "h2"}])
+    before = naive_utc_now()
+    found = await speaker_items.read_identified(ORG, PREVIEW_ID, ["ops", NS, NS], limit=21, ch=ch)  # type: ignore[arg-type]
+    assert found == {"h1", "h2"}
+    [read] = ch.statements()
+    since = read.params.pop("since")
+    assert read.params == {
+        "org": ORG,
+        "id": PREVIEW_ID,
+        "kind": speaker_items.PREVIEW_IDENTIFIED,
+        "nss": sorted({NS, "ops"}),
+        "limit": 21,
+    }
+    confirmable = speaker_items.PREVIEW_CONFIRMABLE
+    assert before - confirmable <= since <= naive_utc_now() - confirmable
+    assert "requested_at > {since:DateTime}" in read.sql
+    assert "LIMIT {limit:UInt32}" in read.sql
+    assert speaker_items.identified_item(NS, "h1") == (
+        speaker_items.PREVIEW_IDENTIFIED,
+        NS,
+        "h1",
+        "",
+    )
+    assert speaker_items.PREVIEW_IDENTIFIED not in speaker_items.PREVIEW_ROWS  # never copied
+    assert await speaker_items.read_identified(ORG, PREVIEW_ID, [], limit=21, ch=ch) == frozenset()  # type: ignore[arg-type]
+    assert len(ch.calls) == 1
 
 
 # Fails when a saga copies a record whose rows merges may already have removed.

@@ -1,8 +1,8 @@
 """What a speaker preview reads of the knowledge plane: the meetings, chats and other
 turn-mapped documents that may hold one person's turns, each with its text and turn map,
 the sources of the namespaces it searches, the chat member ids stored beside the person's
-emails, and the Slack member ids of the person's emails
-(docs/architecture/speaker-erasure.md).
+emails or on a participant whose stored identity holds their keys, and the Slack member
+ids of the person's emails (docs/architecture/speaker-erasure.md).
 
 Turn maps come through `discussion_reads`, the one app-layer turn-map reader. No role is
 checked here: the caller passes namespaces it has authorized, never a reserved one.
@@ -87,6 +87,9 @@ PurgeCause = Literal[RewriteCause, "held_purge"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 MAX_STORED_IDS = 100  # not a setting: (id, email) rows S8 answers a namespace
+# not a setting: member ids S10 answers a namespace; past it the person's email is a shared
+# address (a team mailbox), whose accounts are other people's
+MAX_IDENTIFIED_IDS = 100
 # not a setting: the mirrors one preview counts worker sources' copies in, each in one
 # ClickHouse statement for every 500 of its sources and, under Postgres, one more before
 MAX_MIRRORS_COUNTED = 200
@@ -210,6 +213,28 @@ async def stored_ids(
     held = Counter(r.namespace for r in rows)
     cut = frozenset(ns for ns, n in held.items() if n > MAX_STORED_IDS)
     return [r for r in rows if r.namespace not in cut], cut
+
+
+async def identified_ids(
+    org: str, namespaces: Sequence[str], keyed: Mapping[str, str]
+) -> tuple[list[StoredId], frozenset[str]]:
+    """S10: the member ids the chat maps of `namespaces` hold on a participant whose stored
+    person identity holds one of the person keys of `keyed` (person key -> the email it
+    is drawn from), one row per id and email, at most MAX_IDENTIFIED_IDS ids a namespace;
+    and the namespaces past it. S10 reads one id past the bound a namespace: a namespace
+    that holds it answers none of its ids, and no other namespace's share shrinks."""
+    rows = await store.identified_ids(
+        org, namespaces, sorted(keyed), limit_by=MAX_IDENTIFIED_IDS + 1
+    )
+    held = Counter(r.namespace for r in rows)
+    cut = frozenset(ns for ns, n in held.items() if n > MAX_IDENTIFIED_IDS)
+    found = [
+        StoredId(r.namespace, r.id, keyed[k])
+        for r in rows
+        if r.namespace not in cut
+        for k in r.keys
+    ]
+    return found, cut
 
 
 async def owed_heads(org: str, ns: str) -> list[OwedHead]:
@@ -634,6 +659,7 @@ __all__ = [
     "deleted_candidate_uris",
     "discussion_namespaces",
     "heads_of",
+    "identified_ids",
     "label_counts",
     "load_current",
     "load_deleted",

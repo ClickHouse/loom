@@ -299,7 +299,7 @@ class SpeakerResolved(BaseModel):
 
     email: str
     # The workspace whose lookup found them; '' for the ids only a chat map stores beside
-    # the email (S8).
+    # the email (S8) or on a participant whose identity holds its key (S10).
     workspace: str
     member_ids: list[str]
 
@@ -387,6 +387,7 @@ class ErasureSpeakerPreviewOutput(AudienceEcho):
     truncated: bool = False  # more matches than listed, or namespaces left unchecked
     # Left unsearched: past the deadline, past the 500 namespaces of ["*"], holding more
     # chat member ids stored beside the person's emails than one read answers a namespace,
+    # holding more than 100 accounts whose identity names the person's email (a shared address),
     # holding more documents waiting for delivery to ClickHouse than one read lists,
     # holding a mirror past the 200 whose copies one preview counts, or
     # whose chat member ids would take the person's past the 20 an erasure request takes.

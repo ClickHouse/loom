@@ -277,11 +277,16 @@ describe("SpeakerErasure", () => {
     // Every cause is named, and the way past each that previewing again at once does not change.
     expect(
       screen.getByText(
-        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
+        /ran out of time, past the first 500 namespaces, past the first 200 mirrors whose copies it counts, when its chats store more than 100 Slack member IDs beside the emails, when more than 100 of its Slack accounts hold one of the emails \(a shared address\), when more than 1,000 of its documents wait for delivery to ClickHouse, or when the Slack member IDs found/,
       ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/Documents waiting for delivery land in a moment: preview again then\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /holds more member IDs for the emails than one erasure takes, or shares an email among more than 100 accounts: preview it by the person's member IDs/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/without the email, which leaves out what matches only by the email/)).toBeInTheDocument();
     expect(screen.getByText("No match by these identifiers in the documents Loom could check.")).toBeInTheDocument();
@@ -556,7 +561,7 @@ describe("SpeakerErasure", () => {
     await preview();
     expect(
       await screen.findByText(
-        "slack U07: stored beside the email; shown as Ana Ruiz. In 6 namespaces: eng, ops, sales, support, web and 1 more.",
+        "slack U07: found from the email (stored beside it, or in the participant's stored identity); shown as Ana Ruiz. In 6 namespaces: eng, ops, sales, support, web and 1 more.",
       ),
     ).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox", { name: "U07 is not this person's: leave it out" })).toHaveLength(1);
@@ -636,7 +641,11 @@ describe("SpeakerErasure", () => {
       expect.any(AbortSignal),
     );
     expect(await screen.findByText("github octo-ana: given.")).toBeInTheDocument();
-    expect(screen.getByText(/^slack U07: stored beside the email\. No display name in the turns/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^slack U07: found from the email \(stored beside it, or in the participant's stored identity\)\. No display name in the turns/,
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByText("Found in 1 issue: 3 turns.")).toBeInTheDocument();
     expect(screen.getByText("Forms a text may name this person by: octo-ana, @octo-ana")).toBeInTheDocument();
     expect(screen.getByText("eng · acme/app · 3 change-history rows by this person's login (1 listed)")).toBeVisible();

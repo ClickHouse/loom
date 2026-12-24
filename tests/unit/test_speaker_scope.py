@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.erasure.domain import scopes
+from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.speaker_match import HashedPerson, label_hash
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 
@@ -63,6 +64,34 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
     assert scope.narrowed["eng"]["kb://eng/m1"] == (label_hash("o", "Ana Ruiz"),)
     assert len(scope.speaker_names) == 2
     assert scope.title_tokens
+
+
+def test_the_ids_found_by_identity_join_the_stored_member_ids_sorted_once() -> None:
+    """Fails when a found id is stored beside the request's in another order or twice, so
+    one person's erasure fences differ by how the id was found, or when no found id
+    changes the stored text."""
+    given = person_hash("o", "slack_id", "U0123")
+    found = [person_hash("o", "slack_id", "W0999"), given]
+
+    def stored(found_slack_ids: list[str]) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scopes.parse_speaker_scope(_request()),
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            found_slack_ids=found_slack_ids,
+        )
+
+    assert scopes.parse_speaker_scope(stored(found)).slack_user_ids == tuple(sorted(found))
+    assert stored([]) == scopes.hash_speaker_scope(
+        "o",
+        scopes.parse_speaker_scope(_request()),
+        preview_sha256="b" * 64,
+        narrowed={},
+        decisions_reach="scope",
+    )
+    assert "W0999" not in stored(found)
 
 
 @pytest.mark.parametrize(
