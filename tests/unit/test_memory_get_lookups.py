@@ -90,6 +90,39 @@ async def test_both_lookups_read_the_callers_own_writes(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_only_the_any_agent_lookup_is_best_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It takes a pool slot only when one is free at once (`ch.best_effort`); the get's own
+    read waits for one as any read does."""
+    claims: dict[str, Any] = {}
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        claims[identity.agent] = ch._best_effort_var.get()
+        return None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    assert await _served_agent() is None
+    assert claims["claude-code"] is None
+    assert claims["*"].slots is hm._fallback_slots()
+
+
+@pytest.mark.asyncio
+async def test_an_any_agent_lookup_refused_a_slot_is_read_after_a_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read: list[str] = []
+
+    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        read.append(identity.agent)
+        if identity.agent == "*" and ch._best_effort_var.get() is not None:
+            raise ch.BusyError("no ClickHouse slot free for best-effort work")
+        return _row("mcp") if identity.agent == "*" else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    served = await _served_agent()
+    assert (served, sorted(read)) == ("mcp", ["*", "*", "claude-code"])
+
+
+@pytest.mark.asyncio
 async def test_a_get_cut_during_its_own_read_cancels_the_any_agent_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

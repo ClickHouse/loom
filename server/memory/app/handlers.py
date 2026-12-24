@@ -21,7 +21,7 @@ from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
 from server.core.background import register_deferred_task, retrieve_task
-from server.core.ch import get_client
+from server.core.ch import BestEffortClaim, BestEffortSlots, BusyError, best_effort, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -512,8 +512,9 @@ async def _point_lookup(
     MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
     the fallback, filtered to the caller's user, and it answers a live row before another
     agent's retired one (`reads.WILDCARD_KEY_ORDER`). With `fallback_at_once` (the memory.get
-    op), on ClickHouse, the fallback is read at once with the own row, and the lookup stops
-    waiting for it once the own row answers; otherwise it is read after a miss."""
+    op), on ClickHouse, the fallback is read at once with the own row while a pool slot is
+    free for it, and the lookup stops waiting for it once the own row answers; otherwise it
+    is read after a miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -543,12 +544,16 @@ async def _point_lookup(
     )
     any_agent_read = None
     if fallback_at_once and not pg.enabled():
-        # A plain task: on a miss it is the get's own read, so it keeps the request's
-        # context as the own read does. Once the own row answers it runs to its end: a
-        # cancelled statement is logged as failed.
-        any_agent_read = asyncio.create_task(
-            read(namespace_wide, scope, "point_lookup_wide"), name="memory.get any-agent lookup"
-        )
+        # A plain task: on a miss it is the get's own read, so it stays in the request's
+        # blocks as the own read does. Best effort: it takes a pool slot only when one is
+        # free at once, and a refused one is read after a miss. Once the own row answers it
+        # runs to its end: a cancelled statement closes its pooled connection and is logged
+        # as failed.
+        with best_effort(BestEffortClaim(_fallback_slots(), asyncio.Semaphore(1))):
+            any_agent_read = asyncio.create_task(
+                read(namespace_wide, scope, "point_lookup_wide"),
+                name="memory.get any-agent lookup",
+            )
         register_deferred_task(any_agent_read)
         any_agent_read.add_done_callback(retrieve_task)
     try:
@@ -559,11 +564,22 @@ async def _point_lookup(
         raise
     if own is not None:
         return own
-    if any_agent_read is not None:
-        any_agent = await any_agent_read
-    else:
+    if any_agent_read is None:
         any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+    else:
+        try:
+            any_agent = await any_agent_read
+        except BusyError:  # no slot was free at once: read it in turn
+            any_agent = await read(namespace_wide, scope, "point_lookup_wide")
     return any_agent if any_agent is not None and same_user(any_agent, identity) else None
+
+
+@functools.cache
+def _fallback_slots() -> BestEffortSlots:
+    """The pool slots the any-agent lookups read at once hold, process-wide: an eighth of
+    the pool, so the requests' own reads keep the rest; 8 when the pool is unbounded."""
+    size = int(settings.ch_pool_maxsize)
+    return BestEffortSlots(limit=max(1, size // 8) if size > 0 else 8)
 
 
 async def _with_usage_totals(row: MemoryRow, due: bool) -> MemoryRow:
@@ -964,29 +980,6 @@ async def _handle_memory_get(
     from server.memory.app.read_receipts import note_row
 
     note_row(row)  # past the unchanged poll: this answer carries the row
-    # The usage totals raise the counters the answer serves; a canonical `follow` read came
-    # with its own. Nothing in the gather below reads a counter: the recall breakdown sums
-    # them after it.
-    totals_due = resolved_from is None and reads_usage_totals()
-
-    async def served_rows() -> list[dict[str, Any]] | None:
-        """The recall breakdown's rows, keyed on the key's live rows inside the reader's
-        scope: an agent read puts its event on the newest copy of the key in its own scope,
-        which need not be the row this read resolved. A reader narrowed to one user never
-        counts another's copy. None without the breakdown, or when the read failed."""
-        if not input.include_recall_breakdown:
-            return None
-        from server.memory.store.served import served_by_agent
-
-        try:
-            return await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-            return None
-
     from server.memory.app.query import _canonical_keys_for_rows
 
     canonical = await _canonical_keys_for_rows(input.org, input.namespace, [row])
@@ -1024,6 +1017,29 @@ async def _handle_memory_get(
         if not wants_upstream:
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
+
+    # The usage totals raise the counters the answer serves; a canonical `follow` read came
+    # with its own. Nothing in the gather below reads a counter: the recall breakdown sums
+    # them after it.
+    totals_due = resolved_from is None and reads_usage_totals()
+
+    async def served_rows() -> list[dict[str, Any]] | None:
+        """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+        scope: an agent read puts its event on the newest copy of the key in its own scope,
+        which need not be the row this read resolved. A reader narrowed to one user never
+        counts another's copy. None without the breakdown, or when the read failed."""
+        if not input.include_recall_breakdown:
+            return None
+        from server.memory.store.served import served_by_agent
+
+        try:
+            return await served_by_agent(
+                row.org, row.namespace, row.memory_key, scope=request_scope()
+            )
+        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+            degradations.partial("memory.get", "served_unread", e)
+            log.warning("served lookup failed (non-fatal): %s", e)
+            return None
 
     (
         successors,
