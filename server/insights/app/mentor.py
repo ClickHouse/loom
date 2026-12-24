@@ -629,7 +629,7 @@ async def mentor_profile(
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),
-        context=outside_request(),
+        context=cut_deadline.leave_cuts(outside_request()),
     )
 
 
@@ -637,10 +637,8 @@ async def _tell_and_keep(
     identity: tuple[str, str, str], window_seconds: int, auth: AuthInfo | None
 ) -> MentorProfile | None:
     """Read the profile as `auth` is told it, and keep it in `_cache`. It runs on past the
-    caller that started it, so its statements carry their own tag and no cut of that
-    caller's. Never raises."""
+    caller that started it, so its statements carry their own tag. Never raises."""
     ch.set_query_tag("insights.mentor_profile")
-    cut_deadline.leave_cuts()
     read = await _agent_read(identity, window_seconds)
     started = time.monotonic()
     profile, decided = None, read.profile is None

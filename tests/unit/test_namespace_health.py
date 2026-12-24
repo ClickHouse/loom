@@ -460,7 +460,7 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
 ) -> None:
     """The first pack of a namespace does not wait for its audit: the leg says the summary
     is not ready, the pack is not partial, and the audit goes on for the packs after it."""
-    _wire(monkeypatch, _SICK)
+    ch = _wire(monkeypatch, _SICK)
     _other_sections_off(monkeypatch)
     release = asyncio.Event()
     compute = nh._compute
@@ -482,6 +482,7 @@ async def test_a_pack_is_answered_without_the_audit_it_starts_and_the_next_one_i
     second = await context_pack.handle_context_pack(inp)
     assert second.sections["namespace_health"].startswith("Namespace ns: 2 critical")
     assert _legs(second)["namespace_health"] == ("searched", None)
+    assert len(ch.sqls) == 6  # one audit: the first pack's went on
 
 
 async def test_a_pack_serves_the_audit_that_finishes_while_its_other_sections_run(

@@ -124,7 +124,7 @@ async def test_sections_that_finish_inside_the_deadline_make_a_whole_answer(
     assert [leg.leg for leg in out.coverage.legs] == ["memories", "procedures"]
 
 
-async def test_without_a_deadline_the_pack_waits_for_every_section_but_the_advice(
+async def test_without_a_deadline_the_pack_waits_for_a_slow_section(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     legs = _Legs(monkeypatch)
