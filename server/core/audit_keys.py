@@ -111,7 +111,9 @@ class _View:
     # Each private part opened since the read, by kid.
     opened: dict[str, Any] = field(default_factory=dict)
 
-    def now(self) -> datetime:
+    def store_now(self) -> datetime:
+        """The store's time as of the read: this host's UTC clock moved by the skew the
+        read measured, none when the table was empty."""
         return _now() + self.skew
 
     def get(self, kid: str) -> _Row | None:
@@ -119,7 +121,7 @@ class _View:
 
     def active(self) -> _Row | None:
         """The newest key signing now."""
-        now = self.now()
+        now = self.store_now()
         live = [
             r
             for r in self.rows
@@ -133,12 +135,12 @@ class _View:
         activates, and nothing would retire it."""
         if self.active() is not None:
             return False
-        now = self.now()
+        now = self.store_now()
         return not any(r.key.activate_at > now and r.key.retired_at is None for r in self.rows)
 
     def past_grace(self, keep: Collection[str] = ()) -> list[_Row]:
         """The retired keys whose private part outlived its grace, but those of `keep`."""
-        cut = self.now() - timedelta(seconds=_RETIRED_SIGN_GRACE_S)
+        cut = self.store_now() - timedelta(seconds=_RETIRED_SIGN_GRACE_S)
         return [
             r
             for r in self.rows
@@ -447,7 +449,7 @@ async def _ch_ensure(ch: Any, keep: Collection[str] | None) -> str | None:
     view = await _read(ch)
     made = None
     if view.needs_key():
-        now = view.now()
+        now = view.store_now()
         row = _new_row(now, now)
         await ch.insert(TABLE, [row], settings=_WAITED)
         made = str(row["kid"])
@@ -477,7 +479,7 @@ async def _pg_ensure(keep: Collection[str] | None) -> str | None:
         view = _view_of(await pg_audit_keys.rows(conn))
         made = None
         if view.needs_key():
-            now = view.now()
+            now = view.store_now()
             row = _new_row(now, now)
             await pg_audit_keys.insert(row, conn)
             made = str(row["kid"])
@@ -501,7 +503,7 @@ async def rotate() -> str:
         ch = get_client()
         async with _held(ch, wait_s=30):
             view = await _read(ch)
-            now = view.now()
+            now = view.store_now()
             row = _new_row(now, now + timedelta(seconds=period))
             retired = [
                 _changed(r, retired_at=row["activate_at"])
