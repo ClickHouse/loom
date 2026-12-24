@@ -2253,7 +2253,7 @@ predates `links` names the field in `ignored_args` and answers no graph.
 
 A build whose derive reads the text a read serves stamps a `text` part on every
 derivation record it writes (`text=served`), whatever its gate reads, and reads a record
-without one as behind only once every live replica runs migration 382
+without one as behind only once every live replica runs migration 383
 (`SERVED_TEXT_MIGRATION`), which holds no statement (`item_links_write.served_open`,
 whose answer each process keeps 30 seconds). To an earlier build the part is a class
 outside its digests: it does not compare it, and a record it writes holds none. Until
@@ -2277,7 +2277,7 @@ check starts no lap. The hourly check of each idle source
 source's record versions written since its last read or the lap's end, finds such an
 item and starts a catch-up lap, which derives each of them again; a sync turn of a
 source whose turns compare their copies may derive one first
-([rule 753](rolling-upgrades.md#the-rules)).
+([rule 754](rolling-upgrades.md#the-rules)).
 
 A shipped extractor's version is part of every build's `extractors` digest and of the
 `extractor:<source key>/<id>@<version>` asserter it writes, and each build owns every

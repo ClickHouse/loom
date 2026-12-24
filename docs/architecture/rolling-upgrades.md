@@ -17692,8 +17692,8 @@ in ClickHouse as before.
      search as on N-1. Rollback: nothing stored. The mixed-version gate does not check this
      rule.
 
-753. **A derive reads the text a read serves, and every item is derived again once the
-     fleet does** (`382_served_text_derive_gate.sql`, no statement;
+754. **A derive reads the text a read serves, and every item is derived again once the
+     fleet does** (`383_served_text_derive_gate.sql`, no statement;
      `item_links.SERVED_TEXT_MIGRATION`). N derives an item's links, mentions and facet
      values from the text a read serves of it, without the hidden passages a read leaves
      out (`item_links_write.served_text`), and its key outputs read that text with no
