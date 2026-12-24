@@ -260,7 +260,7 @@ def test_get_falls_back_to_the_namespace_wide_row_of_the_same_user(world) -> Non
     )
     row = asyncio.run(hm._point_lookup(mine, inp))
     assert row is not None and row.value == '"espresso"'
-    assert [lk[0] for lk in world["lookups"]] == ["claude-code", "*"]
+    assert sorted(lk[0] for lk in world["lookups"]) == ["*", "claude-code"]
     world["lookups"].clear()
     wide = memory_repo.Identity(
         org="clickhouse", namespace="jdoe", agent="*", user_id="-", session_id="-"

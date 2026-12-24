@@ -158,20 +158,22 @@ async def test_a_clickhouse_get_raises_the_row_to_the_usage_totals(
 async def test_a_clickhouse_get_reads_the_usage_totals_beside_its_other_reads(
     ch: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The totals read waits until the successors read has started: a get that read the
-    totals before the reads that go beside them would serve the row's own counters."""
+    """The totals read and the successors read each wait until the other has started, so
+    a get that read one after the other would time out."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    started = asyncio.Event()
+    successors_started, totals_started = asyncio.Event(), asyncio.Event()
 
     async def successors(*_: Any, **__: Any) -> dict[str, str]:
-        started.set()
+        successors_started.set()
+        await asyncio.wait_for(totals_started.wait(), 1)
         return {}
 
     read = ch.query_all
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
         if "memory_usage_totals" in sql:
-            await asyncio.wait_for(started.wait(), 1)
+            totals_started.set()
+            await asyncio.wait_for(successors_started.wait(), 1)
         return await read(sql, params, **kw)
 
     monkeypatch.setattr(served_superseded, "shown_successors", successors)

@@ -20,6 +20,7 @@ from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
 from server.core import governance_journal, label_scope, pg, request_work, tenant_slots
+from server.core.background import register_deferred_task, retrieve_task
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -508,10 +509,11 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
     `claude-code`) asking for a key loom_search just served must find the row even when the
     MCP default agent wrote it. The caller's own row wins over a namesake; the `*` form is
     the fallback, filtered to the caller's user, and it answers a live row before another
-    agent's retired one (`reads.WILDCARD_KEY_ORDER`). Both are read at once: most gets name
-    a key another agent wrote, so reading the fallback only after the own row missed would
-    add a round trip to most of them. The fallback's failure fails a get only when the own
-    row is missing."""
+    agent's retired one (`reads.WILDCARD_KEY_ORDER`). On ClickHouse the fallback is read
+    beside the own row, and the get does not wait for it once that is found or fails: most
+    gets name a key another agent wrote, so reading it only after a miss would add a round
+    trip to most of them. Under the Postgres authority a lookup is a key read, and the
+    fallback waits for the miss."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -522,7 +524,8 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
             return await memory_repo.get_by_key(
                 lookup,
                 input.memory_key,
-                fresh=True,  # moot here: the caller's own_write_reads makes it one sequential read
+                # moot here: the caller's own_write_reads makes it one sequential read
+                fresh=True,
                 strong=strong,
                 include_expired=False,  # an expired fact reads as gone, like search
                 scope=scope,
@@ -530,31 +533,29 @@ async def _point_lookup(identity: Any, input: MemoryGetInput, *, wide: bool = Tr
 
     scope = user_scope(identity.user_id) if wide and identity.agent != "*" else None
     if scope is None:
-        row = await read(identity, request_scope(), "point_lookup")
-    else:
-        namespace_wide = memory_repo.Identity(
-            org=identity.org,
-            namespace=identity.namespace,
-            agent="*",
-            user_id=identity.user_id,
-            session_id="*",
-        )
-        own: MemoryRow | None | BaseException
-        any_agent: MemoryRow | None | BaseException
-        own, any_agent = await asyncio.gather(
-            read(identity, request_scope(), "point_lookup"),
-            read(namespace_wide, scope, "point_lookup_wide"),
-            return_exceptions=True,
-        )
-        if isinstance(own, BaseException):
-            raise own
+        return await read(identity, request_scope(), "point_lookup")
+    namespace_wide = memory_repo.Identity(
+        org=identity.org,
+        namespace=identity.namespace,
+        agent="*",
+        user_id=identity.user_id,
+        session_id="*",
+    )
+    if pg.enabled():
+        own = await read(identity, request_scope(), "point_lookup")
         if own is not None:
-            row = own
-        elif isinstance(any_agent, BaseException):
-            raise any_agent
-        else:
-            row = any_agent if any_agent is not None and same_user(any_agent, identity) else None
-    return row
+            return own
+        any_agent = await read(namespace_wide, scope, "point_lookup_wide")
+    else:
+        # Held to its end when the get no longer waits for it, not cancelled: a cancelled
+        # statement closes its connection and is logged as failed.
+        started = asyncio.create_task(read(namespace_wide, scope, "point_lookup_wide"))
+        register_deferred_task(started).add_done_callback(retrieve_task)
+        own = await read(identity, request_scope(), "point_lookup")
+        if own is not None:
+            return own
+        any_agent = await started
+    return any_agent if any_agent is not None and same_user(any_agent, identity) else None
 
 
 async def _with_usage_totals(row: MemoryRow, due: bool) -> MemoryRow:
