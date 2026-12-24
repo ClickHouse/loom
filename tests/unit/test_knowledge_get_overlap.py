@@ -19,20 +19,19 @@ from server.knowledge.store import documents
 URI = "docs/runbook.md"
 
 
-def _row(**fields: Any) -> documents.DocumentRow:
-    defaults = {
-        "org": "acme",
-        "namespace": "team",
-        "source_uri": URI,
-        "doc_id": "22222222-2222-4222-8222-222222222222",
-        "content": "Check the gauge, then the valve.",
-        "title": "Runbook",
-        "version": 10,
-        "revision": 3,
-        "content_sha256": "a" * 64,
-        "ingested_at": datetime(2025, 1, 1, tzinfo=UTC),
-    }
-    return documents.DocumentRow(**(defaults | fields))
+def _row() -> documents.DocumentRow:
+    return documents.DocumentRow(
+        org="acme",
+        namespace="team",
+        source_uri=URI,
+        doc_id="22222222-2222-4222-8222-222222222222",
+        content="Check the gauge, then the valve.",
+        title="Runbook",
+        version=10,
+        revision=3,
+        content_sha256="a" * 64,
+        ingested_at=datetime(2025, 1, 1, tzinfo=UTC),
+    )
 
 
 def _get() -> KnowledgeGetInput:
@@ -43,15 +42,6 @@ async def _meet(mine: asyncio.Event, other: asyncio.Event) -> None:
     """Mark `mine` started and wait until `other` has started too."""
     mine.set()
     await asyncio.wait_for(other.wait(), 10)
-
-
-async def _plan(*_: Any, **__: Any) -> Any:
-    """A mirrors' plan that marks no mirror."""
-    return SimpleNamespace(marked=False)
-
-
-async def _own_row(*_: Any, **__: Any) -> documents.DocumentRow:
-    return _row()
 
 
 async def test_the_own_document_is_read_beside_the_mirrors_plan(
