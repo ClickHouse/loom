@@ -18,6 +18,7 @@ from server.auth.session_protection import protected_for, request_declaration
 from server.clients import _vendor
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
+from server.core.errors import BackendUnavailableError
 from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
@@ -233,6 +234,76 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert result.fresh()
         assert native.events[:4] == ["subject", "sources", "latch", "resolve"]
         assert native.events.count("provider") == native.events.count("membership") == 1
+
+
+def _personal_agent_token(*, live_accounts: bool):
+    """The source owner's personal agent token: a service account's, made from their
+    sign-in session, reading as its creator."""
+    now = int(time.time())
+    return principal(
+        "viewer",
+        org="org",
+        namespaces=("allowed",),
+        subject="sa:laptop-ab12cd",
+        token_id="personal-token",
+        parents=("primary-token",),
+        parent_iats=(now - 20,),
+        issued_at=now,
+        creator="canonical@example.test",
+        reads_as_creator=True,
+        live_accounts=live_accounts,
+    )
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["unnamed", "named"])
+async def test_the_owners_personal_agent_token_searches_their_connected_sources_live(
+    native, monkeypatch, named
+):
+    """Fails when live search lists the caller's connected sources as `own_subject`, the
+    sign-in session's: the owner's personal agent token with `live_accounts` would then
+    search none of them, unnamed or named. Its creator's standing is checked with the
+    token's own lineage."""
+    from server.knowledge.app import connected_accounts
+
+    standing = []
+
+    async def in_standing(org, subject, since, keys):
+        standing.append((org, subject, keys))
+
+    async def no_session(actual):
+        raise connected_accounts.no_own_session()
+
+    monkeypatch.setattr(connected_accounts, "_standing", in_standing)
+    monkeypatch.setattr(connected_accounts, "own_subject", no_session)
+    selection = [("allowed", "personal")] if named else None
+    async with _request(_personal_agent_token(live_accounts=True)):
+        result = await live_search.search(
+            "org", ["allowed"], "question", top_k=2, selection=selection
+        )
+        assert result is not None
+        assert [r.state for r in result.legs] == ["searched"]
+        assert len(native.resolutions) == len(result.contributions) == 1
+    assert standing == [
+        ("org", "canonical@example.test", ("sa:laptop-ab12cd", "personal-token", "primary-token"))
+    ]
+    assert native.events[:3] == ["sources", "latch", "resolve"]
+
+
+async def test_a_personal_agent_token_without_live_accounts_lists_no_connected_source(
+    native, monkeypatch
+):
+    """The same token minted with live accounts off reads as no sign-in session, so the
+    search is refused before any source is listed."""
+    from server.knowledge.app import connected_accounts
+
+    async def no_session(actual):
+        raise connected_accounts.no_own_session()
+
+    monkeypatch.setattr(connected_accounts, "own_subject", no_session)
+    async with _request(_personal_agent_token(live_accounts=False)):
+        with pytest.raises(BackendUnavailableError):
+            await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert native.events == [] and native.resolutions == []
 
 
 async def test_a_connected_leg_audits_its_source_and_nothing_the_account_answered(

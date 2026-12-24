@@ -29,8 +29,9 @@ if TYPE_CHECKING:
 # The credential modes that read as one person.
 PERSON_MODES: Final = frozenset({"connected", "obo"})
 
-# Why a person's leg does not run: `owner` for a request that carries a person but is not
-# the account owner's own session, `identity` for one with no person or no consent.
+# Why a person's leg does not run: `owner` for a request that carries a person but is
+# neither the account owner's own session nor their personal agent token with
+# `live_accounts`, `identity` for one with no person or no consent.
 LegSkip = Literal["", "identity", "owner"]
 
 

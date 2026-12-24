@@ -410,14 +410,15 @@ is the one rule, asked before any credential is used. It reads the request's bou
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
 handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
 under, so an email spelling of the owner is the owner. A person's own sign-in session is
-the one token `reader_identity.signed_in_subject` names, the line
-`connected_accounts.own_subject` holds for a connected account's other readers: a token
-with no sign-in session, one a person minted, one reading as its creator (such as an
-assistant's answer token), a bot's and one reading as another user are not. It is wider
-than `sessions.is_primary_session`, which an act only the person may take requires, such
-as connecting an account: it admits a third-party client's sign-in session and a token
-made from a session (`parents`), as connected search does, so such a client runs
-`connected` legs as the owner and `obo` legs with no bot.
+the one token `reader_identity.signed_in_subject` names. With their personal agent token
+that carries `live_accounts` (below), it is the only reader
+`connected_accounts.reading_subject` admits to a connected account: any other token with
+no sign-in session, one reading as its creator (such as an assistant's answer token), a
+bot's and one reading as another user are not. The session is wider than
+`sessions.is_primary_session`, which an act only the person may take requires, such as
+connecting an account: it admits a third-party client's sign-in session and a token made
+from a session (`parents`), as connected search does, so such a client runs `connected`
+legs as the owner and `obo` legs with no bot.
 
 A person's own agent reads their accounts too. The personal agent token they mint for it
 ("My coding agent", `POST /v1/me/personal_tokens.create`) carries the signed

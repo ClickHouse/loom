@@ -25,6 +25,7 @@ from server.auth.reader_identity import (
     BotReader,
     ReaderIdentity,
     bot_reader,
+    live_accounts_subject,
     persons_among,
     reader_subject,
     resolve_reader,
@@ -209,9 +210,9 @@ class ReadPlan:
     # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
     # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
-    # The person whose connected accounts the reader reads live (their sign-in, or their
-    # personal agent token with `live_accounts`), read once for the copies past their
-    # recheck age; "" when it reads none.
+    # The creator a personal agent token with `live_accounts` reads connected accounts
+    # live as, read once for the copies past their recheck age; "" when it reads none.
+    # Any other reader reads them as `_own_subject`.
     _reading_subject: str | None = field(default=None, repr=False)
     # A leak probe's synthetic reader (`probe_plan`): `_prepare` takes it in place of the
     # directory's answer, and `_refresh_scope` keeps it, so every `check` reads as it.
@@ -1229,9 +1230,12 @@ async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
 
 async def _reader_reading_subject(plan: ReadPlan, auth: AuthInfo) -> str:
     """The person whose connected accounts the reader reads live in the plan's org
-    (`connected_accounts.reading_subject`), read once for this plan."""
+    (`connected_accounts.reading_subject`), read once for this plan: the reader's own
+    sign-in subject for any token but a personal agent token with `live_accounts`."""
     from server.knowledge.app import connected_accounts
 
+    if not live_accounts_subject(auth):
+        return await _reader_own_subject(plan, auth)
     if plan._reading_subject is None:
         try:
             reader_org, subject = await connected_accounts.reading_subject(auth)
