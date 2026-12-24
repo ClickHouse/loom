@@ -214,14 +214,19 @@ async def _target_now(
 
 
 def _changed(row: dict[str, Any], now: _Target | None) -> bool:
+    """Whether a report's target is no longer what was reported: gone, or holding
+    another revision or hash. A memory row is followed by its hash alone: a copy of the
+    row with the text it had (an entity pass, a touch, a pin) moves its version, and
+    the reported text is still what readers are served."""
     if not row["target_kind"]:
         return False
     if now is None:
         return True
+    held = row["target_sha256"]
+    if row["target_kind"] == "memory" and held:
+        return bool(held != now.sha256)
     # A legacy document is at revision 0 with no hash until its first numbered revision.
-    return int(row["target_version"]) != now.version or bool(
-        row["target_sha256"] and row["target_sha256"] != now.sha256
-    )
+    return int(row["target_version"]) != now.version or bool(held and held != now.sha256)
 
 
 async def _known_documents(

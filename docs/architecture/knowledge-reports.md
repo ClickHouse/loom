@@ -200,7 +200,10 @@ So `recorded: false` does not say that the search did not serve the hit.
 
 `knowledge.reports.get` serves a report to its reporter and to the namespace's admins;
 anyone else is answered not found. Each get checks the target again: `target_changed`
-is true when its version or hash differs from what the report holds, or it is gone. A
+is true when it holds another hash than the report does, or it is gone. A document is
+also followed by its revision. A memory row is not followed by its version where the
+report holds its hash: an entity pass, a touch or a pin stores the row again with the
+text it had, and the reported text is still what readers are served. A
 caller who cannot read the target now sees the report with `target_readable` false and
 without the words written about it, which may quote it: the problem, the correction and
 a maintainer's reason. The reporter still reads their own problem and correction.

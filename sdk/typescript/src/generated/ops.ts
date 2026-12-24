@@ -9050,7 +9050,7 @@ export interface CorrectionPlanItemServed {
   proposed_steps?: string[];
   /** The row a revise changes or the procedure a procedure item revises, as it is now; null for an add and when you cannot read it. */
   existing?: CorrectionPlanExisting | null;
-  /** revise: whether the row is no longer at the item's version and hash. add: whether the key now holds a row. procedure: whether it serves another graph than the i */
+  /** revise: whether the row no longer holds the item's content or is no longer served to readers; a later version of the same content is no change. add: whether the */
   target_changed?: boolean | null;
   citations?: CorrectionPlanCitation[];
   /** The item's citations by verdict: always the three. */
@@ -9122,7 +9122,7 @@ export interface CorrectionPlanAffected {
   /** The row the item revises; empty for an add. */
   memory_id?: string;
   memory_key: string;
-  /** The version the item revises, as text; empty for an add. */
+  /** The version the plan stores of the row the item revises, as text: the one read at submission. Empty for an add. */
   version_text?: string;
   /** procedure: the revision the procedure serves now; 0 when you cannot read it. */
   revision?: number;
@@ -9327,9 +9327,9 @@ export interface CorrectionPlanItem {
 export interface CorrectionPlanTarget {
   /** revise: the row's id. */
   memory_id?: string;
-  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. */
+  /** revise: the version the row was read at; an integer or its decimal text, which is exact for a JavaScript caller. The row is held to content_sha256, not to this  */
   version?: number | string;
-  /** revise: the content_sha256 the row was read at. */
+  /** revise: the content_sha256 the row was read at; the row must still hold that content. */
   content_sha256?: string;
   /** add: the key to write. procedure: its key. */
   memory_key?: string;

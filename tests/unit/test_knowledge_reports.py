@@ -675,6 +675,10 @@ def test_a_changed_or_unreadable_target_shows_as_such(
     rid = _submit().report_id
     _as(monkeypatch, "maria", Role.ADMIN)
     assert _get(rid).report.target_changed is False
+    # A copy of the row with the text it had (an entity pass, a touch) moves its version
+    # alone: the reported text is still what readers are served.
+    _target(monkeypatch, (4, "a" * 64))
+    assert _get(rid).report.target_changed is False
     _target(monkeypatch, (4, "b" * 64))
     assert _get(rid).report.target_changed is True
     _update(report_id=rid, action="request_evidence", reason="Section 3 still says $10.")

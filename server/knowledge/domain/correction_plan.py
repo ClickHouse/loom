@@ -1,10 +1,10 @@
 """A correction's change plan: the rules of its items, its bounds, its hash.
 
 A correction that found something wrong is closed `awaiting_review` with a plan of 1 to
-`MAX_ITEMS` items. An item revises one memory row at a named version and hash, adds a
-row under a key that holds none, or revises a procedure's graph at a named digest, with
-the proposed value, the citations it rests on and the references that support or
-contradict it. A `revise` or an `add` of a definition names the namespace-wide row the
+`MAX_ITEMS` items. An item revises one memory row that holds the content of a named
+hash, adds a row under a key that holds none, or revises a procedure's graph at a named
+digest, with the proposed value, the citations it rests on and the references that
+support or contradict it. A `revise` or an `add` of a definition names the namespace-wide row the
 shared layer governs. The stored item keeps, in place of
 each citation, a reference to the cited document revision
 (`server.knowledge.domain.citation_pointer`): no quoted text. The plan's hash is what a
@@ -32,6 +32,8 @@ from server.knowledge.domain.corrections import (
     read_ref,
     split_ref,
 )
+from server.memory.domain.sensitivity import HIGH
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # The result a correction is closed with when it ends in a plan.
 RESULT = "awaiting_review"
@@ -72,6 +74,11 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GRAPH_DIGEST = re.compile(r"[0-9a-f]{16}")
 # What an item's target holds once stored, for both actions.
 _IDENTITY = ("agent", "user_id", "session_id")
+# What a stored `revise` target and a read of its row both hold: which row it is, its
+# type and what it says. Not the version, which every copy of the row moves.
+_ROW = ("memory_id", "memory_type", "content_sha256")
+# What `holds_target` takes of a read of the row.
+ROW_READ = (*_ROW, "status", "sensitivity")
 
 
 def _refused(item: str, message: str, reason: str = "") -> CorrectionRefused:
@@ -361,12 +368,13 @@ def _cited(references: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, int]]
 
 
 def _asked_target(item: Mapping[str, Any]) -> tuple[Any, ...]:
-    """What a request states of its target: for a `revise` the id, version and hash;
-    for an `add` the identity, key and type; for a `procedure` the identity, key and
-    digest."""
+    """What a request states of its target that the plan is held to: for a `revise` the
+    id and hash; for an `add` the identity, key and type; for a `procedure` the
+    identity, key and digest. The version a `revise` names is not compared: the plan
+    stores the one the server read, which a copy of the same content has moved."""
     target = item["target"]
     if item["action"] == "revise":
-        return (target["memory_id"], int(target["version"]), target["content_sha256"])
+        return (target["memory_id"], target["content_sha256"])
     named = (*(target[part] for part in _IDENTITY), target["memory_key"])
     if item["action"] == PROCEDURE:
         return (*named, target["graph_digest"])
@@ -379,9 +387,9 @@ def same_plan(
     cited: Sequence[Sequence[tuple[str, str, int]]],
 ) -> bool:
     """Whether `asked`, a plan as its request states it, is the plan `stored`: the item
-    names, actions, targets, values, `conflicting`, `supports` and `resolves` in order,
-    and per item the set of cited `(namespace, key, version)`, which `cited` holds for
-    the request."""
+    names, actions, targets (`_asked_target`), values, `conflicting`, `supports` and
+    `resolves` in order, and per item the set of cited `(namespace, key, version)`,
+    which `cited` holds for the request."""
     if len(stored) != len(asked):
         return False
     for kept, item, named in zip(stored, asked, cited, strict=True):
@@ -406,16 +414,31 @@ def named_refs(items: Sequence[Mapping[str, Any]]) -> list[str]:
     return [read_ref(ref)[0] for item in items for ref in (*item["supports"], *item["conflicting"])]
 
 
+def holds_target(target: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
+    """Whether `row`, a read of the row a stored `revise` target names with the fields
+    of `ROW_READ`, is still what the item was written against, as the submission judged
+    it: the same row and type holding the same content, served to readers and not
+    `high`. Its version is not compared. An entity pass, a touch, a pin, a lock and a
+    verification each store the row again with the content it had, and the item's write
+    is conditioned on the content hash and carries the row's other fields as they are
+    read then. A retired or moved row keeps its text and is no longer served."""
+    return (
+        all(row[part] == target[part] for part in _ROW)
+        and row["status"] in SERVED_STATUSES
+        and row["sensitivity"] != HIGH
+    )
+
+
 def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str:
     """Why the row an item changes is no longer what the plan was written against, ''
     when it still is. `head` is the served row at the item's key under exactly the
-    item's identity, with its `version` and `content_sha256`, None when there is none;
-    for a `procedure` it holds `graph_digest`, the digest of the graph the procedure
-    serves, and is None when the key holds no procedure. A `revise` needs the row at
-    the item's version and hash (`target_changed`); an `add` needs the key free
-    (`key_holds_row`) and no empty user or session in its target (`target_changed`); a
-    `procedure` needs the procedure (`target_not_found`) serving the graph of the item's
-    digest (`target_changed`)."""
+    item's identity, None when there is none: for a `revise` and an `add` a read of the
+    row (`ROW_READ`); for a `procedure` it holds `graph_digest`, the digest of the
+    graph the procedure serves, and is None when the key holds no procedure. A `revise`
+    needs the row the plan was written against (`holds_target`, else `target_changed`);
+    an `add` needs the key free (`key_holds_row`) and no empty user or session in its
+    target (`target_changed`); a `procedure` needs the procedure (`target_not_found`)
+    serving the graph of the item's digest (`target_changed`)."""
     target = item["target"]
     if item["value"] is None:
         # A redacted item holds no text to publish.
@@ -429,8 +452,7 @@ def moved_target(item: Mapping[str, Any], head: Mapping[str, Any] | None) -> str
         if "" in (target["user_id"], target["session_id"]):
             return "target_changed"
         return "" if head is None else "key_holds_row"
-    at = None if head is None else (int(head["version"]), head["content_sha256"])
-    return "" if at == (int(target["version"]), target["content_sha256"]) else "target_changed"
+    return "" if head is not None and holds_target(target, head) else "target_changed"
 
 
 def citation_blocks(verdict: str, reason: str) -> tuple[str, str]:

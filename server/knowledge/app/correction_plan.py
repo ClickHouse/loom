@@ -2,7 +2,7 @@
 
 `knowledge.corrections.close` with `awaiting_review` submits a plan. `asked` holds the
 body's rules and `checked` runs the checks under the author's token, in order: each
-target at its named version or digest, shared documents only for a namespace-wide item,
+target holding its named content or digest, shared documents only for a namespace-wide item,
 one quote check for every citation, the support rule and the references, the reports to
 resolve, and a dry run of the write each item becomes, followed for a definition by the
 refusals its promotion makes before it writes. Any refusal names the item and stores
@@ -54,6 +54,7 @@ from server.memory.domain.procedure_graph import (
 )
 from server.memory.domain.proposal_review import pending_review
 from server.memory.domain.sensitivity import HIGH, detector_text, reads_high
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.observability.budget_shape import note_budget_shape
 
 # The shape of a `close` that submits a plan and of every answer that serves one
@@ -184,6 +185,12 @@ async def exact_row(
     return out if exact else None
 
 
+def row_read(row: Any) -> dict[str, Any]:
+    """What the rules take of a read of a memory row (`rules.ROW_READ`), from a
+    `MemoryGetOutput` or a `MemoryGetByIdOutput`."""
+    return {part: getattr(row, part) for part in rules.ROW_READ}
+
+
 def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     """Whether `head`, a `MemoryGetOutput` or a `ReadableRow`, is the row this plan
     published for `item`: it carries the item's trace and the hash of the item's value.
@@ -294,7 +301,11 @@ async def _procedure_target(
 async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict[str, Any], Any]:
     """Check 1. (the target as the plan stores it, the row a `revise` changes or None
     for an `add`), read under the caller's token. A row that is absent, in another
-    namespace or not the caller's to read is one answer. A value a plan does not hold
+    namespace or not the caller's to read is one answer. A `revise` is held to the
+    content hash it names, not to the version: a copy of the row with the content it
+    had (an entity pass, a touch, a pin) is the row its author read, and the plan
+    stores the version read here. Its row is one readers are served
+    (`rules.holds_target` holds the accept to the same). A value a plan does not hold
     in clear, and a row of `high` sensitivity, refuse the item last."""
     from server.memory.app.handlers import live_row_by_id, readable_version
 
@@ -318,10 +329,14 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
     if found is None:
         raise _gone(name, "target_not_found", "no memory row you can read has this id")
     sha = served_content_sha256(found.value)
-    if (int(found.version or 0), sha) != (int(target["version"]), target["content_sha256"]):
-        raise _gone(name, "target_changed", "the row is at another version; read it again")
-    if pending_review(found):
-        raise _gone(name, "target_not_served", "the row is a proposal that awaits review")
+    if sha != target["content_sha256"]:
+        raise _gone(name, "target_changed", "the row holds other content; read it again")
+    if pending_review(found) or found.status not in SERVED_STATUSES:
+        raise _gone(
+            name,
+            "target_not_served",
+            "readers are not served the row: it awaits review, is a duplicate or was replaced",
+        )
     stored = {part: getattr(found, part) for part in ("agent", "user_id", "session_id")}
     stored |= {"memory_key": found.memory_key, "memory_type": found.memory_type}
     try:
@@ -333,7 +348,7 @@ async def _target(row: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[dict
             f"item {name!r}: the value is what the row holds", reason="no_change", item=name
         )
     await _refuse_sensitive(item, found)
-    kept = {"memory_id": target["memory_id"], "version": int(target["version"])}
+    kept = {"memory_id": target["memory_id"], "version": int(found.version or 0)}
     return {**kept, "content_sha256": sha, **stored}, found
 
 
@@ -663,8 +678,11 @@ async def _existing(
     sensitive read apply. A row the reader cannot read and one that is gone are both
     (None, None). An `add` has no row: its second value is whether the key holds one
     now. A `procedure` is read by `memory.get`: the graph it serves with its revision,
-    digest and steps, and whether that digest is no longer the item's. A target that
-    holds this plan's own write has not moved (`own_write`)."""
+    digest and steps, and whether that digest is no longer the item's. A `revise` has
+    moved when its row is no longer what the item was written against
+    (`rules.holds_target`), as the accept's recheck judges it: a later version that
+    holds the same content has not. A target that holds this plan's own write has not
+    moved (`own_write`)."""
     from server.memory.app.handlers import (
         handle_memory_get_by_id,
         readable_by_id,
@@ -701,11 +719,14 @@ async def _existing(
     if at == (int(target["version"]), target["content_sha256"]):
         return current, False
     if item["value"] is None:
-        # A redacted item holds no value to match: no own write to look for.
+        # A redacted item holds no value to publish: no later version to judge.
         return current, True
-    # get_by_id serves no provenance pointer: the row's own read carries it.
+    # get_by_id serves no status and no provenance pointer: the row's own read carries them.
     now = await readable_by_id(org, namespace, target["memory_id"])
-    return current, now is None or not mine(now)
+    if now is None:
+        return current, True
+    read = row_read(out) | {"status": now.status, "content_sha256": now.content_sha256}
+    return current, not (rules.holds_target(target, read) or mine(now))
 
 
 def _affects(item: Mapping[str, Any], current: Mapping[str, Any] | None) -> list[dict[str, Any]]:

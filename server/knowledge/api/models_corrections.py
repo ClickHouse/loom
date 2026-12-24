@@ -176,7 +176,9 @@ class CorrectionStage(BaseModel):
 class CorrectionPlanTarget(BaseModel):
     """The row a plan item changes. A `revise` names `memory_id`, `version` and
     `content_sha256` as `memory.get` or `memory.get_by_id` served them, and the row's
-    key, type and identity are read from it. An `add` names `memory_key` and, where they
+    key, type and identity are read from it. The row is held to `content_sha256`: a
+    later version that holds the same content is the row that was read, and the plan
+    stores the version the server reads. An `add` names `memory_key` and, where they
     are not the defaults, `memory_type`, `agent`, `user_id` and `session_id`. A
     `procedure` names the procedure's `memory_key`, its identity and `graph_digest`. A
     definition is revised or added only as the namespace-wide row under a `definition/`
@@ -186,12 +188,14 @@ class CorrectionPlanTarget(BaseModel):
     version: int | str = Field(
         default=0,
         description="revise: the version the row was read at; an integer or its decimal"
-        " text, which is exact for a JavaScript caller.",
+        " text, which is exact for a JavaScript caller. The row is held to content_sha256,"
+        " not to this version.",
     )
     content_sha256: str = Field(
         default="",
         max_length=64,
-        description="revise: the content_sha256 the row was read at.",
+        description="revise: the content_sha256 the row was read at; the row must still"
+        " hold that content.",
     )
     memory_key: str = Field(
         default="", max_length=512, description="add: the key to write. procedure: its key."
@@ -348,7 +352,9 @@ class CorrectionPlanAffected(BaseModel):
     memory_id: str = Field(default="", description="The row the item revises; empty for an add.")
     memory_key: str
     version_text: str = Field(
-        default="", description="The version the item revises, as text; empty for an add."
+        default="",
+        description="The version the plan stores of the row the item revises, as text: the"
+        " one read at submission. Empty for an add.",
     )
     revision: int = Field(
         default=0,
@@ -386,7 +392,8 @@ class CorrectionPlanItemServed(BaseModel):
     )
     target_changed: bool | None = Field(
         default=None,
-        description="revise: whether the row is no longer at the item's version and hash."
+        description="revise: whether the row no longer holds the item's content or is no"
+        " longer served to readers; a later version of the same content is no change."
         " add: whether the key now holds a row. procedure: whether it serves another"
         " graph than the item's graph_digest. false when the target holds this plan's own"
         " write; null when you cannot tell.",
@@ -732,8 +739,8 @@ class KnowledgeCorrectionsCheckpointOutput(AudienceEcho):
 
 class KnowledgeCorrectionsCloseInput(PerItemInput, AudienceInput):
     """End an open correction you opened with a result. `awaiting_review` takes `plan`,
-    the changes you propose: each is checked under your token (its target at the named
-    version, its quotes in the cited revisions, its supports, a dry run of the write)
+    the changes you propose: each is checked under your token (its target holding the
+    named content, its quotes in the cited revisions, its supports, a dry run of the write)
     and one that fails refuses the plan and stores nothing. Closing a correction again
     with the result and plan it holds answers it as stored; another result or plan is
     refused, and so is any result on a cancelled correction. A closed correction takes

@@ -1137,7 +1137,7 @@ they support the proposal. An accepted proposal keeps its grade and its referenc
 A proposal adds a fact under a key that holds none. A change to a fact that is already
 served goes through a [correction](../../architecture/corrections.md): a host
 investigates the doubtful fact and submits a change plan, each item a `revise` of one
-row at the version it read or an `add` under a free key, with the citations and reports
+row holding the content it read or an `add` under a free key, with the citations and reports
 it rests on. Nothing in a plan is served. An admin who did not prepare the plan
 [accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
 reviewer rule of a proposal, and each item is then published as that reviewer's own
