@@ -655,7 +655,7 @@ describe("the memory steps and the cost", () => {
     }),
   );
   const READS = [first, shared, ...later];
-  const names = () => rows(steps()).map((r) => head(r).dataset.step?.replace(/^m(.*)-\d+$/, "$1"));
+  const names = () => rows(steps()).map((r) => head(r).dataset.step?.replace(/^m/, ""));
   const row = (name: string) =>
     must(
       rows(steps()).find((r) => head(r).dataset.step?.startsWith(name)),
@@ -900,7 +900,7 @@ describe("the memory steps and the cost", () => {
     expect(screen.getByText("200 of 250 steps")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(rows(steps())).toHaveLength(250);
-    expect(head(row("mreq-200-"))).toHaveFocus();
+    expect(head(row("mreq-200"))).toHaveFocus();
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     await user.click(within(kinds()).getByRole("button", { name: "All 254" }));
     expect(rows(steps())).toHaveLength(254);
@@ -976,9 +976,38 @@ describe("the memory steps and the cost", () => {
     await user.click(within(kinds()).getByRole("button", { name: "Memory 250" }));
     await user.click(screen.getByRole("button", { name: "Show more" }));
     expect(rows(steps())).toHaveLength(250);
-    expect(head(row("mreq-200-"))).toHaveFocus();
+    expect(head(row("mreq-200"))).toHaveFocus();
     await page.land(timeline(STEPS.slice(2), { total_steps: 4 }));
-    expect(head(row("mreq-200-"))).toHaveFocus();
+    expect(head(row("mreq-200"))).toHaveFocus();
+  });
+
+  it("a page of code steps that lands under Memory adds no row there", async () => {
+    const user = userEvent.setup();
+    const page = pending<CodeSessionTimeline>();
+    vi.mocked(codeSessionTimeline)
+      .mockResolvedValueOnce(timeline(STEPS.slice(0, 2), { total_steps: 4, next_cursor: "c2" }))
+      .mockReturnValueOnce(page.promise);
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(many));
+    show();
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await user.click(within(kinds()).getByRole("button", { name: "Memory 250" }));
+    await page.land(timeline(STEPS.slice(2), { total_steps: 4 }));
+    expect(rows(steps())).toHaveLength(200);
+    await user.click(within(kinds()).getByRole("button", { name: "Code 4" }));
+    expect(names()).toEqual(["c0", "c1", "c2", "c3"]);
+  });
+
+  it("a half that lands under the other kind is not said to be added", async () => {
+    const user = userEvent.setup();
+    const late = pending<SessionReceipt>();
+    vi.mocked(sessionReceipt).mockReturnValue(late.promise);
+    show();
+    await screen.findByText("Loading the memory steps", {}, { timeout: 2500 });
+    await user.click(within(kinds()).getByRole("button", { name: "Code 4" }));
+    await late.land(receiptOf(READS));
+    expect(kindsSaid()).toEqual(["All 13", "Code 4", "Memory 9"]);
+    expect(rows(steps())).toHaveLength(4);
+    expect(screen.queryByText(/ steps added\.$/)).toBeNull();
   });
 
   it("a failed Load more is said where Load more is", async () => {
@@ -1022,6 +1051,27 @@ describe("the memory steps and the cost", () => {
     expect(screen.queryByText(/^Showing the last read/)).toBeNull();
   });
 
+  it("a failed re-read names only the halves on screen", async () => {
+    const refreshed = async (receipt: SessionReceipt) => {
+      vi.mocked(sessionReceipt)
+        .mockResolvedValueOnce(receipt)
+        .mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+      show();
+      await screen.findByRole("group", { name: "Steps shown" });
+      act(() => useStore.getState().bumpMemoriesVersion());
+      await waitFor(() => expect(sessionReceipt).toHaveBeenCalledTimes(2));
+      const said = (await screen.findByText(/^Showing the last read; /)).textContent;
+      cleanup();
+      vi.mocked(sessionReceipt).mockClear();
+      return said;
+    };
+    expect(await refreshed(receiptOf(READS))).toMatch(/refresh the memory steps and the cost: /);
+    expect(await refreshed(receiptOf(READS, { cost: null }))).toMatch(/refresh the memory steps: /);
+    expect(await refreshed(receiptOf([], { reads: null, totals: null }))).toMatch(/refresh the cost: /);
+    // That the reader sees nothing of the session is an answer about both.
+    expect(await refreshed(noReceipt())).toMatch(/refresh the memory steps and the cost: /);
+  });
+
   it("says that a half is being read again", async () => {
     const user = userEvent.setup();
     const again = pending<SessionReceipt>();
@@ -1062,6 +1112,45 @@ describe("the memory steps and the cost", () => {
       screen.getByText("You see this session as a maintainer of the repositories it touched."),
     ).toBeInTheDocument();
     expect(await tipOf(screen.getByRole("button", { name: "About Session unknown" }))).toMatch(/^alice made these /);
+  });
+
+  it("is nobody's by name when no code step says whose, though the reader called in it", async () => {
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([]));
+    show();
+    expect(await screen.findByText("9 steps", { exact: false })).not.toHaveTextContent("your session");
+    cleanup();
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([]));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText(/^You see no memory step of this session\. /)).toBeInTheDocument();
+    expect(screen.queryByText("Loom served no memory in this session.")).toBeNull();
+  });
+
+  it("says that a client whose calls name no session has some that are not listed", async () => {
+    const unlisted = "Memory calls that named no session are not listed.";
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline(STEPS, { own: true, client: "codex" }));
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { client: "codex" }));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText(unlisted)).toBeInTheDocument();
+    expect(screen.queryByText("Loom served no memory in this session.")).toBeNull();
+    cleanup();
+
+    // Beside the memories its hooks were served, and whose steps a reader of another's session sees.
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS, { client: "codex" }));
+    show();
+    expect(await screen.findByText(unlisted)).toBeInTheDocument();
+    cleanup();
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline(STEPS, { client: "codex" }));
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf([], { client: "codex" }));
+    show(`/repositories?session=${SESSION}&show=memory`);
+    expect(await screen.findByText(/^You see no memory step of this session\. /)).toBeInTheDocument();
+    expect(screen.getByText(unlisted)).toBeInTheDocument();
+    cleanup();
+
+    vi.mocked(codeSessionTimeline).mockResolvedValue(timeline(STEPS));
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS));
+    show();
+    await screen.findByText("13 steps", { exact: false });
+    expect(screen.queryByText(unlisted)).toBeNull();
   });
 
   it("does not say that nothing was served in a session whose memory steps the reader may not see", async () => {
@@ -1142,6 +1231,20 @@ describe("the memory steps and the cost", () => {
     cleanup();
     vi.mocked(codeSessionTimeline).mockResolvedValue(timeline([], { empty_reason: "trace_log_off" }));
     show();
+    expect(await screen.findByText("Code steps are not recorded on this server.")).toBeInTheDocument();
+    expect(rows(steps())).toHaveLength(9);
+  });
+
+  it("code intelligence off and no memory step to see says both, and looks further back", async () => {
+    const user = userEvent.setup();
+    vi.mocked(codeSessionTimeline).mockRejectedValue(absent());
+    vi.mocked(sessionReceipt).mockResolvedValue(noReceipt());
+    show();
+    expect(await screen.findByText("Code lookups are not recorded here")).toBeInTheDocument();
+    expect(screen.getByText(/ You see no memory step or cost of this session\. /)).toBeInTheDocument();
+    expect(screen.queryByText("No code lookups to show")).toBeNull();
+    vi.mocked(sessionReceipt).mockResolvedValue(receiptOf(READS));
+    await user.click(screen.getByRole("button", { name: "Look back 180 days" }));
     expect(await screen.findByText("Code steps are not recorded on this server.")).toBeInTheDocument();
     expect(rows(steps())).toHaveLength(9);
   });

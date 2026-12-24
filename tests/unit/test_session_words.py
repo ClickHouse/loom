@@ -9,6 +9,7 @@ from pathlib import Path
 
 from loom import session_words as cli
 
+from server.code.domain.clients import HOOK_CLIENTS
 from server.core.recall_labels import RECALL_TRIGGERS
 from server.insights.domain import session_receipt
 
@@ -55,3 +56,10 @@ def test_the_dashboards_words_equal_the_clis() -> None:
     text = (ROOT / WORDS).read_text()
     assert f'export const SILENT_OTHER = "{cli.SILENT_OTHER}";' in text
     assert f'export const TRUNCATED = "{cli.TRUNCATED}";' in text
+    assert f'export const SESSIONLESS = "{cli.SESSIONLESS}";' in text
+    assert f'const SESSION_CLIENT: AgentClientId = "{cli.SESSION_CLIENT}";' in text
+
+
+def test_the_client_whose_calls_name_their_session_is_the_servers() -> None:
+    named = [c.id for c in HOOK_CLIENTS.values() if c.mcp_attributed == "session"]
+    assert named == [cli.SESSION_CLIENT]

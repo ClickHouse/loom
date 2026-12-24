@@ -60,6 +60,7 @@ export interface SessionReceipt {
   client: string;
   first_ts: string | null;
   last_ts: string | null;
+  /** The caller made some of its calls, which does not make it the caller's session. */
   own: boolean;
   /** The client has not closed the session yet. */
   running: boolean;

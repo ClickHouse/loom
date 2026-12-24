@@ -3,9 +3,7 @@ import type { TimelineStep } from "../api/agentUse";
 import type { MemoryRead } from "../api/session";
 import { parseChTime } from "./chTime";
 
-export type Row =
-  | { kind: "code"; step: TimelineStep; index: number }
-  | { kind: "memory"; read: MemoryRead; id: string };
+export type Row = { kind: "code"; step: TimelineStep; index: number } | { kind: "memory"; read: MemoryRead };
 
 const time = (ts: string): number => parseChTime(ts)?.getTime() ?? 0;
 
@@ -20,10 +18,7 @@ export function mergeSteps(code: TimelineStep[], reads: MemoryRead[], codeHasMor
   const rows: Row[] = [];
   let next = 0;
   const readsUntil = (at: number) => {
-    for (; next < reads.length && time(reads[next].ts) <= at; next++) {
-      const read = reads[next];
-      rows.push({ kind: "memory", read, id: `${read.request_id || read.ts}-${next}` });
-    }
+    for (; next < reads.length && time(reads[next].ts) <= at; next++) rows.push({ kind: "memory", read: reads[next] });
   };
   code.forEach((step, index) => {
     readsUntil(time(step.ts));
@@ -43,8 +38,10 @@ export function firstReads(rows: Row[], most: number, from = ""): Row[] {
 
 export const rowTime = (row: Row): string => (row.kind === "code" ? row.step.ts : row.read.ts);
 
-/** A row's name in the list: a code step's place, which pages only append to, or a read's id. */
-export const rowKey = (row: Row): string => (row.kind === "code" ? codeKey(row.index) : `m${row.id}`);
+/** A row's name in the list: a code step's place, which pages only append to, or a read's
+ *  request, else its second: the server answers one read for each. */
+export const rowKey = (row: Row): string =>
+  row.kind === "code" ? codeKey(row.index) : `m${row.read.request_id || row.read.ts}`;
 export const codeKey = (index: number): string => `c${index}`;
 
 /** The whole seconds in which both a memory step and a code step happened: a code call and a

@@ -46,6 +46,12 @@ export const SILENT_OTHER = "for another reason";
 export const SAME_SECOND = "Order within this second is not recorded.";
 const NO_MEMORY = "Loom served no memory in this session.";
 export const TRUNCATED = "The session has more than was read, so these numbers may be too low.";
+export const SESSIONLESS = "Memory calls that named no session are not listed.";
+
+/** The one client whose MCP calls name their session. A memory search that another client's
+ *  agent makes is filed under its connection, and in no session's receipt. */
+const SESSION_CLIENT: AgentClientId = "claude-code";
+export const namesSession = (client: string): boolean => client === SESSION_CLIENT;
 
 /** The clients a sentence can name; the other labels ("SDK or HTTP") name no program. */
 const UNNAMED: ReadonlySet<AgentClientId> = new Set(["mcp", "sdk", "dashboard", "unknown"]);
@@ -91,9 +97,9 @@ export function compactTokens(n: number): string {
   return n < 999_500 ? `${Math.round(n / 1000)}k` : `${(Math.round(n / 1e5) / 10).toFixed(1)}M`;
 }
 
-/** Why a cost may be more than it says, joined; "" for no reason. */
+/** Why a cost may be more than it says, joined, each said once; "" for no reason. */
 export function partialText(reasons: readonly string[]): string {
-  return reasons.map((reason) => wordsFor(PARTIAL_WORDS, reason, PARTIAL_OTHER)).join("; ");
+  return [...new Set(reasons.map((reason) => wordsFor(PARTIAL_WORDS, reason, PARTIAL_OTHER)))].join("; ");
 }
 
 /** What the session cost, on one line that leads with what it leaves out. */
@@ -107,8 +113,9 @@ export function costLine(cost: SessionCost, client: string): string {
     const who = isClientId(client) && !UNNAMED.has(client) ? CLIENT_LABELS[client] : "The client";
     // "at least under $0.01" says nothing, so a bound is always an amount.
     const spent = why ? `Loom at least ${dollars(loom, 0, "$")}: ${why}.` : `Loom ${dollars(loom, loomUsd, "$")}.`;
-    // A client that reports its turns does so as each ends, so a first turn has none yet.
-    return cost.partial.includes("session_open")
+    // A client that reports its turns does so as each ends, so a first turn has none yet. The
+    // Codex plugin never does.
+    return cost.partial.includes("session_open") && client !== "codex"
       ? `${spent} No turn of the agent's own model is reported yet.`
       : `${spent} ${who} does not report what its own model cost.`;
   }
@@ -138,9 +145,14 @@ export function silentLine(receipt: Pick<SessionReceipt, "running" | "silent" | 
 
 /** Why a receipt lists no memory read. It holds what the caller may see, so only that of the
  *  caller's `own` session, or of a caller who `seesAll` (sign-in is off), says that none was
- *  served. */
-export function noMemoryLine(receipt: Pick<SessionReceipt, "empty_reason">, own: boolean, seesAll: boolean): string {
-  if ((own || seesAll) && !receipt.empty_reason) return NO_MEMORY;
+ *  served; null when that is not known, as the `client`'s calls name no session. */
+export function noMemoryLine(
+  receipt: Pick<SessionReceipt, "empty_reason">,
+  client: string,
+  own: boolean,
+  seesAll: boolean,
+): string | null {
+  if ((own || seesAll) && !receipt.empty_reason) return namesSession(client) ? NO_MEMORY : null;
   const unseen = `You see no ${receipt.empty_reason ? "memory step or cost" : "memory step"} of this session.`;
   if (seesAll) return unseen;
   return `${unseen} You see those of your own calls; an administrator of the memory's namespace sees everyone's.`;

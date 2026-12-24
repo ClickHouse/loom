@@ -374,7 +374,13 @@ function pushView(v: View, opts: NavOptions = {}, remember = true): void {
   const replace = sheetEntry();
   if (!replace)
     rememberPlace(
-      { key: s.inspectedMemoryKey, agent: s.inspectedAgent, owner: s.inspectedOwner, scope: s.inspectedScope },
+      {
+        key: s.inspectedMemoryKey,
+        agent: s.inspectedAgent,
+        owner: s.inspectedOwner,
+        scope: s.inspectedScope,
+        from: s.inspectedFrom,
+      },
       opts.focusKey,
     );
   // A navigation's entry is made in the namespace it opens: the current one unless it names
@@ -971,7 +977,7 @@ export const useStore = create<AppState>((set, get) => ({
       inspectedAgent: inspected ? (place?.inspectedAgent ?? "") : (opened.inspectedAgent ?? ""),
       inspectedOwner: inspected ? (place?.inspectedOwner ?? null) : (opened.inspectedOwner ?? null),
       inspectedScope: inspected ? (place?.inspectedScope ?? null) : (opened.inspectedScope ?? null),
-      inspectedFrom: undefined,
+      inspectedFrom: inspected ? place?.inspectedFrom : undefined,
     });
     addressPageNamespace();
   },

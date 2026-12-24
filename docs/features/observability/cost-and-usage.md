@@ -713,11 +713,12 @@ Silent 12 times: 9 on the same topic, 2 with no confident match, 1 past the limi
 The dollars are rounded so that the lines add up to the total, and a line below a cent reads
 `under 0.01`. A total that leaves something out says why after `partial:`, and there is none
 when the client reported no turns. When `coverage.truncated` is set, the second line says
-that the numbers may be too low. A read's line has its local time, its trigger, how many
-memories it served and the first two of their keys; `--json` prints the whole receipt, a
-failed command's or a file's `cause` included. The command exits 1 when you see no such
-session or none is recorded for the repository, and 2 outside a checkout with a remote when
-no session is named.
+that the numbers may be too low. For a client whose MCP calls name no session, such as
+Codex, a line says that those calls are not listed. A read's line has its local time, its
+trigger, how many memories it served and the first two of their keys; `--json` prints the
+whole receipt, a failed command's or a file's `cause` included. The command exits 1 when you
+see no such session or none is recorded for the repository, and 2 outside a checkout with a
+remote when no session is named.
 
 ## Which agents are talking to Loom
 

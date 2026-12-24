@@ -45,6 +45,10 @@ describe("a session's cost in words", () => {
     expect(costLine(sessionCost({ partial: ["starts_before", "a_newer_reason"] }), "claude-code")).toBe(
       "At least $4.16: the session began before what was read; something is left out. Agent model $4.12, Loom $0.04.",
     );
+    // Two reasons this build has no words for are said once.
+    expect(costLine(sessionCost({ partial: ["a_newer_reason", "another"] }), "claude-code")).toMatch(
+      /^At least \$4\.16: something is left out\. /,
+    );
     const noTurns = { agent_model: null, total: null, partial: ["no_agent_turns"] };
     expect(costLine(sessionCost(noTurns), "codex")).toBe("Loom $0.04. Codex does not report what its own model cost.");
     expect(costLine(sessionCost(noTurns), "")).toBe("Loom $0.04. The client does not report what its own model cost.");
@@ -55,6 +59,9 @@ describe("a session's cost in words", () => {
     // The turns of a client that reports them are posted as each ends.
     expect(costLine(sessionCost({ ...noTurns, partial: ["no_agent_turns", "session_open"] }), "claude-code")).toBe(
       "Loom at least $0.04: the session is still running. No turn of the agent's own model is reported yet.",
+    );
+    expect(costLine(sessionCost({ ...noTurns, partial: ["no_agent_turns", "session_open"] }), "codex")).toBe(
+      "Loom at least $0.04: the session is still running. Codex does not report what its own model cost.",
     );
     const little = { loom_requests: costOf(0.001), loom_background: costOf(0.002) };
     expect(costLine(sessionCost({ ...noTurns, ...little }), "codex")).toMatch(/^Loom under \$0\.01\. /);
@@ -123,22 +130,35 @@ describe("what began a read", () => {
 
 describe("why no memory step is listed", () => {
   it("says that none was served only of the caller's own session", () => {
-    expect(noMemoryLine({ empty_reason: "" }, true, false)).toBe("Loom served no memory in this session.");
-    expect(noMemoryLine({ empty_reason: "" }, false, false)).toBe(
+    expect(noMemoryLine({ empty_reason: "" }, "claude-code", true, false)).toBe(
+      "Loom served no memory in this session.",
+    );
+    expect(noMemoryLine({ empty_reason: "" }, "claude-code", false, false)).toBe(
       "You see no memory step of this session. You see those of your own calls; an administrator of the memory's namespace sees everyone's.",
     );
     // An answer that names no such session is the same for one that is not the caller's to see.
-    expect(noMemoryLine({ empty_reason: "no_such_session" }, true, false)).toMatch(
+    expect(noMemoryLine({ empty_reason: "no_such_session" }, "claude-code", true, false)).toMatch(
       /^You see no memory step or cost of /,
     );
   });
 
   it("names no one who sees more to a caller who sees everyone's", () => {
-    expect(noMemoryLine({ empty_reason: "" }, false, true)).toBe("Loom served no memory in this session.");
-    expect(noMemoryLine({ empty_reason: "no_such_session" }, false, true)).toBe(
+    expect(noMemoryLine({ empty_reason: "" }, "claude-code", false, true)).toBe(
+      "Loom served no memory in this session.",
+    );
+    expect(noMemoryLine({ empty_reason: "no_such_session" }, "claude-code", false, true)).toBe(
       "You see no memory step or cost of this session.",
     );
   });
+
+  it.each(["codex", "cursor", ""])(
+    "does not say that none was served by a client that names no session: %j",
+    (client) => {
+      expect(noMemoryLine({ empty_reason: "" }, client, true, false)).toBeNull();
+      expect(noMemoryLine({ empty_reason: "" }, client, false, true)).toBeNull();
+      expect(noMemoryLine({ empty_reason: "" }, client, false, false)).toMatch(/^You see no memory step of /);
+    },
+  );
 });
 
 describe("what the memory reads may lack", () => {

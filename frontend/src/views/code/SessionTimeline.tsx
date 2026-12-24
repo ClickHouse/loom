@@ -59,7 +59,7 @@ import { parseChTime } from "../../lib/chTime";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { readBackLabel } from "../../lib/place";
 import { isSessionId } from "../../lib/sessionId";
-import { coverageLines, noMemoryLine, silentLine, TRUNCATED } from "../../lib/sessionWords";
+import { coverageLines, namesSession, noMemoryLine, SESSIONLESS, silentLine, TRUNCATED } from "../../lib/sessionWords";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
 import {
   codeKey,
@@ -130,6 +130,10 @@ function outer(a: string | null, b: string | null, later: boolean): string | nul
   return aFirst === later ? b : a;
 }
 
+/** The halves of a receipt that are there, in words; "" for neither. */
+const halves = (reads: unknown, cost: unknown): string =>
+  [reads && "the memory steps", cost && "the cost"].filter(Boolean).join(" and ");
+
 /** A read of the receipt that came without a half: the half on screen from the read before
  *  stays, with what describes it (the times it spans, what the memory reads may lack), and is
  *  named. */
@@ -146,7 +150,7 @@ function withLastRead(answer: SessionReceipt, had: SessionReceipt | null): [Sess
       ...(reads && { reads: had.reads, totals: had.totals, coverage: had.coverage }),
       ...(cost && { cost: had.cost }),
     },
-    [reads && "the memory steps", cost && "the cost"].filter(Boolean).join(" and "),
+    halves(reads, cost),
   ];
 }
 
@@ -269,16 +273,16 @@ export function SessionTimelinePage({
   // are said. Late code steps take no row off the list. Late memory steps can be thousands: all
   // those before the last row the reader is at (an open one, the focused one or the first on
   // screen) are drawn, and after it as many as at first, so that the rows below it stay under
-  // it. `listed` is null before the list shows.
-  const listed = useRef<{ rows: Row[]; opened: ReadonlySet<string> } | null>(null);
+  // it. `listed` is the list on screen, null before it shows.
+  const listed = useRef<{ rows: Row[]; opened: ReadonlySet<string>; kind: Kind } | null>(null);
   const land = (half: "code" | "memory", steps: number, first: boolean) => {
     const top = holdPlace();
     if (!first || listed.current === null) return;
-    const { rows, opened } = listed.current;
+    const { rows, opened, kind } = listed.current;
     const at = [...(stepsList.current?.children ?? [])].map((el) => el === top || el.contains(document.activeElement));
     const last = rows.filter((row, i) => half === "code" || at[i] || opened.has(rowKey(row))).at(-1);
     (half === "code" ? setStays : setReaderAt)(last ? rowTime(last) : "");
-    if (steps > 0) setLanded(`${counted(steps, `${half} step`)} added.`);
+    if (steps > 0 && (kind === "all" || kind === half)) setLanded(`${counted(steps, `${half} step`)} added.`);
   };
 
   // A change of the compared session or the window reads page 1 again; the answer on screen
@@ -416,7 +420,8 @@ export function SessionTimelinePage({
       });
       if (keyRef.current !== at) return;
       setShown((s) => (s && s.key === at ? { ...s, steps: [...s.steps, ...page.steps], next: page.next_cursor } : s));
-      drawMore();
+      // The page adds no row to Memory, where the reader may have gone meanwhile.
+      if (listed.current?.kind !== "memory") drawMore();
     } catch (e) {
       if (keyRef.current === at) setMoreError(e);
     } finally {
@@ -466,9 +471,9 @@ export function SessionTimelinePage({
   );
   const data = shown?.data ?? null;
   const client = data?.client || receipt?.client || "";
-  // The code half names whose session it is. The receipt's `own` is of any call the caller made
-  // in it, such as opening one of its memories.
-  const own = data?.actor ? data.own : !!receipt?.own;
+  // Only the code half says whose session it is: the receipt's `own` is of any call the caller
+  // made in it, such as opening one of its memories.
+  const own = !!data?.own;
   const header = (
     <PageHeader
       title="Session timeline"
@@ -539,7 +544,7 @@ export function SessionTimelinePage({
   const nothing =
     steps.length + reads.length === 0 && (data || codeAbsent) && (receiptAbsent || !!receipt?.empty_reason);
   const ready = settled || (!waiting && (codeSettled || receiptSettled));
-  listed.current = ready ? { rows, opened } : null;
+  listed.current = ready ? { rows, opened, kind } : null;
 
   // A half that is not read, or that the caller sees nothing of, has no number, and All none
   // without both.
@@ -553,14 +558,15 @@ export function SessionTimelinePage({
   // What was not recorded, not kept or not read may have been served.
   const noMemory =
     receipt && (receipt.empty_reason || memoryCount === 0) && !cut && caveats.length === 0
-      ? noMemoryLine(receipt, own, isAuthDisabled())
+      ? noMemoryLine(receipt, client, own, isAuthDisabled())
       : null;
   const served = receipt?.totals?.memories ?? 0;
   const silent = receipt && silentLine(receipt);
+  // What the last read answered, that the reader sees nothing of the session included. A half it
+  // came without says so in its own place.
+  const held = halves(receipt?.reads || receipt?.empty_reason, receipt?.cost || receipt?.empty_reason);
   const unrefreshed =
-    receiptError === null
-      ? stale && `${stale}.`
-      : `the memory steps and the cost: ${errorLine(receiptError, { read: true })}`;
+    receiptError === null ? stale && `${stale}.` : held && `${held}: ${errorLine(receiptError, { read: true })}`;
 
   const lane = data?.unattributed ?? [];
   const comparing = current && !!data?.compare;
@@ -613,7 +619,8 @@ export function SessionTimelinePage({
         <div className="space-y-5" aria-busy={(shown && loading) || undefined}>
           {nothing ? (
             <EmptyTimeline
-              reason={data?.empty_reason ?? ""}
+              reason={codeOff ? "trace_log_off" : (data?.empty_reason ?? "")}
+              noMemory={noMemory}
               hours={hours}
               onLookBack={() => setHours(TIMELINE_MAX_HOURS)}
             />
@@ -677,6 +684,7 @@ export function SessionTimelinePage({
                   {caveats.map((line) => (
                     <p key={line}>{line}</p>
                   ))}
+                  {receipt?.coverage && !namesSession(client) && <p>{SESSIONLESS}</p>}
                 </div>
                 {rows.length === 0 && kind !== "memory" && codeCount === 0 && (
                   <EmptyTimeline
@@ -848,17 +856,37 @@ function stepFollowAt(
   return i === undefined ? null : elapsedText(start, steps[i].ts);
 }
 
-function EmptyTimeline({ reason, hours, onLookBack }: { reason: string; hours: number; onLookBack: () => void }) {
+function EmptyTimeline({
+  reason,
+  noMemory,
+  hours,
+  onLookBack,
+}: {
+  reason: string;
+  /** Why no memory step is listed. */
+  noMemory?: string | null;
+  hours: number;
+  onLookBack: () => void;
+}) {
+  const lookBack = hours < TIMELINE_MAX_HOURS ? { label: "Look back 180 days", onClick: onLookBack } : undefined;
   if (reason === "trace_log_off") {
     const [title, description] = EMPTY_WORDS.trace_log_off;
-    return <EmptyState icon="history" title={title} description={description} />;
+    return (
+      <EmptyState
+        icon="history"
+        title={title}
+        description={noMemory ? `${description} ${noMemory}` : description}
+        // Only a memory step can be further back.
+        action={noMemory ? lookBack : undefined}
+      />
+    );
   }
   return (
     <EmptyState
       icon="history"
       title="No code lookups to show"
       description={`Nothing is recorded for this session in the repositories you can read in the last ${windowWords(hours)}. You see your own sessions; a repository's maintainers see everyone's.`}
-      action={hours < TIMELINE_MAX_HOURS ? { label: "Look back 180 days", onClick: onLookBack } : undefined}
+      action={lookBack}
     />
   );
 }
