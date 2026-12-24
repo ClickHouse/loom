@@ -37,6 +37,7 @@ from server.core.caller_regex import compile_caller_regex
 from server.core.ch import query_step_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import MISS, TtlCache
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
@@ -604,7 +605,7 @@ async def validate_facet_sources(org: str, namespace: str, p: SourceProfile) -> 
                 f"{where}.dataset_id",
                 "dictionary_dataset_missing",
                 f"facet {r.id}: no live dataset {d.dataset_id} of {d.source_uri} in "
-                f"{namespace}; ingest it there first",
+                f"{quoted_name(namespace)}; ingest it there first",
             )
         for name in ("key_column", "value_column"):
             column = getattr(d, name)
