@@ -1,6 +1,59 @@
 {
-  "_about": "Ontology audit rows in the subject shapes their writers emit (namespace_ontology.register_audit_subject, namespace_ontology_confirm.confirm_audit_subject), newest first, each with the sentence the dashboard (frontend/src/views/admin/ontologyAudit.ts) and `loom audit term` (sdk/python/loom/cli_audit_terms.py) word it with. tests/unit/test_ontology_audit_fixtures.py holds the key sets to the writers'; a row with `older_build` is in the shape a build before the `rejected` key wrote.",
+  "_about": "Ontology audit rows in the subject shapes their writers emit (namespace_ontology.register_audit_subject, namespace_ontology_confirm.confirm_audit_subject), newest first, each with the sentence the dashboard (frontend/src/views/admin/ontologyAudit.ts) and `loom audit term` (sdk/python/loom/cli_audit_terms.py) word it with. tests/unit/test_ontology_audit_fixtures.py holds the key sets to the writers'; a row with `older_build` is in the shape a build before the `rejected` and `written` keys wrote.",
   "rows": [
+    {
+      "case": "a save of the term as it stood, which wrote nothing",
+      "ts": "2026-12-21T10:00:00Z",
+      "event_type": "namespace.register_ontology",
+      "actor": "ann",
+      "namespace": "billing",
+      "subject": {
+        "kind": "entity_type",
+        "name": "customer",
+        "before": {
+          "status": "accepted",
+          "rejected": false,
+          "cardinality": "",
+          "origin": "namespace",
+          "inverse": "",
+          "direction": "",
+          "authority_class": "",
+          "from_types": [],
+          "to_types": [],
+          "aliases": [],
+          "attributes": [],
+          "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "description_chars": 17,
+          "usage_notes_chars": 0,
+          "code_refs_count": 0,
+          "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
+          "transitive": false,
+          "entity_sha256": ""
+        },
+        "after": {
+          "status": "accepted",
+          "rejected": false,
+          "cardinality": "",
+          "origin": "namespace",
+          "inverse": "",
+          "direction": "",
+          "authority_class": "",
+          "from_types": [],
+          "to_types": [],
+          "aliases": [],
+          "attributes": [],
+          "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "description_chars": 17,
+          "usage_notes_chars": 0,
+          "code_refs_count": 0,
+          "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
+          "transitive": false,
+          "entity_sha256": ""
+        },
+        "written": false
+      },
+      "sentence": "Saved customer (entity type): nothing changed"
+    },
     {
       "case": "a new entity type",
       "ts": "2026-12-20T10:00:00Z",
@@ -24,15 +77,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "5296b485ee5f39e1b9f22e711406a9b92fdf6eb6204385d257f57f66993fb6bd",
           "description_chars": 17,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Added customer (entity type)"
     },
@@ -58,9 +110,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "5296b485ee5f39e1b9f22e711406a9b92fdf6eb6204385d257f57f66993fb6bd",
           "description_chars": 17,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -80,15 +130,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "3edd134f5447647243ee15a9443f83554eebc8315e2f349622c24c45dbf2cd45",
           "description_chars": 41,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Changed customer (entity type)"
     },
@@ -114,9 +163,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -136,15 +183,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Changed customer (entity type)"
     },
@@ -170,9 +216,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -192,15 +236,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Retired customer (entity type)"
     },
@@ -226,9 +269,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -248,15 +289,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Restored customer (entity type)"
     },
@@ -282,9 +322,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -304,15 +342,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Accepted incident (entity type)"
     },
@@ -338,9 +375,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -360,15 +395,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "c6cbc938c9d47dd03e17e94b30c1990c937805144489c5c363867f8331ec1c5a",
           "usage_notes_chars": 16,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Changed incident (entity type)"
     },
@@ -394,9 +428,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -416,15 +448,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Rejected incident (entity type)"
     },
@@ -450,9 +481,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -472,15 +501,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Restored incident (entity type)"
     },
@@ -506,9 +534,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -530,15 +556,14 @@
           ],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Changed fixes (relation)"
     },
@@ -565,15 +590,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Added plan_tier (attribute)"
     },
@@ -600,15 +624,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Added SalesOrder (entity type)"
     },
@@ -635,15 +658,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Added Sales Order (entity type)"
     },
@@ -669,9 +691,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -691,15 +711,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "ad680c9afef5fdc7d2cc6216f011258a9b26f807d27e25fa7ea203a34773684b",
           "description_chars": 9,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Changed Sales/Order (entity type)"
     },
@@ -719,7 +738,6 @@
           "3f2a9c1e0b7d"
         ],
         "cleared": 1,
-        "note_sha256": "22a0b590f84365474b7be44d4219a907957d0412562c2779c09de28833dcd772",
         "note_chars": 24
       },
       "sentence": "Confirmed customer (entity type) still holds"
@@ -746,9 +764,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -768,15 +784,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Retired customer (entity type)"
     },
@@ -801,9 +816,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -822,9 +835,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
@@ -849,7 +860,6 @@
         ],
         "commits": [],
         "cleared": 0,
-        "note_sha256": "22a0b590f84365474b7be44d4219a907957d0412562c2779c09de28833dcd772",
         "note_chars": 24
       },
       "sentence": "Checked customer (entity type): nothing was stale"
@@ -877,15 +887,14 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",
           "transitive": false,
           "entity_sha256": ""
-        }
+        },
+        "written": true
       },
       "sentence": "Rejected incident (entity type)"
     },
@@ -911,9 +920,7 @@
           "aliases": [],
           "attributes": [],
           "attributes_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "description_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "description_chars": 0,
-          "usage_notes_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "usage_notes_chars": 0,
           "code_refs_count": 0,
           "code_refs_sha256": "46609d5299229cbf31f25b2c17adbcb52b469c229fcd3fe56ff73e01b2a187a9",

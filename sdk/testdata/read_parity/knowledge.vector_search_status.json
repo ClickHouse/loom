@@ -5,67 +5,112 @@
     "namespace": "team"
   },
   "answer": {
-    "method": "brute_force",
-    "state": "off",
-    "serving": false,
-    "reason": "",
-    "detail": "",
-    "embedding_model": "fake-ngram-3072",
-    "embedding_dim": 3072,
-    "chunks_live": 2,
-    "chunks_indexed": 0,
-    "dead_share": 0.0,
-    "parts": 0,
-    "checked_recall": null,
-    "built_at": null,
-    "verified_at": null,
-    "index_bytes": 0,
-    "memory_bytes": 0,
-    "estimate": {
-      "storage_bytes": 13456,
-      "memory_bytes": 1318,
-      "build_seconds": 0
-    },
-    "reference": null,
-    "eligible": false,
-    "refusal": "This namespace has 2 chunks. The index is offered from 200,000.",
-    "class_defaults": [
+    "classes": [
       {
         "vector_class": "documents",
-        "method": "hnsw",
-        "exact_tables": []
+        "default": "hnsw",
+        "exact_tables": [],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": {
+          "state": "waiting",
+          "copied": 0,
+          "total": 2,
+          "progress": 0,
+          "started_at": null,
+          "ready_at": null,
+          "reason": ""
+        },
+        "scopes": [
+          {
+            "scope": "",
+            "label": "",
+            "configured": "hnsw",
+            "serving": "codes_first",
+            "phase": "queued",
+            "source": "default",
+            "reason": "not_built",
+            "detail": "The graph is not built; compressed scan serves until it is.",
+            "progress": null,
+            "recall": null,
+            "clusters": null,
+            "generation": null,
+            "fresh_rows": null,
+            "recentre_due": false,
+            "rows": 2,
+            "indexed_rows": 0,
+            "dead_share": 0.0,
+            "parts": null,
+            "partitions": null,
+            "memory_bytes": 0,
+            "memory_counted_by": "block_capacity",
+            "storage_bytes": 0,
+            "budget_limit": "",
+            "built_at": null,
+            "verified_at": null,
+            "ivf": null,
+            "refused": {},
+            "warnings": []
+          }
+        ]
       },
       {
         "vector_class": "memory",
-        "method": "codes_first",
-        "exact_tables": []
+        "default": "codes_first",
+        "exact_tables": [],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       },
       {
         "vector_class": "code",
-        "method": "codes_first",
-        "exact_tables": ["code_chunks_prefix"]
+        "default": "codes_first",
+        "exact_tables": ["code_chunks_prefix"],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       },
       {
         "vector_class": "conversations",
-        "method": "codes_first",
-        "exact_tables": []
+        "default": "codes_first",
+        "exact_tables": [],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       },
       {
         "vector_class": "entities",
-        "method": "codes_first",
-        "exact_tables": []
+        "default": "codes_first",
+        "exact_tables": [],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       },
       {
         "vector_class": "tracker",
-        "method": "codes_first",
-        "exact_tables": []
+        "default": "codes_first",
+        "exact_tables": [],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       },
       {
         "vector_class": "other",
-        "method": "codes_first",
-        "exact_tables": ["events", "query_nodes"]
+        "default": "codes_first",
+        "exact_tables": ["events", "query_nodes"],
+        "embedding_model": "fake-ngram-3072",
+        "embedding_dim": 3072,
+        "vector_copy": null,
+        "scopes": []
       }
-    ]
+    ],
+    "can_change_defaults": false,
+    "org_budget": null
   },
   "volatile": []
 }

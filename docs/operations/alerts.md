@@ -46,9 +46,9 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always
-  render; `postgres` and `delivery` render with `postgres.host`, under the Postgres memory
-  authority. The thresholds are starting values: the ones the chart takes from
+  `vector-index`, `search`, `auth`, `retention`, `meter`, `sources`, `access` and `governance`
+  always render; `postgres` and `delivery` render with `postgres.host`, under the Postgres
+  memory authority. The thresholds are starting values: the ones the chart takes from
   `alerts.prometheusRule` state their formula in `values.yaml`.
 - The usage meter's rules (the `meter` group) cover server and worker processes. A `loom`
   command exports no metrics: its lost meter increments are in its own ERROR line
@@ -68,6 +68,83 @@ and LoomServerFaultFastBurn fires instead; with one replica it never fires.
 First step: the alert's `pod`, its log for the ClickHouse error, and `GET /v1/health` on
 that pod. Restarting it moves it off the broken path; if the next one fails the same way,
 look at the node.
+
+## LoomNamespacesDegraded
+
+At least one namespace has crossed the threshold on each reading for ten minutes.
+The affected namespaces can change between readings. Every five minutes the storage
+probe groups the last 15 minutes of `loom.agent_events` by org and namespace. It counts
+requests with an SLO class, excluding unassigned scopes, marked or reserved rows,
+benchmarks and background work. Each reason has its own floor.
+
+- `server` counts namespaces with at least 20 requests and more than 10% server faults.
+- `latency` counts namespaces with at least 20 successful requests and more than 10% of
+  them slower than their individual budgets.
+
+A single namespace can cross both thresholds. Lower traffic stays in the ledger.
+Only the counts and check time leave ClickHouse. The rule reads the latest check
+across replicas and ignores a reading after 15 minutes.
+
+For a platform operator with access to the full ledger, the
+[namespace health dashboard](../../deploy/dashboards/namespace_health.json)
+lists up to 100 affected scopes. Bind `checked_at` to the Unix seconds from
+`max(loom_sli_namespace_check_time_seconds{job="<job>"})` at the alert time.
+Bind both `org` and `namespace` from one row on the detail panels. Check the slow
+operations and their p95 and p99, then open the latest failing request by its id in
+[the logs and traces](monitoring.md#logs-traces-and-query-attribution).
+Keep tenant names and request ids out of alert labels and shared dashboards.
+A repeated query can see late inserts or erasures.
+
+## LoomOrganizationsDegraded
+
+An organization exceeds the [same thresholds](#loomnamespacesdegraded) across its
+combined requests. The query adds the requests before applying the floor. Two
+namespaces with ten requests each and three server faults between them cross the
+organization threshold even though neither namespace has enough calls alone.
+The alert fires after ten minutes. The organization can change between checks.
+Keep this fleet warning and the [full ledger dashboard](../../deploy/dashboards/namespace_health.json)
+on the platform operations channel. The first panel lists affected organizations.
+
+### Alerts for the signed-in organization
+
+The dashboard header shows a warning to a signed-in organization administrator
+when the organization total or a namespace crosses a threshold. It reads the
+last 15 minutes on opening the dashboard and every five minutes while visible.
+These are current readings, so the administrator can see them during the fleet
+alert's ten-minute wait. Open the warning to see up to 20 affected scopes,
+with the organization total first when it crosses a threshold.
+
+`POST /v1/admin/requests.alerts` checks the requested org against the signed-in
+administrator's own org. The server applies the administrator's namespace
+permissions before counting. The total covers only those namespaces. Opening
+another organization as a platform administrator shows no alerts there.
+The dashboard clears the reading on an account change or a failed read.
+A missing warning alone cannot confirm that the service is healthy.
+
+## LoomNamespaceCheckStale
+
+Process metrics are arriving but the namespace check time is missing or at least
+15 minutes old. A cached reading can outlive a failed storage probe. Check the
+workers lease, then `system.query_log` for `log_comment = 'otel.probe.namespace_health'`.
+The probe needs SELECT on the ledger and runs with two threads, a five-second
+execution limit and 128 MiB of memory. A timeout or exception leaves the affected
+count unknown. A successful check of an empty window reports zeros.
+
+## LoomLedgerDropped
+
+The number of lost ledger rows rose in 15 minutes. Group the increase in
+`loom_ledger_dropped_total` by instance and reason. For `queue_full` compare arrival
+rate with insert latency. For `flush_failed` find the failed insert in the process
+log. For `batch_repeat` check repeated server refusals in one MCP batch.
+Until the loss stops, use request metrics and traces beside the incomplete ledger.
+
+## LoomSliRollupStalled
+
+For ten minutes the worker with the latest namespace check has reported no SLI
+mark or a mark over ten minutes behind. Check `system.view_refreshes` for
+`sli_minute_refresh`, its last success and exception. If the refresh succeeds,
+check that the probe can read `loom_telemetry.sli_minute`. Use the request ledger
+for the missing interval while the refresh catches up.
 
 ## LoomSliRollupMissedRows
 
@@ -296,6 +373,62 @@ GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
 left, before the call or while it ran, which the alert leaves out.
 
+## LoomReplicaDown
+
+For 2 minutes, a ClickHouse replica of the deployment's tables has not been active: Keeper
+holds no session for it. The workers-lease holder reads `system.replicas` for the read
+receipts' table and exports `loom.clickhouse.replicas_inactive`; one server and shared
+storage always read 0. While one replica is down, restrictive changes and removals are in
+force on the live one: a removal's mutations wait for every active replica, and a quorum
+insert on two replicas waits for both, so reads that must commit their receipts are refused
+until it returns ([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+1. Note when the replica stopped: the alert's start less its 2 minutes, less the replica's
+   last `absolute_delay` in `system.replicas`. An earlier time only makes more again in step
+   3.4.
+2. Bring the stopped replica back as usual. It catches up from the live one, and nothing
+   else is needed.
+3. If the live replica is lost before the stopped one returns, keep every Loom server and
+   worker stopped, then:
+   1. Start the returning replica.
+   2. On it, for each Loom database, `LOOM_CH_DATABASE` and `LOOM_CH_TELEMETRY_DATABASE`,
+      drop the lost replica from every replicated table, then from the `Replicated` database
+      itself ([replicated MergeTree tables](deployment.md#replicated-mergetree-tables)):
+
+      ```sql
+      SYSTEM DROP REPLICA '<lost replica>' FROM DATABASE <database>;
+      SYSTEM DROP DATABASE REPLICA '<lost replica>' FROM SHARD '<shard>' FROM DATABASE <database>;
+      ```
+
+      Until the second runs, every DDL on that database, a migration's included, waits for
+      the lost replica until `distributed_ddl_task_timeout` and then fails, and the cluster
+      the database names still lists it. Each statement refuses the replica's own name, so
+      a mistyped name fails rather than dropping the live replica's metadata.
+
+   3. Remove the lost host from the cluster `LOOM_CH_CLUSTER` names, in the returning
+      replica's configuration, and wait until `system.clusters` no longer lists it: Loom
+      reads every replica of that cluster and skips none, so while it lists the lost host
+      every Loom command fails as it ends. Wait until `system.replication_queue` holds no
+      fetch of a part only the lost replica had.
+   4. Run `loom reconcile --restored clickhouse --point <time from step 1> --report r.json`,
+      read the report, then run it again with `--apply` and another `--report`
+      ([replaying the governance journal](backup-and-recovery.md#replaying-the-governance-journal)).
+      It exits 3 when the report lists a change to make again (`re-issue`): under the
+      ClickHouse authority, a token revocation or a memory deletion is one.
+   5. In the report, `journal.last_record_committed_at` marks where the journal ends. A
+      change committed after it and before the loss was not drained and is lost. Under the
+      Postgres authority its outbox row is in Postgres and was replayed.
+   6. Start one Loom process against the returning replica with
+      `LOOM_BACKGROUND_WORKERS=off`, on an address no client uses, and make again through it
+      each change the report lists to make again and each lost one from step 5 (the
+      report's checklist). Then start the workers and serve.
+   7. Add a new replica in place of the lost one: an empty ClickHouse, under the lost
+      replica's name or another, on which you create both Loom databases as on the first
+      install. Each takes its tables from the live replica, and each table its parts. Add it
+      back to the `LOOM_CH_CLUSTER` cluster once `system.replicas` counts it active.
+
+The alert clears once every replica is active again.
+
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
@@ -437,6 +570,81 @@ Causes and remedies:
   `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
+
+## LoomUnshareBoundMissed
+
+A `notion` source that holds its own token is past its unshare bound
+(`kind_options.unshare_bound_s`), for 15 minutes: its last id pass started more than the
+bound ago, or pages a pass left to a later one have waited past it, those whose lookup
+failed among them (gauge `loom.knowledge.unshare_pass_overdue_seconds`, the seconds past it
+of the furthest source, a paused one included), or a pass retired pages more than the
+bound after that time (counter `loom.knowledge.unshare_bound_missed`, any increase within
+an hour). A page unshared from the integration in that time may have been served past the
+bound ([a page store's unshare bound](../features/knowledge.md#a-page-stores-unshare-bound)).
+
+First step: the workers' WARNING line names the source, as `unshare pass of
+<org>/<namespace>/<source>`; it never names a page. Only a turn of the source logs it:
+when no line names one, the source's turns are not running (cause 5).
+
+Causes and remedies:
+
+1. `loom knowledge source inspect --namespace <ns> --name <source>` prints its `unshare`
+   line: the bound, the last id pass's age, the smallest bound the source holds for the
+   pages it stores and the page ids its search lists and what sets it (`sync turns` or
+   `rate budget`), and the pages left to a later pass; `--json` also answers the `listed`
+   count.
+2. A source that grew past what its budget meets for the bound, an integration shared
+   with more pages, or a sync interval or sync pass raised past it: set the bound to at
+   least that smallest one, or, when the rate budget sets it, raise the source's rate
+   budget. Set the bound with
+   `loom knowledge source update --kind-option unshare_bound_s=<seconds>`.
+3. Pages left to a later pass: the search missed more of the source's pages than one pass
+   looks up (4% of its pages), unshared at once or left out of the search. The passes look
+   them up in rounds, each starting after the page the last one reached, and the bound
+   counts from the start of the first pass of the last round to end: the more pages wait,
+   the longer a round and the further the source falls behind. It is back inside its bound
+   once a pass leaves none or the rounds are short again; pages the search keeps leaving
+   out show as `kept` on the workers' INFO line of the pass's lookups.
+4. A rate limit or a refused token stops the pass until the next turn. A refused token
+   ends the turn `credential_invalid`; a turn that ends `rate_limited` before the pass
+   runs none; a rate limit in the pass stops the pass alone, and the turn's `error` names
+   it (`unshare id pass: ...`). The source's `status` and `error` in `inspect` say which.
+   A turn cut short resumes the pass at the next one, and its `cut_reason` in `inspect`
+   says what cut it. `documents`: the turn's writes spent its document budget, which the
+   pass's lookups share, so a source that keeps writing leaves them waiting; raise
+   `knowledge_source_sync_documents_per_turn`. `time`: the turn's own reading ran out of
+   time and left the pass none. A pass that runs out of time itself stops alone, with no
+   `cut_reason`, and resumes at the next turn, so a large listing spans turns and the
+   last pass's age grows. For either, raise `knowledge_source_sync_max_pass_seconds`,
+   which also raises the smallest bound the sync turns hold.
+5. The source's turns are not running: a sync pass held by an embedder or store outage,
+   an upstream hold, an upstream turned off, or a pause by its admin. Nothing measures
+   the source then, so no line names it, and the gauge goes on from the time its last
+   turn stored. Health → Sources, or `loom knowledge source list` within one namespace,
+   shows its `status`, `last_synced_at`, any `dependency_hold` and `paused`; the remedies
+   are those of [LoomSourceSyncBehind](#loomsourcesyncbehind). A paused source still
+   serves its copies, so it stays counted, unlike in that alert: resume it, or expect the
+   alert while it is paused, since a page unshared then is served past the bound.
+6. More sources than the sync passes turn: each workers pod runs up to
+   `knowledge_source_sync_concurrency` turns at once, a pass stops starting sources at
+   three quarters of `knowledge_source_sync_max_pass_seconds`, and the next pass resumes
+   at the first source that did not start. A source's next turn can then end later than
+   the sync interval plus twice the longest pass, the gap its smallest bound allows for,
+   so it falls past its bound while its `status`, smallest bound and `deferred` pages look
+   healthy; its `last_synced_at` falls further behind than one pass plus the sync
+   interval. Raise `knowledge_source_sync_concurrency`, add a workers pod, or raise
+   `knowledge_source_sync_max_pass_seconds`, which also raises the smallest bound the sync
+   turns hold.
+7. A lookup that fails on every turn: a pass asks a failed lookup again each turn, after
+   the pages not yet asked, until the next pass is due, then leaves the page to a later
+   pass; it counts in the `deferred` pages of `inspect`. The bound counts for that page
+   from what it counted from when its lookup first failed, so the source falls past its
+   bound while the store keeps failing it; the other pages are still looked up and
+   retired within the bound. The workers' INFO line of the pass's lookups
+   (`id pass lookups: failed=<n>`, with the source's id) counts the failures each turn.
+   The source is back inside its bound once the store answers that page: not found, in
+   the trash or archived retires it (counted past the bound), and found or refused keeps
+   it.
 
 ## LoomRecordingDiscoveryStalled
 
@@ -602,6 +810,29 @@ catalogue's next pass, and the alert within five minutes more. A removed source 
 counting at once, and under the Postgres authority once its last contract row is two
 days old.
 
+## LoomExtractorBelowPrecisionFloor
+
+One or more source extractor versions have an audited precision whose Wilson lower bound
+is under `knowledge_extractor_precision_floor`, for 30 minutes (gauge
+`loom.extractors.below_floor`, counted by each `knowledge_source_governance` pass). Their
+links serve as leads: a `strong` read leaves them out, and `authority: "all"` shows them
+as `lead` ([extractor audits](../architecture/links.md#extractor-audits)).
+
+First step: `loom worklist --kind extractor_audit_due` lists each extractor that needs
+labels or is below the floor, with its source, id and version, for a namespace admin.
+`knowledge.source.list` shows each extractor's `serving`, `labels` and `lower_bound`.
+
+Causes and remedies:
+
+- **The pattern matches more than it should.** Open the samples on Review queue → Link
+  audits and read the incorrect ones. Narrow the rule's pattern or add a validator and
+  raise its `version`, then apply the profile; an apply that keeps the version is refused
+  (`extractor_version_reused`). A shipped rule is narrowed by holding it inline, under its
+  id, at a version above the shipped one. The new version starts with no labels and, as
+  an inline rule, serves leads until its audit passes.
+- **Too few labels for the bound.** An extractor with few labels and some incorrect ones
+  has a wide interval. Label more samples; each correct label raises the bound.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
@@ -756,7 +987,7 @@ read the generation it served before, or the whole coded copy as one cluster whe
 served none.
 
 First step: `loom knowledge vector-search status` for the namespaces of the index the
-alert names: the failed one reports its state and checked recall. Data whose vectors
+alert names: the failed scope reports its phase and checked recall. Data whose vectors
 crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
 method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
 after it failed, on a new sample, or at its next reset, such as an erasure in it or an
@@ -779,6 +1010,56 @@ the workers-lease holder.
 First step: the cache size and the graphs' bytes on that replica. The other replicas'
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
+
+## LoomSearchLegCpuHigh
+
+For 15 minutes, one search leg's searches of the last 10 minutes spent more ClickHouse CPU
+per search at the 95th percentile than the leg's target, with at least 20 searches: a
+document leg (`knowledge_vector`, `knowledge_lexical`, `knowledge_literal`) above
+`searchLegCpuDocumentsSeconds` (1.0), a memory leg (`memory_vector`, `memory_lexical`)
+above `searchLegCpuScopedSeconds` (0.5). Each statement of a leg ends its `log_comment`
+with `leg:<leg>:<search>`, and the census probe sums one search's statements of the leg
+from every replica's `system.query_log` through `clusterAllReplicas` over
+`LOOM_CH_CLUSTER`, once a minute on the workers-lease holder
+(`loom.search.leg_cpu_seconds`, `loom.search.leg_searches`). Searches stay correct and
+take longer, and other reads wait behind them for ClickHouse's cores.
+
+First step: the leg's most expensive statements, with the database's own figures:
+
+```sql
+SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
+       splitByChar(' ', log_comment)[1] AS op,
+       round(quantileExact(0.95)(ProfileEvents['UserTimeMicroseconds']
+           + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s_p95,
+       formatReadableSize(avg(read_bytes)) AS read_avg,
+       count() AS statements
+FROM clusterAllReplicas('<cluster>', system.query_log)
+WHERE event_time > now() - INTERVAL 1 HOUR
+  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+  AND position(log_comment, 'leg:') > 0
+GROUP BY leg, op ORDER BY cpu_s_p95 DESC
+```
+
+Then the settings that bound each leg:
+
+- `knowledge_vector`: the namespace's method decides what a search reads: the one
+  `knowledge.vector_search_set` stored, else `LOOM_VECTOR_METHOD_DEFAULT_DOCUMENTS`
+  ([document vector search method](../features/document-vector-search.md)). A brute-force
+  read scores every vector the namespace holds, in `loom.chunks` or in its complete coded
+  copy; a codes-first read's shortlist is `LOOM_VECTOR_SEARCH_QUANTIZED_FETCH_MULTIPLIER`
+  times the page. `hnsw`, which a namespace may set once it holds
+  `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` live chunks, reads a graph. An `ivf` copy is
+  clustered past `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` live chunks, and a search then
+  reads the nearest clusters and the rows written since.
+- `knowledge_lexical`: a namespace of at least `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` live
+  chunks prunes its postings, and `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` caps the blocks of
+  one word it reads.
+- `knowledge_literal`: a `contains` or every-word filter, or the literal leg, reads the
+  chunks that hold the literal; a literal that most chunks hold reads most of them.
+- `memory_vector`: the fact leg scans a scope's vectors, codes first with a shortlist of
+  `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER` times the page, and
+  `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
+- `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
 ## LoomAgentTrustSurging
 
@@ -1117,6 +1398,14 @@ First step: as for LoomPostgresPoolSaturated, for the pool or session class `kin
 A retention sweep's backlog has been older than `sweepBehindSeconds` (900 s) for 15
 minutes: caught up it reads about one pass and its interval. The runbook is in
 [monitoring](monitoring.md#retention-sweeps).
+
+## LoomContentKeyRetireBehind
+
+Content key retirement work has been past due for longer than
+`contentKeyRetireBehindSeconds` (86,400 s) for 30 minutes: an org owed a retirement and not
+claimed, a retirement not finished, or a key table's rewrite not done. Until it is done, the
+keys an erasure deleted stay readable in Postgres's files, and the erasures' `keys_retired`
+stays false. The runbook is in [monitoring](monitoring.md#content-key-retirement).
 
 ## LoomSweepRescanStale
 
@@ -1804,6 +2093,67 @@ table's group fails at once and names the mutation, and the restamp writes no pa
 into that partition. Otherwise `loom backup run` folds the group's tables itself before it
 backs them up, so the backups stay whole while the worker is behind.
 
+## LoomRestoreDrillFailed
+
+The newest restore drill that `loom restore-drill record` wrote to `loom.backup_points`
+failed ([the restore drill](backup-and-recovery.md#the-restore-drill)): a restore of the
+deployment's backups at its capacity class would not be back in service within the recovery
+time, or would serve something it should not. A deployment that never recorded a drill has
+no series.
+
+First step: run `loom doctor` and read its `restore_drill` line, which names each reason
+from the drill's report; the report file and its `.reconcile.json` hold the step times.
+
+- `total … is past the … recovery time`: the restore, the reconcile, the index rebuild or
+  the warm-up took too long. The report's `timings` names the step: a slow restore wants
+  a faster path to the backup destination. A rebuild too slow at production's
+  `vector_index_memory_budget_bytes` and `vector_index_builds_in_flight` means production's
+  own recovery is that slow: raise `vector_index_builds_in_flight`, or the budget, on
+  production, set the drill deployment's to match, and run the drill again.
+- `the reconcile exited …`: read the `.reconcile.json` report's reasons, then fix and run
+  the drill again.
+- `the erasure residue census found … rows in scope`: an erasure run again left rows; a
+  real restore would serve them. File it as a bug with the report.
+- `… reset scopes not rebuilt` or `… failed their build`: the report's `scopes_not_ready`
+  names each such index (`<class>:<org>/<namespace>`) with `failed` or `not rebuilt`, and
+  its `errors` name a build pass that failed. Indexes not rebuilt within the recovery time
+  on a drill deployment smaller than production want its `vector_index_memory_budget_bytes`
+  and `vector_index_builds_in_flight` at production's. An index named
+  `failed before the drill` or `held before the drill` was so before the restore, and one
+  named `switched off` or `org takes no work` is one no worker would build; none of them
+  fails a drill.
+- `every index is switched off on the drill deployment, and production builds … of the indexes left to build`:
+  the drill ran with `vector_index_memory_budget_bytes` at 0 while the restored builds
+  show production builds indexes, so it timed no rebuild. Set the drill deployment's
+  budget to production's and run the drill again.
+- A step's error: `the restore exited …`, `the connection failed: …`,
+  `the reconcile failed: …`, `the index rebuild failed: …`,
+  `the <class> build pass failed: …` or `… noted failures: …`, `the warm-up failed: …`, or
+  `the centroid check failed: …`. The step raised or noted a failure, and the reason names
+  its error type and code, never a value; the drill's error output holds the message. After
+  `the restore exited 1`, it names what stopped the restore: a group's `RESTORE` error,
+  which means backups that do not restore, or the migrate or the view that failed. Each
+  would stop a real restore too, unless the drill deployment caused it, such as its
+  ClickHouse or Keeper going away during the restore: then fix the drill deployment, run
+  the drill again on a new one and record that run. For another step's error, once the
+  store it names is reachable, run the drill again on a new drill deployment.
+- `the warm-up stopped at the recovery time with ready indexes not loaded: …`: the steps
+  before the warm-up spent the recovery time; the `total` reason names the slow step.
+- `a ready vector index did not load its graphs or reads past the rescoring bound`: the
+  drill's error output names the index whose load failed; otherwise a graph index's files
+  did not restore with its parts. Check that the backup destination keeps every file of a
+  part.
+- `a ready ivf index lacks the centroids of the generation it serves`: the drill's error
+  output names each such index and the generation its `generation` state row serves, which
+  `loom.vector_centroids` does not hold, so a real restore would read it as one cluster, a
+  scan of its whole copy. Under the Postgres authority, which holds that row, the reconcile
+  resets every `ivf` index and the drill checks only those it built again, so a build that
+  served no centroids caused it: file it as a bug with the report. With no Postgres
+  authority the row and the centroids restore from the content group's backups: check that
+  those hold `loom.vector_centroids`.
+
+The alert clears once a passing drill is recorded.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its
@@ -1991,6 +2341,53 @@ refused meanwhile logs a `not_ready_refusal` error line with its request id.
   field the app reads, and the check clears once every Loom replica serves the new one.
 - `embedded_store_taken`: a second Pod opened the embedded store's file, which serves one
   replica; the chart's `Recreate` strategy keeps an upgrade from doing so.
+
+## LoomRunLabelUnavailable
+
+For 10 minutes, Loom refused content calls or `run.begin` calls with 503
+`BACKEND_UNAVAILABLE`, reason `run_label_unavailable`: the run's record of the namespaces
+a call served could not be stored, so nothing the call found was sent
+([run reads](../features/runs.md#run-reads-and-parent-runs)).
+
+- A bot that can write is refused before its call runs, or once a read answered, an
+  audited read (`knowledge.synthesize`) or one above the viewer role (`erasure.export`)
+  included. A call that writes is refused only before it writes; one whose record fails
+  after it wrote is served, its run marked incomplete, or, when no marker lands either,
+  left unmarked: `loom.run.reads_incomplete` counts those with `outcome` `unmarked`.
+- A person's call is served, its run marked incomplete. It is refused when the run the
+  request names cannot be read, and a read is refused when no marker lands either; a
+  write whose marker fails too is served unmarked. Under `fleet_unread` nothing is
+  written for persons, since an older release may be serving.
+
+`loom.run.label_refusals` counts the refusals of bots and persons alike, by `reason`:
+
+- `store_unavailable`: the record's waited insert failed, or the run a request names could
+  not be read, or the record's quorum inserts queued past their wait. Its insert waits for
+  a majority of the table's replicas, so on two ClickHouse replicas one replica down is
+  enough; `run.begin` is refused then too, a person's included, and counted here.
+- `label_state`: the namespaces' label state could not be read.
+- `served_unknown`: the namespaces an answer served from could not be read.
+- `answer_too_large`: a bot's answer held more items than Loom reads to name their
+  namespaces. The call is refused with 422 `SCOPE_TOO_LARGE`, which a narrower call
+  clears, so the alert leaves this reason out.
+- `fleet_unread`: the record had begun in the deployment, or the process could not read
+  whether it had, and the process could not read which releases its replicas run.
+- `store`: a person's read whose incomplete marker failed too: the store took no write.
+
+First step: run `loom doctor`. Its `run_reads_durability` line names how the record is
+stored, and `clickhouse_reachable` whether ClickHouse answers.
+
+Then:
+
+- On two ClickHouse replicas, bring the stopped replica back; the refusals end once both
+  take writes. To serve through the next outage, configure the Postgres authority
+  (`LOOM_PG_DSN`) or add a third replica in a third zone, so a majority survives one
+  replica.
+- With `label_state`, read the `label_state_unavailable` refusals of the same window: the
+  label state's read fails for every op, not only this one.
+- With `served_unknown`, the server log names the answer whose items could not be read.
+- With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
+  live replicas, and whether the record has begun, from the same store.
 
 ## Related
 

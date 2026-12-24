@@ -53,7 +53,7 @@ from server.settings import settings
 logger = logging.getLogger("loom.code_index.repo_registry")
 
 _LOADED_AT: float = -1e12
-_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,120}$")
+_BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,120}")
 _NS_MAX = 63
 # The length the readable part of a mirror's directory name is cut to.
 # not a setting: a change renames every registry mirror, which each host then clones again.
@@ -75,7 +75,7 @@ def normalize_remote(repo: str) -> tuple[str, str, str]:
 
 def valid_branch(branch: str) -> bool:
     b = branch or ""
-    return bool(_BRANCH_RE.match(b)) and ".." not in b and not b.endswith(".lock")
+    return bool(_BRANCH_RE.fullmatch(b)) and ".." not in b and not b.endswith(".lock")
 
 
 def _slug(text: str) -> str:
@@ -166,7 +166,7 @@ def _strings(raw: Any) -> tuple[str, ...]:
 
 def _indexing(r: dict[str, Any]) -> dict[str, Any]:
     """The fields of a row that decide how its namespace is indexed beyond its prefixes,
-    `exclude` and the compiler tier (migrations 235, 236 and 370): what it embeds, its further
+    `exclude` and the compiler tier (migrations 235, 236 and 388): what it embeds, its further
     tiers and what it takes in, as `RepoConfig` keywords. A column that reads NULL, or is
     absent from a row an earlier build wrote, leaves the field at the default a row has
     always had."""

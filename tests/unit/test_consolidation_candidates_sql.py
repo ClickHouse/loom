@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
 from server.memory.domain import fact_scope
@@ -69,9 +70,8 @@ def _candidates(
         ddl("memory_records"),
         *(statement for row in rows for statement in row),
     ]
-    params = {
+    params: dict[str, Any] = {
         "org": "o",
-        "ns": "n",
         "agent": "a",
         "uid": "-",
         "limit": 10,
@@ -79,10 +79,14 @@ def _candidates(
         "unmerged": sorted(JUDGED_ALONE_TYPES),
         "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "guarded": 0,
         "ids": list(ids),
         "keys": list(keys),
     }
-    return run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
+    sql = label_scope.fill(
+        consolidate._CONSOLIDATION_CANDIDATES_SQL, label_scope.every_row("n"), params
+    )
+    return run(setup, sql, params)
 
 
 def _summary(cluster: list[dict[str, Any]]) -> dict[str, Any]:
@@ -265,6 +269,15 @@ def test_consolidation_never_merges_kind_rows() -> None:
     ]
     rows = _candidates(*kinds, _row("fact", 200, _ONES, ["bowie"]))
     assert [r["memory_key"] for r in rows] == ["fact"]
+
+
+def test_a_private_note_is_never_merged() -> None:
+    """Fails when a note is answered: a merge would carry the tag that names its team onto
+    the summary of memories that are no note, or of another team's."""
+    note = _row("note", 100, _ONES, ["pg"], tags=_tags(["private-to:payments"]))
+    rows = _candidates(note, _row("fact", 200, _ONES, ["pg"]))
+    assert [r["memory_key"] for r in rows] == ["fact"]
+    assert consolidate._held_since(_head(tags=["private-to:payments"]), "sha")
 
 
 def test_a_captured_decision_without_kind_state_still_consolidates() -> None:

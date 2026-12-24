@@ -117,7 +117,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, outcome: Any, *argv: str) -> int:
     def _connected(run: Any, **_: Any) -> Any:
         if isinstance(outcome, BaseException):
             raise outcome
-        return outcome
+        return cli.Checked(outcome)
 
     monkeypatch.setattr("server.cli._ch.run_connected", _connected)
     from server.cli.app import main

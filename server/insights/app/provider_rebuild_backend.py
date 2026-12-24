@@ -1,5 +1,6 @@
 """Concrete storage effects for the durable runner, under an external live fence."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from uuid import UUID
@@ -7,7 +8,7 @@ from uuid import UUID
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.domain import RESET_REEMBED
+from server.core.vectors.index.domain import RESET_REEMBED, SEARCH_HOLD_SECONDS
 from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLUMNS, RebuildTarget
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
@@ -27,14 +28,21 @@ from server.insights.store.provider_views import capture_rebuild_views, rebind_r
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS
 
-# The rows a publication empties: what names an `ivf` scope's centroid generation, and
-# its coded copy's completeness.
-IVF_SLOTS = (methods.GENERATION_SLOT, methods.COPY_SLOT)
-# The rows a publication empties before it swaps the tables: no copy reads as complete
-# to a search that reads the state again once the copy is published empty.
+# The rows a publication empties: what names an `ivf` scope's centroid generation, its
+# coded copy's completeness, and its upkeep's counts, split plan and recorded clusters,
+# each of which names cluster ids of the copy the publication replaced.
+IVF_SLOTS = (
+    methods.GENERATION_SLOT,
+    methods.COPY_SLOT,
+    methods.MAINTENANCE_SLOT,
+    methods.RECENTRE_SLOT,
+)
+# The rows a publication empties a search's hold before it swaps the tables: no search
+# reads a copy as complete once it is published empty.
 COPY_SLOTS = (methods.COPY_SLOT,)
 
 _INDEX_RESET_ACTOR = "process:embedding-rebuild"
+_sleep = asyncio.sleep  # the wait a test replaces
 
 
 def _schema(table: RebuildTablePlan) -> SourceSchema:
@@ -154,12 +162,14 @@ class ClickHouseRebuildBackend:
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
-        # A search that finds a clustered read short reads the copy's row again
-        # (`vector_index_read`): from the swap on it must not say `ready`. A fill walk
-        # begun since writes no `ready` before its settle wait.
+        # From the swap on no copy reads as complete: its row is cleared, and the swap
+        # waits out each search whose cached state still says `ready`, with the read it
+        # runs (`vector_index_read`). A fill walk begun since writes no `ready` before
+        # its settle wait.
         await index_state.clear_slots(
             DOCUMENT_INDEX, COPY_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
         )
+        await _sleep(SEARCH_HOLD_SECONDS)
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(
@@ -170,8 +180,9 @@ class ClickHouseRebuildBackend:
             )
         await reset_derived_index(self.target.dim, ch=self.ch)
         # The centroids and the coded copy were published empty: no read may route by a
-        # generation, or read a copy as complete, of the old model's vectors. Each `ivf`
-        # scope is read by its scan until its build completes the copy and trains again.
+        # generation, or read a copy as complete, of the old model's vectors. Each scope
+        # is read by its scan of the chunks until its `ivf` build, or the copy back-fill,
+        # completes the copy under the new model.
         await index_state.clear_slots(
             DOCUMENT_INDEX, IVF_SLOTS, actor=_INDEX_RESET_ACTOR, ch=self.ch
         )

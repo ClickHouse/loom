@@ -2,7 +2,7 @@
 
 A child gets requested ∩ the parent token's ceiling ∩ the creator's live
 grants, never more; for a per-namespace child of a primary flat parent the
-ceiling on a standard namespace is the grant itself (`_primary`). On a
+ceiling on a standard namespace is the grant itself (`is_primary`). On a
 collection the creator's grants are read as the gate's creator cap reads them
 (`_creator_role`). The rules and the recheck on every request are in
 docs/guides/tokens-and-grants.md (Delegated tokens). `loom mint-token` holds
@@ -206,7 +206,8 @@ async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: lis
     chain = zip(parent.parent_subjects, parent.parent_iats, strict=True)
     judged = [(parent.subject, issued_at), *chain]
     judged.append((parent.creator or parent.subject, min(iat for _, iat in judged)))
-    cut = await revocation.cutoffs(sorted({s for s, _ in judged} | set(tokens)), org=parent.org)
+    subjects = sorted({s for s, _ in judged} | set(tokens))
+    cut = await revocation.cutoffs(subjects, org=revocation.token_scope(parent.org))
     by_subject = any(s in cut and revocation.kills(cut[s], iat) for s, iat in judged)
     # The sign-in session, first-party too (a logout ends it), owed revocations included.
     ended = bool(parent.session_id) and await revocation.revoked_outright(parent.session_id)
@@ -374,7 +375,7 @@ async def _allowed_roles(
         allowed = ceiling_role(parent, org, ns, write=writes)
         if ns != "*":
             grant = await _creator_role(org, ns, creator)
-            if scoped and _primary(parent) and not await authz.may_be_restricted(org, ns):
+            if scoped and is_primary(parent) and not await authz.may_be_restricted(org, ns):
                 allowed = grant
             else:
                 # A flat child keeps the parent's cap: its one role also
@@ -456,7 +457,7 @@ def delegable_role(name: str | None) -> Role | None:
     )
 
 
-def _primary(token: AuthInfo) -> bool:
+def is_primary(token: AuthInfo) -> bool:
     """A flat token minted from no other: Loom's own sign-in, or
     `loom mint-token` with `--roles`. Its flat role is a platform role, not
     its role on a namespace: the gate admits it to a standard namespace on
@@ -626,5 +627,6 @@ __all__ = [
     "creator_best_grant",
     "delegable_role",
     "delegate",
+    "is_primary",
     "write_ceiling",
 ]

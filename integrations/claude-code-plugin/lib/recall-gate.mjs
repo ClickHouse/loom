@@ -1,6 +1,6 @@
 // Whether a hook may read memory for its event, and what the session's automatic recall
-// did. The start, prompt, subagent and file hooks ask `mayRecall` before they read, and
-// loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
+// did. The start, prompt, subagent, error and file hooks ask `mayRecall` before they read,
+// and loom-pr-offer, which runs in every mode, asks `memoryFree` and `recallArm` alone.
 //
 // The session's log (lib/session-log.mjs) holds times, counts and words of this file, never
 // text of a prompt or a memory. A line is one of:
@@ -9,9 +9,9 @@
 //   {t, e: "silent", w: why}            a prompt that got no memory (SILENT_WORDS)
 //   {t, e: "start"}                     the session began, in a client that names each subagent
 //   {t, e: "subagent"}                  a subagent started, whether or not it got memory
-import { planeEnabled, promptContextOn, redactSecrets } from "./loom-client.mjs";
+import { agentMode, envSwitch, planeEnabled, promptContextOn, redactSecrets, resolveToken } from "./loom-client.mjs";
 import { recallArm } from "./recall-labels.mjs";
-import { sessionRunId } from "./run-hook.mjs";
+import { runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { noRecallNow, offView } from "./session-switches.mjs";
 
@@ -69,6 +69,19 @@ function silence({ env, payload, kind, view, now }) {
 export function mayRecall({ env = process.env, payload, kind, view = offView(payload, { env }), now = Date.now() }) {
   const why = silence({ env, payload, kind, view, now });
   return { ok: !why, why };
+}
+
+/** lib/likely-used.mjs, where the memories the session likely used are noted for the run's
+ *  close to report; null with LOOM_LIKELY_USED=off, and where the mode, the ledger's switch
+ *  or a missing credential leaves no memory or no run. */
+export async function likelyUsedLib() {
+  const on =
+    envSwitch("LOOM_LIKELY_USED", true) &&
+    planeEnabled("memory") &&
+    planeEnabled("ledger") &&
+    runLedgerEnabled() &&
+    (agentMode() || resolveToken());
+  return on ? import("./likely-used.mjs") : null;
 }
 
 /** Whether the server answered a hook's requests, `results` being postBoundedResult's: true
@@ -186,9 +199,9 @@ export function recallLine({ notes, calls, errors, silent, pauses, pausedUntil }
 /** The headers of a hook's request for memory: the session's run and what started the
  *  recall (`trigger`, a word of RECALL_TRIGGERS in server/core/recall_labels.py), labels of
  *  its ledger row and never a filter; its `cause`, the end of a file's path in the
- *  checkout, when no part of it is a secret and a header can carry it; and every
- *  repository the checkout answers to (`repoIds`, checkoutRepoIds), by which a pack leaves
- *  out another repository's memories. */
+ *  checkout or a failed command's program and subcommand, when no part of it is a secret
+ *  and a header can carry it; and every repository the checkout answers to (`repoIds`,
+ *  checkoutRepoIds), by which a pack leaves out another repository's memories. */
 export function recallHeaders(payload, { trigger, cause = "", repoIds = [] }) {
   const runId = sessionRunId(payload.session_id);
   // Judged whole: a cut could leave the end of a secret that no pattern knows.

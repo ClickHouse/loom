@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from loom import Agent
+from loom.errors import from_response
 from loom.run import current_run, current_run_id
 
 
@@ -320,6 +321,56 @@ async def test_a_block_that_names_no_version_sends_no_field(agent: Agent) -> Non
     assert t.payload("/v1/run.complete")["used_versions"] == [str(V), "0"]
     await agent.run.complete("r1", memories_used=["a"])
     assert "used_versions" not in t.payload("/v1/run.complete")
+
+
+# ------------------------------------------------------- the memories that misled a run
+
+
+async def test_misled_keys_go_in_the_close_that_carries_the_used_ones(agent: Agent) -> None:
+    t: Any = agent.transport
+    async with agent.run_scope(goal="g") as run:
+        run.used("good", "both")
+        run.misled("both", {"memory_key": "hit", "version": V}, "hit", {"memory_key": ""}, "")
+        run.delivered("good")  # bounds what earns credit, not what misled
+    (done,) = [p for op, p in t.calls if op == "/v1/run.complete"]
+    assert done["memories_used"] == ["good"]
+    assert done["memories_misled"] == ["both", "hit"]
+
+
+async def test_a_scope_nothing_misled_sends_no_field(agent: Agent) -> None:
+    t: Any = agent.transport
+    async with agent.run_scope(goal="g") as run:
+        run.used("good")
+        run.misled()
+    assert "memories_misled" not in t.payload("/v1/run.complete")
+
+
+@pytest.mark.parametrize(
+    ("code", "closes"), [("UNKNOWN_ARGUMENT", 2), ("VALIDATION_FAILED", 1)], ids=str
+)
+async def test_a_server_that_predates_misled_still_closes_the_run(
+    agent: Agent, code: str, closes: int
+) -> None:
+    t: Any = agent.transport
+    answered = t.post
+
+    async def post(op_path, payload, idempotency_key=None, *, timeout_s=None):
+        out = await answered(op_path, payload, idempotency_key, timeout_s=timeout_s)
+        if "memories_misled" in payload:
+            raise from_response({"detail": {"code": code, "message": "no"}}, 422)
+        return out
+
+    t.post = post
+    async with agent.run_scope(goal="g") as run:
+        run.used("good", "both")
+        run.misled("both")
+    sent = [p for op, p in t.calls if op == "/v1/run.complete"]
+    assert len(sent) == closes
+    # Any other refusal is about the close itself: the same call again changes nothing.
+    assert (run.completed is not None) == (closes == 2)
+    # The key that misled earns no credit from the server that cannot take the label.
+    assert sent[-1]["memories_used"] == ["good"]
+    assert ("memories_misled" in sent[-1]) == (closes == 1)
 
 
 async def test_the_scope_sends_its_requirements_and_the_summary_the_block_set(

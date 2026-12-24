@@ -8,20 +8,22 @@ Run it with every server and worker stopped: nothing it does waits for one, and 
 delivery worker would publish what it holds back before the erasures it predates. It
 refuses while a worker reported a pass within two workers-lease terms
 (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default), unless `--allow-live`, which it
-refuses after a ClickHouse restore: the bulk republication holds no lease an erasure
-waits on. After a Postgres restore it also refuses when Postgres holds a write committed
-after an erasure it would run again completed, in that erasure's scope, or its journal
-dropped a memory write of that scope committed then (`_later_writes`): the promoted node
-of a failover holds what the deployment wrote on it before it stopped. After a Postgres
-restore it empties `loom.leases`, the workers election's row included: under
+refuses after a ClickHouse restore, since the bulk republication holds no lease an erasure
+waits on, and whenever it replays the governance journal, since a live drainer appends
+while the replay reads. After a Postgres restore it also refuses when Postgres holds a
+write committed after an erasure it would run again completed, in that erasure's scope, or
+its journal dropped a memory write of that scope committed then (`_later_writes`): the
+promoted node of a failover holds what the deployment wrote on it before it stopped. After
+a Postgres restore it empties `loom.leases`, the workers election's row included: under
 `--allow-live` another process can then take the election while its holder still runs
 the workers, until that holder's next renewal finds no row (a sixth of the TTL, then the
 drain).
 
 `loom restore-cleanup`: after a restore of a ClickHouse-only deployment or of a Loom Lite
 directory, end the connected-account and crawl-source authority the restored copy
-brought back. `loom reconcile` runs the same cleanup under the Postgres authority. Both
-run the worker-source step first (`server.knowledge.app.worker_restore`), which removes
+brought back. `loom reconcile` runs the same cleanup under the Postgres authority, and on
+a ClickHouse-only deployment with a governance journal store. Both run the worker-source
+step first (`server.knowledge.app.worker_restore`), which removes
 again what an owner's deletion removed and refuses a worker row it cannot verify."""
 
 from __future__ import annotations
@@ -33,9 +35,10 @@ import shlex
 import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
@@ -43,7 +46,10 @@ from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected,
 from server.core.retirement import unfinished
 
 if TYPE_CHECKING:
+    from server.cli.journal_replay import GroupPoint, JournalRun
+    from server.cli.restore_report import RestoreReport
     from server.erasure.app.replay import Restored
+    from server.knowledge.app.legal_holds_boot import Brought
 
 # Under the Postgres authority, the steps `--allow-live` leaves out, each failing the run.
 THREADS_NOT_REBUILT_LIVE = (
@@ -70,24 +76,44 @@ STATES_SKIPPED = "  conversation states: not reconciled, since a step before the
 def _add_reconcile_parser(sub: Any) -> None:
     p = sub.add_parser(
         "reconcile",
-        help="After a restore of ClickHouse or Postgres, run again in the restored store "
-        "the erasures and redactions the other records past the restore point, and (after "
-        "a ClickHouse restore) republish in bulk every memory revision ClickHouse may lack. "
+        help="After a restore, make again in the restored store the restrictive changes "
+        "the governance journal holds past each table group's point, listing those it "
+        "cannot, and the erasures and redactions the other store records, and (after a "
+        "ClickHouse restore under the Postgres authority) republish in bulk every memory "
+        "revision ClickHouse may lack. "
         "Every document vector index is then built again, and searches scan until each is "
-        "ready. Stop every server and worker first. Dry run by default.",
+        "ready. Each widening change the restored store lacks is listed, and an applied run "
+        "writes a governance.restore_not_reapplied audit event for each and records its "
+        "outcome as the restored store's last_restore row of loom.deployment_config. "
+        "Stop every server and worker first. Dry run by default.",
     )
     p.add_argument(
         "--restored",
         choices=["clickhouse", "postgres", "both"],
         required=True,
-        help="the store restored from a backup; the other store's records are run again in it. "
-        "both is refused: later erasures and redactions are in neither backup",
+        help="the store restored from a backup; the other store's records and the governance "
+        "journal are run again in it. both is refused: reconcile each store in turn",
     )
     p.add_argument(
         "--point",
+        action="append",
         required=True,
-        help="the restored backup's time (ISO 8601, UTC when no offset), from the backup's "
-        "own metadata",
+        metavar="[GROUP=]TIME",
+        help="the restored backup's time (ISO 8601, UTC when no offset): one bare time, or "
+        "GROUP=TIME for each table group (governance, memory, content) as loom backup "
+        "restore prints them; a group not named takes the earliest named time",
+    )
+    p.add_argument(
+        "--report",
+        metavar="FILE",
+        help="write the restore report to FILE as JSON and to FILE.txt as text, owner-only; "
+        "refused when either exists. Without it the text prints at the end",
+    )
+    p.add_argument(
+        "--journal-read-only",
+        action="store_true",
+        help="read the governance journal and append nothing to it, as a restore drill "
+        "does: the outbox rows it lacks are made again from the rows alone",
     )
     p.add_argument(
         "--allow-live",
@@ -95,9 +121,10 @@ def _add_reconcile_parser(sub: Any) -> None:
         help="run although a worker reported a pass within two workers-lease terms "
         "(LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused with --restored "
         "clickhouse, whose bulk republication no erasure waits on, and on a cell "
-        "(LOOM_CELL), where the org stop wait does not cover this command's publishes. With "
-        "--restored postgres the emptied lease rows let a second process run the workers "
-        "beside the holder until its next renewal",
+        "(LOOM_CELL), where the org stop wait does not cover this command's publishes, and "
+        "with a bucket governance journal store, whose live drainer appends while the replay "
+        "reads. With --restored postgres the emptied lease rows let a second process run the "
+        "workers beside the holder until its next renewal",
     )
     p.add_argument(
         "--json",
@@ -107,8 +134,11 @@ def _add_reconcile_parser(sub: Any) -> None:
     )
     add_apply_flags(
         p,
-        writes="run the erasures and redactions again, ask every document vector index to "
-        "be built again and publish",
+        writes="make again the journal's restrictive changes and the other store's erasures "
+        "and redactions, write a governance.restore_not_reapplied audit event for each "
+        "widening change the restored store lacks, ask every document vector index to be "
+        "built again, publish, and record the run as the restored store's last_restore "
+        "row of loom.deployment_config",
     )
     p.set_defaults(func=_cmd_reconcile)
 
@@ -128,7 +158,7 @@ def _add_restore_cleanup_parser(sub: Any) -> None:
 
 def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
     async def _go(ch: Any) -> int:
-        await _restore_private_sources(ch, apply=not args.dry_run, restored=None)
+        await _restore_private_sources(ch, apply=not args.dry_run, restored=None, revoke=True)
         if not args.dry_run:
             print(
                 "connected-account and crawl restore cleanup completed; connections and "
@@ -160,54 +190,192 @@ def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:
     return writes("purges this deployment's restored connection and crawl authority")
 
 
-def _parse_point(raw: str) -> datetime:
-    point = datetime.fromisoformat(raw)
-    return point if point.tzinfo else point.replace(tzinfo=UTC)
-
-
 def _cmd_reconcile(args: argparse.Namespace) -> int:
+    from server.cli import journal_replay
+    from server.cli.restore_report import refusal
+    from server.core import governance_journal_store as journal_store
+
+    try:
+        points = journal_replay.parse_points(args.point)
+    except ValueError as e:
+        print(f"loom reconcile: --point: {e}", file=sys.stderr)
+        return 2
+    report_path = Path(args.report) if args.report else None
+    if report_path is not None and (why := refusal(report_path)):
+        print(f"loom reconcile: --report: {why}", file=sys.stderr)
+        return 2
+    kind = journal_store.configured()
+    report = journal_replay.new_report(args.restored, points, apply=not args.dry_run, store=kind)
+    steps: list[StepTime] = []
+    if not args.json:
+        return _reconcile_reported(args, points, report, report_path, steps)
+    # The step times are then the only thing on stdout, and they print when a step raises
+    # too: a failed drill still reads the steps before it.
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return _reconcile_reported(args, points, report, report_path, steps)
+    finally:
+        print(json.dumps({"steps": [asdict(step) for step in steps]}))
+
+
+def _reconcile_reported(
+    args: argparse.Namespace,
+    points: list[GroupPoint],
+    report: RestoreReport,
+    path: Path | None,
+    steps: list[StepTime],
+) -> int:
+    """`loom reconcile` once its report exists. However the run ends, the report is
+    written, with the recovery target not met but for exit 0 and 3: a refusal, or a
+    connection that failed, as exit 2 (no record was replayed); a step that raised as 1."""
+    from server.cli import journal_replay
+    from server.cli.hygiene import _bucket_client_installed
+    from server.core import governance_journal_store as journal_store
     from server.core import pg
 
-    if not pg.enabled():
-        print("loom reconcile: needs LOOM_STORAGE_AUTHORITY=postgres", file=sys.stderr)
-        return 2
+    code = 2
     try:
-        point = _parse_point(args.point)
-    except ValueError:
-        print(f"loom reconcile: --point {args.point!r} is not an ISO 8601 time", file=sys.stderr)
-        return 2
+        if args.journal_read_only and not report.journal.kind:
+            print(
+                "loom reconcile: --journal-read-only: no governance journal store is configured",
+                file=sys.stderr,
+            )
+            return code
+        if args.restored != "clickhouse" and not pg.enabled():
+            print(
+                f"loom reconcile: --restored {args.restored}: this deployment keeps nothing "
+                "in Postgres",
+                file=sys.stderr,
+            )
+            return code
+        if not report.journal.kind and not pg.enabled():
+            code = _no_record(points, report)
+            if code == 3 and not args.dry_run:
+                _record_unjournalled(args, report)
+            return code
+        if not args.dry_run and not _bucket_client_installed():
+            return code  # an erasure run again lists the document bucket; it said why
+        store = journal_store.open_store(read_only=args.journal_read_only or args.dry_run)
+        journal = journal_replay.JournalRun(points, report, store, read_only=args.journal_read_only)
 
-    from server.cli.hygiene import _bucket_client_installed
+        async def _go(ch: Any) -> int:
+            nonlocal code
+            code = 1  # a step that raises fails the run
+            code = await reconcile(
+                args.restored,
+                journal_replay.earliest(points),
+                apply=not args.dry_run,
+                live=args.allow_live,
+                ch=ch,
+                steps=steps,
+                journal=journal,
+            )
+            return code
 
-    if not args.dry_run and not _bucket_client_installed():
-        return 2  # an erasure run again lists the document bucket
-
-    steps: list[StepTime] = []
-
-    async def _go(ch: Any) -> int:
-        refused = await verify_journal(point)
-        if refused is not None:
-            return refused
-        return await reconcile(
-            args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
-        )
-
-    with _bulk_deadline(args):
-        if not args.json:
+        with bulk_deadline(dry_run=args.dry_run, restored=args.restored):
             return run_connected(_go, org_free=_reconcile_org_free(args))
-        # The step times are then the only thing on stdout, and they print when a step
-        # raises too: a failed drill still reads the steps before it.
-        try:
-            with contextlib.redirect_stdout(sys.stderr):
-                return run_connected(_go, org_free=_reconcile_org_free(args))
-        finally:
-            print(json.dumps({"steps": [asdict(step) for step in steps]}))
+    finally:
+        end_report(report, path, steps, code)
 
 
-def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManager[None]:
+def _no_record(points: list[GroupPoint], report: RestoreReport) -> int:
+    """With no journal store and no Postgres authority, nothing records the changes a
+    restore loses: the re-issue checklist, exit 3."""
+    from server.cli import journal_replay
+
+    if why := _future(max(p.point for p in points)):
+        print(f"loom reconcile: refused: {why}", file=sys.stderr)
+        return 2
+    journal_replay.JournalRun(points, report, None).no_store()
+    print(
+        "loom reconcile: needs LOOM_STORAGE_AUTHORITY=postgres or a governance journal store "
+        "(LOOM_GOVERNANCE_JOURNAL_STORE)",
+        file=sys.stderr,
+    )
+    return 3
+
+
+def _record_unjournalled(args: argparse.Namespace, report: RestoreReport) -> None:
+    """An applied run with nothing that records what the restore lost is still the
+    deployment's last restore, which missed its recovery target. A failed connection warns
+    as a failed write does: the run's exit stays 3."""
+    from server.core.error_summary import error_with_code
+
+    async def _go(ch: Any) -> None:
+        await _record_restore(ch, report, 3)
+
+    try:
+        run_connected(_go, org_free=_reconcile_org_free(args))
+        return
+    except ClickHouseUnreachable as e:  # a SystemExit, which `except Exception` misses
+        why = str(e).strip().removeprefix("✗ ")
+    except Exception as e:  # the run is done; only its readiness note is lost
+        if unfinished(e):
+            raise
+        why = error_with_code(e)
+    _not_recorded(why)
+
+
+def _not_recorded(why: str) -> None:
+    """The run is done; only its readiness note is lost."""
+    print(
+        f"loom reconcile: the last restore was not recorded for readiness: {why}", file=sys.stderr
+    )
+
+
+# What a run that ends with each exit code but 0 and 3 leaves of the recovery target.
+_UNMET: dict[int, str] = {
+    1: "a step or a record failed, or a census found rows in scope: run it again",
+    2: "the run was refused or a store was unreachable: no record was replayed",
+    4: "the governance journal does not verify: no record was replayed",
+}
+
+
+def _settle(report: RestoreReport, code: int) -> None:
+    """The run's exit `code` leaves the recovery target not met but for 0 and 3."""
+    if code not in (0, 3):
+        report.not_met(_UNMET.get(code, f"the run ended with exit {code}"))
+
+
+async def _record_restore(ch: Any, report: RestoreReport, code: int) -> None:
+    """The applied run's outcome as the deployment's last restore, which readiness and
+    `loom doctor` report while it missed its recovery target. A failed write warns: the
+    restore itself is done."""
+    from server.core import restore_state
+    from server.core.error_summary import error_with_code
+
+    _settle(report, code)
+    try:
+        await restore_state.record(
+            ch,
+            at=report.started_at,
+            restored=report.restored,
+            points={p.group: p.point for p in report.points},
+            met=report.recovery_target_met,
+            reasons=report.recovery_target_reasons,
+        )
+    except Exception as e:  # noqa: BLE001 — the restore is done; only its readiness note is lost
+        _not_recorded(error_with_code(e))
+
+
+def end_report(report: RestoreReport, path: Path | None, steps: list[StepTime], code: int) -> None:
+    """The report with the steps' times and the run's exit `code`, which leaves the
+    recovery target not met but for 0 and 3: written to `path`, else printed."""
+    from server.cli.restore_report import StepOut, render_text, write
+
+    _settle(report, code)
+    report.steps = [StepOut(**asdict(step)) for step in steps]
+    if path is None:
+        print(render_text(report), end="")
+        return
+    write(report, path)
+    print(f"restore report: {path} and {path}.txt")
+
+
+def bulk_deadline(*, dry_run: bool, restored: str) -> contextlib.AbstractContextManager[None]:
     """A reconcile that republishes after a ClickHouse restore connects inside the bulk
     statements' deadline, so the driver's read timeout covers them too."""
-    if args.dry_run or args.restored != "clickhouse":
+    if dry_run or restored != "clickhouse":
         return contextlib.nullcontext()
     from server.core.ch import statement_timeout
     from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
@@ -215,55 +383,52 @@ def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManage
     return statement_timeout(STATEMENT_TIMEOUT_S)
 
 
-async def verify_journal(point: datetime) -> int | None:
-    """Verify the governance journal before any step, when the deployment has one: its key
-    history whole, then its records from the last one appended an hour before the point
-    less `pg.write_margin()` through the head, so every record a reconcile may apply lies in the
-    verified range. The exit code when it does not verify (4) or cannot be read (2), else
-    None."""
-    from server.core import governance_journal_store as journal_store
-    from server.core import pg
-    from server.core.errors import BackendUnavailableError
-
-    st = journal_store.open_store(read_only=True)
-    if st is None:
-        return None
-    try:
-        first = await journal_store.anchor_seq(st, point - pg.write_margin())
-        result = await journal_store.verify_range(st, first=first)
-    except BackendUnavailableError as e:
-        print(
-            f"loom reconcile: the governance journal ({st.shown}) could not be read: "
-            f"{journal_store.reason(e)}; nothing was applied",
-            file=sys.stderr,
-        )
-        return 2
-    if not result.ok:
-        print(f"governance journal {result.at}: {result.reason}", file=sys.stderr)
-        print(
-            "loom reconcile: the governance journal does not verify; nothing was applied",
-            file=sys.stderr,
-        )
-        return 4
-    print(f"governance journal verified from record {result.first} to {result.last}")
-    return None
-
-
-async def _refusal(restored: str, point: datetime, *, live: bool, ch: Any) -> str:
-    """Why the reconcile may not run, or ''."""
-    from server.settings import settings
-
+def _future(point: datetime) -> str:
+    """Why a restore point is refused for being later than now, or ''."""
     now = datetime.now(UTC)
     if point > now:
         return f"the restore point {point.isoformat()} is later than now ({now.isoformat()})"
+    return ""
+
+
+async def _refusal(
+    restored: str,
+    point: datetime,
+    *,
+    live: bool,
+    ch: Any,
+    store: str = "",
+    latest: datetime | None = None,
+) -> str:
+    """Why the reconcile may not run, or ''. `point` is the earliest restore point and
+    `latest` the latest, `store` the governance journal store's kind ('' for none)."""
+    from server.cli.journal_replay import reads_journal
+    from server.settings import settings
+
+    if why := _future(latest or point):
+        return why
+    replays = reads_journal(store, restored)
+    if replays and live:
+        return (
+            "--allow-live while the governance journal is replayed: a live drainer appends "
+            "while the replay reads"
+        )
+    if restored == "both" and store == "bucket":
+        return (
+            "both stores restored: reconcile each store in turn, --restored postgres then "
+            "--restored clickhouse, from the older of its restore points; each run makes the "
+            "journal's changes again in its store, and the second republishes the heads the "
+            "first made them again in"
+        )
     if restored == "both":
         return (
             f"both stores restored: erasures and redactions made after {point.isoformat()} "
             "are in neither; issue them again from the audit export, then reconcile each "
             "store from the older of its restore points"
         )
+    now = datetime.now(UTC)
     oldest = now - timedelta(days=settings.erasure_ledger_days)
-    if point < oldest:
+    if not replays and point < oldest:
         return (
             f"the restore point {point.isoformat()} is older than the erasure ledger keeps "
             f"(LOOM_ERASURE_LEDGER_DAYS, back to {oldest.isoformat()}): erasures before then "
@@ -327,11 +492,11 @@ async def _later_writes(point: datetime) -> str:
     )
 
 
-async def _private_sources(ch: Any, *, apply: bool, restored: Restored) -> int:
+async def _private_sources(ch: Any, *, apply: bool, restored: Restored | None, revoke: bool) -> int:
     """The worker-source step and the connected-account and crawl cleanup, or their dry
     run: 0, or 1 with its failure on one line."""
     try:
-        await _restore_private_sources(ch, apply=apply, restored=restored)
+        await _restore_private_sources(ch, apply=apply, restored=restored, revoke=revoke)
     except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
         from server.knowledge.app.connected_restore import failure_text
 
@@ -344,10 +509,13 @@ async def _private_sources(ch: Any, *, apply: bool, restored: Restored) -> int:
     return 0
 
 
-async def _restore_private_sources(ch: Any, *, apply: bool, restored: Restored | None) -> None:
+async def _restore_private_sources(
+    ch: Any, *, apply: bool, restored: Restored | None, revoke: bool
+) -> None:
     """The worker-source step, then the connected-account cleanup, then the crawl
     cleanup. `restored` is the store a reconcile restored; None for a cleanup with no
-    second store."""
+    second store. Without `revoke`, each restored connection ends here alone and no
+    provider is asked to revoke its grant (`connected_restore.restore_all`)."""
     from server.knowledge.app import worker_restore
     from server.knowledge.app.connected_restore import restore_all
     from server.knowledge.app.crawl_restore import restore_all as restore_crawls
@@ -355,7 +523,7 @@ async def _restore_private_sources(ch: Any, *, apply: bool, restored: Restored |
     await worker_restore.restore_all(
         restored, apply=apply, ch=ch, say=lambda line: print(f"  {line}")
     )
-    await restore_all(apply=apply, ch=ch)
+    await restore_all(apply=apply, ch=ch, revoke=revoke)
     await restore_crawls(apply=apply, ch=ch)
 
 
@@ -365,48 +533,218 @@ async def reconcile(
     *,
     apply: bool,
     live: bool = False,
+    revoke: bool = True,
     ch: Any,
     steps: list[StepTime],
+    journal: JournalRun | None = None,
 ) -> int:
     """The command's body; returns its exit code. Each step it runs is added to `steps`, and
-    their times print at its end."""
-    why = await _refusal(restored, point, live=live, ch=ch)
+    their times print at its end. `point` is the earliest restore point; `journal` the
+    governance journal's side of the run, verified and drained before any other step and
+    replayed before the other store's erasures (without the Postgres authority, alone). An
+    applied run past its refusals, however it ends, is recorded as the deployment's last
+    restore. Without `revoke` the connection cleanup asks no provider to revoke a restored
+    grant: a restore drill's copy holds the grants production still serves on."""
+    latest = max(p.point for p in journal.points) if journal is not None else None
+    why = await _refusal(
+        restored, point, live=live, ch=ch, store=journal.kind if journal else "", latest=latest
+    )
     if why:
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
-    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
+    code = 1  # a step that raises fails the run
     try:
+        code = await _reconciled(
+            restored,
+            point,
+            apply=apply,
+            live=live,
+            revoke=revoke,
+            ch=ch,
+            steps=steps,
+            journal=journal,
+        )
+        return code
+    finally:
+        _print_times(steps)
+        if apply and journal is not None:
+            await _record_restore(ch, journal.report, code)
+
+
+async def _reconciled(
+    restored: str,
+    point: datetime,
+    *,
+    apply: bool,
+    live: bool,
+    revoke: bool,
+    ch: Any,
+    steps: list[StepTime],
+    journal: JournalRun | None,
+) -> int:
+    """`reconcile` past its refusals. A drill (`--journal-read-only`) runs under
+    `governance_journal.drilling`: no step it runs, the erasures, redactions and its own
+    `restore.reconciled` record among them, leaves an outbox row, which a drainer of its
+    outbox would append to the journal it reads."""
+    from server.core import governance_journal, pg
+
+    store: Restored = "clickhouse" if restored == "clickhouse" else "postgres"
+    drill = journal is not None and journal.read_only
+    with governance_journal.drilling() if drill else contextlib.nullcontext():
+        if journal is not None and (
+            code := await _journal_ready(journal, restored, apply, ch, steps)
+        ):
+            return code
         if store == "postgres" and not await _originals_kept(ch, apply=apply, steps=steps):
             return 2
         if apply:
-            return await _applied(store, point, live=live, ch=ch, steps=steps)
-        if store == "postgres":
-            await _relink_originals(ch, apply=False, steps=steps)
-        return await _reconcile(store, point, live=live, ch=ch, steps=steps)
-    finally:
-        _print_times(steps)
+            code = await _applied(
+                store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
+            )
+        elif journal is not None and not pg.enabled():
+            code = await _journal_alone(journal, apply=False, revoke=revoke, ch=ch, steps=steps)
+        else:
+            if store == "postgres":
+                await _relink_originals(ch, apply=False, steps=steps)
+            code = await _reconcile(
+                store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
+            )
+        return journal.exit_code(code) if journal is not None else code
 
 
 async def _applied(
-    store: Restored, point: datetime, *, live: bool, ch: Any, steps: list[StepTime]
+    store: Restored,
+    point: datetime,
+    *,
+    live: bool,
+    revoke: bool,
+    ch: Any,
+    steps: list[StepTime],
+    journal: JournalRun | None = None,
 ) -> int:
     """The applied run past its refusals, then its `restore.reconciled` record, written
     however the run ended: after a step that failed, stopped the run or raised too, with
-    `completed` false, since the steps before it may have changed a store."""
+    `completed` false, since the steps before it may have changed a store. A drill's
+    record reaches no outbox (`_reconciled`)."""
+    from server.core import pg
+
     tally = _Tally()
     code = 1
     try:
-        if store == "postgres":
-            await _relink_originals(ch, apply=True, steps=steps)
-            await _forget_leases(steps)
-            await _copy_source_states(ch, steps)
-            await _copy_source_registry(ch, steps)
-            await _reassert_latch(ch, steps)
-            await _rewind_link_cursors(steps)
-        code = await _reconcile(store, point, live=live, ch=ch, steps=steps, tally=tally)
+        if journal is not None and not pg.enabled():
+            code = await _journal_alone(
+                journal, apply=True, revoke=revoke, ch=ch, steps=steps, tally=tally
+            )
+        else:
+            if store == "postgres":
+                await _relink_originals(ch, apply=True, steps=steps)
+                await _forget_leases(steps)
+                await _copy_source_states(ch, steps)
+                await _copy_source_registry(ch, steps)
+                await _reassert_latch(ch, steps)
+                await _rewind_link_cursors(steps)
+            code = await _reconcile(
+                store,
+                point,
+                live=live,
+                revoke=revoke,
+                ch=ch,
+                steps=steps,
+                tally=tally,
+                journal=journal,
+            )
     finally:
-        mark = await _restore_mark(store, point, tally, completed=code == 0)
+        mark = await _restore_mark(store, point, tally, completed=code == 0, journal=journal)
     return max(code, mark)
+
+
+async def _journal_ready(
+    journal: JournalRun, restored: str, apply: bool, ch: Any, steps: list[StepTime]
+) -> int:
+    """The governance journal verified and opened, the outbox drained, then the restored
+    rows its widening changes name read: 0, or the exit code that stops the run before
+    anything is applied. With no journal to read (no store, or the restored Postgres that
+    holds it), the re-issue checklist alone, untimed."""
+    from server.cli.journal_replay import reads_journal
+
+    if not reads_journal(journal.kind, restored):
+        return await journal.prepare(restored)
+    with timed(steps, "journal_verify") as step:
+        code = await journal.prepare(restored)
+        step.rows = len(journal.records)
+    if code:
+        return code
+    with timed(steps, "journal_drain") as step:
+        code = await journal.drain(apply=apply, ch=ch)
+        # The outbox records the journal lacked, one per id, not the outbox rows read.
+        step.rows = sum(journal.report.drained.values())
+    if code:
+        return code
+    # Before any step writes to the restored store: the source cleanup and the replay write
+    # versions that would read as holding a lost widening change.
+    with timed(steps, "journal_heads") as step:
+        await journal.read_widening_heads(restored, ch=ch)
+        step.rows = len(journal.heads or ())
+    return 0
+
+
+async def _journal_alone(
+    journal: JournalRun,
+    *,
+    apply: bool,
+    revoke: bool,
+    ch: Any,
+    steps: list[StepTime],
+    tally: _Tally | None = None,
+) -> int:
+    """Without the Postgres authority no other store records what the restore lost: the
+    journal alone, after the connected-account and crawl cleanup `loom restore-cleanup`
+    runs, which no restored document may publish before. 0, or 1 when a step or a record
+    failed; an applied run counts into `tally` the journal's erasures and redactions
+    (`JournalRun.counts`) and the records that failed."""
+    with timed(steps, "source_cleanup"):
+        failed = await _private_sources(ch, apply=apply, restored=None, revoke=revoke)
+    if failed and apply:
+        return 1
+    replayed = await _journal_replay(journal, "clickhouse", apply=apply, ch=ch, steps=steps)
+    if tally is not None:
+        tally.listed = journal.counts()
+        tally.failed += replayed
+    return min(failed + replayed, 1)
+
+
+async def _journal_replay(
+    journal: JournalRun,
+    restored: Restored,
+    *,
+    apply: bool,
+    ch: Any,
+    steps: list[StepTime],
+    erasures: Sequence[Mapping[str, Any]] = (),
+    redactions: Sequence[Mapping[str, Any]] = (),
+    ahead: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
+) -> int:
+    """The journal's restrictive records made again (listed in a dry run), then each
+    widening change the restored store lacks listed with its audit event, both over the
+    rows `ahead` an apply writes first, then the erasure residue census: how many failed,
+    the census's residue counting one."""
+    if not journal.replays:
+        return 0
+    with timed(steps, "journal_replay") as step:
+        failed = await journal.replay(
+            restored,
+            apply=apply,
+            ch=ch,
+            from_ledger=[str(e["id"]) for e in erasures],
+            ledger_redactions=[(str(r["memory_id"]), int(r["version"])) for r in redactions],
+            ahead=ahead,
+        )
+        step.rows = len(journal.report.restrictive)
+    if apply and journal.census_due:
+        with timed(steps, "journal_census") as step:
+            failed += await journal.census()
+            step.rows = len(journal.report.census)
+    return failed
 
 
 async def _originals_kept(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
@@ -531,9 +869,11 @@ async def _reconcile(
     point: datetime,
     *,
     live: bool,
+    revoke: bool,
     ch: Any,
     steps: list[StepTime],
     tally: _Tally | None = None,
+    journal: JournalRun | None = None,
 ) -> int:
     """The run past the steps of one store: a dry run with no `tally`, else the applied
     run, which counts into `tally` for its record (`_applied`)."""
@@ -547,11 +887,21 @@ async def _reconcile(
     # so one completed before the point is in the restored store, and running it again
     # would delete what the user wrote after it.
     after = point - pg.write_margin()
-    erasures, still_open, redactions = await _listed(store, point, after, steps)
+    erasures, still_open, redactions, indexes = await _listed(store, point, after, steps)
     if store == "clickhouse":
         await _print_republication(after)
     if tally is None:
-        return await _dry_run(ch, store, after, live=live, steps=steps)
+        return await _dry_run(
+            ch,
+            store,
+            after,
+            live=live,
+            steps=steps,
+            journal=journal,
+            erasures=erasures,
+            still_open=still_open,
+            redactions=redactions,
+        )
     tally.listed = {
         "erasures": len(erasures),
         "open_erasures": len(still_open),
@@ -584,7 +934,7 @@ async def _reconcile(
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
     with timed(steps, "source_cleanup"):
-        if await _private_sources(ch, apply=True, restored=store):
+        if await _private_sources(ch, apply=True, restored=store, revoke=revoke):
             return 1
     if store == "postgres":
         await _source_requests(after, apply=True, ch=ch, steps=steps)
@@ -593,11 +943,29 @@ async def _reconcile(
     ):
         return 1
     # Before the erasures: a replay runs beside the legal holds the restored store holds.
-    if not await _legal_holds(ch, store, apply=True, steps=steps):
+    if (holds := await _legal_holds(ch, store, apply=True, steps=steps)) is None:
         return 1
+    unfinished = 0
+    if journal is not None:
+        # Before the ledger's erasures, so the holds and revocations it makes again are in
+        # force first, and one of an org whose hold it could not make again is held back.
+        # Its own records of the ledger's erasures and redactions are skipped: those run
+        # from the ledger's richer entries. Before anything is published again.
+        unfinished = await _journal_replay(
+            journal,
+            store,
+            apply=True,
+            ch=ch,
+            steps=steps,
+            erasures=[*erasures, *still_open],
+            redactions=redactions,
+            ahead={"loom.legal_holds": holds.rows},
+        )
+        tally.failed += unfinished
+        erasures = journal.hold_back(erasures)
     # Counted as they go, so the restore's record has them however the run ends.
-    unfinished = await _erasures(ch, store, point, erasures, still_open, steps, tally)
-    tally.failed += await _index_reset(steps)
+    unfinished += await _erasures(ch, store, point, erasures, still_open, steps, tally)
+    tally.failed += await _index_reset(steps, journal, indexes)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished)
@@ -613,8 +981,8 @@ async def _reconcile(
     failed = tally.failed
     if failed:
         print(
-            f"loom reconcile: {failed} of the erasures, redactions and the index reset did "
-            "not complete; run again",
+            f"loom reconcile: {failed} of the journal's records, the erasures, the redactions "
+            "and the index reset did not complete; run again",
             file=sys.stderr,
         )
     # A head queued after a failed erasure or redaction would publish what it left.
@@ -634,24 +1002,42 @@ async def _reconcile(
 class _Tally:
     """What an applied run's `restore.reconciled` record counts, filled in as its steps
     run: the erasures it listed to run again, the open ones it left to the recovery worker
-    and the redactions (None until it lists them), and how many of those and the index
-    reset did not complete."""
+    and the redactions (None until it lists them; with no other store, the journal's,
+    `JournalRun.counts`), and how many of those, the journal's records made again and the
+    index reset did not complete."""
 
     listed: dict[str, int] | None = None
     failed: int = 0
 
 
-async def _restore_mark(store: Restored, point: datetime, tally: _Tally, *, completed: bool) -> int:
+async def _restore_mark(
+    store: Restored,
+    point: datetime,
+    tally: _Tally,
+    *,
+    completed: bool,
+    journal: JournalRun | None = None,
+) -> int:
     """The applied run's `restore.reconciled` governance record, ids and counts only: the
-    store restored and its point, the run's `tally`, and whether every step completed.
-    The journal then shows the restore before the checkpoints the audit verifier seals
-    again after the point. 0, or 1 with the refusal printed."""
+    store restored and its point, the run's `tally`, whether every step completed, the
+    journal's head when the run verified it (`journal_head`, None when it read no
+    journal), when the run ended and the audit key's note over its run, point and end
+    (`_signed`). Written at the end, so the journal shows the restore after the outbox
+    rows the run drained, which predate it, and before the checkpoints the audit verifier
+    seals again after the point; `loom compliance verify-chain` takes a window sealed
+    again after it as restored. A drill (`--journal-read-only`) signs and writes none, as
+    `reconcile` keeps its records out of the outbox: a drainer that appended it to the
+    journal it read would let verify-chain take a window of the deployment sealed again
+    as restored. 0, or 1 with the refusal printed."""
     from server.core import governance_journal
     from server.core.datetimes import iso_utc_ms
     from server.core.errors import GovernanceOutboxUnavailable
     from server.erasure.app.replay import REPLAY_ACTOR
 
-    run_id = str(uuid.uuid4())
+    if journal is not None and journal.read_only:
+        return 0
+    run_id, ended = str(uuid.uuid4()), datetime.now(UTC)
+    note, kid = await _signed(run_id, point, ended)
     change = governance_journal.evidence_change(
         "restore.reconciled",
         run_id,
@@ -662,6 +1048,10 @@ async def _restore_mark(store: Restored, point: datetime, tally: _Tally, *, comp
             "listed": tally.listed,
             "failed": tally.failed,
             "completed": completed,
+            "journal_head": (journal.report.journal.last_record_seq or None) if journal else None,
+            "reconciled_at": iso_utc_ms(ended),
+            "note": note,
+            "key_id": kid,
         },
         actor=REPLAY_ACTOR,
     )
@@ -674,6 +1064,52 @@ async def _restore_mark(store: Restored, point: datetime, tally: _Tally, *, comp
         )
         return 1
     return 0
+
+
+async def _signed(run_id: str, point: datetime, ended: datetime) -> tuple[str, str]:
+    """The restore record's note and its key: the audit key's signature over the run, the
+    point and the run's end (`audit_chain.mark_text`). The outbox takes a record from any
+    writer, so `loom compliance verify-chain` takes a window sealed again as restored only
+    after a record so signed, and only for a record of the window committed between that
+    point and that end. ('', '') with a line printed when the key does not sign: the
+    record is written, and verify-chain takes no window sealed again after it as
+    restored. The line names the cause and its remedy (`_unsigned_remedy`)."""
+    from server.insights.app import audit_signing
+    from server.insights.domain import audit_chain as chain
+
+    text = chain.mark_text(run_id, chain.epoch(point), chain.epoch(ended))
+    try:
+        return await audit_signing.sign(text)
+    except audit_signing.AuditKeyUnavailable as e:
+        print(
+            f"loom reconcile: the audit key did not sign the restore's record ({e}): `loom "
+            "compliance verify-chain` takes no window sealed again after the point as "
+            f"restored. {_unsigned_remedy(e)}",
+            file=sys.stderr,
+        )
+        return "", ""
+
+
+def _unsigned_remedy(e: Exception) -> str:
+    """What gets a restore record signed after `e`. A key the journal's key history was
+    read and does not list yet, or marks rotated for compromise, signs nothing until the
+    drainer, a worker of the deployment, records a rotation. Otherwise a store did not
+    answer or the key did not open, and a run again signs; a signed record of a later run
+    excuses only the windows sealed again after it, so that run comes before the
+    deployment starts."""
+    from server.core.errors import BackendUnavailableError
+    from server.insights.app import audit_signing
+
+    if isinstance(e, audit_signing.KeyNotInHistory) and not isinstance(
+        e.__cause__, BackendUnavailableError
+    ):
+        return (
+            "The key signs only once the drainer, a worker of the deployment, records a "
+            "rotation (to a new key from `loom secrets rotate --audit-key` after a "
+            "compromise): the windows sealed again before the next signed restore record "
+            "then read `journal_rewrite`"
+        )
+    return "Run `loom reconcile --apply` again before starting the deployment"
 
 
 async def _transfers(
@@ -725,20 +1161,47 @@ async def _unindexed_transfers(ch: Any, *, apply: bool) -> Any:
 
 
 async def _dry_run(
-    ch: Any, store: Restored, after: datetime, *, live: bool, steps: list[StepTime]
+    ch: Any,
+    store: Restored,
+    after: datetime,
+    *,
+    live: bool,
+    steps: list[StepTime],
+    journal: JournalRun | None = None,
+    erasures: Sequence[Mapping[str, Any]] = (),
+    still_open: Sequence[Mapping[str, Any]] = (),
+    redactions: Sequence[Mapping[str, Any]] = (),
 ) -> int:
     """What a dry run lists past the erasures and redactions: the source cleanup, after a
     Postgres restore the sources to list in full again, the legal holds the restored
     store is behind on, the record heads and projection records to send again or close,
-    and after a Postgres restore the instance transfers to end. Its exit code."""
+    the journal's records to make again with the listed `erasures` a missing legal hold
+    holds back, and after a Postgres restore the instance transfers to end. Its exit
+    code."""
     with timed(steps, "source_cleanup"):
-        failed = await _private_sources(ch, apply=False, restored=store)
+        # A dry run asks no provider anything.
+        failed = await _private_sources(ch, apply=False, restored=store, revoke=False)
     if store == "postgres" and not failed:
         await _source_requests(after, apply=False, ch=ch, steps=steps)
-    if not await _legal_holds(ch, store, apply=False, steps=steps):
+    holds = await _legal_holds(ch, store, apply=False, steps=steps)
+    if holds is None:
         return 1
     await _records(after, apply=False, ch=ch, steps=steps)
-    return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
+    if journal is not None:
+        failed += await _journal_replay(
+            journal,
+            store,
+            apply=False,
+            ch=ch,
+            steps=steps,
+            erasures=[*erasures, *still_open],
+            redactions=redactions,
+            # The holds an apply writes back before its replay: read as restored, so the
+            # list is the apply's.
+            ahead={"loom.legal_holds": holds.rows},
+        )
+        journal.hold_back(erasures)
+    return max(min(failed, 1), await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
 async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: bool) -> None:
@@ -920,16 +1383,21 @@ async def _erasures(
     return failed
 
 
-async def _index_reset(steps: list[StepTime]) -> int:
+async def _index_reset(
+    steps: list[StepTime], journal: JournalRun | None = None, indexes: int = 0
+) -> int:
     """Every document vector index asked to be built again, after the erasures: 1 when that
-    did not complete."""
+    did not complete. Once it did, the journal's report counts the `indexes` reset."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
     with timed(steps, "index_reset"):
         if await _run_entry(knowledge_reconcile.reset_document_indexes()) == "failed":
             print("  document vector indexes: failed")
             return 1
         print("  document vector indexes: reset")
+    if journal is not None:
+        journal.report.index_resets[DOCUMENT_INDEX.index_table] = indexes
     return 0
 
 
@@ -1041,42 +1509,47 @@ async def _copy_refusals_back(
     return True
 
 
-async def _legal_holds(ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]) -> bool:
+async def _legal_holds(
+    ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]
+) -> Brought | None:
     """The restored store brought up to the other's newer row of each legal hold, before
     any erasure runs again: after a ClickHouse restore the recorded rows ClickHouse lacks
     or holds at an older version are inserted there, after a Postgres restore the
     ClickHouse rows the record lacks or holds at an older version are recorded
-    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. False, with the
-    failure printed, when they were not all brought forward; then nothing else runs."""
+    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. What it found, or
+    None, with the failure printed, when they were not all brought forward; then nothing
+    else runs."""
     from server.erasure.store import org_deletions
     from server.knowledge.app import legal_holds_boot
 
     with timed(steps, "legal_holds") as step:
+        found: Brought | str
         if store == "clickhouse":
             found = await _run_entry(legal_holds_boot.write_back(ch, apply=apply))
         else:
             found = await _run_entry(
                 legal_holds_boot.record_behind(ch, org_deletions.past_batches, apply=apply)
             )
-        if found == "failed":
+        if isinstance(found, str):  # "failed"
             print(
                 "loom reconcile: the legal holds were not brought forward, and no erasure "
                 "was run again; run again",
                 file=sys.stderr,
             )
-            return False
+            return None
         step.rows = len(found.behind)
         for line in legal_holds_boot.lines(found, store, apply=apply):
             print(line)
-    return True
+    return found
 
 
 async def _listed(
     store: Restored, point: datetime, after: datetime, steps: list[StepTime]
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """The erasures to run again, each named with its scope, those still open and the
-    redactions to run again, printed with the document vector indexes to build again and
-    the sources to ingest again."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], int]:
+    """The erasures to run again, each named with its scope, those still open, the
+    redactions to run again and how many document vector indexes to build again, printed
+    with the sources to ingest again. After a Postgres restore it also prints each erasure
+    abandoned since the point, which the operator runs again."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.domain.scopes import shown_scope
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
@@ -1085,22 +1558,33 @@ async def _listed(
     with timed(steps, "list") as step:
         erasures = await erasure_replay.completed_since(store, point)
         still_open = await erasure_replay.still_open(store)
+        abandoned = await erasure_replay.abandoned_since(store, point)
         redactions = await restore_reconcile.redactions_lost_by(store, after)
         indexes = await knowledge_reconcile.count_document_indexes()
         # A dataset's rows live in ClickHouse alone too, and only an ingest builds them.
         lost: list[dict[str, Any]] = []
         if store == "clickhouse":
             lost = await knowledge_reconcile.dataset_sources_lost(after)
-        step.rows = len(erasures) + len(still_open) + len(redactions) + len(lost)
+        step.rows = len(erasures) + len(still_open) + len(abandoned) + len(redactions) + len(lost)
+
+    def named(entries: list[dict[str, Any]]) -> None:
+        for e in entries:
+            scope = shown_scope(e["scope_type"], e["scope_value"])
+            print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
+
     print(f"restored: {store}, point {point.isoformat()}, counting from {after.isoformat()}")
     print(f"  erasures completed since, to run again: {len(erasures)}")
-    for e in erasures:
-        scope = shown_scope(e["scope_type"], e["scope_value"])
-        print(f"    erasure {e['id']}: org {e['org']}, {e['scope_type']} {scope}")
+    named(erasures)
     print(
         f"  erasures still open: {len(still_open)}, left to the recovery worker unless "
         "the restored ledger shows them ended"
     )
+    if store == "postgres":
+        print(
+            f"  erasures abandoned since: {len(abandoned)}, each to run again with "
+            "`loom erasure-re-verify --id <id> --resume` once the deployment runs"
+        )
+        named(abandoned)
     print(f"  redactions to run again: {len(redactions)}")
     print(
         f"  document vector indexes to build again: {indexes}, searches scanning until each "
@@ -1111,7 +1595,7 @@ async def _listed(
             f"  to ingest again (its datasets may miss rows): org {s['org']}, "
             f"namespace {s['namespace']}, source_uri {s['source_uri']}"
         )
-    return erasures, still_open, redactions
+    return erasures, still_open, redactions, indexes
 
 
 async def _print_republication(after: datetime) -> None:

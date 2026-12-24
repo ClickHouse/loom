@@ -26,6 +26,13 @@ vi.mock("../api/live", async (actual) => ({
   listLiveSources: live.list,
 }));
 
+// The Catalogue's Composite reads read their own list: none here.
+const composites = vi.hoisted(() => ({ list: vi.fn() }));
+vi.mock("../api/composites", async (actual) => ({
+  ...(await actual<typeof import("../api/composites")>()),
+  listComposites: composites.list,
+}));
+
 const LIST = <p>The namespace's sources</p>;
 const moved = vi.fn();
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
@@ -39,6 +46,7 @@ const tabs = (admin = false) => (
 beforeEach(() => {
   vi.mocked(readCatalog).mockResolvedValue({ pages: [EMPTY_PAGE], cut: false });
   live.list.mockResolvedValue({ sources: [] });
+  composites.list.mockResolvedValue({ composites: [] });
 });
 
 afterEach(() => {

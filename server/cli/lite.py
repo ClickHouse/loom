@@ -49,6 +49,7 @@ from server.core.llm_provider import (
     KEY_ENV_BY_PROVIDER,
     resolve_llm_provider,
 )
+from server.observability.instance import LITE_LABEL_PREFIX
 
 # Under the data directory: the root secret the server signs with and, with auth off,
 # seals the keys saved in the dashboard with (kept with the data it decrypts); the
@@ -282,9 +283,8 @@ def _child(
     module: str, args: list[str], env: dict[str, str], **kwargs: Any
 ) -> subprocess.Popen[bytes]:
     """Isolate children from the terminal. Windows uses a pipe to request a clean stop."""
-    # -P: `python -m` puts the directory it starts in first on the module path, and that
-    # is wherever `loom lite` was run. A file there must not stand in for an installed
-    # module of the same name.
+    # -P: without it the child imports from the directory it starts in (where `loom lite` was run,
+    # or the drive root for the extractor), where a file would stand in for an installed module.
     command = [sys.executable, "-P", "-m"]
     if _WINDOWS:
         command.append("server.cli._lite_child")
@@ -455,16 +455,25 @@ def _take_stop_signals() -> None:
 
 
 def _settings(args: argparse.Namespace) -> Any:
-    """Lite's settings, or None once a refused one is reported."""
+    """Lite's settings, or None once a load it refused, or a file it could not use, is
+    reported."""
     from pydantic import ValidationError
 
     from server.settings import Settings
+    from server.settings._file import SettingsFileError
 
     data = _data(args)
+    env_file = _env_file(data)
     try:
-        return Settings(_env_file=_env_file(data), storage="chdb", chdb_path=str(data))
+        return Settings(_env_file=env_file, storage="chdb", chdb_path=str(data))
     except ValidationError as e:
         print(f"✗ {e.errors()[0]['msg']}", file=sys.stderr)
+        return None
+    except SettingsFileError as e:  # the YAML file LOOM_SETTINGS_FILE names, named in `e`
+        print(f"✗ {e}", file=sys.stderr)
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"✗ cannot load {env_file}: {e}", file=sys.stderr)
         return None
 
 
@@ -570,7 +579,7 @@ def _no_sealing_root(settings: Any, data: Path) -> str:
 
 
 def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
-    return {"LOOM_INSTANCE_LABEL": f"lite:{port}", **env}
+    return {"LOOM_INSTANCE_LABEL": f"{LITE_LABEL_PREFIX}{port}", **env}
 
 
 def restore_cleanup(args: argparse.Namespace) -> int:

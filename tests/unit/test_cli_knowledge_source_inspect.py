@@ -20,6 +20,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectOutput,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
+    KnowledgeSourceUnshare,
     KnowledgeSourceWorker,
 )
 from server.knowledge.domain.source_profile import SourceProfile
@@ -258,18 +259,25 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
             {"id": "parent", "field": "parent_secret", "relation": "child_of"},
         ],
         trust=[{"id": "own", "field": "fixed_by"}],
+        extractors=[{"default": "url_references"}],
+        container={"pattern": "(?P<team_secret>[a-z]+)/", "prefix": "kb://{team_secret}/"},
     )
     lines = _shown(monkeypatch, capsys, _plain(profile=profile, profile_version=3))
-    assert lines[-6:] == [
+    assert lines[-8:] == [
         "profile: version 3",
         "  links: 2 rules",
         "  trust: 1 rule",
+        "  extractors: 1 rule",
+        "  container: set",
         "  link_edges: on",
         "  person_edges: on",
         "  full profile: --json",
     ]
+    assert not any("team_secret" in line for line in lines)
     assert not any("parent_secret" in line for line in lines)
     assert not any("profile" in line for line in _shown(monkeypatch, capsys, _plain()))
+    bare = _shown(monkeypatch, capsys, _plain(profile=SourceProfile(), profile_version=1))
+    assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
@@ -572,6 +580,30 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     assert inspect_cli._revocation({**times, "state": "superseded"}) == "superseded"
     assert inspect_cli._revocation(times) == ""
     assert inspect_cli._revocation({**times, "deferred": 2}) == "2 deferred"
+
+
+def test_an_unshare_bound_prints_in_hours_and_minutes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a page store source's unshare bound prints as JSON or in seconds, or when
+    the last id pass's age, the smallest bound it holds and what sets it, the pages left to
+    a later pass or those retired past the bound go unsaid."""
+
+    def line(**fields: Any) -> str:
+        unshare = KnowledgeSourceUnshare(**({"bound_s": 7200, "pages": 50_000} | fields))
+        return _shown(monkeypatch, capsys, _plain(sync=KnowledgeSourceSync(unshare=unshare)))[-1]
+
+    assert line(pass_age_s=720, smallest_bound_s=4200) == (
+        "  unshare: bound 2 h · last id pass 12 min ago · smallest it holds: 1 h 10 min"
+        " (sync turns)"
+    )
+    assert line(smallest_bound_s=9600, binds="rate") == (
+        "  unshare: bound 2 h · no id pass yet · smallest it holds: 2 h 40 min (rate budget)"
+    )
+    assert line(bound_s=9000, pass_age_s=30, deferred=2, missed=3) == (
+        "  unshare: bound 2 h 30 min · last id pass 30 s ago · 2 left to a later pass"
+        " · 3 retired past the bound"
+    )
 
 
 def test_text_a_source_sent_stays_on_its_line(
@@ -1040,3 +1072,59 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert "optout_reaction: no_entry_sign" in shown
     unset = _shown(monkeypatch, capsys, _plain(kind="slack"))
     assert not any(line.startswith("optout_reaction") for line in unset)
+
+
+def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.cli.knowledge_source_inspect import STUCK_STEP
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    since = "2026-12-14T09:00:00+00:00"
+    stuck = KnowledgeSourceRepositoryState(
+        repository="acme/api",
+        status="no_access",
+        reason="http_502",
+        stuck_since=since,
+        stuck_size=1,
+        stamp="2026-12-14T08:00:00.000Z",
+        documents=694,
+    )
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/web", status="no_access", reason="http_403", documents=3
+    )
+    sync = KnowledgeSourceSync(status="failed", repositories=[stuck, refused])
+    entry = _plain(kind="github", name="issues", sync=sync)
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    _answers(monkeypatch, 200, entry)
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    lines = out.split("\n")
+    at = lines.index("repositories: 2")
+    # The wire's no_access is worded `stuck` for the stuck one alone.
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tstuck\thttp_502\t\t\t2026-12-14T08:00:00.000Z\t694",
+        "  acme/web\tno_access\thttp_403\t\t\t\t3",
+    ]
+    # The run's own server and org, then the namespace and the source.
+    command = (
+        "loom knowledge source sync-now --server-url http://x --org acme "
+        "--namespace team-a --name issues"
+    )
+    assert err.strip().split("\n") == [
+        f"acme/api stuck since {since}: its next page fails at size 1",
+        STUCK_STEP.format(command=command),
+    ]
+    # The JSON form names it on standard error too.
+    _answers(monkeypatch, 200, entry)
+    assert _run([*argv, "--json"]) == 0
+    assert command in capsys.readouterr().err
+    # A repository that is not stuck prints neither line.
+    _answers(
+        monkeypatch,
+        200,
+        _plain(kind="github", name="issues", sync={"repositories": [refused.model_dump()]}),
+    )
+    assert _run(argv) == 0
+    out, err = capsys.readouterr()
+    assert "stuck" not in out and "stuck" not in err

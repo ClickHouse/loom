@@ -1,7 +1,8 @@
 """The repository registry's Postgres head (`server.core.pg_code_repos`), on a database of
 the test's own (LOOM_PG_DSN): a write stores the whole row and owes its mirror delivery; an
 access change keeps every other column, a token a reseal rewrote included; a removal keeps
-every column but `active` and the token. With a ClickHouse database of the test's own
+every column but `active` and the token; a decision of `inherits_trunk_access` keeps every
+column but the value and the version. With a ClickHouse database of the test's own
 (LOOM_CH_*), cut from the test ClickHouse's tables, the boot step copies each row with its
 version and an active row's token, but those of an org whose deletion has passed its
 Postgres batches, and swaps in a mirror without the token, a restricted add answers before
@@ -24,6 +25,7 @@ from typing import Any
 import asyncpg
 import pytest
 
+from server.code.domain import inheritance
 from server.core import ch, mode_steps, pg, pg_code_repos, pg_mirrors
 from server.core.ch import CHClient
 from server.erasure.app import ledger_reads
@@ -187,6 +189,29 @@ async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str
     assert stored[pg_code_repos.TOKEN] == ""  # a sealed copy would outlive the repository
     assert not await pg_code_repos.deactivate(org, "code-app")
     assert not await pg_code_repos.is_registered(org, "code-app")
+    assert await _owed(copied, org) == [["code-app"], ["code-app"]]
+
+
+async def test_a_decision_keeps_every_column_but_the_value_and_the_version(copied: str) -> None:
+    org = unique_org("repos-decide")
+    await pg_code_repos.put(_entry(org, "code-app", inherits_trunk_access=inheritance.UNDECIDED))
+    # An hour back: a decision that set the time would move it.
+    await _fetch(
+        copied,
+        "UPDATE loom.code_repos SET updated_at = updated_at - interval '1 hour' WHERE org = $1",
+        org,
+    )
+    before = await pg_code_repos.row(org, "code-app")
+    assert before is not None
+    assert await pg_code_repos.decide_inheritance(org, "code-app", inheritance.YES)
+    after = await pg_code_repos.row(org, "code-app")
+    _same(after, before, but={"inherits_trunk_access", "version"})
+    assert after is not None
+    assert after["inherits_trunk_access"] == inheritance.YES
+    assert after["version"] > before["version"]
+    # A second decision finds no undecided row, writes nothing and owes no delivery.
+    assert not await pg_code_repos.decide_inheritance(org, "code-app", inheritance.NO)
+    assert await pg_code_repos.row(org, "code-app") == after
     assert await _owed(copied, org) == [["code-app"], ["code-app"]]
 
 

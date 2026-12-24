@@ -8,7 +8,9 @@ on-demand store is the caller's `store` flag — never for a measurement consume
 A merged PR is briefed only when the namespace's indexed head contains it: the ledger and
 stored-brief reads carry the head bound, and a merge commit the mirror names is asked of
 `history_bound.placement`. One outside the head answers `missing`, as a PR nobody knows. An
-open PR (`open: true`) is by definition outside it and is briefed against it.
+open PR (`open: true`) is by definition outside it and is briefed against it. So is a
+working tree (`working_files`), which is no PR: its brief is built from what was sent, reads
+no stored brief and is never stored.
 
 A served brief lists the runs linked to its PR that the caller reads or sees as presence
 (`runs`), read beside the rationale and the reading order, and the rationale adds the
@@ -23,6 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
+from server.code.api.models_common import _WorkingTreeOut
 from server.code.api.models_conventions import CodeConventionsInput, CodeSettingFactsInput
 from server.code.api.models_history import CodeBlameRangeInput, CodeSymbolHistoryInput
 from server.code.api.models_review import CodeReviewBriefOutput
@@ -125,9 +128,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     repo = CodeRepo()
     pr_number = int(input.pr_number or 0)
     merge_sha = str(input.merge_sha or "").strip().lower()
-    is_open = bool(getattr(input, "open", False))
+    # Refused here for another repository's files: the brief's impact read fails open
+    working = po.working_image(org, ns)
+    is_open = bool(getattr(input, "open", False)) or working is not None
     history_at_merge = bool(input.history_at_merge)
-    _check_input(pr_number, merge_sha, is_open, history_at_merge)
+    _check_input(pr_number, merge_sha, is_open, history_at_merge, working)
     # The store is the caller's, and a measurement label (`eval-*` and the bench sentinels)
     # never fills the cache it measures.
     store = bool(input.store) and not history_at_merge and not is_measurement_label(input.consumer)
@@ -139,9 +144,9 @@ async def handle_code_review_brief(input: Any) -> Any:
     if is_open:
         merge_sha = ""
         with code_span("review_brief.open_head") as sp:
-            img = po.posted(pr_number)
+            img = working or po.posted(pr_number)
             if img is not None:
-                head_sha = img.head_sha or f"{po.POSTED_PREFIX}{img.digest()[:12]}"
+                head_sha = img.head()
                 # What the caller sent is its own: the brief is served, never stored
                 # for other readers.
                 store = False
@@ -168,10 +173,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     decisions: dict[str, bool] = {}
     order: Literal["stored", "reading"] = "stored"
     runs: list[LinkedRun] = []
+    trunk = ""
     # (verdict, verdict_causes); '' when no brief was found
     answer: tuple[rb.BriefVerdict | Literal[""], list[str]] = ("", [])
     if payload is not None:
-        sections, tokens_used, budget, served, order, runs = await _serve(
+        sections, tokens_used, budget, served, order, runs, trunk = await _serve(
             repo, org, ns, payload, input, tier=tier, pr_number=pr_number, is_open=is_open
         )
         decisions = dict(payload.get("decisions") or rb.decisions_of(payload.get("sections") or {}))
@@ -192,15 +198,19 @@ async def handle_code_review_brief(input: Any) -> Any:
             "overlay_note": (overlay_note or no_brief_note)
             if payload is None
             else str(payload.get("overlay_note") or ""),
+            **{k: v for k, v in (payload or {}).items() if k in _WorkingTreeOut.model_fields},
         }
     trace_run_id = new_trace_run_id()
+    subject = f"pr:{pr_number}" if pr_number else f"sha:{merge_sha[:12]}"
+    if working is not None:
+        subject = head_sha
     schedule_code_trace(
         org=org,
         ns=ns,
         op="code.review_brief",
-        query=f"pr:{pr_number}" if pr_number else f"sha:{merge_sha[:12]}",
+        query=subject,
         route=f"brief_{source}",
-        returned_ids=[f"pr:{pr_number}"] if payload is not None else [],
+        returned_ids=[f"pr:{pr_number}"] if payload is not None and pr_number else [],
         returned_paths=[],
         returned_scores=[],
         top_k=1,
@@ -223,7 +233,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         abstain=payload is None,
         consumer=input.consumer,
     )
-    return CodeReviewBriefOutput(
+    out = CodeReviewBriefOutput(
         verdict=answer[0],
         verdict_causes=answer[1],
         pr_number=pr_number,
@@ -237,7 +247,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         token_budget=budget,
         decisions=decisions,
         sections=sections,
-        ledger=_ledger_of(source, provenance),
+        ledger="" if working is not None else _ledger_of(source, provenance),
         provenance=provenance,
         stored=bool(
             payload is not None
@@ -254,12 +264,17 @@ async def handle_code_review_brief(input: Any) -> Any:
         runs=runs,
         **overlay_fields,
     )
+    # The namespace of the rationale's rows, which name their keys alone: their receipts
+    # are filed there.
+    out._rationale_namespace = trunk
+    return out
 
 
 class _Sections(NamedTuple):
     """One read of a stored brief: the sections served, their tokens, the budget, the
     payload whose sections the verdict reads (the stored ones and this read's rationale),
-    the order the symbols section was served in, and the PR's linked runs."""
+    the order the symbols section was served in, the PR's linked runs, and the trunk code
+    namespace the rationale was read from ('' when it was not read)."""
 
     sections: dict[str, dict[str, Any]]
     tokens_used: int
@@ -267,6 +282,7 @@ class _Sections(NamedTuple):
     served: dict[str, Any]
     order: Literal["stored", "reading"]
     runs: list[LinkedRun]
+    trunk: str
 
 
 async def _serve(
@@ -320,12 +336,12 @@ async def _serve(
         cited = sections[rb.RATIONALE]
         cited["run_rows"] = _run_rows(runs, cited["rows"], trunk)
     if reading is None:
-        return _Sections(sections, tokens_used, budget, served, "stored", runs)
+        return _Sections(sections, tokens_used, budget, served, "stored", runs, trunk)
     # the steps take at most what the sections leave of a budget
     room = budget - tokens_used if budget else None
     tokens_used += add_steps(sections["symbols"], payload, *reading, room=room)
     note_budget_shape("reading")
-    return _Sections(sections, tokens_used, budget, served, "reading", runs)
+    return _Sections(sections, tokens_used, budget, served, "reading", runs, trunk)
 
 
 async def _linked_runs(org: str, ns: str, pr_number: int) -> list[LinkedRun]:
@@ -358,14 +374,25 @@ def _run_rows(
     return run_links.run_decision_refs(runs, seen, settings.code_review_brief_rationale_rows)
 
 
-def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:
+def _check_input(
+    pr_number: int,
+    merge_sha: str,
+    is_open: bool,
+    history_at_merge: bool,
+    working: po.PostImage | None,
+) -> None:
     """The input rules the model does not state, checked after the namespace gate."""
-    if is_open and not pr_number:
+    if working is not None:
+        if not working.diff:
+            raise ValidationError("a brief needs working_diff")
+    elif is_open and not pr_number:
         raise ValidationError("pr_number is required with open: true")
-    if not pr_number and not merge_sha:
+    elif not pr_number and not merge_sha:
         raise ValidationError("pr_number or merge_sha is required")
     if is_open and history_at_merge:
-        raise ValidationError("history_at_merge is for a merged PR, not with open: true")
+        raise ValidationError(
+            "history_at_merge is for a merged PR, not with open: true or working_files"
+        )
 
 
 def _ledger_of(source: Source, provenance: dict[str, Any]) -> Ledger:
@@ -398,10 +425,10 @@ async def _payload_for(
     """The point read — keyed (pr_number, merge_sha), or (pr_number, head) for an open PR —
     then the build on a miss or of a stored brief that is `_outdated`. With
     `history_at_merge`, the build alone: a stored brief's history is not bounded at the
-    merge."""
+    merge. A working tree, which is no PR, has no stored brief either."""
     with code_span("review_brief.point_read") as sp:
         try:
-            if (is_open and not head_sha) or history_at_merge:
+            if (is_open and not (pr_number and head_sha)) or history_at_merge:
                 row = None
             else:
                 row = await repo.review_brief(
@@ -814,7 +841,7 @@ async def _pr_diff(
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
-    img = po.posted(pr_number) if is_open else None
+    img = po.sent_image(org, ns, pr_number) if is_open else None
     if img is not None:
         if not img.diff:
             degradations.partial("code.review_brief", "diff_unread", rb.NO_DIFF_POSTED)
@@ -878,17 +905,18 @@ async def _build_open(
 ) -> _Served:
     """Build the brief of an open PR's head, the mirror's or a posted post-image, against
     its merge-base, with the title and author of the items ledger's row (`gh_pr_head`)
-    unless the ledger records the PR as merged after the indexed head. A host without the
-    mirror builds a posted post-image's brief with no git read and no clone started for it,
-    and the brief names why (`gap`). A miss names `no_merge_base` when no mirror here
-    places the head against its branch."""
+    unless the ledger records the PR as merged after the indexed head; or of the request's
+    working tree (`pr_number` 0). A host without the mirror builds the brief of what the
+    caller sent with no git read and no clone started for it, and the brief names why
+    (`gap`). A miss names `no_merge_base` when no mirror here places the head against its
+    branch."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
     if cfg is None:
         return _Served(None, "missing", po.NO_REPO)
-    img = po.posted(pr_number)
+    img = po.sent_image(org, ns, pr_number)
     git_dir, gap = await history_dir(cfg, clone=img is None)
     if img is not None:
         base, files, diff = img.base_sha, img.changed_paths(), img.diff
@@ -911,7 +939,7 @@ async def _build_open(
         files, diff = [], None
     title = author = ""
     try:
-        item = await repo.gh_pr_head(org, ns, pr_number)
+        item = await repo.gh_pr_head(org, ns, pr_number) if pr_number else None
         title = str((item or {}).get("title") or "")
         author = str((item or {}).get("author") or "")  # the author feeds the revert prior
     except Exception as e:  # noqa: BLE001 — the title and author are decoration

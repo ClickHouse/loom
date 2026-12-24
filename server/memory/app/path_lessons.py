@@ -13,7 +13,6 @@ ranked as memory.for_file ranks them (constraint, pinned, confidence, newest).""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections import defaultdict
@@ -22,10 +21,11 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.code.domain.anchor import local_name
+from server.code.domain.lesson import copied_class
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.app.code_link_reads import inputs_now, relocated
-from server.memory.app.code_plane_reads import PER_PATH_ROWS
-from server.memory.app.for_file import CHARS_PER_TOKEN, listing_rows, value_text
+from server.memory.app.code_plane_reads import PER_PATH_ROWS, fit_dependencies, lesson_tokens
+from server.memory.app.for_file import listing_rows, value_text
 from server.memory.domain import code_change
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, is_whole_row
 from server.memory.domain.files import names_file
@@ -41,11 +41,6 @@ logger = logging.getLogger(__name__)
 def _excerpt(hit: dict[str, Any]) -> str | None:
     """Keep the whole fact; a cut condition or source reference cannot be trusted."""
     return None if hit.get("value_truncated") else " ".join(value_text(hit).split())
-
-
-def _tokens(lesson: dict[str, Any]) -> int:
-    """The row's wire cost: its serialized JSON at 4 characters a token."""
-    return len(json.dumps(lesson, ensure_ascii=False)) // CHARS_PER_TOKEN + 1
 
 
 def _held_back(hit: dict[str, Any]) -> dict[str, Any]:
@@ -90,6 +85,7 @@ def _lesson(hit: dict[str, Any], path: str, *, unchecked: bool = False) -> dict[
         "memory_key": str(hit["memory_key"]),
         "namespace": str(hit["namespace"]),
         "excerpt": excerpt,
+        **copied_class(hit),
         "code_state": state,
     }
     if hit.get("code_rev"):
@@ -101,6 +97,8 @@ def _lesson(hit: dict[str, Any], path: str, *, unchecked: bool = False) -> dict[
     if hit.get("code_moved"):
         # a code link's non-empty fields: the row is served within a token cap
         lesson["code_moved"] = [{k: v for k, v in m.items() if v} for m in hit["code_moved"]]
+    if not unchecked:  # a mark names a commit of trunk
+        lesson |= code_change.dependency_fields(*code_change.dependencies(hit.get("links") or []))
     if hit.get("supersedes_key"):
         lesson["supersedes_key"] = str(hit["supersedes_key"])
     guidance = hit.get("use_guidance")
@@ -327,9 +325,12 @@ async def lessons_for_paths(
     `first_written`, the day a row with a code state was first written;
     `changed_since`, the commit that put its code in a `changed`, `unresolved` or `missing`
     state, when one is known; `code_moved`, its links to code in the file that is now at
-    another path or symbol than the row was written against, when there are any; and
-    `supersedes_key`, the key of the older row it replaces, when the conflict check linked
-    one. `timeout_s` bounds the file reads together;
+    another path or symbol than the row was written against, when there are any;
+    `dependencies_changed`, `dependencies_changed_more` and `dependencies_note`, what the
+    code of those links calls or reads that changed (`code_change.dependencies`), when
+    something did and the rows leave room for it (`fit_dependencies`); and `supersedes_key`,
+    the key of the older row it replaces, when the conflict check linked one. `timeout_s`
+    bounds the file reads together;
     failed or unfinished reads leave the completed files' rows intact. A failed read is
     named in `degraded`, and so is one `timeout_s` cut when `cut_noted`. A nonempty `query`
     ranks matching excerpts after constraints and pins across the selected paths,
@@ -338,7 +339,8 @@ async def lessons_for_paths(
     complete lesson. File-wide or uncertain links, decisions, constraints and pins
     remain eligible. `unchecked`: the answer is from a branch the links were not checked
     against, so a row trunk's check found `fresh` or `moved` reads `unknown`, carries no
-    `rev`, `changed_since` or `code_moved`, and gets no positive guidance (`_held_back`)."""
+    `rev`, `changed_since`, `code_moved` or changed dependency, and gets no positive guidance
+    (`_held_back`)."""
     if not namespaces or not paths:
         return Lessons([])
     started = asyncio.get_running_loop().time()
@@ -393,7 +395,7 @@ async def lessons_for_paths(
             continue
         stale = str(hit.get("memory_id")) in superseded
         lesson = None if stale else _source_lesson(hit, path, windows, unchecked=unchecked)
-        cost = _tokens(lesson) if lesson else 0
+        cost = lesson_tokens(code_change.without_dependencies(lesson)) if lesson else 0
         if lesson is None or (
             token_budget and spent + cost > token_budget
         ):  # a shorter row may still fit
@@ -402,6 +404,8 @@ async def lessons_for_paths(
         seen.add(key)
         out.append(lesson)
         spent += cost
+    if token_budget:
+        out = fit_dependencies(out, token_budget - spent)
     return Lessons(out, len(left - seen))
 
 
@@ -429,6 +433,7 @@ def _source_lesson(
                 "code_changed_since": code_change.worst_commit(matching),
                 "code_rev": code_change.anchored_commit(matching),
                 "code_moved": [link.model_dump() for link in relocated(matching)],
+                "links": matching,
             },
             path,
             unchecked=unchecked,
@@ -442,6 +447,7 @@ def _source_lesson(
                 "code_changed_since": "",
                 "code_rev": "",
                 "code_moved": [],
+                "links": [],
             }
         return _lesson(hit, path, unchecked=unchecked)
     return None

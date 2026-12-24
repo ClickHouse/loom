@@ -36,6 +36,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
   Keep both, or import the notes into Loom and switch the client's memory off.
+- [Keep a hard constraint through context compaction](survive-context-compaction.md).
+  Save the sentence before the window is folded, and read it back from Loom on the next turn.
 - [Keep engineering docs in sync with code for coding agents](keep-docs-in-sync-with-code.md).
   Anchor Markdown docs to code symbols so commits flag stale sections automatically and
   agents see covering docs before editing.
@@ -109,6 +111,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
 
 ## Evaluate a workflow
 
+- [Evaluate team memory with one command](evaluate-team-memory.md).
+  Check on your own server that agents share, change, protect and export one decision.
 - [Memory tools for coding agents compared](compare-coding-agent-memory.md).
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),

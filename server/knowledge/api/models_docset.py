@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, Field, field_validator
 
 from server.core.input_bounds import ClosedModel
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_facets import FacetFilters
 from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.settings.catalog import RECHECK_CEILING
 
@@ -109,7 +110,9 @@ class DocSetSpec(ClosedModel):
     # Keep documents of these sources, by name, their mirrored copies included; a name the
     # caller cannot read is refused (`unknown_source`). At most `search_sources_max`.
     sources: list[SourceName] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep documents of sources of these kinds; with `sources`, both must hold.
+    # Keep documents of sources of these kinds, or those with a chunk holding a term of
+    # `query` as a key (`<kind>:<term>`) of a key kind a source's extractor declares;
+    # with `sources`, both must hold. A key kind needs a term (`key_kind_needs_query`).
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
     # Keep documents dated at or after this time, ISO 8601 with an offset, by `date`.
     since: AwareDatetime | None = None
@@ -121,6 +124,11 @@ class DocSetSpec(ClosedModel):
     # change, else the write time; created, when the document was created at its source (a
     # document with no creation time is left out).
     date: DateBasis | None = None
+    # Keep documents whose facets match: per field a value, a list of values (any one) or
+    # {gte, lte}; every field must match, as `knowledge.search` `facets` matches. A field
+    # the namespace's sources (those `sources` and `kinds` select, when sent) do not
+    # declare is refused (`unknown_facet`). Unset = no facet filter.
+    facets: FacetFilters | None = None
 
     @field_validator("uri_prefix")
     @classmethod

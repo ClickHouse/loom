@@ -459,7 +459,9 @@ pass writes carry the actor `process:namespace_reminder` and `source_class` `der
 
 **What holds a pass.** A pass reads nothing until every live replica has the migration
 that adds the setting, and until its process holds the revocation list: a steward whose
-sign-in is revoked must not read as able to act. A namespace is read only when the
+sign-in is revoked must not read as able to act. A process that runs the workers reads
+the list at its start and again every `jwt_revocation_cache_ttl_seconds`, whether it also
+serves requests or is the workers' own process. A namespace is read only when the
 deployment's workers may read it: one whose classification cannot be read is skipped,
 and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
 namespace that is served is read only after the pass has written its

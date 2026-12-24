@@ -1462,7 +1462,9 @@ async def _deleted_by_person(
             if (v := last.get(k)) is not None
             and deleted_by_principal(lineage.cited[k], v.memory_id, v.tombstoned, v.trace)
         ]
-        history = await records.decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        history = (
+            await records.held_decision_record_history(org, t.rows_namespace, gone) if gone else {}
+        )
     out: list[_Deleted] = []
     for key in gone:
         if (h := history.get(key)) is not None:
@@ -2636,7 +2638,8 @@ async def _audit(op_name: str, inp: Any) -> None:
     """The audit row the transport writes after a successful call of an op declaring
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
-    (`process:cli:decisions`) and the input with its text hashed. Best effort, as there."""
+    (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
+    as lengths. Best effort, as there."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 

@@ -79,7 +79,8 @@ A ClickHouse statement still running at its `deadline` is killed
 is closed only after: closed first, a statement that stopped on the close would leave
 nothing to kill, and the kill's answer would prove nothing. The kill goes to the leg's
 pinned host, then, unless that answer lists the statement, to every replica host at once,
-since the connection may have reached any of them; each is bounded by `request_deadline`.
+since the connection may have reached any of them; each is bounded by `request_deadline`,
+and a host whose pin is refused gets none.
 A kill draws nothing from the budget. `cancel_confirmed` in the leg's stats is true when a
 kill's answer listed the statement or the target ended it at its own time limit. A runner
 the broker cuts at `request_deadline` closes its response at once and leaves the kill
@@ -634,17 +635,28 @@ checkout expires, is no client error and still fails the read: `read_item.read_o
 answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
 `deadline`. The live plane imports the readers inside its functions.
 
-- **Who may read.** The caller's role on the source's namespace is read first, so a
-  namespace the caller may not read says nothing of its sources (`not_permitted`); a
-  [reach](#reach) that cannot be read answers `unavailable`, whatever its org. A
-  `shared` source reads under its own credential, as a `service` leg. A `connected`
-  source reads only for its owner, under the owner's own account, checked again around
-  the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
-  credential mode, a kind with no reader, an address its reader does not bind, a
-  mirrored copy of an earlier source of the same name, and a `shared` source's mirrored
-  copy of a kind whose reader reads no access list (every kind but `gdrive`) read
-  `no_binding`, the last with no upstream call, since no list read could admit the
-  caller.
+- **Who may read.** The caller's role on the source's namespace is read before the
+  registry is read, so a namespace the caller may not read says nothing of its sources
+  (`not_permitted`); a [reach](#reach) that cannot be read answers `unavailable`, whatever
+  its org. A `shared` source reads under its own credential, as a `service` leg. A
+  `connected` source reads only for its owner, under the owner's own account. Before the
+  leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
+  own sign-in session (`connected_accounts.own_subject`): anyone else's, one with no
+  person, and the owner's through a token with no live session of its own (a minted,
+  service, password sign-in or acting-for token, or an expired one). An owner whose
+  standing the directory, account, SCIM or revocation evidence no longer holds reads
+  `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
+  checkout it hands the reader check the session, the owner's standing and the caller's
+  role again, before and after the upstream call. `read_item.read_once` answers a refusal
+  there `credential`, which the fresh read answers `unavailable`: a token that expires, or
+  an owner who loses standing, between `fresh._refusal` and the last recheck reads
+  `unavailable`. Any other credential mode, a kind with no reader, an address its reader
+  does not bind, a mirrored copy of an earlier source of the same name, and a `shared`
+  source's mirrored copy of a kind whose reader reads no access list (every kind but
+  `gdrive`) read `no_binding`, the last with no upstream call, since no list read could
+  admit the caller. Past those, a mirrored copy and a `connected` source's copy read as
+  one person, so a read for an audience other than the caller or the person it reads as
+  (`LiveReach.narrowed`) reads `not_permitted`.
 - **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
   and each is judged on the copy as stored (`read_item.excluded`, through
   `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
@@ -658,6 +670,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   an item that changed upstream into a rule's match reads changed, so its source's sync
   is asked to run, and that sync's gate keeps the item from being stored and notes the
   copy for governance to remove.
+- **A paused source.** A source its admin
+  [paused](document-sources.md#a-paused-source) answers `unavailable` with no leg, so
+  its upstream is not read and no `live.leg` row is filed. The pause is judged after
+  every refusal of the read and after the exclusion rules, none of which reads the
+  upstream (`fresh._reread`): a caller refused for an unpaused source is refused alike
+  for a paused one and learns nothing of the pause, and a copy a rule removes reads
+  `excluded`, paused or not.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
@@ -680,13 +699,13 @@ answers `credential` or `deadline`, which the fresh read answers as `unavailable
   says why the item gave no answer. A mirrored or connected item is read as
   [private work](#private-work), in a request that carries the privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
-  (`source_draw.key_parts`), so a sync's pause holds the read too. On the state call, an
-  upstream 429 or a budget that refuses reads `rate_limited` with `retry_after_s`, and an
-  upstream failure runs once more and then counts against the breaker. A credential that
-  does not open, or that the upstream refuses on the state call, reads `unavailable` and
-  frees the breaker, since it is the source's alone. A client error of the text call
-  drops the text, with no second run and nothing counted against the breaker. A read is
-  never answered from the cache.
+  (`source_draw.key_parts`), so the budget's pause after a rate limit holds the read
+  too. On the state call, an upstream 429 or a budget that refuses reads `rate_limited`
+  with `retry_after_s`, and an upstream failure runs once more and then counts against
+  the breaker. A credential that does not open, or that the upstream refuses on the
+  state call, reads `unavailable` and frees the breaker, since it is the source's alone.
+  A client error of the text call drops the text, with no second run and nothing counted
+  against the breaker. A read is never answered from the cache.
 - **The copy.** A fresh read never writes the copy: the leg's audit row and the sync
   request below are its only writes. An item that is gone, moved or changed asks its
   source's sync to run after the reply, under the namespace's sources lease and while the
@@ -802,12 +821,20 @@ and stores nothing when a check fails:
    the host, never the address. It asks the outbound host check with the source's org,
    which lists the hosts of the org's sources whose spec is approved too
    ([approved live hosts](security.md#approved-live-hosts)).
-2. **TLS.** Plain HTTP only to a loopback address.
+2. **TLS.** Plain HTTP only to loopback addresses. The checklist and the golden check
+   judge every address of the host and of each replica host, and `registrations.pin`
+   judges every address of a host again at each later connection, since the host may
+   resolve elsewhere than it did when the checklist ran. A call pins the registration's
+   own host: while it resolves off loopback, the call reads
+   `unavailable: registration_refused` and nothing is sent. A replica host that resolves
+   off loopback gets no kill. Either fails item 2 at the golden check and at the next
+   re-check.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
-   it. The driver's exception type and ClickHouse's code pick one of three fixed
-   sentences; the driver's text, which can name the login and the address, is never
-   logged or answered.
+   it. The client follows no redirect: one fails the statement, and nothing is sent to
+   the address it names. The driver's exception type and ClickHouse's code pick one of
+   three fixed sentences; the driver's text, which can name the login and the address,
+   is never logged or answered.
 4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on the login's
    connection: `readonly` and `allow_ddl`, the pinned limits, the grants, the
    quota, the settings every statement sends, and a read of each object. A setting is
@@ -914,7 +941,7 @@ parser and the ad hoc path lex with (`sqltext.lex(text, dialect)`).
 - **Golden check.** Each operation, bound to its golden parameters, is prepared in one
   read-only transaction on one connection; the attributes the server describes must
   equal the declared columns, one row is fetched, and the transaction rolls back. The
-  connection follows a call's rule: a plain one to an address that is not loopback fails
+  connection follows a call's rule: a plain one of a host that resolves off loopback fails
   the TLS item, and a deadline met after the login fails the golden item as `timeout`.
 
 ### Specs and approval
@@ -938,8 +965,9 @@ its golden item does not stand, after a move to another target.
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,
-`checklist.check_spec`) before it takes the namespace's claim. The check first vets the
-host and every replica host as item 1 does (a refusal fails item 1); then each operation's
+`checklist.check_spec`) before it takes the namespace's claim. The check first runs items
+1 and 2 again on the host and every replica host (`checklist.reach`; a refusal fails its
+item); then each operation's
 statement, bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on
 one connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
 10 s and the check at 60 s (`APPROVE_CHECK_S`, below the op's 90 s client timeout), with
@@ -947,8 +975,9 @@ the `log_comment` `{"loom_check": 12, "op": "<id>"}`. The header it answers must
 declared columns. A failure names the operation and a fixed class, `columns_mismatch` with
 the first column that differs or the class of the target's error code
 (`outcomes.upstream_class`), never the target's text. A connection the check cannot make
-fails the item of its cause instead: the host (1) for a refused pin, the login (3) for a
-stored credential that cannot be opened or a failed login. A pass activates the spec's
+fails the item of its cause instead: the host (1), TLS (2) for a plain connection of a
+host that resolves off loopback, and the login (3) for a stored credential that cannot be
+opened or a failed login. A pass activates the spec's
 rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
 merges the golden item into the stored items and lists the source's hosts for the org's
 live calls, so while `outbound_hosts_implicit` is true the outbound host check admits

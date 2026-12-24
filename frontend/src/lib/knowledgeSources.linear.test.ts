@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLEARED_CREDENTIAL,
+  CONTAINER_STATE_WORDS,
   emptySourceForm,
   LINEAR_DATA_SETS,
   LINEAR_DEFAULT_INCLUDE,
@@ -111,6 +112,18 @@ describe("a tracker source of teams", () => {
     expect(teamLine({ ...team, documents: 12 })).toBe("Read; 12 copies");
     expect(teamLine({ ...team, private: true, status: "private_withheld", withheld: 1 })).toBe(
       "Private: its issues are left out; 1 issue withheld",
+    );
+  });
+
+  it("words a private team kept for its members with the read of its members", () => {
+    const team = { id: TEAM_ID, key: "SEC", name: "Security", status: "ok", private: true };
+    expect(teamLine({ ...team, documents: 2, acl_state: "ok", listing_state: "fresh" })).toBe(
+      "Private: its issues are read; 2 copies; Members read",
+    );
+    expect(teamLine({ ...team, acl_state: "members_over_limit", listing_state: "stale" })).toBe(
+      ["Private: its issues are read", CONTAINER_STATE_WORDS.members_over_limit, CONTAINER_STATE_WORDS.stale].join(
+        "; ",
+      ),
     );
   });
 

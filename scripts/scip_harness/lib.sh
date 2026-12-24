@@ -94,9 +94,9 @@ window_files() {
   shift 3
   : >"$out/changed.txt"
   : >"$out/deleted.txt"
-  git_paths diff --name-only -z --no-renames --diff-filter=d --end-of-options "$base" "$head" -- "$@" \
+  git_paths diff --no-ext-diff --no-textconv --name-only -z --no-renames --diff-filter=d --end-of-options "$base" "$head" -- "$@" \
     >"$out/changed.txt" \
-    && git_paths diff --name-only -z --no-renames --diff-filter=D --end-of-options "$base" "$head" -- "$@" \
+    && git_paths diff --no-ext-diff --no-textconv --name-only -z --no-renames --diff-filter=D --end-of-options "$base" "$head" -- "$@" \
       >"$out/deleted.txt"
 }
 

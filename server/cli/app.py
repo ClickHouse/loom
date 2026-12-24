@@ -60,6 +60,7 @@ from server.cli.reports import (
     _cmd_export_actions,
 )
 from server.cli.restore import _add_reconcile_parser, _add_restore_cleanup_parser
+from server.cli.restore_drill import _add_restore_drill_parser
 from server.cli.router import _add_router_parser
 from server.cli.serve import _add_serve_and_migrate_parsers
 from server.cli.shell import _add_shell_client_parsers
@@ -70,6 +71,7 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
+from server.cli.upgrade_check import _add_upgrade_parser
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
@@ -304,7 +306,7 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
 
 def _add_version_install_demo_init_parsers(sub: Any) -> None:
-    """The `version`, `install`, `demo` and `init` subcommands."""
+    """The `version`, `install`, `demo`, `evaluate` and `init` subcommands."""
     p_ver = sub.add_parser("version", help="Print installed Loom version.")
     p_ver.set_defaults(func=_cmd_version)
 
@@ -313,9 +315,11 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
     p_install.set_defaults(func=_cmd_install)
 
     from server.cli.demo import register_demo_cli
+    from server.cli.evaluate import register_evaluate_cli
     from server.cli.init import register_init_cli
 
     register_demo_cli(sub)
+    register_evaluate_cli(sub)
     register_init_cli(sub)
 
 
@@ -358,6 +362,8 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_restore_cleanup_parser,
     _add_governance_journal_parser,
     _add_backup_parser,
+    _add_restore_drill_parser,
+    _add_upgrade_parser,
     _add_authority_parser,
     _add_org_usage_parser,
     _add_router_parser,

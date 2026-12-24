@@ -1219,6 +1219,8 @@ _DOCUMENT_TEXT = (
     "protected_channel",
     "change_note",
     "published_by",
+    "author_kind",
+    "evidence_class",
     "derived_from_run",
 )
 _DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed", "input_namespaces", "reach_removed")

@@ -2,11 +2,14 @@
 item is named by login and keyed by its upstream author id, the turn's writes go through
 `native_write`, which drops the turns of a person an entry matches by either, and a
 version the entry erased whole is held while it writes one of the person's forms. Over
-the sync world of test_knowledge_source_sync, the GitHub fake and the tracker fake."""
+the sync world of test_knowledge_source_sync, the GitHub fake and the tracker fake, and
+for a page store, whose block creators are keyed by user id, the page store world of
+test_notion_source_sync."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -23,14 +26,27 @@ from server.knowledge.domain import discussion
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.kinds.issues import IgnoreLists, compose_issue
+from tests.unit import test_notion_source_sync as page_store
+from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import FakeGitHub, at
 from tests.unit.linear_fake import ORG_ID, FakeTracker, uid
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_knowledge_source_sync import ORG, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
-from tests.unit.test_knowledge_source_sync_github import _github, _item
+from tests.unit.test_knowledge_source_sync_github import _github, _item, _listings
 from tests.unit.test_knowledge_source_sync_github import key as key  # the fixture
 from tests.unit.test_linear_teams_turn import _team, _teams_source
+from tests.unit.test_linear_teams_turn import clock as clock  # the fixture
 from tests.unit.test_linear_teams_turn import tracker as tracker  # the fixture
+from tests.unit.test_notion_source_sync import (
+    PAGE,
+    _only_the_page,
+    _page,
+    _para,
+    _run,
+    _Store,
+    _uri,
+)
 
 REPO = "acme/api"
 URI = "github://acme/api/issues/1"
@@ -91,6 +107,24 @@ def _keep_out(monkeypatch: pytest.MonkeyPatch, entry: Any) -> None:
 
 def _sync() -> None:
     asyncio.run(source_sync.run_sync())
+
+
+def _sync_now_full(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person's `knowledge.source.sync_now` with `full` on the world's source."""
+
+    async def _no_marker(src: Any, state: Any) -> str:
+        return ""
+
+    async def _namespace(org: str, namespace: str) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "start_soon", _no_marker)
+    monkeypatch.setattr(source_ops, "_require_source_namespace", _namespace)
+    src = world.sources[0]
+    body = KnowledgeSourceSyncNowInput(
+        org=src.org, namespace=src.namespace, name=src.name, full=True
+    )
+    asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
 
 
 def test_every_participant_is_keyed_by_its_upstream_user_id() -> None:
@@ -182,6 +216,64 @@ def test_a_version_writing_the_person_s_form_at_an_erased_address_is_held(
     assert [inp.source_uri for inp, _ in world.upserts] == ["github://acme/api/issues/2"]
 
 
+def _listed_whole(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The repository's next turn writes its older issues again by a whole listing, which
+    its listing of changes, past them, does not name: a full sync asked for once their
+    copies are lost, or a change of the item's ignore lists, which changes every issue's
+    revision."""
+    hub.requests.clear()
+    world.upserts.clear()
+    if how == "sync_now_full":
+        world.docs.clear()
+        _sync_now_full(world, monkeypatch)
+    else:
+        world.sources = [_github(key[0], items=[_item(REPO, ignore_labels=["wontfix"])])]
+
+
+@pytest.mark.parametrize("how", ["sync_now_full", "ignore_lists_changed"])
+def test_a_kept_out_commenter_is_left_out_of_the_whole_listing_s_writes(
+    world: _World,
+    hub: FakeGitHub,
+    key: tuple[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    hub.issue(REPO, 1, updated=10)
+    hub.comment(REPO, 1, body="Ben says the planner is fine.", login="ben", user_id=502)
+    hub.comment(REPO, 1, body="Cy says it is not.", login="cy", user_id=503)
+    hub.issue(REPO, 2, updated=40)  # the stamp moves past issue 1
+    _sync()
+    assert "Ben says" in world.docs[URI]["content"]
+    _keep_out(monkeypatch, _entry(uids=("github:id:502",)))
+    _listed_whole(world, hub, key, monkeypatch, how)
+    _sync()
+    assert "" in _listings(hub, REPO)
+    [content] = [inp.content for inp, _ in world.upserts if inp.source_uri == URI]
+    assert "Cy says it is not." in content and "Ben says" not in content
+
+
+@pytest.mark.parametrize("how", ["sync_now_full", "ignore_lists_changed"])
+def test_a_whole_listing_holds_a_version_writing_the_person_s_form_at_an_erased_address(
+    world: _World,
+    hub: FakeGitHub,
+    key: tuple[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    hub.issue(REPO, 1, updated=10, body="Write to ana@example.com for access.")
+    hub.issue(REPO, 2, updated=40, body="Nothing about anyone.")
+    _sync()
+    assert URI in world.docs
+    forms = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=["ana@example.com"]), [])
+    _keep_out(monkeypatch, _entry(added=(URI,), forms=forms))
+    _listed_whole(world, hub, key, monkeypatch, how)
+    _sync()
+    assert "" in _listings(hub, REPO)
+    assert [inp.source_uri for inp, _ in world.upserts] == ["github://acme/api/issues/2"]
+
+
 # The tracker's commenter 1 and 2 (`FakeTracker.comment`), keyed by their user ids.
 KEPT_OUT, OTHER = uid(601), uid(602)
 
@@ -236,23 +328,28 @@ def test_a_kept_out_tracker_commenter_is_left_out_of_the_full_listing_s_fetch(
     if request_full == "full_sync_request":
         asyncio.run(source_ops.request_full_sync(world.sources[0]))
     else:
-
-        async def _no_marker(src: Any, state: Any) -> str:
-            return ""
-
-        async def _namespace(org: str, namespace: str) -> None:
-            return None
-
-        monkeypatch.setattr(source_ops, "start_soon", _no_marker)
-        monkeypatch.setattr(source_ops, "_require_source_namespace", _namespace)
-        src = world.sources[0]
-        body = KnowledgeSourceSyncNowInput(
-            org=src.org, namespace=src.namespace, name=src.name, full=True
-        )
-        asyncio.run(source_ops.handle_knowledge_source_sync_now(body))
+        _sync_now_full(world, monkeypatch)
     _sync()
     content = _written(world, uri)
     assert "Cy says it is not." in content and "Ben says" not in content
+
+
+def test_a_kept_out_tracker_commenter_is_left_out_of_the_comment_reconcile_s_write(
+    world: _World, tracker: FakeTracker, clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uri = _tracker_issue(world, tracker)
+    tracker.comment(1, 3, updated=13, body="Deleted later.")
+    _sync()
+    assert "Ben says" in world.docs[uri]["content"]
+    # A deleted comment moves nothing: the team's reconcile fetches the issue again.
+    del tracker.comments[uid(1)][2]
+    _keep_out(monkeypatch, _entry(uids=(f"linear:{KEPT_OUT}",)))
+    clock.t += timedelta(days=8).total_seconds()
+    world.upserts.clear()
+    _sync()
+    content = _written(world, uri)
+    assert "Cy says it is not." in content
+    assert "Ben says" not in content and "Deleted later." not in content
 
 
 def test_a_project_update_writing_the_person_s_form_at_an_erased_address_is_held(
@@ -269,3 +366,91 @@ def test_a_project_update_writing_the_person_s_form_at_an_erased_address_is_held
     assert [inp.source_uri for inp, _ in world.upserts] == [
         linear_kind.address(ORG_ID, "project-update", uid(8002))
     ]
+
+
+# A page store's block creators.
+ANA, BO = "a0000001-aaaa-4aaa-8aaa-000000000001", "b0000002-bbbb-4bbb-8bbb-000000000002"
+# The page store world of test_notion_source_sync, as the fixture `notion_world`: this
+# module's `world` is the sync world of test_knowledge_source_sync.
+notion_world = page_store.world
+
+
+@pytest.fixture
+def pages(notion_world: _Store, monkeypatch: pytest.MonkeyPatch) -> _Store:
+    """The page store world of test_notion_source_sync, its writes under in-memory source
+    claims."""
+    FakeLeases.install(monkeypatch)
+    return notion_world
+
+
+def _by(text: str, who: str) -> dict[str, Any]:
+    user = {"object": "user", "id": who}
+    return _para(text, id=f"{who[:8]}-{len(text):04d}", created_by=user, last_edited_by=user)
+
+
+def _blocks(pages: _Store) -> None:
+    """The page: Ana's two paragraphs around one of Bo's."""
+    _only_the_page(pages)
+    pages.blocks[PAGE] = [
+        _by("Ana plans the importer.", ANA),
+        _by("Bo thinks the cache is stale.", BO),
+        _by("Ana ships it on Friday.", ANA),
+    ]
+
+
+def test_every_block_creator_is_keyed_by_their_user_id(pages: _Store) -> None:
+    assert "notion" in discussion.UID_KINDS
+    _blocks(pages)
+    _run()
+    doc = pages.docs[_uri(pages, PAGE)]
+    turn_map = doc["turn_map"]
+    assert [(p.store_id, p.store_kind) for p in turn_map.participants] == [
+        # The page's creator first: the fixture's page names none.
+        (ANA, "notion"),
+        (BO, "notion"),
+    ]
+    assert {f"uid:notion:{ANA}", f"uid:notion:{BO}"} <= set(turn_map.speaker_keys())
+    # No user id reaches the document's metadata or tags.
+    assert ANA not in str(doc["metadata"]) and ANA not in str(doc["tags"])
+
+
+@pytest.mark.parametrize("path", ["incremental", "unsettled", "full"])
+def test_a_kept_out_block_creator_is_left_out_of_every_page_write(
+    pages: _Store, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    _blocks(pages)
+    if path == "unsettled":
+        # Read 30 s after its revision: the next turn reads it again.
+        pages.now = datetime(2026, 1, 1, 0, 0, 30, tzinfo=UTC)
+    _run()
+    assert "Bo thinks" in pages.docs[_uri(pages, PAGE)]["input"].content
+    # An entry holds the person's user id, as a person erasure of a page store writes it.
+    _keep_out(monkeypatch, _entry(uids=(f"notion:{BO}",)))
+    if path == "incremental":
+        pages.pages[PAGE] = _page(PAGE, "2026-03-01T00:10:00.000Z", title="Design notes")
+        pages.now = datetime(2026, 3, 1, 0, 20, tzinfo=UTC)
+        _run()
+    elif path == "unsettled":
+        pages.now = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+        _run()
+    else:
+        # The copy is lost: the full listing finds the page without one and reads it.
+        pages.docs.pop(_uri(pages, PAGE))
+        _run(full=True)
+    assert pages.upserts == 2
+    doc = pages.docs[_uri(pages, PAGE)]
+    content = doc["input"].content
+    assert "Ana plans the importer." in content and "Ana ships it on Friday." in content
+    assert "Bo thinks" not in content
+    assert f"uid:notion:{BO}" not in doc["turn_map"].speaker_keys()
+
+
+def test_a_page_writing_the_person_s_form_at_an_erased_address_is_held(
+    pages: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _only_the_page(pages)
+    pages.blocks[PAGE] = [_by("Write to bo@example.com for access.", ANA)]
+    forms = keep_out.form_sha256(ORG, keep_out.Identifiers(emails=["bo@example.com"]), [])
+    _keep_out(monkeypatch, _entry(added=(_uri(pages, PAGE),), forms=forms))
+    _run()
+    assert pages.upserts == 0 and _uri(pages, PAGE) not in pages.docs

@@ -8,12 +8,14 @@ from collections.abc import Coroutine
 from datetime import datetime
 from typing import Any
 
+from server.core import pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import names_replaced
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
     TrustFields,
@@ -23,6 +25,7 @@ from server.memory.app.decision_trust import (
     trust_fields,
 )
 from server.memory.app.event_ref_reads import guidance_event_flags
+from server.memory.app.protected_marks import mark_protected
 from server.memory.app.search.dispute_mark import (
     MARK_TIMEOUT_S,
     Mark,
@@ -35,15 +38,18 @@ from server.memory.app.search.user_contradicted import (
     read_contradicted,
 )
 from server.memory.app.serve_line import current_serve_line, mark_hits
+from server.memory.app.upstream import RowRef
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.code_change import UNLINKED, worst
 from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
 from server.memory.domain.temporal_sql import served_statuses
-from server.memory.domain.use_guidance import guidance_for_row
-from server.memory.store.reads import guidance_heads
+from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.store.reads import guidance_heads, procedure_fields
 from server.memory.store.rows import IdentityKey
 from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
@@ -204,8 +210,8 @@ def _shared_evidence(
         if held is False:
             denied.add(i)
         elif held:
-            # A promoted row has its own lifecycle. Its private contributors' review
-            # does not attest the shared copy and may not be readable here.
+            # A promoted row has its own lifecycle. The review of the rows it came
+            # from does not attest the shared copy and may not be readable here.
             evidence[i] = {"status": "active", "source_class": hits[i].source_class}
             if (
                 not parked
@@ -217,6 +223,44 @@ def _shared_evidence(
                 hits[i]._guidance_content_sha256 = digest
                 hits[i]._guidance_head_version = int(row.get("version") or 0)
     return denied, evidence
+
+
+async def _undecided_copies(
+    input: MemorySearchInput,
+    copies: dict[int, tuple[str, str]],
+    heads: dict[tuple[str, str], dict[str, Any]] | None,
+    timeout_s: float,
+) -> set[int]:
+    """The hits, of the shared copies `copies` (each its namespace and key) whose
+    `loom.shared` rows are `heads`, promoted from a memory that is undecided and still holds
+    the copied text. `loom.shared` holds no tags, so a copy by itself never reads undecided:
+    one whose row or source could not be read, or whose entry names no source
+    `promotion_keys` can list, counts as undecided. An entry whose fields hold a `/` can name
+    several rows, and each is read. Only a pack's search, which drops them, reads any."""
+    if input._serve_line is None:
+        return set()
+    if heads is None:
+        return set(copies)
+    sources = {
+        i: promotion_keys(entries[:1], input.org, copy[0])
+        for i, copy in copies.items()
+        if (entries := heads[copy]["promoted_from"])
+    }
+    read = guidance_heads(sorted({key for keys in sources.values() for key in keys or ()}))
+    rows = await _read_heads(read, timeout_s=timeout_s, parked=False)
+    if rows is None:
+        return set(sources)
+    undecided = {
+        (key, hash_text(row["content_sha256"]))
+        for key, row in rows.items()
+        if memory_stage.row_stage(row) == "undecided"
+    }
+    return {
+        i
+        for i, keys in sources.items()
+        if keys is None
+        or any((key, heads[copies[i]]["content_sha256"]) in undecided for key in keys)
+    }
 
 
 async def _evidence_states(
@@ -234,27 +278,74 @@ async def _evidence_states(
         return {}
 
 
+async def _procedure_fields(keys: list[IdentityKey], heads: list[dict[str, Any]]) -> list[str]:
+    """The procedure fields of each of `heads`, the heads of `keys`, at the version the head
+    read found: '' for a head that moved on since, or that holds no procedure."""
+    fields = await procedure_fields(
+        {k: int(h["version"]) for k, h in zip(keys, heads, strict=True)}
+    )
+    return [fields.get(k, "") for k in keys]
+
+
 async def _no_marks() -> dict[int, Mark]:
     """The marks of a search whose caller marks its hits itself: none."""
     return {}
 
 
 def attach_stage(hit: _MemorySearchHit, row: dict[str, Any]) -> None:
-    """Set the hit's `said_by`, `stage`, `kind_state` and scope (`fact_scope`,
-    `fact_branch`, and the tags they were read from, `_scope_tags`) from the head read
+    """Set the hit's `said_by`, `stage`, `kind_state`, scope (`fact_scope`, `fact_branch`,
+    and the tags they were read from, `_scope_tags`) and private mark from the head read
     (`row`), or, when no head was read, from the tags the hit's leg read, and the head's
-    writer (`_row_actor`). Without a head the pin and the attestation are unknown, so an
-    attested or pinned assistant-only row reads undecided for that read."""
+    writer (`_row_actor`). The type is the head's too: a hit made from a chunk of a long
+    value shows the chunk's (`_chunk_typed`). Without a head the pin, the attestation and
+    that hit's type are unknown, so an attested or pinned assistant-only row, or a passage
+    of one of any type, reads undecided for that read."""
     if "actor" in row:
         hit._row_actor = str(row["actor"] or "")
     tags = row["tags"] if "tags" in row else hit._row_tags
     if tags is None:
         return
+    head_type = row.get("memory_type")
     hit.said_by = memory_stage.said_by_of(tags)
-    hit.stage = memory_stage.row_stage(row | {"tags": tags, "memory_type": hit.memory_type})
-    hit.kind_state = kind_state(hit.memory_type, tags)
+    hit.stage = memory_stage.row_stage(
+        row | {"tags": tags, "memory_type": head_type or memory_stage.unread_type(hit)}
+    )
+    hit.kind_state = kind_state(head_type or hit.memory_type, tags)
     hit._scope_tags = tuple(tags)
     hit.fact_scope, hit.fact_branch = fact_scope.wire_of(tags)
+    hit.mark_private(tags)
+
+
+async def flag_replaced(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> None:
+    """Set on each served row that names what a replaced or set-aside decision was about its
+    newest mark and how many more there are (`names_replaced.marks`). Read after the stage
+    and the tags of `attach_stage`; it moves no row and changes no guidance. A pass another
+    search merges leaves its rows to that search, and a read for another time marks none."""
+    if (
+        not input._names_replaced
+        or input._merged_into_parent
+        or input.as_of is not None
+        or input.known_as_of is not None
+    ):
+        return
+    rows = {
+        id(h): names_replaced.Noted(
+            RowRef(*doc_key(h, input.namespace)),
+            h.content_excerpt,
+            h.memory_type,
+            h._scope_tags or (),
+            h.stage,
+            dated=bool(_iso_date(h.temporal_anchor)),
+        )
+        for h in hits
+        if _fact_row(h) and h._row_identity is not None and not is_shared_row(h)
+    }
+    found = await names_replaced.marks(
+        input.org, list(rows.values()), scope=request_scope(), op="memory.search", short=True
+    )
+    for h in hits:
+        if (row := rows.get(id(h))) and (marked := found.get(row.ref)):
+            h.names_replaced, h.names_replaced_more = list(marked.marks), marked.more
 
 
 # The trust fields a search hit serves; no quote, so no cited document is read.
@@ -316,6 +407,116 @@ async def _hit_trust(
     return by_hit
 
 
+def _relink_parked(hit: _MemorySearchHit, use: UseGuidance) -> None:
+    """Set a parked hit's link state from the guidance just read: it can change while the
+    served memory revision stays the same."""
+    hit.code_state = worst([use.freshness.code])
+    # the commit the first page cached may not be the one that state rests on now
+    hit.code_changed_since = ""
+    hit.code_moved = []
+    if unlinked(hit):  # no link state, which the rewrite left blank
+        hit.code_state = UNLINKED
+
+
+async def _head_evidence(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    shared_keys: dict[int, tuple[str, str]],
+    *,
+    timeout_s: float,
+    parked: bool,
+) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
+    """The indexes of the hits their heads deny, hit index -> the evidence of each hit its
+    head holds, and the `loom.shared` heads of `shared_keys` (None when unread)."""
+    rows: dict[IdentityKey, dict[str, Any]] | None = None
+    shared: dict[tuple[str, str], dict[str, Any]] | None = None
+    if keys or shared_keys:
+        rows, shared = await asyncio.gather(
+            _read_heads(
+                guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
+            ),
+            _read_heads(
+                shared_guidance_heads(input.org, list(set(shared_keys.values()))),
+                timeout_s=timeout_s,
+                parked=parked,
+            ),
+        )
+    denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
+    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
+    denied = denied_memory | denied_shared
+    evidence.update(shared_evidence)
+    return denied, evidence, shared
+
+
+def _dispute_marks(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    usable: dict[int, dict[str, Any]],
+    *,
+    timeout_s: float,
+    reviewed_only: bool,
+) -> Coroutine[Any, Any, dict[int, Mark]]:
+    """The read, not yet awaited, of each definition hit's dispute mark by hit index; one
+    that reads no marks when the input does not ask for them."""
+    # The version of the head that holds the body each hit served: what a definition's
+    # dispute mark compares with the claim it read.
+    served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
+    return (
+        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
+        if input._dispute_mark
+        else _no_marks()
+    )
+
+
+async def _guidance_states(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    usable: dict[int, dict[str, Any]],
+    marking: Coroutine[Any, Any, dict[int, Mark]],
+    *,
+    timeout_s: float,
+) -> tuple[dict[int, str], dict[int, str], dict[int, EventFlag | None], dict[int, Mark]]:
+    """hit index -> the code state, the source state and the event flag of each `usable`
+    hit, and the dispute marks `marking` reads. Off Postgres, the row in `usable` of each
+    procedural hit in `keys` gets its `procedure_fields`; a shared copy's row gets none."""
+    if usable:
+        eligible = list(usable.values())
+        # A procedural hit's fields are read apart from its head, which leaves out the
+        # stored body they come from; the heads Postgres serves carry them.
+        procedural = (
+            {}
+            if pg.enabled()
+            else {
+                i: row
+                for i, row in usable.items()
+                if i in keys and hits[i].memory_type == "procedural"
+            }
+        )
+        # The event read bounds and catches itself: it never fails the others.
+        code_states, source_states, flags, marks, fields = await asyncio.gather(
+            _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
+            _evidence_states(
+                guidance_source_states(input.org, eligible), usable, timeout_s, "source"
+            ),
+            guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
+            marking,
+            _evidence_states(
+                _procedure_fields([keys[i] for i in procedural], list(procedural.values())),
+                procedural,
+                timeout_s,
+                "procedure",
+            ),
+        )
+        event_flags = dict(zip(usable, flags, strict=True))
+        for i, row in procedural.items():
+            row["procedure_fields"] = fields.get(i, "")
+        return code_states, source_states, event_flags, marks
+    # A governed definition has no head read here and may be the only hit to mark.
+    return {}, {}, {}, await marking
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -355,26 +556,15 @@ async def attach_search_guidance(
         for i, hit in enumerate(hits)
         if _fact_row(hit) and is_shared_row(hit) and not hit.governed and doc_version(hit) > 0
     }
-    rows: dict[IdentityKey, dict[str, Any]] | None = None
-    shared: dict[tuple[str, str], dict[str, Any]] | None = None
-    if keys or shared_keys:
-        rows, shared = await asyncio.gather(
-            _read_heads(
-                guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
-            ),
-            _read_heads(
-                shared_guidance_heads(input.org, list(set(shared_keys.values()))),
-                timeout_s=timeout_s,
-                parked=parked,
-            ),
-        )
-    denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
-    denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
-    denied |= denied_memory | denied_shared
-    evidence.update(shared_evidence)
+    denied_heads, evidence, shared = await _head_evidence(
+        input, hits, keys, shared_keys, timeout_s=timeout_s, parked=parked
+    )
+    denied |= denied_heads
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
+    copies = {i: key for i, key in shared_keys.items() if i not in denied}
+    undecided_copies = await _undecided_copies(input, copies, shared, timeout_s)
     usable = {
         i: row
         for i, row in evidence.items()
@@ -384,37 +574,22 @@ async def attach_search_guidance(
         # Review is the head's: it applies only to the body this hit served.
         and (parked or _served_the_head(hits[i], row))
     }
-    code_states: dict[int, str] = {}
-    source_states: dict[int, str] = {}
-    event_flags: dict[int, EventFlag | None] = {}
-    # The version of the head that holds the body each hit served: what a definition's
-    # dispute mark compares with the claim it read.
-    served_versions = {i: int(row["version"]) for i, row in usable.items() if "version" in row}
-    marking = (
-        read_marks(input, hits, served_versions, timeout_s=timeout_s, reviewed_only=reviewed_only)
-        if input._dispute_mark
-        else _no_marks()
-    )
+    marking = _dispute_marks(input, hits, usable, timeout_s=timeout_s, reviewed_only=reviewed_only)
     # Never raises: an early exit leaves no failure unread.
     contradicted = asyncio.create_task(read_contradicted(input, timeout_s))
     trusting = asyncio.create_task(_hit_trust(input, hits, denied, timeout_s, parked=parked))
-    if usable:
-        eligible = list(usable.values())
-        # The event read bounds and catches itself: it never fails the others.
-        code_states, source_states, flags, marks = await asyncio.gather(
-            _evidence_states(guidance_code_states(input.org, eligible), usable, timeout_s, "code"),
-            _evidence_states(
-                guidance_source_states(input.org, eligible), usable, timeout_s, "source"
-            ),
-            guidance_event_flags(input.org, eligible, timeout_s=timeout_s),
-            marking,
+    # Whichever version a hit served: the protection holds the memory.
+    protecting = asyncio.create_task(
+        mark_protected(
+            input.org,
+            [(hits[i], row) for i, row in evidence.items() if i in keys],
+            timeout_s=timeout_s,
         )
-        event_flags = dict(zip(usable, flags, strict=True))
-    else:
-        # A governed definition has no head read here and may be the only hit to mark.
-        marks = await marking
-
-    trust = await trusting
+    )
+    code_states, source_states, event_flags, marks = await _guidance_states(
+        input, hits, keys, usable, marking, timeout_s=timeout_s
+    )
+    trust, _ = await asyncio.gather(trusting, protecting)
     kept = []
     for i, hit in enumerate(hits):
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
@@ -423,7 +598,10 @@ async def attach_search_guidance(
             hit_trust = trust.get(i)
             apply_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
-            attach_stage(hit, row)
+            # The stage is the row's, whatever passage of it the hit shows.
+            attach_stage(hit, evidence.get(i, row))
+            if i in undecided_copies:
+                hit.stage = "undecided"
             hit.event = event_flags.get(i)
             hit.use_guidance = guidance_for_row(
                 row,
@@ -437,13 +615,7 @@ async def attach_search_guidance(
                 discussion=facts_of(hit_trust),
             )
             if parked:
-                # Link state can change while the served memory revision stays the same.
-                hit.code_state = worst([hit.use_guidance.freshness.code])
-                # the commit the first page cached may not be the one that state rests on now
-                hit.code_changed_since = ""
-                hit.code_moved = []
-                if unlinked(hit):  # no link state, which the rewrite left blank
-                    hit.code_state = UNLINKED
+                _relink_parked(hit, hit.use_guidance)
         kept.append(hit)
     apply_marks(hits, marks)
     apply_user_contradicted(kept, await contradicted, input.namespace)

@@ -298,15 +298,18 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     from server.transport.mcp_descriptions import (
         coding_search_description,
         every_tag_to_document_search,
+        without_facet_counts,
     )
 
     core_s = next(d for d in synthetic_descriptors("core") if d["name"] == "loom_search")
     coding_s = next(d for d in synthetic_descriptors("coding") if d["name"] == "loom_search")
     # Its schema leaves out `tags_every`, so it sends documents carrying every tag to
-    # knowledge.search.
-    assert coding_s["description"] == every_tag_to_document_search(
-        coding_search_description(core_s["description"])
+    # knowledge.search, and `facet_counts`, so the sentence on the counts goes.
+    assert coding_s["description"] == without_facet_counts(
+        every_tag_to_document_search(coding_search_description(core_s["description"]))
     )
+    assert "facet_counts" in core_s["description"]
+    assert "facet_counts" not in coding_s["description"]
     assert (
         "profile, knowledge, past conversations and readable issues and pull requests"
         in coding_s["description"]
@@ -320,8 +323,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     ):
         assert must in coding_s["description"], must
     # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options, the live deadline, the reply shaping and the linked items, which the
-    # coding listing does not list.
+    # section options, the live deadline, the reply shaping, the linked items and the facet
+    # options, which the coding listing does not list.
     unlisted = (
         "since",
         "until",
@@ -334,6 +337,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "fields",
         "format",
         "expand",
+        "facets",
+        "facet_counts",
     )
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()
@@ -638,7 +643,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:
@@ -776,7 +781,7 @@ def _stubbed_mcp(
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:

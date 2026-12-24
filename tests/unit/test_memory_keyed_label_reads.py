@@ -33,7 +33,6 @@ from server.memory.store import Identity, conflict_candidates, dedup, history, p
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import reads as memory_reads
 from server.memory.store.rows import _hydrate, version_over
-from server.memory.store.sql import with_label
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
@@ -404,7 +403,7 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     from server.memory.app.dedup import handle_memory_dedup_list
 
     readable = "00000000-0000-0000-0000-000000000002"
-    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1))
+    dup = ("00000000-0000-0000-0000-000000000003", "k", "bot", datetime(2026, 1, 1), 1)
     clusters = [
         dedup.DuplicateCluster(canonical_id=canonical, dup_count=1, dups=(dup,))
         for canonical in (MID, readable)
@@ -413,29 +412,31 @@ async def test_a_duplicate_names_no_canonical_the_scope_hides(
     async def found(*_a: Any, **_k: Any) -> list[dedup.DuplicateCluster]:
         return clusters
 
-    async def canonical_row(org: str, ns: str, mid: str, **_: Any) -> Any:
-        return dedup.CanonicalRef(memory_key="canon", agent="bot") if mid == readable else None
-
     ch = RecordingCH().on("GROUP BY namespace, memory_id", [{"mid": readable}])
+    ch.on(
+        "LIMIT 1 BY memory_id",
+        [{"mid": readable, "memory_key": "canon", "agent": "bot", "version": 1}],
+    )
     monkeypatch.setattr(memory_repo, "find_duplicate_clusters", found)
-    monkeypatch.setattr(memory_repo, "get_canonical_row", canonical_row)
     monkeypatch.setattr(ch_module, "get_client", lambda: ch)
     out = await handle_memory_dedup_list(MemoryDedupListInput(org=ORG, namespace=NS))
     assert [(c.canonical_id, c.canonical_key, c.dup_count) for c in out.clusters] == [
         ("", "", 1),
         (readable, "canon", 1),
     ]
-    (statement,) = ch.calls
+    assert not any(c.bulk_revision for c in out.clusters)
+    statement, refs = ch.calls
     assert TESTS in statement.sql and statement.params["ids"] == [MID, readable]
+    assert TESTS in refs.sql and refs.params["ids"] == [readable]
 
 
 def test_every_peer_statement_carries_the_condition_where_versions_are_resolved() -> None:
     """Fails when a conflict check's statement keeps a namespace term of its own, or tests
     a removal in a PREWHERE."""
     params: dict[str, Any] = {}
-    stage_a = with_label(conflict_candidates._peer_candidates_sql(32), HIDING, params)
-    stage_b = with_label(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
-    pinned = with_label(conflict_candidates.pinned_peers_sql(), HIDING, params)
+    stage_a = label_scope.fill(conflict_candidates._peer_candidates_sql(32), HIDING, params)
+    stage_b = label_scope.fill(conflict_candidates._PEER_ROWS_SQL, HIDING, params)
+    pinned = label_scope.fill(conflict_candidates.pinned_peers_sql(), HIDING, params)
     for sql in (stage_a, stage_b, pinned):
         assert "/*" not in sql and "{ns:String}" not in sql
     assert TESTS in stage_a
@@ -1059,7 +1060,7 @@ async def test_a_plain_scope_selects_no_label_column() -> None:
             memory_reads._STATUSES_SQL,
             memory_reads._LIVE_VERSIONS_SQL,
         ):
-            rendered = with_label(sql, label, {})
+            rendered = label_scope.fill(sql, label, {})
             assert ("argMax(reach_removed" in rendered) is selected
             assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
         for scope in (label, replace(label, targets=None)):

@@ -32,6 +32,7 @@ from server.erasure.store import (
 from server.erasure.store.speaker_items import After, Item
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.knowledge.app import (
+    discussion_reads,
     document_removals,
     legal_holds,
     mirrors,
@@ -47,7 +48,8 @@ from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
-from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
+from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
+from server.memory.store import decision_sources
 
 ORG = "o"
 NS = "eng"
@@ -267,6 +269,32 @@ def decision(key: str, uri: str, *, ns: str = NS, naming: bool = False) -> Found
     )
 
 
+def mined_edge(
+    f: FoundDecision, doc_ns: str, uri: str, revision: int, turn: int, text: str = SHIP
+) -> LineageEdge:
+    """The served edge of a decision mined from revision `revision` of `uri`, its one
+    quote, `text`, located in turn `turn` there."""
+    return LineageEdge(
+        org=ORG,
+        key=f.key,
+        doc_namespace=doc_ns,
+        source_uri=uri,
+        memory_id=f.memory_id,
+        section="",
+        doc_revision=revision,
+        origin="meeting",
+        item_type="meeting_transcript",
+        item_time=WHEN,
+        quotes=(Quote(text, turn, "", None, None, None, ""),),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+    )
+
+
 @dataclass
 class World:
     live: dict[tuple[str, str], LoadedDoc] = field(default_factory=dict)
@@ -274,7 +302,12 @@ class World:
     holds: dict[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
     # address -> what find_decisions answers for that document
     quoting: dict[str, list[FoundDecision]] = field(default_factory=dict)
-    late: dict[str, list[MemoryKey]] = field(default_factory=dict)
+    # (namespace, address) -> the decisions mined from a revision of it, each with that
+    # revision and the turn its quote was said in there: find_decisions answers one when
+    # the person's turns it is given at that revision hold the turn.
+    mined: dict[tuple[str, str], list[tuple[FoundDecision, int, int]]] = field(default_factory=dict)
+    # namespace -> the edges mined late there: (decision key, source_uri, doc_revision)
+    late: dict[str, list[tuple[MemoryKey, str, int]]] = field(default_factory=dict)
     # the store's clock, which stamps an edge's changed_at, and the cut late_edges read
     edge_now: datetime = WHEN
     late_since: list[datetime] = field(default_factory=list)
@@ -287,7 +320,10 @@ class World:
     entries: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     active_counts: dict[str, int] = field(default_factory=dict)
     below: dict[tuple[str, str], int] = field(default_factory=dict)  # rows under each head
-    privacy: set[tuple[str, str]] = field(default_factory=set)  # removal records written
+    # The erasure's removal record of each address (one per erasure and address, as
+    # `removal_id_for` keys it): the doc_id of the head it removed, a later removal there
+    # writing over it.
+    privacy: dict[tuple[str, str], str] = field(default_factory=dict)
     items: list[tuple[str, str, str, str]] = field(default_factory=list)  # each insert's rows
     # loom.speaker_erasure_items, both stores as one: (erasure or preview id, kind,
     # namespace, key) -> value, a later write of an item replacing the earlier
@@ -312,6 +348,10 @@ class World:
     # The text each address still holds below its head (or with no head at all), which a
     # rewrite adds the replaced head's to and a purge clears.
     copies: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    # The versions each address stores below its head (or with no head at all), maps
+    # included, which S6a reads with the heads: a rewrite adds the replaced head and a
+    # purge clears them (`below_head` sets one with its copy).
+    versions: dict[tuple[str, str], list[LoadedDoc]] = field(default_factory=dict)
     # Each namespace's live mirror, as the preview's mirror lines name them.
     live_mirrors: dict[str, str] = field(default_factory=dict)
     # The person's code-host logins the code rows name, the namespaces whose history names
@@ -329,6 +369,21 @@ class World:
 
     def head(self, uri: str, ns: str = NS) -> LoadedDoc:
         return self.live[(ns, uri)]
+
+    def below_head(self, *docs: LoadedDoc) -> None:
+        """`docs` stored below their address's head: each a version S6a reads by its map,
+        its text a copy, and a row `version_residue` counts."""
+        for d in docs:
+            at = (d.row.namespace, d.source_uri)
+            self.versions.setdefault(at, []).append(d)
+            self.copies.setdefault(at, []).append(d.text)
+            self.below[at] = self.below.get(at, 0) + 1
+
+    def forget_below(self, ns: str, uri: str) -> None:
+        """A purge of every row below the address's head."""
+        self.below[(ns, uri)] = 0
+        self.copies.pop((ns, uri), None)
+        self.versions.pop((ns, uri), None)
 
     def recorded(self, kind: str, ns: str | None = None) -> dict[str, dict[str, Any]]:
         """key -> value of the items of `kind` the saga recorded (in `ns`)."""
@@ -497,6 +552,22 @@ class World:
             found = matched(ns, person, deleted)
             return sorted(u for u, basis in found.items() if basis in wanted and u > after)[:limit]
 
+        async def named_in_any_version(
+            org: str, ns: str, person: sm.HashedPerson, *, limit: int, after: str = ""
+        ) -> list[str]:
+            w.calls.append(f"named_in_any_version:{ns}")
+            stored = [*w.live.items(), *w.gone.items()]
+            stored += [(at, d) for at, below in w.versions.items() for d in below]
+            strong = ("email", "uid", "slack_id")
+            found = {
+                u
+                for (n, u), d in stored
+                if n == ns
+                and u > after
+                and sm.match_turn_map(person, d.turn_map, d.text, selected=None).basis in strong
+            }
+            return sorted(found)[:limit]
+
         async def no_list(*a: Any, **kw: Any) -> list[Any]:
             return []
 
@@ -543,15 +614,27 @@ class World:
                 }
             )
             w.live[(ns, uri)] = dataclasses.replace(d, row=row, text=r.text, turn_map=r.turn_map)
-            w.below[(ns, uri)] = w.below.get((ns, uri), 0) + 1
-            w.copies.setdefault((ns, uri), []).append(d.text)
+            w.below_head(d)
             w.rewritten.append(uri)
             return Rewritten(
                 True, False, revision, r.turns_removed, r.participants_removed, r.retitled
             )
 
+        def head_of(ns: str, uri: str) -> LoadedDoc | None:
+            """The address's head, a deleted one included, as `head_facts` reads it."""
+            return w.live[(ns, uri)] if (ns, uri) in w.live else w.gone.get((ns, uri))
+
         async def version_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, int]:
-            return {u: w.live[(ns, u)].row.revision for u in uris if (ns, u) in w.live}
+            return {u: d.row.revision for u in uris if (d := head_of(ns, u)) is not None}
+
+        async def version_head_ids(
+            org: str, ns: str, uris: Sequence[str]
+        ) -> dict[str, speaker_documents.VersionHead]:
+            return {
+                u: speaker_documents.VersionHead(d.row.revision, d.row.doc_id)
+                for u in uris
+                if (d := head_of(ns, u)) is not None
+            }
 
         async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[str, int]:
             n = sum(w.below.get((ns, u), 0) for u in below)
@@ -562,15 +645,13 @@ class World:
         ) -> PurgeResult:
             w.calls.append("purge_below:" + ",".join(sorted(below)))
             for u in below:
-                w.below[(ns, u)] = 0
-                w.copies.pop((ns, u), None)
+                w.forget_below(ns, u)
             return PurgeResult(done=sorted(below), left=[], statements=1)
 
         async def purge_headless(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
             w.calls.append("purge_headless:" + ",".join(sorted(uris)))
             for u in uris:
-                w.below[(ns, u)] = 0
-                w.copies.pop((ns, u), None)
+                w.forget_below(ns, u)
             return PurgeResult(done=sorted(uris), left=[], statements=1)
 
         async def retained_copies(
@@ -608,30 +689,57 @@ class World:
             return migration <= w.fleet_runs
 
         async def remove_deleted(
-            org: str, ns: str, uris: Sequence[str], **kw: Any
+            org: str, ns: str, docs: Mapping[str, str], **kw: Any
         ) -> document_removals.RemoveResult:
-            w.calls.append("remove_deleted:" + ",".join(uris))
-            removed = [u for u in uris if u not in w.deferred]
-            w.privacy.update((ns, u) for u in removed)
-            return document_removals.RemoveResult(
-                removed=removed, deferred=[u for u in uris if u in w.deferred]
-            )
+            # As `privacy_remove` with `expected`: an address whose head is another
+            # document than the one named is left in `moved`; else the record names the
+            # head, and a live head (one restored) is tombstoned; an address with no row
+            # gets no record.
+            w.calls.append("remove_deleted:" + ",".join(sorted(docs)))
+            out = document_removals.RemoveResult()
+            for u, doc_id in sorted(docs.items()):
+                d = head_of(ns, u)
+                if d is not None and d.row.doc_id != doc_id:
+                    out.moved.append(u)
+                elif u in w.deferred:
+                    out.deferred.append(u)
+                elif d is not None:
+                    w.privacy[(ns, u)] = d.row.doc_id
+                    if (ns, u) in w.live:
+                        w.gone[(ns, u)] = w.live.pop((ns, u))
+                    out.removed.append(u)
+            return out
+
+        async def unrecorded_removals(org: str, ns: str, docs: Mapping[str, str]) -> set[str]:
+            return {u for u, doc_id in docs.items() if w.privacy.get((ns, u)) != doc_id}
 
         async def purge_deleted(
             org: str, ns: str, docs: Mapping[str, str], **kw: Any
         ) -> PurgeResult:
+            # A record of the doc_id asked for, as `privacy_removal` finds one: one naming
+            # another document removed another, and the address is left.
             w.calls.append("purge_deleted:" + ",".join(sorted(docs)))
-            done = sorted(u for u in docs if (ns, u) in w.privacy)
+            done = sorted(u for u, doc_id in docs.items() if w.privacy.get((ns, u)) == doc_id)
             for u in done:
-                w.gone.pop((ns, u), None)
-                w.copies.pop((ns, u), None)
+                if (ns, u) in w.gone and w.gone[(ns, u)].row.doc_id == docs[u]:
+                    del w.gone[(ns, u)]
+                w.forget_below(ns, u)
             return PurgeResult(done=done, left=sorted(set(docs) - set(done)), statements=1)
 
         async def deleted_residue(org: str, ns: str, docs: Mapping[str, str]) -> dict[str, int]:
             out: dict[str, int] = {}
-            if missing := sum(1 for u in docs if (ns, u) not in w.privacy):
+            if missing := sum(1 for u, doc_id in docs.items() if w.privacy.get((ns, u)) != doc_id):
                 out["loom.documents"] = missing
-            if left := sum(1 for u in docs if (ns, u) in w.privacy and (ns, u) in w.gone):
+            # The removed document's rows only, by its doc_id: a document written at the
+            # address since is a write after the removal.
+            left = sum(
+                1
+                for u, doc_id in docs.items()
+                if w.privacy.get((ns, u)) == doc_id
+                and (ns, u) in w.gone
+                and w.gone[(ns, u)].row.doc_id == doc_id
+            )
+            if left:
                 out["versions:loom.documents"] = left
             return out
 
@@ -647,9 +755,54 @@ class World:
             return {u: w.holds[(ns, u)] for u in uris if (ns, u) in w.holds}
 
         async def find_decisions(org: str, ns: str, runs: Mapping[str, Any], **kw: Any) -> Any:
+            """As the real one judges a quote by the person's turn at the revision its edge
+            cites, over the edges given, or read when none are."""
             w.calls.append("find_decisions")
             out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
+            turns = kw["person_turn_ids"]
+            edges = kw.get("edges")
+            if edges is None:
+                edges = await speaker_decisions.served_edges(org, ns, sorted(runs))
+            by_key = {f.key: f for at, mined in w.mined.items() for f, _r, _t in mined}
+            out += [
+                by_key[e.key]
+                for e in edges
+                if e.source_uri in runs
+                and any(
+                    q.turn_id in turns.get((e.source_uri, e.doc_revision), ()) for q in e.quotes
+                )
+            ]
             return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+
+        def said(ns: str, uri: str, revision: int, turn: int) -> str:
+            """The words of turn `turn` in the stored revision `revision` of `uri`."""
+            for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                if d is not None and d.row.revision == revision:
+                    for t in d.turn_map.turns:
+                        if t.turn_id == turn:
+                            return sm.turn_body(d.text, t)
+            return SHIP
+
+        async def edges_of_documents(
+            org: str, doc_namespace: str, uris: Sequence[str], **kw: Any
+        ) -> list[LineageEdge]:
+            w.calls.append(f"edges:{doc_namespace}:{','.join(sorted(set(uris)))}")
+            return [
+                mined_edge(f, doc_namespace, u, rev, turn, said(doc_namespace, u, rev, turn))
+                for u in sorted(set(uris))
+                for f, rev, turn in w.mined.get((doc_namespace, u), [])
+            ]
+
+        async def turn_maps(
+            org: str, ns: str, pairs: Sequence[tuple[str, int]]
+        ) -> dict[tuple[str, int], TurnMap]:
+            w.calls.append("turn_maps:" + ",".join(f"{u}@{r}" for u, r in pairs))
+            out: dict[tuple[str, int], TurnMap] = {}
+            for uri, rev in pairs:
+                for d in (*w.versions.get((ns, uri), ()), head_of(ns, uri)):
+                    if d is not None and d.row.revision == rev:
+                        out[(uri, rev)] = d.turn_map
+            return out
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
@@ -657,12 +810,24 @@ class World:
             # Every head goes, confirmed or not, so no later find_decisions finds one.
             for uri, found in w.quoting.items():
                 w.quoting[uri] = [f for f in found if f.key not in keys]
+            for at, mined in w.mined.items():
+                w.mined[at] = [m for m in mined if m[0].key not in keys]
             w.stored_keys -= set(keys) - w.unconfirmed
             return sorted(set(keys) & w.unconfirmed)
 
-        async def late_edges(org: str, ns: str, revisions: Any, since: Any) -> list[MemoryKey]:
+        async def late_edges(
+            org: str, ns: str, revisions: Mapping[str, int], since: Any
+        ) -> list[MemoryKey]:
+            """As production reads them: an edge from a document of `revisions` at or below
+            the revision recorded there."""
             w.late_since.append(since)
-            return list(w.late.get(ns, []))
+            return sorted(
+                {
+                    k
+                    for k, uri, rev in w.late.get(ns, [])
+                    if uri in revisions and rev <= revisions[uri]
+                }
+            )
 
         async def edge_clock() -> datetime:
             return w.edge_now
@@ -766,21 +931,26 @@ class World:
         monkeypatch.setattr(speaker_documents, "running_turns", nothing)
         monkeypatch.setattr(speaker_documents, "wait_turns_end", wait_turns_end)
         monkeypatch.setattr(speaker_documents, "matching_by_hash", matching_by_hash)
+        monkeypatch.setattr(speaker_documents, "named_in_any_version", named_in_any_version)
         monkeypatch.setattr(speaker_documents, "owed_heads", no_list)
         monkeypatch.setattr(speaker_documents, "pending_uris", no_list)
         monkeypatch.setattr(speaker_documents, "load_current", load_current)
         monkeypatch.setattr(speaker_documents, "load_deleted", load_deleted)
         monkeypatch.setattr(speaker_documents, "rewrite_document", rewrite_document)
         monkeypatch.setattr(speaker_documents, "version_heads", version_heads)
+        monkeypatch.setattr(speaker_documents, "version_head_ids", version_head_ids)
         monkeypatch.setattr(speaker_documents, "version_residue", version_residue)
         monkeypatch.setattr(speaker_documents, "purge_older_versions", purge_older_versions)
         monkeypatch.setattr(speaker_documents, "remove_deleted", remove_deleted)
+        monkeypatch.setattr(speaker_documents, "unrecorded_removals", unrecorded_removals)
         monkeypatch.setattr(speaker_documents, "purge_deleted", purge_deleted)
         monkeypatch.setattr(speaker_documents, "deleted_residue", deleted_residue)
         monkeypatch.setattr(speaker_documents, "head_titles", head_titles)
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+        monkeypatch.setattr(decision_sources, "edges_of_documents", edges_of_documents)
+        monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)
@@ -791,3 +961,24 @@ class World:
         monkeypatch.setattr(source_rules, "retitle_document_notes", retitle_document_notes)
         monkeypatch.setattr(speaker_saga, "_drop_answer_caches", drop_caches)
         return w
+
+
+def written_at_removal(
+    w: World, monkeypatch: pytest.MonkeyPatch, doc: LoadedDoc, *, deleted: bool = False
+) -> None:
+    """`doc` written at its address once, live or deleted, after a step read the head
+    there and before its removal reads the head again (`remove_deleted`, whichever fake is
+    installed): the deleted document there becomes a version below the new head."""
+    removal = speaker_documents.remove_deleted
+    pending = [doc]
+
+    async def remove_deleted(org: str, ns: str, docs: Any, **kw: Any) -> Any:
+        for d in pending:
+            at = (d.row.namespace, d.source_uri)
+            if at in w.gone:
+                w.below_head(w.gone.pop(at))
+            w.add(d, deleted=deleted)
+        pending.clear()
+        return await removal(org, ns, docs, **kw)
+
+    monkeypatch.setattr(speaker_documents, "remove_deleted", remove_deleted)

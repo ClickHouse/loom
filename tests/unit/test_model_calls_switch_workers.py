@@ -383,7 +383,7 @@ def test_an_org_switched_off_mid_observe_extract_leaves_its_observations_to_dist
     monkeypatch.setattr(memory_repo, "build_memory_version_row", lambda o, **_k: o)
     monkeypatch.setattr(memory_repo, "insert_memory_versions", insert)
     session = {"org": "acme", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "s"}
-    obs = SimpleNamespace(
+    obs = memory_repo.MemoryRow.model_construct(
         value={"narrative": "ran the tests"}, sensitivity="", tags=[], valid_at=None
     )
     switch_off()

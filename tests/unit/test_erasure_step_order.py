@@ -130,9 +130,28 @@ _SPELLINGS_REBUILD = (
 )
 # The postings of the chunks: term rows, then chunk rows, lightweight.
 _CHUNK_TERMS = ("chunk_terms.erase", ((L, "loom.chunk_terms"), (L, "loom.chunk_terms")))
-_CHUNK_IVF = ("chunk_ivf.delete", ((L, "loom.chunk_ivf"),))
-# A user's copy rows go after every centroid of the namespaces that hold them.
-_CHUNK_IVF_USER = ("chunk_ivf.delete", ((L, "loom.vector_centroids"), (L, "loom.chunk_ivf")))
+# The copy rows of the chunks, each namespace's under its clusters lease, taken first and
+# released last. The stub's copy holds no cluster to re-centre and no generation of
+# centroids, so no centroid delete is sent.
+_CHUNK_IVF_USER = (
+    "chunk_ivf.recentre",
+    (("OTHER", "INSERT"), (L, "loom.chunk_ivf"), (D, "loom._migration_lock")),
+)
+
+
+def _chunk_ivf_ns(namespaces: int = 1) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """A namespace's copy rows, then its `generation` and `maintenance` rows cleared,
+    under its clusters lease, one namespace after another."""
+    one = (
+        ("OTHER", "INSERT"),
+        (L, "loom.chunk_ivf"),
+        ("OTHER", "INSERT"),
+        ("OTHER", "INSERT"),
+        (D, "loom._migration_lock"),
+    )
+    return ("chunk_ivf.recentre", one * namespaces)
+
+
 USER_BACKENDS = ["langfuse.delete_user", "clickstack.delete_user"]
 NS_BACKENDS = [
     "langfuse.delete_namespace",
@@ -202,19 +221,25 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
 # The tables derived from one item, each owner-keyed table after the one holding its rows
-# in another order, lightweight; a user's rows by whole key, every version.
+# in another order, lightweight; a user's rows by whole key, every version. A link's
+# target check goes after the link, and a namespace's check cursors after its rows.
 _LINK_TABLES = (
     (L, "loom.item_link_ends"),
     (L, "loom.item_links"),
+    (L, "loom.link_target_checks"),
     (L, "loom.address_aliases"),
     (L, "loom.address_alias_owners"),
 )
 _FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
-_ITEM_LINKS = (
-    ("item_links.delete", _LINK_TABLES),
+_ITEM_FACETS = (
     ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
     ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
 )
+_ITEM_LINKS_NS = (
+    ("item_links.delete", (*_LINK_TABLES, (L, "loom.code_index_state"))),
+    *_ITEM_FACETS,
+)
+_ITEM_LINKS_USER = (("item_links.delete", _LINK_TABLES), *_ITEM_FACETS)
 # The archive import decisions naming the user rewritten without the name, then their older
 # versions deleted; a namespace's jobs and decisions whole.
 _ARCHIVE_IMPORTS_USER = (
@@ -272,6 +297,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("entity_records.delete", ((D, "loom.entity_records"),)),
+    ("entity_pairs.delete", ((D, "loom.entity_pairs"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -290,6 +316,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_suggestion_rejections"),
         ),
     ),
+    ("change_requests.delete", ((D, "loom.memory_change_requests"),)),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"),)),
     (
         "source_links.tombstone",
@@ -345,7 +372,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _TERM_AGGREGATES,
     ("chunks.supersede", ((L, "loom.chunks"),)),
     _CHUNK_TERMS,
-    _CHUNK_IVF,
+    _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_VECTORS_NS,
@@ -368,7 +395,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
-    *_ITEM_LINKS,
+    *_ITEM_LINKS_NS,
     # The namespaces' label sets and removal entries, then the named ones' label settings.
     (
         "label_state.delete",
@@ -406,6 +433,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
     ("search_trace_log.delete", ((D, "loom.search_trace_log"),)),
     (
@@ -571,6 +599,10 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.memory_suggestion_rejections"),
         ),
     ),
+    (
+        "change_requests.delete",
+        ((D, "loom.memory_change_requests"), (U, "loom.memory_change_requests")),
+    ),
     ("memory_chunks.tombstone", ((L, "loom.memory_chunks"), (L, "loom.memory_chunks"))),
     (
         "source_links.tombstone",
@@ -689,7 +721,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
-    *_ITEM_LINKS,
+    *_ITEM_LINKS_USER,
     _ARCHIVE_IMPORTS_USER,
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
@@ -736,6 +768,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
+    ("entity.erase_person", (("OTHER", "INSERT"), (D, "loom.entity_pairs"))),
     (
         "tasks.person_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),
@@ -780,6 +813,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.read_receipts_private"),
         ),
     ),
+    ("run_reads.delete", ((L, "loom.run_reads"),)),
     (
         "code_search_trace.delete",
         (
@@ -867,12 +901,15 @@ def _claims(
     trace: list[tuple[str, tuple[tuple[str, str], ...]]], namespaces: int
 ) -> list[tuple[str, tuple[tuple[str, str], ...]]]:
     """`trace` with the usage events' delete under one claim per erased namespace, the
-    legal holds' marks under one lease per erased namespace, and the catalogue lines'
-    delete under one index lease per erased namespace, after the source stats'."""
+    legal holds' marks and the copy rows' delete under one lease per erased namespace,
+    and the catalogue lines' delete under one index lease per erased namespace, after
+    the source stats'."""
     step = "memory_usage_events.delete"
     usage = _usage_events(step, (D, "loom.memory_usage_events"), namespaces)
     holds = _release_erased(namespaces)
-    out = [usage if name == step else holds if name == holds[0] else (name, w) for name, w in trace]
+    ivf = _chunk_ivf_ns(namespaces)
+    by_name = {step: usage, holds[0]: holds, ivf[0]: ivf}
+    out = [by_name.get(name, (name, w)) for name, w in trace]
     stats = next(i for i, (name, _) in enumerate(out) if name == "knowledge_source_stats.delete")
     out.insert(stats + 1, _catalog_index(namespaces))
     return out

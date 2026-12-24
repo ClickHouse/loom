@@ -39,7 +39,7 @@ from server.knowledge.domain.live_chunks import (
 from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.domain.section_value import is_noise
 from server.knowledge.domain.sources import json_object
-from server.knowledge.store import chunk_terms
+from server.knowledge.store import chunk_terms, vector_recentre
 from server.settings import settings
 
 # Liveness for a statement of this module, which reads the one namespace it binds as
@@ -572,13 +572,15 @@ async def first_written_s(
 
 @dataclass(frozen=True)
 class RevisionChunk:
-    """A served chunk's hidden-text columns, and its text when asked for."""
+    """A served chunk's hidden-text columns, its text when asked for, and whether it
+    holds an exact key."""
 
     chunk_idx: int
     reason: str
     passage: str
     hidden: int
     content: str = ""
+    keyed: bool = False
 
 
 @dataclass(frozen=True)
@@ -607,7 +609,8 @@ async def revision_chunks(
     text = ", content" if content else ""
     rows = await ch.query_all(
         "SELECT chunk_idx, toString(hidden_reason) AS reason, hidden_passage AS passage,"
-        f" hidden{text} FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        f" hidden, notEmpty(keys) AS keyed{text} FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
         f" AND source_uri = {{uri:String}} AND {SERVED_SQL}"
         " ORDER BY chunk_idx, doc_version DESC LIMIT 1 BY chunk_idx LIMIT {cap:UInt32}",
         params={
@@ -626,6 +629,7 @@ async def revision_chunks(
             str(r["passage"]),
             int(r["hidden"]),
             str(r.get("content", "")),
+            bool(r["keyed"]),
         )
         for r in rows
     ]
@@ -919,23 +923,54 @@ async def live_versions_by_uri(
 ) -> dict[str, set[int]]:
     """The versions of each source that hold live chunks under `embedding_model`, in one
     query; a source with none is absent."""
+    found = await _of_live_chunks(
+        "groupUniqArray(doc_version)", org, namespace, source_uris, embedding_model, ch
+    )
+    return {uri: {int(v) for v in versions} for uri, versions in found.items()}
+
+
+async def live_keys_by_uri(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    embedding_model: str,
+    ch: _CHClient | None = None,
+) -> dict[str, frozenset[str]]:
+    """The exact keys each source's live chunks under `embedding_model` hold, in one
+    query that reads keys and no text; a source with no live chunk is absent."""
+    found = await _of_live_chunks(
+        "groupUniqArrayArray(keys)", org, namespace, source_uris, embedding_model, ch
+    )
+    return {uri: frozenset(str(k) for k in keys) for uri, keys in found.items()}
+
+
+async def _of_live_chunks(
+    aggregate: str,
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    embedding_model: str,
+    ch: _CHClient | None,
+) -> dict[str, list[Any]]:
+    """`aggregate`, a constant of this module's callers, over each source's live chunks
+    under `embedding_model`, in one query; a source with none is absent."""
     if not source_uris:
         return {}
-    ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT source_uri, groupUniqArray(doc_version) AS versions FROM loom.chunks"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, {aggregate} AS found FROM loom.chunks"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)} AND embedding_model = {em:String}"
         f" AND {_LIVE_OF_MODEL_SQL} GROUP BY source_uri LIMIT {{n:UInt32}}",
         params={
             "org": org,
             "ns": namespace,
-            "uris": source_uris,
+            "uris": list(source_uris),
             "em": embedding_model,
             "n": len(source_uris),
         },
     )
-    return {str(r["source_uri"]): {int(v) for v in r["versions"]} for r in rows}
+    return {str(r["source_uri"]): list(r["found"]) for r in rows}
 
 
 async def live_inputs(
@@ -977,10 +1012,8 @@ async def live_inputs(
 # The rows of the (source, version) pairs `{rows}` binds, in one namespace, of any model,
 # in each table a version's chunk rows leave: `loom.chunks`, then the coded copy of their
 # vectors. The retired-version purge names the model too (`retired_purge._OF_VERSIONS`).
-_OF_DOC_VERSIONS = (
-    "WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND (source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))}"
-)
+_DOC_VERSIONS = "(source_uri, doc_version) IN {rows:Array(Tuple(String, UInt64))}"
+_OF_DOC_VERSIONS = f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {_DOC_VERSIONS}"
 
 
 async def delete_versions(
@@ -992,21 +1025,30 @@ async def delete_versions(
 ) -> None:
     """Delete the chunk rows of these (source, version) pairs: a write's own chunks of a
     document an erasure removed since it was read, so its text and author do not outlive
-    the erasure as retired rows. The copies of their vectors (`loom.chunk_ivf`) and their
-    postings (`chunk_terms.delete_versions`) follow them."""
+    the erasure as retired rows. The copies of their vectors (`loom.chunk_ivf`), with the
+    clusters that hold one recorded for a re-centre (`vector_recentre.delete_recorded`),
+    and their postings (`chunk_terms.delete_versions`) follow them."""
     if not versions:
         return
-    ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "rows": [(u, int(v)) for u, v in versions]}
-    await ch.execute(
+    client = ch or _default_client()
+    rows = {"rows": [(u, int(v)) for u, v in versions]}
+    params = {"org": org, "ns": namespace, **rows}
+    await client.execute(
         f"DELETE FROM loom.chunks {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
         params=params,
     )
-    await ch.execute(
-        f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
-        params=params,
+    await vector_recentre.delete_recorded(
+        org,
+        namespace,
+        lambda: client.execute(
+            f"DELETE FROM loom.chunk_ivf {_OF_DOC_VERSIONS} SETTINGS lightweight_deletes_sync = 2",
+            params=params,
+        ),
+        where=_DOC_VERSIONS,
+        params=rows,
+        ch=client,
     )
-    await chunk_terms.delete_versions(org, namespace, versions, ch=ch)
+    await chunk_terms.delete_versions(org, namespace, versions, ch=client)
 
 
 async def retire_versions(

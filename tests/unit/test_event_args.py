@@ -914,3 +914,24 @@ def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
     sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
     out = project_args({"query": "export owner", "live_sources": sources}, None)
     assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)
+
+
+def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
+    args = project_args(
+        {"query": "q", "facet_counts": ["component", "severity"],
+         "facets": {"assignee": "a@example.com"}},
+        None,
+    )  # fmt: skip
+    assert args["facet_counts"] == "component,severity"
+    assert "facets" not in args and "a@example.com" not in json.dumps(args)
+    answer = {
+        "facet_counts": {
+            "component": {
+                "values": [{"value": "billing", "count": 3}],
+                "other_count": 0,
+                "missing": 1,
+            }
+        }
+    }
+    out = project_result(answer, op_name="knowledge.search")
+    assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)

@@ -28,7 +28,7 @@ from server.knowledge.app.item_links_read import (
     authority_terms,
     node_links,
 )
-from server.knowledge.domain.addresses import key
+from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
     LinkPosition,
     RowPosition,
@@ -229,10 +229,13 @@ def test_authority_terms_one_rule() -> None:
         t = authority_terms(scope, authority)  # type: ignore[arg-type]
         return t.where, t.served, dict(t.params)
 
-    assert terms(None, "all") == ("", "if(0, 'lead', toString(authority))", {})
-    assert terms(None, "strong")[0] == "authority = 'strong' AND NOT (0)"
     every = terms(EVERY_EXTRACTOR, "strong")
     assert every[0] == "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))"
+    assert terms(EVERY_EXTRACTOR, "all") == (
+        "",
+        "if(startsWith(asserter, 'extractor:'), 'lead', toString(authority))",
+        {},
+    )
     only = terms(StrongOnly(frozenset({("pub", "extractor:s/r@2")})), "all")
     assert only[0] == ""
     assert "{strong:Array(Tuple(String, String))}" in only[1]
@@ -276,7 +279,31 @@ async def links_of(
 ) -> item_links_read.NodeLinks:
     """`seed`'s strong links as `node_links` reads them, under the hub degree set now."""
     terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
-    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub))[seed]
+    return (await node_links(scope, [seed], [], terms, want, hub_degree=hub, skip=()))[seed]
+
+
+async def test_stored_ends_are_kept_as_stored_and_every_owner_is_checked(
+    world: LinkWorld,
+) -> None:
+    """Fails when a read of stored ends drops a link whose other end no stored item holds,
+    or keeps one whose owner the reader cannot read: it checks the owners alone and
+    leaves each other end for its caller to check."""
+    pr = "https://code.example.com/acme/app/pull/7"  # no stored item holds it
+    world.doc("docs/owner.md", ns="restricted")
+    world.link(SEED, SEED, pr)
+    world.link("docs/owner.md", SEED, "docs/open.md", ns="restricted")
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms, hub = authority_terms(scope, "strong"), settings.knowledge_links_hub_degree
+    seed = item_links_read.SeedRef("", "", SEED, "pub", (key(ORG, SEED),))
+
+    resolved = (await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=()))[seed]
+    stored = (
+        await node_links(scope, [seed], [], terms, 10, hub_degree=hub, skip=(), ends="stored")
+    )[seed]
+
+    assert resolved.links == []
+    assert [link.other_address for link in stored.links] == [canonical(pr)]
+    assert stored.resolved == {}
 
 
 @pytest.mark.parametrize("last_first", [False, True])
@@ -667,7 +694,7 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     monkeypatch.setattr(documents, "_default_client", lambda: ch)
     monkeypatch.setattr(store, "_default_client", lambda: ch)
     plan = SimpleNamespace(sources={})
-    scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)))  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, plan, (), LabelScope(targets=("pub",)), EVERY_EXTRACTOR)  # type: ignore[arg-type]
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
     owners = (("pub", "docs/o.md"),)
@@ -1113,19 +1140,35 @@ async def test_get_names_the_link_options_it_does_not_serve(
 
     world.skipped = ["far"]
     inp = KnowledgeGetInput(
-        org=ORG, namespace="pub", source_uri=SEED,
+        org=ORG, namespace="pub", items=[{"namespace": "pub", "source_uri": SEED}],
         links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 6},
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_links(inp, world.seed_row(SEED), call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 
     assert out.graph is not None and out.graph.nodes[0].address == SEED
-    assert out.ignored_args == ["links.derived"]
+    assert out.ignored_args == ["links.derived"]  # a read of several walks no derived rule
     assert [a.field for a in out.applied] == ["links.depth"]
     assert out.namespaces_unread_count == 1
+    assert "derived_warnings" not in out.graph.model_dump(mode="json")
+
+
+async def test_derived_is_served(world: LinkWorld) -> None:
+    """`links.derived` is served, not named in `ignored_args`: the graph always carries
+    `derived_warnings`, [] when no rule answered fewer links."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, links={"derived": True})
+    out = KnowledgeGetOutput(found=True, source_uri=SEED)
+
+    await document_reads._links(inp, world.seed_row(SEED), out)
+
+    assert out.ignored_args is None
+    assert out.graph is not None
+    assert out.graph.model_dump(mode="json")["derived_warnings"] == []
 
 
 def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
@@ -1334,7 +1377,7 @@ def test_an_answer_without_links_carries_none_of_their_fields() -> None:
 async def test_end_rows_one_arm_per_key() -> None:
     ch = RecordingCH(strict=False)
     terms = authority_terms(
-        LinkScope(ORG, ("pub",), 0, None, (), None),  # type: ignore[arg-type]
+        LinkScope(ORG, ("pub",), 0, None, (), None, EVERY_EXTRACTOR),  # type: ignore[arg-type]
         "strong",
     )
     keys = list(range(1, 301))
@@ -1359,7 +1402,7 @@ async def test_end_rows_one_arm_per_key() -> None:
     assert "other_key > {p2_2:UInt64}" in link_arm and "{p2_3" not in link_arm
     assert first.params["p1_1"] == "in" and first.params["p2_1"] == "out"
     assert "(relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}" in arms[0]
-    assert "authority = 'strong' AND NOT (0)" in arms[0]
+    assert "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))" in arms[0]
     assert first.params["per_end"] == 11 and first.params["pairs"] == [("fixes", "out")]
 
 
@@ -1402,7 +1445,7 @@ async def test_head_reads_bind_a_hop_in_chunks_that_each_fit_a_form_field(
     uris = [f"kb://docs/{'notes-' * 10}{i:05d}.md" for i in range(3_000)]
     wanted = {(ns, uri) for ns in ("pub", "team") for uri in uris}
 
-    found = await item_links_read._heads(ORG, wanted)
+    found = await item_links_read.head_rows(ORG, wanted)
 
     assert set(found) == wanted
     for ns in ("pub", "team"):
@@ -1429,3 +1472,53 @@ async def test_head_columns_reads_the_columns_asked(monkeypatch: pytest.MonkeyPa
     # `head_labels` is the same read over its own columns.
     assert set(await documents.head_labels(ORG, "pub", ["a", "b"])) == {"a"}
     assert seen[-1] == (False, documents._HEAD_LABELS)
+
+
+async def test_the_target_check_finds_who_holds_each_key_with_no_reach_filter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target is held where a stored form of its address has a live head in the link's
+    namespace, where a live alias of its key names a head or an entity, and as a mirror in
+    a reserved namespace; a key nothing holds is absent."""
+    from server.knowledge.app import link_targets
+    from server.knowledge.app.item_links_read import TargetEnd, resolve_keys
+    from server.knowledge.domain.link_checks import Holder
+    from server.memory.app import entity_read
+
+    mirror = "acl-" + "0" * 24
+    plan, moved, gone = "https://example.com/plan?tab=1", "kb://old.md", "kb://none.md"
+    service, project = "entity:service/billing", "entity:project/apollo"
+    k = {a: key(ORG, a) for a in (plan, moved, gone, service, project)}
+    heads = {("pub", "https://example.com/plan"), (mirror, "https://example.com/plan")}
+    heads |= {("team", "kb://new.md")}
+    asked: list[Any] = []
+
+    async def alias_targets(org: str, keys: list[int]) -> list[tuple[int, str, str]]:
+        asked.append(sorted(keys))
+        return [
+            (k[plan], mirror, "https://example.com/plan"),
+            (k[moved], "team", "kb://new.md"),
+            (k[moved], "team", project),
+        ]
+
+    async def document_heads(org: str, targets: Any) -> dict[tuple[str, str], object]:
+        return {t: object() for t in targets if t in heads}
+
+    async def holders(org: str, addresses: Any) -> dict[str, tuple[str, ...]]:
+        asked.append(sorted(addresses))
+        return {service: ("ops",), project: ("eng", mirror)}
+
+    monkeypatch.setattr(store, "alias_targets", alias_targets)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(entity_read, "holders", holders)
+    got = await resolve_keys(
+        ORG,
+        [TargetEnd("pub", a, k[a]) for a in (plan, moved, gone, service)],
+    )
+    assert got == {
+        k[plan]: (Holder(mirror, True), Holder("pub", False)),
+        k[moved]: (Holder(mirror, True), Holder("eng", False), Holder("team", False)),
+        k[service]: (Holder("ops", False),),
+    }
+    # the alias read takes only item keys; the entity read the entities and aliased ones
+    assert asked == [sorted([k[plan], k[moved], k[gone]]), sorted([service, project])]

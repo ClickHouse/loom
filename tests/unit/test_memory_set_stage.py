@@ -1,10 +1,11 @@
 """A direct save says whether anyone decided it (`stage`) and where it applies
 (`only_for`): memory.set, memory.pin and each memory.bulk_set entry store it as the tags
-every reader reads, and refuse a session or branch the call does not name."""
+every reader reads; a branch the call does not name is kept for its session, and a call that
+names no session either is refused."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from typing import Any
 
 import pytest
@@ -15,27 +16,35 @@ from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_move import MemoryMoveInput
-from server.memory.app import conflicts, pipeline, set_commit
+from server.memory.app import conflicts, pipeline, private_notes, set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_set import handle_memory_bulk_set
 from server.memory.app.handlers import handle_memory_pin
 from server.memory.app.move import handle_memory_move
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, review_policy
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import PROPOSED_TAG
+from server.memory.domain.protection import PEOPLE
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_lineage,
     set_request_repo,
 )
+from server.memory.domain.review_policy import NamespaceRules
 from server.memory.store import conflict_candidates
 from server.memory.store.conflict_candidates import PinnedHolder
+from server.observability import invocation
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 REPO = "0123456789"
 BRANCH = ["scope:branch", "branch:feat/x", f"repo:{REPO}"]
 SESSION = ["scope:session", "lineage:s-abc"]
+# What a save for a branch advises in a call that names its repository alone.
+NO_BRANCH = (
+    "branch_unknown: this call names no branch, so the memory is kept for this session only. "
+    "To keep it for a branch, save it again and add the tag `branch:<name>`."
+)
 # A rule only the assistant said, as a coding plugin captured it: undecided with no
 # `decision:proposed` tag.
 ASSISTANT_RULE = ["constraint", "source:claude-code", "source_role:assistant"]
@@ -63,6 +72,15 @@ def on_branch() -> None:
     set_request_lineage("s-abc")
     set_request_repo(f"repo:{REPO}")
     set_request_branch("feat/x")
+
+
+@pytest.fixture
+def by_mcp() -> Iterator[None]:
+    """A save over a coding plugin's MCP connection, which names the conversation it opened
+    with and the repository, and no lineage or branch."""
+    set_request_repo(f"repo:{REPO}")
+    with invocation.bind(invocation.from_headers({"x-loom-conversation-id": "S-ABC"})):
+        yield
 
 
 def _input(**fields: Any) -> MemorySetInput:
@@ -131,6 +149,128 @@ async def test_a_refused_save_writes_nothing(
         await _set(**fields)
     assert refused.value.status_code == 422
     assert store.versions == [] and counted == ["rejected"]
+
+
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize(
+    ("only_for", "sent", "tags", "advisory"),
+    [
+        ("session", [], SESSION, ""),
+        ("branch", [], SESSION, NO_BRANCH),
+        ("branch", ["branch:Feat/X"], BRANCH, ""),
+        ("branch", ["branch:main"], [*SESSION, "branch:main"], fact_scope.BRANCH_UNUSABLE_ADVISORY),
+    ],
+)
+async def test_an_agents_save_is_kept_for_the_conversation_or_the_branch_it_tags(
+    store: MemoryStore, only_for: str, sent: list[str], tags: list[str], advisory: str
+) -> None:
+    out = await _set(only_for=only_for, tags=sent)
+    assert _tags(store) == tags
+    assert out.advisories == ([advisory] if advisory else [])
+
+
+TAGGED = ["branch:feat/x", f"repo:{REPO}"]
+ONE_REPO = "repository: send one `repo:<id>` tag, whose id is 10 hex digits"
+OTHER_BRANCH = "`branch:` tag names main, master or no valid branch. Name another"
+
+
+async def test_a_client_that_sends_no_header_saves_for_a_branch_by_tags(store: MemoryStore) -> None:
+    out = await _set(only_for="branch", tags=["ci", *TAGGED])
+    assert _tags(store) == [*BRANCH, "ci"] and out.advisories == []
+    # With no branch, the advisory names the tag that is missing.
+    session = {"memory_key": "now", "value": "Run CI once.", "session_id": "s-abc"}
+    out = await _set(**session, only_for="branch", tags=TAGGED[1:])
+    assert _tags(store, "now") == [*SESSION, *TAGGED[1:]]
+    assert out.advisories == [NO_BRANCH]
+
+
+@pytest.mark.usefixtures("on_branch")
+async def test_the_repository_a_request_names_outranks_the_saves_tag(store: MemoryStore) -> None:
+    await _set(only_for="branch", tags=["branch:feat/x", "repo:9999999999"])
+    assert _tags(store) == BRANCH
+
+
+@pytest.mark.parametrize(
+    ("tags", "lacks"),
+    [
+        (TAGGED[:1], "repository: add the tag `repo:<id>`"),
+        (TAGGED[1:], "branch: add the tag `branch:<name>`"),
+        # A tag that counts for nothing is not one to add.
+        ([*TAGGED, "repo:9999999999"], ONE_REPO),
+        (["branch:feat/x", "repo:acme/api"], ONE_REPO),
+        (["branch:main", TAGGED[1]], f"branch: its {OTHER_BRANCH}"),
+        (
+            ["branch:main"],
+            f"branch and repository, and no session. Its {OTHER_BRANCH} and add the tag "
+            "`repo:<id>`",
+        ),
+        (
+            ["repo:acme/api"],
+            "branch and repository, and no session. Add the tag `branch:<name>` and "
+            f"{ONE_REPO.removeprefix('repository: ')}",
+        ),
+    ],
+)
+async def test_tags_that_name_no_branch_or_no_repository_are_refused(
+    store: MemoryStore, tags: list[str], lacks: str
+) -> None:
+    with pytest.raises(ScopeUnknownError) as refused:
+        await _set(only_for="branch", tags=tags)
+    assert refused.value.message == (
+        f"This call names no {lacks}, or pass session_id. Do not save it without only_for."
+    )
+    assert store.versions == []
+
+
+@pytest.mark.usefixtures("by_mcp", "on_branch")
+async def test_the_line_a_request_names_outranks_its_conversation(store: MemoryStore) -> None:
+    set_request_lineage("s-parent")
+    await _set(only_for="session")
+    assert _tags(store) == ["scope:session", "lineage:s-parent"]
+    out = await _set(value="Run CI once.", only_for="branch")
+    assert _tags(store) == BRANCH and out.advisories == []
+
+
+async def test_a_conversation_that_names_no_session_keeps_nothing(store: MemoryStore) -> None:
+    with invocation.bind({"conversation_id": "-"}):
+        for only_for in ("session", "branch"):
+            with pytest.raises(ScopeUnknownError, match="pass session_id"):
+                await _set(only_for=only_for)
+    assert store.versions == []
+
+
+@pytest.mark.usefixtures("by_mcp")
+async def test_a_text_kept_for_a_branch_stays_there_when_no_branch_is_named(
+    store: MemoryStore,
+) -> None:
+    await _set(only_for="branch", tags=["branch:feat/x"])
+    out = await _set(only_for="branch", tags=["ci"])
+    assert _tags(store) == [*BRANCH, "ci"]
+    assert out.advisories == [fact_scope.KEPT_ADVISORY]
+    # Another text under the key is a memory of its own.
+    out = await _set(value="Run CI once.", only_for="branch")
+    assert _tags(store) == SESSION
+    assert out.advisories == [NO_BRANCH]
+
+
+@pytest.mark.usefixtures("by_mcp")
+async def test_a_pin_and_a_private_note_say_that_no_branch_was_named(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = await handle_memory_pin(_input(only_for="branch"))
+    assert _tags(store) == SESSION
+    assert out.advisories == [NO_BRANCH]
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    to = private_notes.Addressed("n", "team", "ann@acme.test", "o", "")
+    monkeypatch.setattr(private_notes, "addressed", lambda: to)
+    monkeypatch.setattr(private_notes.store, "heads", nothing)
+    monkeypatch.setattr(private_notes, "_records", nothing)
+    out = await _set(memory_key="note", private=True, only_for="branch")
+    assert _tags(store, "note") == [*SESSION, "private-to:team"]
+    assert out.advisories == [NO_BRANCH]
 
 
 async def test_a_pin_of_an_undecided_memory_is_refused(store: MemoryStore) -> None:
@@ -222,14 +362,15 @@ async def test_a_restatement_narrows_and_never_widens(store: MemoryStore) -> Non
 
 
 @pytest.fixture
-def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Another agent's pinned memory holds `KEY` with another text in one scope."""
 
-    def hold(scope_id: str) -> None:
-        pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha256_value("Run it once."), own=False)
+    def hold(scope_id: str, **held: Any) -> None:
+        sha = sha256_value("Run it once.")
+        pin = PinnedHolder(scope_id, "pin-1", "u", "-", sha, own=False, **held)
 
         async def holders(
-            _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str]
+            _ch: Any, _writer: Any, keys: Collection[str], scope_ids: Collection[str], **_: Any
         ) -> dict[tuple[str, str], PinnedHolder]:
             return {(KEY, scope_id): pin} if KEY in keys and scope_id in scope_ids else {}
 
@@ -241,7 +382,7 @@ def pin_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
 @pytest.mark.pinned_holders
 @pytest.mark.usefixtures("on_branch")
 async def test_a_repeat_meets_the_pin_of_the_scope_it_keeps(
-    store: MemoryStore, pin_elsewhere: Callable[[str], None]
+    store: MemoryStore, pin_elsewhere: Callable[..., None]
 ) -> None:
     pin_elsewhere("everywhere")
     await _set(only_for="branch")
@@ -317,12 +458,51 @@ async def test_each_bulk_entry_says_its_own(bulk_ch: StubCH) -> None:
     }
 
 
+@pytest.mark.usefixtures("by_mcp")
+async def test_each_bulk_entry_for_a_branch_nobody_named_says_so(bulk_ch: StubCH) -> None:
+    _store_row(bulk_ch, BRANCH)
+    here = {"only_for": "branch"}
+    out = await handle_memory_bulk_set(
+        _bulk(
+            _BulkSetEntry(memory_key="now", value="Skip the slow tests.", **here),
+            _BulkSetEntry(memory_key="x", value="Use X.", tags=["branch:feat/x"], **here),
+            _entry(**here),  # kept for a branch already
+            _entry(sensitivity="medium", **here),
+            _BulkSetEntry(memory_key="rule", value="Never push to main."),
+        )
+    )
+    tags = [(r["memory_key"], r["tags"]) for r in bulk_ch.rows_for("loom.memory")]
+    assert tags == [
+        ("now", ["scope:session", "lineage:s"]),  # the session named, before the conversation
+        ("x", BRANCH),
+        (KEY, [*BRANCH, "sensitivity:medium"]),
+        ("rule", []),
+    ]
+    told = [r.advisories for r in out.written]
+    assert told == [[NO_BRANCH], [], [], [], []]
+    assert ["advisories" in r for r in out.model_dump()["written"]] == [bool(t) for t in told]
+
+
+async def test_a_bulk_entry_names_its_branch_and_repository_by_tags(bulk_ch: StubCH) -> None:
+    here = {"only_for": "branch"}
+    out = await handle_memory_bulk_set(
+        _bulk(
+            _BulkSetEntry(memory_key="x", value="Use X.", tags=TAGGED, **here),
+            _BulkSetEntry(memory_key="now", value="Skip the slow tests.", tags=TAGGED[1:], **here),
+        )
+    )
+    tags = {r["memory_key"]: r["tags"] for r in bulk_ch.rows_for("loom.memory")}
+    assert tags == {"x": BRANCH, "now": ["scope:session", "lineage:s", TAGGED[1]]}
+    assert [r.advisories for r in out.written] == [[], [NO_BRANCH]]
+
+
 async def test_a_refused_bulk_entry_writes_none(bulk_ch: StubCH) -> None:
     with pytest.raises(ScopeUnknownError) as refused:
         await handle_memory_bulk_set(
             _bulk(
                 _BulkSetEntry(memory_key="rule", value="Never push to main."),
                 _BulkSetEntry(memory_key="now", value="Skip the slow tests.", only_for="branch"),
+                session_id="-",
             )
         )
     assert refused.value.extra["memory_key"] == "now"
@@ -371,6 +551,8 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
 
 
 @pytest.mark.pinned_holders
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize("say", [{}, {"only_for": "branch"}], ids=["no-scope", "no-branch-named"])
 @pytest.mark.parametrize(
     ("status", "scope_id", "written"),
     [
@@ -381,16 +563,31 @@ async def test_the_same_bulk_bytes_with_another_stage_or_scope_are_a_revision(
 )
 async def test_a_bulk_repeat_meets_the_pin_of_the_scope_it_keeps(
     bulk_ch: StubCH,
-    pin_elsewhere: Callable[[str], None],
+    pin_elsewhere: Callable[..., None],
+    say: dict[str, Any],
     status: str,
     scope_id: str,
     written: list[list[str]],
 ) -> None:
     pin_elsewhere(scope_id)
     _store_row(bulk_ch, BRANCH, status=status)
-    out = await handle_memory_bulk_set(_bulk(_entry(sensitivity="medium")))
+    out = await handle_memory_bulk_set(_bulk(_entry(sensitivity="medium", **say)))
     assert [r["tags"] for r in bulk_ch.rows_for("loom.memory")] == written
     assert out.skipped_pinned == ([] if written else [KEY])
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.usefixtures("by_mcp")
+@pytest.mark.parametrize("say", [{}, {"only_for": "branch"}], ids=["no-scope", "no-branch-named"])
+async def test_a_bulk_pin_stands_beside_no_persons_pin_of_the_scope_it_keeps(
+    bulk_ch: StubCH, pin_elsewhere: Callable[..., None], say: dict[str, Any]
+) -> None:
+    pin_elsewhere(fact_scope.scope_id(BRANCH, "s"), held_by="pin")
+    _store_row(bulk_ch, BRANCH)
+    with review_policy.known({("test", "personal"): NamespaceRules("", PEOPLE)}):
+        out = await handle_memory_bulk_set(_bulk(_entry(pinned=True, **say)))
+    assert bulk_ch.rows_for("loom.memory") == []
+    assert out.skipped_protected == [KEY]
 
 
 @pytest.mark.usefixtures("on_branch")

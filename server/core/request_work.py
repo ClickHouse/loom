@@ -18,6 +18,8 @@ a read the check needed failed.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
+Beside the bag, a content read collects the namespaces its reply serves from (`Served`,
+`collect_served`), which the transport records as the run's reads before the reply leaves.
 Like the cost accumulator, nothing is recorded when no bag is bound (a publication lane, a
 test) — a long-lived task never accumulates across requests. A worker pass binds a fresh bag
 of its own (`server.workers.supervisor`). Accounting helpers are best effort. A new
@@ -113,6 +115,9 @@ class RequestWork:
     # of the row the call acts on (`note_row_namespace`); None again once the call
     # answers that the row is not there (`drop_row_namespace`).
     row_namespace: tuple[str, str] | None = None
+    # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
+    # names (`file_in`); None for every call that names no private note.
+    filed_in: tuple[str, str] | None = None
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -136,6 +141,9 @@ class RequestWork:
     # under, whatever agent its handler hands the read it makes. None where no gate
     # judged a call (a worker, a pipeline).
     exposed_agent: str | None = None
+    # The namespaces the call's handler served from (`collect_served`), which its stored
+    # answer keeps for a replay's record; None until a handler collects them.
+    served: Served | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -150,7 +158,9 @@ class RequestWork:
     reply_cut: str = ""
     # The op whose reply carries less of its answer, and each list it carries less of, as
     # (first, end, held): the answer's items the reply carries any of and all it held
-    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it.
+    # (`note_reply_carried`, `narrow_reply_carried`); empty when it carries all of it. The
+    # ledger row counts them, and the read receipts follow the transport's cut as noted,
+    # before the fit narrows it.
     reply_carried_op: str = ""
     reply_carried: dict[str, tuple[int, int, int]] = field(default_factory=dict)
     # Milliseconds the gates waited on what the op's budget does not price (the comment
@@ -184,6 +194,9 @@ class RequestWork:
     # What the caller reads of an org's code (`code.app.source.readable_code`), None where it
     # is not known, so that the call and its refusal look it up once.
     readable_code: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
+    # The private notes the call's texts are compared with (`memory.app.private_echo`), by
+    # (org, namespace, person), read once; None where they could not be read.
+    private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
@@ -391,10 +404,67 @@ def note_row_namespace(org: str, namespace: str) -> None:
     namespace of the row this call acts on. Called only where that check passed
     (`authz.row_in_scope`, `id_namespace.namespace_for_id`, the past-time lookup of
     `memory.get_by_id`, the writer check of `code.draft_doc` and the admin check of an
-    update in `namespace.register`); a later note replaces an earlier one."""
+    update in `namespace.register`); a later note replaces an earlier one. The namespace
+    also counts as one the reply serves from (`note_served`)."""
+    note_served(namespace)
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)
+
+
+@dataclass
+class Served:
+    """The namespaces a content read's reply serves an item from, which the run's record
+    of its reads takes (`server.memory.app.run_reads`). `unknown`: a served item's
+    namespace could not be read, so the record fails closed."""
+
+    namespaces: set[str] = field(default_factory=set)
+    unknown: bool = False
+
+
+# The running content read's served namespaces; None outside one. A note mutates the set and
+# never sets the variable, so every task the handler starts shares it.
+_served: contextvars.ContextVar[Served | None] = contextvars.ContextVar(
+    "loom_served_namespaces", default=None
+)
+
+
+@contextmanager
+def collect_served() -> Iterator[Served]:
+    """Collect the namespaces the handler inside serves from, starting from none. Kept
+    whatever the diagnostics and receipt settings say: the run's record decides labels.
+    The request keeps them past the block, for its stored answer (`served_namespaces`)."""
+    served = Served()
+    bag = _current.get()
+    if bag is not None:
+        bag.served = served
+    token = _served.set(served)
+    try:
+        yield served
+    finally:
+        _served.reset(token)
+
+
+def note_served(namespace: str) -> None:
+    """Note a namespace the running content read serves an item from; nothing outside
+    `collect_served` or for an empty name."""
+    served = _served.get()
+    if served is not None and namespace:
+        served.namespaces.add(namespace)
+
+
+def note_served_unknown() -> None:
+    """Note that a served item's namespace could not be read."""
+    served = _served.get()
+    if served is not None:
+        served.unknown = True
+
+
+def served_namespaces() -> list[str]:
+    """The namespaces this request's handler noted it served from (`collect_served`),
+    sorted; none when it collected none, or outside a request."""
+    bag = _current.get()
+    return sorted(bag.served.namespaces) if bag is not None and bag.served is not None else []
 
 
 def drop_row_namespace() -> None:
@@ -411,6 +481,21 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+def file_in(org: str, namespace: str) -> None:
+    """File the ledger, audit and budget rows of this call in (org, namespace), "-" for no
+    namespace: a team reads its own rows, so a call about a person's private note leaves
+    them in that person's namespace. A later call replaces an earlier one."""
+    bag = _current.get()
+    if bag is not None:
+        bag.filed_in = (org, namespace)
+
+
+def filed_in() -> tuple[str, str] | None:
+    """The pair `file_in` kept for this request; None for a call filed as it is addressed."""
+    bag = _current.get()
+    return bag.filed_in if bag is not None else None
 
 
 @contextmanager
@@ -547,8 +632,11 @@ def note_reply(chars: int | None, cut: str = "") -> None:
 
 def note_reply_carried(op_name: str, carried: Mapping[str, tuple[int, int, int]]) -> None:
     """Note the lists of `op_name`'s answer that the call's reply carries less of, each as
-    (first, end, held), for its ledger row: those the transport shortened before the fit
-    (MCP's `code.search` places)."""
+    (first, end, held): those the transport shortened before the fit (MCP's `code.search`
+    places, an assistant connection's `namespace.worklist` rows). The ledger row reads
+    both, once the fit has narrowed them (`reply_carried`). The read receipts take the
+    note as it stands before the fit and follow what the fit keeps
+    (`mcp_outcome._answer_kept`)."""
     bag = _current.get()
     if bag is not None:
         bag.reply_carried_op, bag.reply_carried = op_name, dict(carried)
@@ -719,9 +807,9 @@ def note_ch_summary(summary: Any) -> dict[str, Any]:
     try:
         if not isinstance(summary, dict) or not summary:
             return {}
-        rows = _int(summary.get("read_rows"))
-        nbytes = _int(summary.get("read_bytes"))
-        elapsed_ns = _int(summary.get("elapsed_ns"))
+        rows = summary_int(summary.get("read_rows"))
+        nbytes = summary_int(summary.get("read_bytes"))
+        elapsed_ns = summary_int(summary.get("elapsed_ns"))
         qid = str(summary.get("query_id") or "")
         if rows is None and nbytes is None and elapsed_ns is None:
             return {}
@@ -849,7 +937,9 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
-def _int(v: Any) -> int | None:
+def summary_int(v: Any) -> int | None:
+    """A number of a statement's response summary, which sends each as a string; None
+    when it is missing or not a number."""
     if v is None or isinstance(v, bool):
         return None
     try:
@@ -869,6 +959,8 @@ __all__ = [
     "drop_policy_call",
     "drop_row_namespace",
     "exposed_agent",
+    "file_in",
+    "filed_in",
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
@@ -889,4 +981,5 @@ __all__ = [
     "note_share_wait",
     "policy_call",
     "row_namespace",
+    "summary_int",
 ]

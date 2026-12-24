@@ -173,6 +173,7 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.knowledge.app.key_outputs import KeyProfile
     from server.knowledge.store.blobs import Stored
     from server.knowledge.store.chunks import ChunkInsertRow
 
@@ -1315,8 +1316,9 @@ async def _publish(
                 now=now,
                 author_kind=kind,
             )
+            # an ingested document's chunks follow its blocks: no key output keyed them
             effects = WriteContext.stored(
-                row, route="knowledge.ingest", actor=row["actor"], prior=prior
+                row, route="knowledge.ingest", actor=row["actor"], prior=prior, keys_digest=""
             )
             await _current(job)  # an erased job writes no document row
             values = await _insert_held(job, parsed, revision, now)
@@ -2299,16 +2301,20 @@ async def _run_recheck(job: dict[str, Any], lease: Any) -> str:
 
 
 async def _recut_rows(
-    job: dict[str, Any], r: _Recheck, *, version: int
-) -> tuple[list[ChunkInsertRow], str]:
+    job: dict[str, Any], r: _Recheck, *, version: int, keys: KeyProfile | None
+) -> tuple[list[ChunkInsertRow], str, str]:
     """A synced document's chunks cut again with its new hidden passages apart, so no
-    context or section path names a heading the original hid: a discussion's windows
-    snapped to the turns of its map, each one's stored vector reused when its embedding
-    input is unchanged, the rest embedded. Each chunk's author kind is its turns', else the
-    document's, once a write of the same text would decide kinds (`writes._plan`): every
-    live process stores them, or the head holds one; '' before. Returns the rows and the
-    content class their windows were sized by."""
+    context or section path names a heading the original hid: a turn-mapped document's
+    windows snapped to its map's turns, each one's stored vector reused when its
+    embedding input is unchanged, the rest embedded, and each keyed again by the key
+    outputs of the profile that keys the row's chunks (`keys`, `key_outputs.keyed`), the
+    new passages giving none. Each chunk's author kind is its turns', else the document's,
+    once a write of the same text would decide kinds (`writes._plan`): every live process
+    stores them, or the head holds one; '' before. Returns the rows, the content class
+    their windows were sized by and the `keys` digest they were keyed under
+    (`key_outputs.Keyed.digest`)."""
     from server.embedding import get_embedder
+    from server.knowledge.app import key_outputs
     from server.knowledge.app.writes import embedding_texts, plan_text, with_held
     from server.knowledge.store import chunks as chunks_repo
 
@@ -2322,6 +2328,16 @@ async def _recut_rows(
         shape=shape,
         counter=embedder,
     )
+    keyed = await key_outputs.keyed(
+        keys,
+        tags=live.tags,
+        title=live.title,
+        content=live.content,
+        metadata=json_object(live.metadata),
+        chunks=chunks,
+        spans=r.rendered.spans,
+    )
+    chunks = keyed.chunks
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
     marks = hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible)
     held = {i for i, m in enumerate(marks) if m.reason == hidden_text.HELD}
@@ -2351,35 +2367,45 @@ async def _recut_rows(
         ),
         head=live,
     )
-    return rows, chunks[0].content_class
+    return rows, chunks[0].content_class, keyed.digest
 
 
 async def _rechunk_or_reflag(
     job: dict[str, Any], r: _Recheck, version: int
-) -> tuple[int, bool, str]:
+) -> tuple[int, bool, str, str | None]:
     """The revision's chunks for the recheck's row at `version`: cut again when the new
-    passages change the section split of a synced document's text (`shape_changed`), else
-    copied with their hidden flags set from the new passages when any changes. The chunk
-    count, whether chunks were written at `version`, and the content class of the windows
-    cut again ('' when none was)."""
+    passages change the section split of a synced document's text (`shape_changed`),
+    show a passage of a text whose row keeps the sync as its author under a profile with
+    a key output, or change at all where its chunks hold keys, else copied with their
+    hidden flags set from the new passages when any changes; the item's profile is read
+    only for a cut or a passage shown. The chunk count, whether chunks were written at
+    `version`, the content class of the windows cut again ('' when none was), and the
+    `keys` digest they were keyed under (None when none was cut again: copied chunks
+    keep their keys)."""
     from server.knowledge.store import chunks as chunks_repo
 
     # not served: the chunks' text is only located in the extracted text
     live = r.live
     org, ns, uri = live.org, live.namespace, live.source_uri
+    old_ranges = hidden_text.row_ranges(live)
     new_ranges = [(sp.start, sp.end) for sp in r.rendered.spans]
-    # An ingested document's chunks follow its blocks, which a hidden passage never opens.
-    if not live.format and hidden_text.shape_changed(
-        live.content, hidden_text.row_ranges(live), new_ranges
-    ):
-        rows, recut = await _recut_rows(job, r, version=version)
-        # Recorded before the insert, so a run that stops after it is retired.
-        await _save(job, stage=ingestions.PUBLISH, doc_version=version)
-        await chunk_writes.insert_chunks(rows)
-        return len(rows), True, recut
+    # An ingested document's chunks follow its blocks, which a hidden passage never
+    # opens, and hold no key of a key output.
+    changed = not live.format and set(new_ranges) != set(old_ranges)
+    if changed and hidden_text.shape_changed(live.content, old_ranges, new_ranges):
+        return await _recut(job, r, version, await _key_profile(live))
     stored = await chunks_repo.revision_chunks(
         org, ns, uri, revision=live.revision, upto_version=live.version, content=True
     )
+    # A copy keeps its chunks' keys, which a write gave them under the item's profile: a
+    # passage hidden only now may hold a key its chunks hold, and one shown again a match
+    # the write gave no key. Only then is the profile read.
+    keyed = changed and any(c.keyed for c in stored)
+    shown = changed and not set(old_ranges) <= set(new_ranges)
+    if keyed or shown:
+        profile = await _key_profile(live)
+        if keyed or profile is not None:
+            return await _recut(job, r, version, profile)
     marks = hidden_text.chunk_marks(
         hidden_text.locate(r.rendered.content, [c.content for c in stored]),
         r.rendered.spans,
@@ -2389,7 +2415,7 @@ async def _rechunk_or_reflag(
         (m.reason, m.passage, m.hidden) == (c.reason, c.passage, c.hidden)
         for m, c in zip(marks, stored, strict=True)
     ):
-        return len(stored), False, ""
+        return len(stored), False, "", None
     flags = chunks_repo.ChunkFlags(
         idx=tuple(c.chunk_idx for c in stored),
         reason=tuple(m.reason for m in marks),
@@ -2411,7 +2437,29 @@ async def _rechunk_or_reflag(
         raise BackendUnavailableError(
             "the re-marked chunks did not all land", operation="knowledge.ingest"
         )
-    return len(stored), True, ""
+    return len(stored), True, "", None
+
+
+async def _key_profile(live: DocumentRow) -> KeyProfile | None:
+    """The profile whose key outputs key `live`'s chunks (`key_outputs.key_profile`);
+    None, with no read, for a row whose author is not the sync."""
+    from server.knowledge.app import key_outputs
+
+    return await key_outputs.key_profile(
+        live.org, live.namespace, actor=live.actor, source_uri=live.source_uri, tags=live.tags
+    )
+
+
+async def _recut(
+    job: dict[str, Any], r: _Recheck, version: int, keys: KeyProfile | None
+) -> tuple[int, bool, str, str]:
+    """The recheck's chunks cut again at `version` and keyed by `keys` (`_recut_rows`)
+    and inserted, as `_rechunk_or_reflag` answers."""
+    rows, recut, digest = await _recut_rows(job, r, version=version, keys=keys)
+    # Recorded before the insert, so a run that stops after it is retired.
+    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    await chunk_writes.insert_chunks(rows)
+    return len(rows), True, recut, digest
 
 
 def _recheck_row(
@@ -2469,7 +2517,7 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
     await _retire_unpublished(job)  # an earlier run's half-done publish
     live = r.live
     version = documents_repo.version_past(live.version)
-    chunks, rechunked, recut = await _rechunk_or_reflag(job, r, version)
+    chunks, rechunked, recut, keys = await _rechunk_or_reflag(job, r, version)
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
     in_flight = published = carried = False
@@ -2485,7 +2533,11 @@ async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tupl
                 await datasets.carry(org, ns, uri, head.version, version)
                 carried = True
             effects = WriteContext.stored(
-                row, route="knowledge.ingest", actor=RECHECK_HIDDEN_ACTOR, prior=head
+                row,
+                route="knowledge.ingest",
+                actor=RECHECK_HIDDEN_ACTOR,
+                prior=head,
+                keys_digest=keys,
             )
             await _current(job)  # an erased job writes no document row
             in_flight = True

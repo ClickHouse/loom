@@ -30,6 +30,8 @@ PLACEHOLDER = re.compile(r"__[A-Z0-9_]+__")
 JOB_MATCHER = re.compile(r'\bjob="([^"]*)"')
 BOOT_GUARDED = {
     "LoomBacklogNotRead",
+    "LoomNamespaceCheckStale",
+    "LoomSliRollupStalled",
     "LoomSweepReadingsStopped",
     "LoomPostgresStatsReadingsStopped",
 }

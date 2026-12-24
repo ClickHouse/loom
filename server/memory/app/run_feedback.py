@@ -6,17 +6,20 @@ usage labels again."""
 
 from __future__ import annotations
 
+import logging
+from collections import Counter
 from collections.abc import AsyncIterator, Iterable
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -26,45 +29,183 @@ from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
 from server.memory.store import usage as usage_store
 from server.memory.store import usage_credit
+from server.memory.store.usage import (
+    EVIDENCE_EVENT,
+    HARM_EVENT,
+    LIKELY_USED_EVENT,
+    MISLED_EVENT,
+    USED_EVENT,
+)
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
+log = logging.getLogger(__name__)
 
-async def record_usage(
+Outcome = Literal["positive", "negative", "none"]
+
+# What a run's report says of a memory, strongest first: a run reports each once, under
+# the strongest it was told.
+REPORT_KINDS: tuple[str, ...] = (MISLED_EVENT, USED_EVENT, LIKELY_USED_EVENT)
+
+
+@dataclass(frozen=True, slots=True)
+class ReportRun:
+    """The run a report is on, and how its credit counts: `outcome` judges the memories it
+    used, `weight` is their events' count, and only rows inside `scope` take a label.
+    `used_keys`, `misled_keys` and `likely_keys` are those the run's row holds as reported."""
+
+    org: str
+    namespace: str
+    run_id: str
+    agent: str
+    outcome: Outcome
+    weight: int
+    scope: ReadFilters
+    used_keys: set[str]
+    misled_keys: set[str]
+    likely_keys: set[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ReportCounts:
+    """What a report adds to the lists of the run's row, each key that holds a live memory
+    under one kind, and how many memories got each event. A key whose label the run already
+    has, and its row does not hold, is listed and gets none.
+    `id_rows`: the used rows this report credited."""
+
+    used_keys: list[str] = field(default_factory=list)
+    misled_keys: list[str] = field(default_factory=list)
+    likely_keys: list[str] = field(default_factory=list)
+    id_rows: list[dict[str, Any]] = field(default_factory=list)
+    used: int = 0
+    evidence: int = 0
+    harm: int = 0
+    misled: int = 0
+    likely_used: int = 0
+
+
+def _events_due(run: ReportRun, kind: str, counted: set[str]) -> list[tuple[str, int]]:
+    """The events, each with its count, a memory reported as `kind` has yet to get, where
+    `counted` are its labels under the run. A use is labelled once and judged once,
+    whichever op did either first. A memory that misled is charged its own `harm`, beside
+    one a failed run put on its use."""
+    if kind == USED_EVENT:
+        due = [] if USED_EVENT in counted else [(USED_EVENT, run.weight)]
+        if run.outcome != "none" and counted.isdisjoint((EVIDENCE_EVENT, HARM_EVENT)):
+            due.append((EVIDENCE_EVENT if run.outcome == "positive" else HARM_EVENT, run.weight))
+        return due
+    if kind in counted:
+        return []
+    return [(kind, 1), (HARM_EVENT, 1)] if kind == MISLED_EVENT else [(kind, 1)]
+
+
+async def record_report(
+    run: ReportRun,
     *,
-    memory_id: str,
-    org: str,
-    namespace: str,
-    event_type: str,
-    event_count: int,
-    agent: str,
-    run_id: str,
+    used: Iterable[str],
+    misled: Iterable[str],
+    likely_used: Iterable[str],
+    room: int,
     ch: Any,
-) -> None:
-    """One label of the run, stamped with the run and the caller's principal, so
-    `run.retract_credit` can cancel it."""
-    await memory_repo.record_usage_event(
-        memory_id=memory_id,
-        org=org,
-        namespace=namespace,
-        event_type=event_type,
-        event_count=event_count,
-        agent=agent,
-        run_id=run_id,
-        actor=label_actor(),
-        ch=ch,
+) -> ReportCounts:
+    """Label the memories a run's report names, each once a run, with the run and the
+    caller's principal, so `run.retract_credit` can cancel the labels. A memory used gets
+    `used`, and `evidence` or `harm` as the run ended; one that misled gets `misled` and
+    `harm` however the run ended; one likely used gets `likely_used` alone. A key goes
+    under the strongest kind it is named for, in this report, by the run's row or by a label
+    the run already has (`memory.outcome` writes them too). One the row holds under that kind
+    adds nothing: the row can know more than the usage events, which another process may
+    still be holding. One with no live memory in scope is dropped. At most `room` used keys
+    are taken.
+    Best effort past the reads: a label that fails never fails the close."""
+    lists = {MISLED_EVENT: misled, USED_EVENT: used, LIKELY_USED_EVENT: likely_used}
+    held = {
+        MISLED_EVENT: run.misled_keys,
+        USED_EVENT: run.used_keys,
+        LIKELY_USED_EVENT: run.likely_keys,
+    }
+    kinds: dict[str, str] = {}
+    for kind in REPORT_KINDS:
+        for key in lists[kind]:
+            if key.strip():
+                kinds.setdefault(key.strip(), kind)
+    if not kinds:
+        return ReportCounts()
+    rows = {
+        str(r["memory_key"]): r
+        for r in await usage_store.live_memories_by_key(
+            ch, run.org, run.namespace, list(kinds), scope=run.scope
+        )
+    }
+    before = await usage_credit.reported_kinds(
+        run.org, run.namespace, run.run_id, [str(r["memory_id"]) for r in rows.values()], ch=ch
     )
+    keys: dict[str, list[str]] = {kind: [] for kind in REPORT_KINDS}
+    credited: list[dict[str, Any]] = []
+    written: Counter[str] = Counter()
+    for key, named in kinds.items():
+        row = rows.get(key)
+        if row is None:
+            continue
+        memory_id = str(row["memory_id"])
+        counted = before.get(memory_id, set())
+        kind = next(k for k in REPORT_KINDS if k == named or k in counted or key in held[k])
+        if key in held[kind] or (kind == USED_EVENT and len(keys[kind]) >= room):
+            continue
+        keys[kind].append(key)
+        # A label the run already has is stronger than this report's: it stands alone.
+        due = _events_due(run, kind, counted) if kind == named else []
+        if due and kind == USED_EVENT:
+            credited.append(row)
+        try:
+            for event_type, count in due:
+                await memory_repo.record_usage_event(
+                    memory_id=memory_id,
+                    org=run.org,
+                    namespace=run.namespace,
+                    event_type=event_type,
+                    event_count=count,
+                    agent=run.agent,
+                    run_id=run.run_id,
+                    actor=label_actor(),
+                    ch=ch,
+                )
+                written[event_type] += 1
+        except Exception as e:  # noqa: BLE001 — a label that fails must not fail the close
+            log.warning("run.complete usage event failed for %s: %s", memory_id, e)
+    return ReportCounts(
+        used_keys=keys[USED_EVENT],
+        misled_keys=keys[MISLED_EVENT],
+        likely_keys=keys[LIKELY_USED_EVENT],
+        id_rows=credited,
+        used=written[USED_EVENT],
+        evidence=written[EVIDENCE_EVENT],
+        harm=written[HARM_EVENT],
+        misled=written[MISLED_EVENT],
+        likely_used=written[LIKELY_USED_EVENT],
+    )
+
+
+async def labels_landed(op: str) -> bool:
+    """Whether every label this process buffered has landed (`usage.labels_landed`). The wait
+    is the budget `op` has left, and never less than a flush loop's insert already sending
+    takes to answer."""
+    background_s = settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1
+    return await usage_store.labels_landed(max(request_time_left_s(op), background_s))
 
 
 @dataclass(frozen=True, slots=True)
 class CreditRetraction:
-    """What one retraction cancelled: distinct memories per label kind whose credit it
-    took back, the compensating events sent (a retried insert of the same block lands
-    once), and whether credit is left in scope past `limit`."""
+    """What one retraction cancelled: distinct memories whose credit it took back, of any
+    label kind (`memories`) and of each, the compensating events sent (a retried insert of
+    the same block lands once), and whether credit is left in scope past `limit`."""
 
+    memories: int
     used: int
     evidence: int
     harm: int
+    misled: int
+    likely_used: int
     events_written: int
     more: bool
 
@@ -98,13 +239,8 @@ async def retract_credit(
     Retry-After 5 s)."""
     # This process's buffered labels land first, so a retraction right after a
     # run.complete on the same process cancels them too. One that cannot land would be
-    # left counting after the retraction: refuse instead. The wait is the op's budget
-    # left, and never less than a flush loop's insert already sending takes to answer.
-    wait_s = max(
-        request_time_left_s("run.retract_credit"),
-        settings.ch_batched_insert_background_wait_max_ms / 1000 + 0.1,
-    )
-    if not await usage_store.labels_landed(wait_s):
+    # left counting after the retraction: refuse instead.
+    if not await labels_landed("run.retract_credit"):
         raise BackendUnavailableError("this process's usage labels have not landed; retry")
 
     # A dry run writes nothing, so it waits for no other retraction.
@@ -151,14 +287,17 @@ async def retract_credit(
                 rows, token=usage_credit.compensation_token(org, namespace, groups), ch=ch
             )
 
-    def memories(kind: str) -> int:
+    def memories(*kinds: str) -> int:
         # A group below zero is an over-cancel put back, not a credit retracted.
-        return len({str(g["mid"]) for g in groups if g["event_type"] == kind and g["net"] > 0})
+        return len({str(g["mid"]) for g in groups if g["event_type"] in kinds and g["net"] > 0})
 
     return CreditRetraction(
-        used=memories("used"),
-        evidence=memories("evidence"),
-        harm=memories("harm"),
+        memories=memories(*usage_credit.RETRACTABLE_EVENT_TYPES),
+        used=memories(USED_EVENT),
+        evidence=memories(EVIDENCE_EVENT),
+        harm=memories(HARM_EVENT),
+        misled=memories(MISLED_EVENT),
+        likely_used=memories(LIKELY_USED_EVENT),
         events_written=0 if dry_run else len(rows),
         more=more,
     )

@@ -1,8 +1,18 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
-import { isWorkerSource, type KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import { listKnowledgeSources } from "../../api/knowledgeSources";
+import { humanizeError } from "../../lib/errorWords";
+import {
+  type ExtractorListing,
+  extractorListing,
+  isWorkerSource,
+  type KnowledgeSourceDetail,
+} from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
+import { auditWords } from "../../lib/linkAudit";
+import { useAbortableEffect } from "../../lib/hooks";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink } from "../../components/PageLink";
 import { HeldCases } from "../../components/SuiteHoldNotice";
 import { SectionHeading } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
@@ -12,17 +22,149 @@ import { SourceProfileSection } from "../SourceProfileSection";
  *  source's files. */
 export const CONTENT_EMPTY = "No file of this source waits for a regression suite.";
 
+/** The heading over an extractor's counters. */
+export const EXTRACTORS_SINCE = "Since this version first ran";
+
 /**
  * The place's administrator's view of what the source's copies hold: the files a required
- * regression suite holds back, then, for a source this server syncs, its link profile.
+ * regression suite holds back, then, for a source this server syncs, the reference
+ * extractors its profile runs and its link profile. The extractors and the defaults the
+ * editor offers are the namespace's list answer's, which inspect does not hold: the
+ * page's (`listed`) when it has read one, which an apply that changed the profile has the
+ * page read again (`onChanged`), else one read here, and again after each such apply.
  */
-export function Content({ org, namespace, detail }: { org: string; namespace: string; detail: KnowledgeSourceDetail }) {
+export function Content({
+  org,
+  namespace,
+  detail,
+  listed,
+  onChanged,
+}: {
+  org: string;
+  namespace: string;
+  detail: KnowledgeSourceDetail;
+  /** The page's list answer for the source; absent when the page holds none. */
+  listed?: ExtractorListing;
+  /** The server stored a change of the source's profile. */
+  onChanged?: () => void;
+}) {
+  // A worker source's items are its worker's: it takes no profile.
+  const profiled = !isWorkerSource(detail);
+  const [applies, setApplies] = useState(0);
+  const [read, setRead] = useState<ExtractorListing | null>(null);
+  const [listError, setListError] = useState<unknown>(null);
+  const reads = profiled && !listed;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!reads) return;
+      try {
+        const list = await listKnowledgeSources({ org, namespace }, { signal });
+        if (!live()) return;
+        setRead(extractorListing(list, detail.name));
+        setListError(null);
+      } catch (e) {
+        if (live()) setListError(e);
+      }
+    },
+    [org, namespace, detail.name, reads, applies],
+  );
+  const shown = listed ?? read;
   return (
     <div className="space-y-6">
       <HeldFiles org={org} namespace={namespace} detail={detail} />
-      {/* A worker source's items are its worker's: it takes no profile. */}
-      {!isWorkerSource(detail) && <SourceProfileSection org={org} namespace={namespace} detail={detail} />}
+      {profiled && (
+        <Extractors listed={shown} error={listed ? null : listError} source={detail.name} namespace={namespace} />
+      )}
+      {profiled && (
+        <SourceProfileSection
+          org={org}
+          namespace={namespace}
+          detail={detail}
+          extractorDefaults={shown?.defaults}
+          onApplied={() => {
+            setApplies((n) => n + 1);
+            onChanged?.();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+const reasons = (dropped: Readonly<Record<string, number>>) =>
+  Object.entries(dropped)
+    .filter(([, n]) => n > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, n]) => `${reason.replaceAll("_", " ")} ${fmtInt(n)}`)
+    .join(", ");
+
+/**
+ * The reference extractors the source's profile runs, each with its version, its origin
+ * and what it did since that version first ran: the counters start again at a new
+ * version, unlike the last pass's link counts in Coverage. To a namespace admin each also
+ * shows its audit, and Audit links opens it on the Review queue's Link audits tab. Nothing
+ * for an older server, which lists no extractor.
+ */
+function Extractors({
+  listed,
+  error,
+  source,
+  namespace,
+}: {
+  listed: ExtractorListing | null;
+  error: unknown;
+  source: string;
+  namespace: string;
+}) {
+  if (error) return <p className="text-sm text-text-muted">{humanizeError(error, { read: true })}</p>;
+  const extractors = listed?.extractors;
+  if (!extractors) return null;
+  return (
+    <section>
+      <SectionHeading label="Reference extractors" level={4} count={extractors.length} />
+      {extractors.length === 0 ? (
+        <p className="text-sm text-text-muted">The link profile runs no reference extractor.</p>
+      ) : (
+        <>
+          <p className="text-xs text-text-muted">{EXTRACTORS_SINCE}</p>
+          <ul aria-label={EXTRACTORS_SINCE} className="mt-1 divide-y divide-border">
+            {extractors.map((x) => {
+              const dropped = reasons(x.dropped ?? {});
+              const cut = x.read_in_part ?? 0;
+              const audit = auditWords(x);
+              return (
+                <li key={x.id} className="space-y-0.5 py-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-2">
+                    <span className="break-all font-mono">{x.id}</span>
+                    <span>version {fmtInt(x.version)}</span>
+                    <span className="text-text-muted">{x.origin}</span>
+                  </div>
+                  <div className="text-text-muted">
+                    matched {fmtInt(x.matched)}, linked {fmtInt(x.linked)}
+                    {dropped && `; dropped: ${dropped}`}
+                    {cut > 0 && `; ${fmtInt(cut)} ${cut === 1 ? "item" : "items"} read in part`}
+                  </div>
+                  {audit && (
+                    <div className="flex flex-wrap items-center gap-x-2 text-text-muted">
+                      <span>{audit}</span>
+                      <PageLink
+                        view="admin:review_queue"
+                        query={{ tab: "link_audits", audit_source: source, audit_extractor: x.id }}
+                        namespace={namespace}
+                        label={`Audit links of ${x.id}`}
+                        mono={false}
+                      >
+                        Audit links
+                      </PageLink>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </section>
   );
 }
 

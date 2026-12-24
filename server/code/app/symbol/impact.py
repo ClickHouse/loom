@@ -5,6 +5,7 @@ linked to it, owners and the verdict of what the radius can vouch for.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -22,14 +23,16 @@ from server.code.app.common import (
     schedule_code_trace,
     tier_of,
 )
-from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
+from server.code.app.index.pr_overlay import has_working, parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
+from server.code.app.registrations import REGISTERED_NOTE, spanned_registrations
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
     _coverage_marks_and_stale,
     _declined_safe,
     _env_fields,
     _graph_paths,
+    _replaced,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
@@ -49,6 +52,7 @@ from server.code.app.symbol.edges import (
     _hop_counts,
     _overlay_added_rows,
     _pr_overlay,
+    _with_overlay_seeds,
 )
 from server.code.app.symbol.not_found import SymbolNotFoundError
 from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
@@ -80,6 +84,7 @@ from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.domain.index.state import shipped_stage_converged
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.index.verdicts import (
+    VERDICT_NO_STATIC_CALLERS,
     impact_reason,
     impact_verdict,
     is_abstain,
@@ -197,20 +202,32 @@ async def _impact_inputs(
     ns: str,
     input: CodeImpactInput,
 ) -> tuple[Any, list[str], str]:
-    """(overlay, files, diff): an open PR's post-image merged over the index for this
-    read; with no files / diff of its own, the request is the PR's range (merge-base ..
-    head)."""
+    """(overlay, files, diff): an open PR's post-image, or the request's working tree,
+    merged over the index for this read; with no files / diff of its own, the request is the
+    PR's range (merge-base .. head), or the working tree's edits when it names no symbol
+    either."""
     overlay: Any = None
     in_files, in_diff = list(input.files), input.diff
-    if input.pr_number:
+    working = has_working()
+    if input.pr_number or working:
         with code_span("impact.overlay", seeds=input.pr_number) as sp:
             overlay = await _pr_overlay(repo, org, ns, input.pr_number)
             span_attrs(sp, results=len(overlay.symbols) if overlay.ok else 0)
-        if overlay.ok and not in_files and not in_diff:
-            in_files, in_diff = overlay.changed_paths[:50], overlay.diff[:200_000]
+        named = in_files or in_diff or (working and (input.name or input.symbol_id))
+        if overlay.ok and not named:
+            # nothing else names a working tree's deleted files, where a PR's are in its hunks
+            most = _SEED_PATHS_LIMIT if working else 50
+            in_files, in_diff = overlay.changed_paths[:most], overlay.diff[:200_000]
+            left = len(overlay.changed_paths) - most
+            if working and left > 0:
+                note = f"functions of {left} changed file(s) not read: past the first {most}"
+                note = "; ".join(n for n in (overlay.note, note) if n)
+                overlay = dataclasses.replace(overlay, note=note)  # the cache keeps its own
     return overlay, in_files, in_diff
 
 
+# not a setting: the changed files whose definitions one request reads
+_SEED_PATHS_LIMIT = 200
 # The most definition rows impact reads for the diff's files, and the most parser-tier
 # struct and function rows it reads of their C++ files for placement.
 # not a setting: a bound on one request's reads; at that many rows no line is placed
@@ -428,7 +445,8 @@ async def diff_touch(
     if exclude_paths:
         hunks = {p: r for p, r in hunks.items() if p not in exclude_paths}
         changes = {p: h for p, h in changes.items() if p not in exclude_paths}
-    seed_paths = [p for p in dict.fromkeys([*files, *hunks]) if p not in exclude_paths][:200]
+    seed_paths = [p for p in dict.fromkeys([*files, *hunks]) if p not in exclude_paths]
+    seed_paths = seed_paths[:_SEED_PATHS_LIMIT]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
             await repo.functions_for_paths(
@@ -628,11 +646,11 @@ async def _parsed_at(
         if parsed is None:
             failed = True
             continue
-        if parsed[1]:
+        if parsed.degraded:
             continue
         out[p] = [
             (int(s.start_line), int(s.end_line), str(s.qualified_name), "")
-            for s in parsed[0]
+            for s in parsed.symbols
             if s.kind in ("function", "method") and getattr(s, "has_body", True)
         ]
     return out, failed
@@ -671,7 +689,8 @@ async def handle_code_impact(
     input: CodeImpactInput, *, check_unsearched: bool = True
 ) -> CodeImpactOutput:
     """code.impact. `check_unsearched=False` (the review brief's in-process read, whose reader
-    cannot call again with `repo_group`) runs no check for the groups not searched."""
+    cannot call again with `repo_group`) runs no check for the groups not searched and reads
+    no registrations."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -679,13 +698,13 @@ async def handle_code_impact(
         input.repo_group, org, ns, op="code.impact", check_unsearched=check_unsearched
     )
     try:
-        return await _impact(input, org, ns, side, started)
+        return await _impact(input, org, ns, side, started, brief=not check_unsearched)
     finally:
         side.cancel()
 
 
 async def _impact(
-    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float
+    input: CodeImpactInput, org: str, ns: str, side: cross_repo.Side, started: float, brief: bool
 ) -> CodeImpactOutput:
     repo = CodeRepo()
 
@@ -715,7 +734,7 @@ async def _impact(
         touched_symbols, touched_source_left_out = _touched_wire(seeds, ids=input.touched_ids)
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
-            repo, org, ns, input
+            repo, org, ns, input, overlay
         )
     side.start(repo, org, ns, seeds, hunks=changes, files=in_files)
 
@@ -728,7 +747,7 @@ async def _impact(
         # coverage of the seed files) and the test links are independent of the walk:
         # gathered with it, they add no round trip. Both shapes size their floor.
         (
-            (impacted, capped),
+            (impacted, capped, edited),
             (unresolved_n, ambiguous_n),
             (scip_paths, marked, stale),
             unindexed,
@@ -745,7 +764,7 @@ async def _impact(
                 read_limit=max(_IMPACT_READ_LIMIT, input.per_hop_limit),
                 overlay=overlay,
             ),
-            _declined_safe(repo, org, ns, seeds),
+            _declined_safe(repo, org, ns, seeds, overlay),
             _coverage_marks_and_stale(
                 repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds
             ),
@@ -784,7 +803,7 @@ async def _impact(
         unresolved=unresolved_n,
         ambiguous=ambiguous_n,
         seed_paths=[*known_paths, *sorted(unindexed)],
-        scip_paths=scip_paths,
+        scip_paths=scip_paths - _replaced(overlay),
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
         scip_stale=bool(marked or stale),
@@ -816,6 +835,8 @@ async def _impact(
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
     walk_causes = list(env.causes)  # the trace's reason: the walk's, not the leg's
+    # before the merge, which waits for a leg that runs meanwhile
+    registered = {} if brief else await _registered(repo, org, ns, seeds, overlay, verdict)
     cross = await side.merge(env)  # after the reset, which would drop its causes
     abstain = is_abstain(verdict)
     risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
@@ -873,14 +894,32 @@ async def _impact(
         truncated=truncated,
         verdict=verdict,
         paths_seen=seen_paths,
+        **registered,
         resolved_by=resolved_by_of(seeds) if not diff_shaped else "",
         **_env_fields(env),
-        **(overlay.disclosure() if overlay is not None else {}),
+        **(overlay.disclosure(edited) if overlay is not None else {}),
         cross_repo=cross,
         trace_run_id=trace_run_id,
     )
     out._paths = list(seed_paths)
     return out
+
+
+async def _registered(
+    repo: CodeRepo, org: str, ns: str, seeds: list[dict[str, Any]], overlay: Any, verdict: str
+) -> dict[str, Any]:
+    """The answer's registration fields: where the seeds are registered when nothing calls
+    them, which its counts, verdict and risk do not take in. {} for any other verdict."""
+    if verdict != VERDICT_NO_STATIC_CALLERS:
+        return {}
+    found = await spanned_registrations(
+        repo, org, ns, seeds, span="impact.registrations", overlay=overlay
+    )
+    return {
+        "registrations": list(found.facts),
+        "registrations_more": found.more,
+        "note": REGISTERED_NOTE if found.sure else "",
+    }
 
 
 def _co_change_gaps(
@@ -912,13 +951,14 @@ def _impact_risk(
 
 
 async def _symbol_seeds(
-    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput
+    repo: CodeRepo, org: str, ns: str, input: CodeImpactInput, overlay: Any = None
 ) -> tuple[list[dict[str, Any]], list[str], list[str], list[dict[str, Any]], int]:
-    """A symbol-shaped call's seeds: the resolved symbols, their ids plus the ids their
-    virtual dispatch adds, their paths, the dispatch rows and how many ids dispatch
-    added. A name that resolves to nothing is a 404."""
+    """A symbol-shaped call's seeds: the resolved symbols and those the overlay's files add
+    or move, their ids plus the ids their virtual dispatch adds, their paths, the dispatch
+    rows and how many ids dispatch added. A name that resolves to nothing is a 404."""
     with code_span("impact.resolve") as sp:
         seeds = await _resolve_symbols(repo, org, ns, symbol_id=input.symbol_id, name=input.name)
+        seeds = _with_overlay_seeds(seeds, overlay, input.name, input.symbol_id)
         span_attrs(sp, results=len(seeds), tier=tier_of(seeds))
     if not seeds:
         raise SymbolNotFoundError(org, ns, name=input.name, symbol_id=input.symbol_id)

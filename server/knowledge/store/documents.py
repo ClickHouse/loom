@@ -18,7 +18,14 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal, label_scope
-from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
+from server.core.ch import (
+    decision_reads,
+    decision_settings,
+    own_write_reads,
+    plain_reads,
+    query_step_tag,
+    sequential_reads,
+)
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -34,17 +41,11 @@ from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.domain import hidden_text, list_order
+from server.knowledge.domain.addresses import MIRROR_SUFFIX
 from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
-from server.knowledge.domain.legal_holds import (
-    MAX_ACTIVE_HOLDS,
-    HoldsUnreadable,
-    held_set_in,
-    hold_from_row,
-    source_names_of,
-    unreadable_message,
-)
+from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.source_fields import CREATED_KEY
@@ -358,6 +359,46 @@ async def get_many_by_uris(
     ]
 
 
+# Each mirror suffix at an address's end, with the blanks before it, as
+# `addresses.canonical` strips them, in RE2.
+_MIRROR_SUFFIXES_RE = rf"(?:\s*{MIRROR_SUFFIX})+$"
+
+
+async def highest_number(
+    org: str,
+    namespace: str,
+    prefix: str,
+    pattern: str,
+    group: int,
+    *,
+    ch: _CHClient | None = None,
+) -> int | None:
+    """The highest number group `group` (1-based) of the RE2 `pattern` reads from the
+    address of any document stored under `prefix` in the namespace, a mirrored copy's
+    with its `#<source id>` suffixes stripped first; None when no document is stored under
+    it. A key-prefix range read of each address as stored: in canonical form it would
+    lose the range. It reads every stored version with no FINAL: numbers only grow, so
+    the maximum over every version is the answer. `pattern` is one
+    `reference_rules.compile_pattern` accepted, and ClickHouse reads it with the same RE2."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT max(toUInt64OrZero(extractGroups(replaceRegexpOne(source_uri, "
+        "{suffix:String}, ''), {pattern:String})[{group:UInt8}])) AS n, count() AS seen "
+        "FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String}) SETTINGS max_execution_time = 5",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": prefix,
+            "suffix": _MIRROR_SUFFIXES_RE,
+            "pattern": pattern,
+            "group": group,
+        },
+    )
+    if row is None or not int(row["seen"]):
+        return None
+    return int(row["n"])
+
+
 # What a read that only asks whether a source has a document selects; and with the label
 # columns, for a namespace the label condition narrows.
 _SOURCE_VERSION = ("source_uri", "version")
@@ -439,13 +480,15 @@ async def head_columns(
     columns: Sequence[str],
     *,
     deleted: bool,
+    own_write: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it: its address, version and
     `superseded_at`, then `columns`; a deleted head is left out unless `deleted`. Under the
-    Postgres authority the newer of the head and the ClickHouse row (`_newest`)."""
+    Postgres authority the newer of the head and the ClickHouse row (`_newest`).
+    `own_write` is as in `get_many_by_uris`."""
     selected = tuple(dict.fromkeys(("source_uri", "version", "superseded_at", *columns)))
-    newest = await _newest(org, namespace, source_uris, deleted, ch, selected)
+    newest = await _newest(org, namespace, source_uris, deleted, ch, selected, own_write)
     if deleted:
         return newest
     return {u: r for u, r in newest.items() if r.get("superseded_at") is None}
@@ -562,6 +605,22 @@ async def _by_label(
     newest = await _newest(org, namespace, source_uris, True, ch, columns, own_write)
     kept = _admitted(newest, namespace, scope).keys()
     return set(kept), set(newest.keys() - kept)
+
+
+# What a write's label reads of a document it cites: the head's namespace and label columns.
+_HEAD_REACH = ("namespace", "label_set_id", "input_namespaces", "reach_removed")
+
+
+async def head_reach(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
+    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
+    cites, so each statement is a decision statement."""
+    with query_step_tag("label_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+        )
 
 
 _SOURCE_METADATA = (
@@ -765,17 +824,26 @@ async def _read(
 
 
 async def live_versions(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    every_reader: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """Each source's live document version, in one read of each source's version
-    only, not its content; a source with no live document is absent."""
+    only, not its content; a source with no live document is absent. With
+    `every_reader`, so is one whose live document carries a removal entry: what is
+    taken from a document once and served to every reader of the namespace is taken
+    only from one each of them reads."""
     if not source_uris:
         return {}
     ch = ch or _default_client()
+    removed = " AND empty(reach_removed)" if every_reader else ""
     rows = await ch.query_all(
         "SELECT source_uri, version FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri IN {uris:Array(String)} AND superseded_at IS NULL"
+        f" AND source_uri IN {{uris:Array(String)}} AND superseded_at IS NULL{removed}"
         " LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
@@ -1591,17 +1659,36 @@ def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
     return where
 
 
-def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
-    """' AND (startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of
-    the sort key each; '' when none."""
+def prefix_term(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """'(startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of the
+    sort key each, bound as `pfx<i>`; '' when none."""
     live = [p for p in prefixes if p]
-    if not live:
+    params |= {f"pfx{i}": p for i, p in enumerate(live)}
+    arms = " OR ".join(f"startsWith(source_uri, {{pfx{i}:String}})" for i in range(len(live)))
+    return f"({arms})" if live else ""
+
+
+def source_homes_term(params: dict[str, Any], homes: Sequence[tuple[str, str]]) -> str:
+    """The term that keeps the documents of a source filter's `homes`, each `(namespace,
+    tag)` where a selected source's documents live; '' when none. It names the tags alone
+    first, which the tags bloom index skips granules by, then binds each to its
+    namespace: a source name is unique only there. Each list binds in as many parameters
+    as one form field each carries (`ch_params.has_one_of`)."""
+    if not homes:
         return ""
-    clauses = []
-    for i, p in enumerate(live):
-        clauses.append(f"startsWith(source_uri, {{pfx{i}:String}})")
-        params[f"pfx{i}"] = p
-    return " AND (" + " OR ".join(clauses) + ")"
+    tags = sorted({tag for _, tag in homes})
+    any_tag, by_tag = ch_params.has_one_of("tags", tags, "src_tags")
+    any_home, by_home = ch_params.has_one_of(
+        "arrayMap(t -> (namespace, t), tags)", list(homes), "src_homes", of="Tuple(String, String)"
+    )
+    params |= by_tag | by_home
+    return f"{any_tag} AND {any_home}"
+
+
+def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
+    """`prefix_term` as ' AND …'; '' when none."""
+    term = prefix_term(params, prefixes)
+    return f" AND {term}" if term else ""
 
 
 def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
@@ -1903,13 +1990,21 @@ async def directory_entries(
     """The folder `prefix` of `namespaces` ('' = the top): each entry in path order,
     at most `limit`, after `after`. A document whose address holds no '/' after `prefix`
     is a document entry; the others are counted under the prefix entry that ends at their
-    next '/'. Its filter terms are `list_with_chunk_counts`'s, so both keep the same
-    documents. Reads the key columns and the filtered ones, never a document's text or
-    listing columns.
+    next '/'. The '/' is looked for after the address's scheme and the slashes that
+    follow it (`list_order.SCHEME_START`) when `prefix` ends before them, so
+    `doc://kb/a.md` is under `doc://kb/` from the top. Its filter terms are
+    `list_with_chunk_counts`'s, so both keep the same documents. Reads the key columns
+    and the filtered ones, never a document's text or listing columns.
 
-    `substring` and `position` count bytes: `plen` is the prefix's UTF-8 length, and a
-    cut at '/' (ASCII, never inside a multi-byte sequence) is on a character boundary."""
-    params: dict[str, Any] = {"org": org, "plen": len(prefix.encode()), "lim": int(limit)}
+    `substring`, `position` and `length` count bytes: `plen` is the prefix's UTF-8
+    length, a scheme and its slashes are ASCII, and a cut at '/' (ASCII, never inside a
+    multi-byte sequence) is on a character boundary."""
+    params: dict[str, Any] = {
+        "org": org,
+        "plen": len(prefix.encode()),
+        "scheme": list_order.SCHEME_START,
+        "lim": int(limit),
+    }
     names = await label_scope.where(params, org=org, targets=namespaces)
     where = prefixes_sql(params, [prefix])
     where += path_after_sql(params, after)
@@ -1926,9 +2021,10 @@ async def directory_entries(
     # the LIMIT: key columns only, about 90 bytes a document.
     rows = await (ch or _default_client()).query_all(
         f"""
-        WITH position(substring(source_uri, {{plen:UInt64}} + 1), '/') AS cut
+        WITH greatest({{plen:UInt64}}, length(extract(source_uri, {{scheme:String}}))) AS skip,
+             position(substring(source_uri, skip + 1), '/') AS cut
         SELECT namespace,
-               if(cut = 0, source_uri, substring(source_uri, 1, {{plen:UInt64}} + cut)) AS entry,
+               if(cut = 0, source_uri, substring(source_uri, 1, skip + cut)) AS entry,
                cut > 0 AS is_prefix,
                count() AS documents
         FROM loom.documents FINAL
@@ -2418,10 +2514,7 @@ async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) 
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():
-            active = await holds_store.active_rows(org, ns)
-            if len(active) > MAX_ACTIVE_HOLDS:
-                raise HoldsUnreadable("more active holds than this build takes")
-            held = held_set_in(ns, (hold_from_row(r) for r in active))
+            held = await holds_store.active_held_set(org, ns)
             stored = await holds_store.source_tags_of(org, ns, uris) if held.has_sources() else {}
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadableError(unreadable_message("delete")) from e
@@ -2595,8 +2688,9 @@ async def agent_opens(
     distinct agents, last read. Rows from `skip_consumers` and bench traffic are
     left out, and so is a call that continues a cut reply (its `reply_offset`
     recorded past 0: `knowledge.get` continues by no other position), a later page
-    of a read already counted; `source_uris` (when not empty) narrows to those
-    documents. A primary-key range on (org, namespace) and the window."""
+    of a read already counted, and a read whose address an erasure rewrote, so a document
+    stored at the marker itself is not counted; `source_uris` (when not empty) narrows to
+    those documents. A primary-key range on (org, namespace) and the window."""
     ch = ch or _default_client()
     return await ch.query_all(
         """
@@ -2606,7 +2700,7 @@ async def agent_opens(
         WHERE org = {org:String} AND namespace = {ns:String}
           AND ts >= now64(3) - toIntervalDay({days:UInt8})
           AND operation = 'knowledge.get' AND success
-          AND args['source_uri'] != '' AND args['reply_offset'] IN ('', '0')
+          AND args['source_uri'] NOT IN ('', {erased:String}) AND args['reply_offset'] IN ('', '0')
           AND consumer NOT IN {skip:Array(String)} AND traffic_class != 'bench'
           AND (empty({uris:Array(String)}) OR has({uris:Array(String)}, args['source_uri']))
         GROUP BY source_uri
@@ -2619,6 +2713,7 @@ async def agent_opens(
             "days": days,
             "skip": list(skip_consumers),
             "uris": source_uris,
+            "erased": ERASED,
         },
     )
 

@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from server.core import key_rewrite
+from server.core import content_keys
 from server.core.seal import SEALED
 from server.erasure.domain.scopes import MEMORY_ACTS, MEMORY_PRINCIPALS, PERSON_COLUMNS
 from server.erasure.store import consent, steps_pg
@@ -369,12 +369,12 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction_after_the_row
     shared = next(i for i, s in enumerate(log) if "DELETE FROM loom.shared_current" in s)
     assert log[0] == "BEGIN" and log[-1] == "COMMIT"
     assert max(heads, journal, shared) < keys < len(log) - 1
-    # The key delete is counted on the partition last, after the org's counter row, as a
-    # decision purge counts its own, so the purge's next call rewrites the partition.
-    assert log[-3:] == ["usage_counts.apply", key_rewrite._COUNT_DELETE, "COMMIT"]
+    # The org is marked owed a retirement last, after its counter row, as a decision purge
+    # marks it, so its retirement row is held only to the commit.
+    assert log[-3:] == ["usage_counts.apply", content_keys._MARK, "COMMIT"]
     none = _Conn(keys=0)
     await steps_pg._erase_page(none, "o", ["n"], None, 100)
-    assert key_rewrite._COUNT_DELETE not in none.log
+    assert content_keys._MARK not in none.log
     # Only a key no head, shared head or revision of the memory in the journal still holds.
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_current" in steps_pg.DELETE_CONTENT_KEYS_SQL
     assert "NOT EXISTS (SELECT 1 FROM loom.memory_journal" in steps_pg.DELETE_CONTENT_KEYS_SQL

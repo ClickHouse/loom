@@ -1,8 +1,9 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | review | history | corrections | reports | worklist | holds | audit |
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
-agent-use | rename-plan | lookup | suites | definitions | ontology | learnings | stewardship |
-tasks | git-hook | runs | guardrails | why | pr | catch-up | questions | parity`:
+agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
+stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
+questions | parity`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -106,8 +107,9 @@ page at a time, and with `--patch` the whole diff for `git apply`, made without 
 the checkout changed (`loom rename-plan --help`).
 
 `loom lookup def NAME`, `loom lookup callers NAME` and `loom lookup outline PATH` print
-where a name is defined, what calls it and what a file declares, from the code index, one
-place a line (`loom lookup --help`).
+where a name is defined, what calls it and what a file declares, from the code index of
+this checkout's repository or of the one `--namespace` names, one place a line
+(`loom lookup --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -142,6 +144,11 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
 `loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
 installed (`loom git-hook --help`).
+
+`loom session show` prints what one coding session cost and which memories it was served, your
+latest in this checkout's repository unless you name one, and `loom session list` lists your
+sessions (`loom session --help`).
+
 `loom runs` lists your active runs with their state, worktree, branch and checks, or with
 `--pr` the runs of a pull request, `loom runs show` prints one run whole, `loom runs list`
 prints a namespace's runs, `loom runs grade` records whether a closed run's result held
@@ -206,8 +213,10 @@ answer: `not applied by the server: <field>`.
 
 `--run-id ID` labels an op call with a run through the `X-Loom-Run-Id` header, so
 the run lists what the call read; it adds nothing to the body and filters nothing.
-`--show-request-id` prints `request-id: <id>` on standard error after the answer:
-the id that names the call in the server's ledger and in a report about a search.
+`--show-request-id` prints `request-id: <id>` on standard error after the answer, and
+after the lines of a call that failed when the failure carries one: the id that names
+the call in the server's ledger, in a report about a search and in a report of the
+failure.
 
 A command declares session protection when its standard output is a terminal and it
 does not run as a workload agent, so the worker source operations answer a person at a
@@ -225,11 +234,12 @@ import json
 import math
 import sys
 import typing
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple, NoReturn, Protocol
 from urllib.parse import parse_qsl, urlsplit
 
 from loom import (
+    _checkout,
     _person_only,
     cli_agent_use,
     cli_audit,
@@ -241,6 +251,7 @@ from loom import (
     cli_definitions,
     cli_docs,
     cli_erasure,
+    cli_facts,
     cli_fields,
     cli_git_hook,
     cli_guardrails,
@@ -264,6 +275,7 @@ from loom import (
     cli_review,
     cli_runs,
     cli_secrets,
+    cli_session,
     cli_skill,
     cli_sources,
     cli_stewardship,
@@ -324,10 +336,12 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("ontology", cli_ontology),
+    ("facts", cli_facts),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
     ("git-hook", cli_git_hook),
+    ("session", cli_session),
     ("runs", cli_runs),
     ("guardrails", cli_guardrails),
     ("why", cli_why),
@@ -352,6 +366,8 @@ COMMANDS = (
 )
 
 _CONNECT_KINDS = {"google": "gdrive", "notion": "notion", "linear": "linear"}
+# The writes `loom call` names the checkout's branch on (`_branch_headers`).
+_KEPT_TO_A_BRANCH = frozenset({"/v1/memory.set", "/v1/memory.pin"})
 # The most `help.get` reads one `loom call <op> --help` sends.
 _REFERENCE_READS = 5
 
@@ -480,6 +496,21 @@ def _in_plane_org(op: str) -> bool:
     return op.startswith("code.")
 
 
+def _branch_headers(path: str, body: Mapping[str, Any]) -> dict[str, str]:
+    """The headers that name the checkout's repository and branch (`_checkout.work_line`) on a
+    save with `only_for=branch`; {} for any other call, a save whose own tags name either,
+    and a branch no header can carry: the server then decides."""
+    if path not in _KEPT_TO_A_BRANCH or body.get("only_for") != "branch":
+        return {}
+    tags = body.get("tags")
+    if isinstance(tags, list) and any(str(t).startswith(("branch:", "repo:")) for t in tags):
+        return {}
+    repo, branch = _checkout.work_line()
+    if not (repo and is_header_value(branch)):
+        return {}
+    return {"X-Loom-Repo": f"repo:{repo}", "X-Loom-Branch": branch}
+
+
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:
     """The answer to print and the call's request id, '' when none is known: asked for
     only with --show-request-id for an op, the response's `X-Request-Id` for a /path."""
@@ -513,12 +544,14 @@ async def _call(args: argparse.Namespace) -> tuple[Any, str]:
             tokenless = agent.transport.token_claims() is None
             body = await _person_only.checked(agent, args.target, body, tokenless=tokenless)
             label = run_header(args.run_id)
-            if label:
-                # The transport's hook is what labels a call the SDK makes inside a run.
-                async def labelled(_path: str, _payload: dict[str, Any]) -> dict[str, str]:
-                    return label
+            ambient = agent.transport.before_post  # the ambient run's label, or None
 
-                agent.transport.before_post = labelled
+            # The transport's hook is what labels a call the SDK makes inside a run.
+            async def labelled(path: str, payload: dict[str, Any]) -> dict[str, str]:
+                run = label or (await ambient(path, payload) if ambient else {})
+                return {**run, **_branch_headers(path, payload)}
+
+            agent.transport.before_post = labelled
             if args.show_request_id:
                 answer = await agent.call_with_meta(args.target, body or {})
                 return answer.data, answer.request_id
@@ -589,7 +622,7 @@ def _run_token(args: argparse.Namespace) -> int:
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":
             raise
-        cli_output.report(_typed(args), e)
+        cli_output.report(_typed(args), e, args)
         # The sign-in at the run's `--server` and `--profile`, the session this mint reads.
         print(
             "loom token create: --personal needs a signed-in session, not a token from "
@@ -923,7 +956,7 @@ def _call_parser(sub: Any) -> None:
     p.add_argument(
         "--show-request-id",
         action="store_true",
-        help="after the answer, print `request-id: <id>` on standard error",
+        help="after the answer or a failure, print `request-id: <id>` on standard error",
     )
     p.add_argument(
         "--list",
@@ -1294,7 +1327,11 @@ def _run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         else:
-            cli_output.report(_typed(args), e)
+            cli_output.report(_typed(args), e, args)
+            request_id = getattr(e, "request_id", "")
+            if request_id and getattr(args, "show_request_id", False):
+                # A failure is the call a report most needs to name.
+                print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
         return 1
     return 0
 
@@ -1335,7 +1372,7 @@ def _run_call(args: argparse.Namespace) -> int:
     if ignored := cli_output.ignored_line(result):
         print(ignored, file=sys.stderr)
     if args.show_request_id and request_id:
-        print(f"request-id: {request_id}", file=sys.stderr)
+        print(f"request-id: {_escaped(request_id)}", file=sys.stderr)
     if hint := answer_hint(target, result):
         print(hint, file=sys.stderr)
     return 0

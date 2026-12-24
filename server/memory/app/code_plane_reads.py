@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -16,13 +16,23 @@ from server.code.domain.anchor import Definition, bare_name, local_name
 from server.code.domain.declaration import fingerprint_version
 from server.code.domain.draft_doc import Scope
 from server.code.domain.extract import bounded_parse
+from server.code.domain.lesson import copied_class
 from server.core.background import gather_or_cancel
 from server.core.hashing import hash_text
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.llm import endpoint_posture
+from server.memory.app.read_receipts import note_memory
 from server.memory.domain import memory_stage, pr_block_select, record_kinds
-from server.memory.domain.code_change import confirmed, located, relocation, worst
+from server.memory.domain.code_change import (
+    confirmed,
+    dependencies,
+    dependency_fields,
+    located,
+    relocation,
+    without_dependencies,
+    worst,
+)
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
 from server.memory.store import code_plane_reads as reads
@@ -92,10 +102,12 @@ async def lessons_for_symbol(
     """The served memories of `namespaces` linked to this symbol, current ones first,
     each with the state of the symbol's code on the branch read, `rev` (the first 12
     characters of the commit its link was anchored at), `first_written` (the day it was
-    first written) and `code_moved` when the read found that code at another path or
-    symbol than the memory was written against (`_moved_here`).
+    first written), `code_moved` when the read found that code at another path or
+    symbol than the memory was written against (`_moved_here`) and, on trunk, what that
+    code calls or reads that changed (`code_change.dependencies`).
     `fresh_at_commit` restricts the answer to lessons confirmed fresh at that revision.
-    Otherwise an unreadable branch uses trunk's state."""
+    Otherwise an unreadable branch uses trunk's state. The caller applies the token cap
+    (`fit_symbol_lessons`), once to everything it serves together."""
     from server.code.app import memory_links as code
     from server.memory.app.code_link_reads import current_links, inputs_now, readable_namespaces
     from server.memory.app.for_file import current_file_rows, guided_file_rows
@@ -103,6 +115,7 @@ async def lessons_for_symbol(
     if not namespaces:
         return []
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
+    on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
         links_store.for_paths(
             org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
@@ -131,7 +144,7 @@ async def lessons_for_symbol(
         trunk_only = frozenset(a["memory_id"] for a, _, _ in matched)
     else:
         matched = _matched(
-            links, here, on_trunk=code_namespace == trunk, require_fingerprint=bool(fresh_at_commit)
+            links, here, on_trunk=on_trunk, require_fingerprint=bool(fresh_at_commit)
         )
     if fresh_at_commit:
         matched = [entry for entry in matched if entry[1] == "fresh"]
@@ -147,11 +160,13 @@ async def lessons_for_symbol(
         changed=[mid for mid, state in states.items() if state == "changed"],
     )
     served, _dropped = await current_file_rows(org, served)
+    _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
-    names_trunk = any(relocation(_on_branch(a, state)) for a, state, _ in matched) and bool(
-        await readable_namespaces(org, {trunk})
-    )
+    names_trunk = any(
+        (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
+        for a, state, _ in matched
+    ) and bool(await readable_namespaces(org, {trunk}))
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
@@ -168,6 +183,7 @@ async def lessons_for_symbol(
             "namespace": str(row["namespace"]),
             # A pinned idea's lesson prints the option alone.
             "excerpt": memory_stage.decided_value(str(row["excerpt"])),
+            **copied_class(row),
             "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],
@@ -176,6 +192,8 @@ async def lessons_for_symbol(
         }
         if names_trunk and (moved := _moved_here(a, state, here)):
             lesson["code_moved"] = moved
+        if names_trunk and on_trunk:  # a mark names a commit of trunk
+            lesson |= dependency_fields(*dependencies([_on_branch(a, state)]))
         out[row["mid"]] = (rank, row, lesson)
     ranked = sorted(out.values(), key=lambda x: x[0])[:limit]
     await guided_file_rows(
@@ -184,9 +202,19 @@ async def lessons_for_symbol(
         local_code_changes=local_code_changes,
         unchecked=trunk_only,  # the branch's files were not read: trunk's check is not theirs
     )
-    return fit_symbol_lessons(
-        [lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked]
-    )
+    return [
+        lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
+    ]
+
+
+def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:
+    """Note the read receipt of each served lesson row, at the version read here. The
+    statement selects no redaction time, so no hash is noted: a redacted row's stored hash
+    is the removed text's."""
+    for lesson_row in served:
+        key = str(lesson_row.get("memory_key") or "")
+        version = int(lesson_row.get("version") or 0)
+        note_memory(str(lesson_row.get("namespace") or ""), key, version=version)
 
 
 def _on_branch(a: LinkRow, state: str) -> dict[str, Any]:
@@ -218,19 +246,40 @@ def _moved_here(
     return [moved.model_dump(exclude_defaults=True) for moved in relocated([link])]
 
 
+def lesson_tokens(lesson: Mapping[str, Any]) -> int:
+    """The row's wire cost: its serialized JSON at 4 characters a token."""
+    return len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+
+
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Keep whole lesson rows within the configured aggregate budget."""
+    """Keep whole lesson rows within the configured aggregate budget, the changed code they
+    name last (`fit_dependencies`)."""
     budget = settings.code_result_lessons_tokens
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []
     spent = 0
     for lesson in rows:
-        cost = len(json.dumps(lesson, ensure_ascii=False)) // 4 + 1
+        cost = lesson_tokens(without_dependencies(lesson))
         if spent + cost <= budget:
             kept.append(lesson)
             spent += cost
-    return kept
+    return fit_dependencies(kept, budget - spent)
+
+
+def fit_dependencies(lessons: list[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """`lessons`, each with the changed code it names (`dependency_fields`) while the `room`
+    they left holds it: a change there leaves no lesson out."""
+    out = []
+    for lesson in lessons:
+        alone = without_dependencies(lesson)
+        cost = lesson_tokens(lesson) - lesson_tokens(alone)
+        if cost <= room:
+            room -= cost
+            out.append(lesson)
+        else:
+            out.append(alone)
+    return out
 
 
 # Each path's read keeps this many rows.

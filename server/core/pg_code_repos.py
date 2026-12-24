@@ -435,14 +435,16 @@ _UNDECIDED = 2
 
 
 async def decide_inheritance(org: str, namespace: str, value: int) -> bool:
-    """The undecided row's `inherits_trunk_access` set to `value` in place, every other
-    column kept; False when the key holds no undecided row."""
+    """The undecided row's `inherits_trunk_access` set to `value` in place under a new
+    `version`, every other column kept, `updated_at` among them (the registrar orders it
+    against the directory row's, and a decision changes no access); False when the key
+    holds no undecided row."""
     await _copied()
     if pg.unstorable((org, namespace)):
         return False
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
-            "UPDATE loom.code_repos AS c SET inherits_trunk_access = $3, updated_at = now(), "
+            "UPDATE loom.code_repos AS c SET inherits_trunk_access = $3, "
             f"version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 AND inherits_trunk_access = $4 RETURNING true",
             org,

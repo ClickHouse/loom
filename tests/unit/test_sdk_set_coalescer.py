@@ -316,6 +316,7 @@ async def test_a_coalesced_set_against_a_pinned_row_raises_as_alone(agent: Agent
     [
         ("skipped_pinned", "pinned", "PINNED_CONFLICT", 409),
         ("skipped_locked", "locked", "LOCKED", 423),
+        ("skipped_protected", "memory_protected", "LOCKED", 423),
         ("skipped_review_required", "review_required", "KEY_HOLDS_FACT", 409),
     ],
 )

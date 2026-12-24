@@ -112,7 +112,7 @@ def test_a_viewer_of_another_namespace_is_refused(control_plane_url: str, viewer
     assert r.status_code == 403, r.text
 
 
-def test_the_ledger_keeps_the_name_and_hash_and_no_file_text(
+def test_the_ledger_keeps_the_name_and_no_hash_or_file_text(
     control_plane_url: str, viewer: str, ch_client: Any
 ) -> None:
     canary = f"canary-{uuid.uuid4().hex}"
@@ -125,14 +125,16 @@ def test_the_ledger_keeps_the_name_and_hash_and_no_file_text(
         found = ch_client.query(
             "SELECT args, toString(args) FROM loom.agent_events "
             "WHERE org = {org:String} AND namespace = {ns:String} "
-            "AND operation = 'skill.check' AND args['out_content_sha256'] = {sha:String}",
-            parameters={"org": ORG, "ns": NS, "sha": answer["content_sha256"]},
+            "AND operation = 'skill.check' AND request_id = {rid:String}",
+            parameters={"org": ORG, "ns": NS, "rid": r.headers["X-Request-Id"]},
         ).result_rows
         assert found
         return found
 
     ((args, text),) = wait_until(rows, max_wait=30.0, interval=0.5)[:1]
     assert args["out_name"] == "deploy-notes" and "_sha256" in args
+    # The answer's hash is kept on a `skill.get` row alone.
+    assert "out_content_sha256" not in args and answer["content_sha256"] not in text
     assert canary not in text and "notes.md" not in text and "files" not in args
 
 

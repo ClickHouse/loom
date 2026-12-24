@@ -50,15 +50,15 @@ quality.
 
 1. [Boot the local stack](quickstart.md#1-boot-the-stack) and confirm `/v1/health` reports
    `status: ok`.
-2. [Write and search a fact](quickstart.md#4-first-memory-over-http).
+2. Run [`loom evaluate memory`](../guides/evaluate-team-memory.md): two agents share a fact,
+   correct it, read what was believed before, and ask a question no memory answers.
 3. [Connect a coding agent](connect-a-coding-agent.md), tell it a durable preference, open
-   a fresh session and ask for that preference.
-4. Correct the fact, then confirm the dashboard shows its source and version history.
-5. Run `loom demo` with a document and confirm the returned chunks cite that document
+   a fresh session and ask for that preference. The dashboard shows its source and history.
+4. Run `loom demo` with a document and confirm the returned chunks cite that document
    ([document smoke test](quickstart.md#optional-ask-a-question-about-a-document)).
 
-Pass only when the new session recalls the fact, the correction replaces the current
-answer, an unrelated question abstains, and the dashboard shows the writer and history.
+Pass only when the command exits 0, the new session recalls the preference, and the
+dashboard shows its writer and history.
 The result says nothing about production recall while health reports `fake_embedding` or
 `fake_llm`. With `llm_jobs_enabled: false` (`LOOM_LLM_PROVIDER=none`) the server extracts no
 facts, so recall rests on stored turns, explicit `memory.set` writes and the few facts a
@@ -163,8 +163,8 @@ found a lesson. A patch score measures whether it completed the work.
 when you investigate why outcomes differ.
 
 1. **Choose tasks from the repository's history.** Include a task that depends on
-   an earlier decision, one with an outdated lesson, and one with no useful prior
-   memory. Record the starting commit, issue text, and required tests for each.
+   an earlier decision, one with a lesson whose code changed, and one with no
+   useful prior memory. Record the starting commit, issue text, and required tests for each.
 2. **Freeze what the agent can know.** Give the memory-enabled runs only lessons
    available before the task started. Give both runs a source snapshot of the
    starting commit or a repository containing only that commit and its
@@ -174,7 +174,7 @@ when you investigate why outcomes differ.
    For a comparison of memory alone, index the same source in both setups and
    keep the model, ordinary tools, and budgets fixed. Give each setup its own
    memory scope and credentials. Start the baseline with an empty store and
-   verify that its code lookups and hook-injected context contain no saved
+   verify that its code lookups and the context its hooks add contain no saved
    lessons. When a tool changes search or capture too, compare the complete
    setups.
 3. **Use fresh sessions and separate workspaces.** Start both runs at the recorded
@@ -199,8 +199,8 @@ For an illustrative six-task pilot, count the paired outcomes like this.
 
 The memory run passes 4 of 6 tasks and the baseline passes 3 of 6. Inspect the
 tasks where the two runs disagree. If the baseline-only pass came from the
-task with an outdated lesson, check whether the agent relied on that lesson
-before editing the code. Repeat representative tasks to see whether the same
+task with the lesson whose code changed, check whether the agent used that
+lesson before editing the code. Repeat representative tasks to see whether the same
 pattern holds across fresh sessions.
 
 For a purchase or rollout decision, set your acceptance threshold before running

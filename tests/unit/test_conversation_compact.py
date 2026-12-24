@@ -882,6 +882,35 @@ def test_a_saved_and_a_credential_turn_both_stay_live(monkeypatch) -> None:
     assert tombstoned == [["m0", "m3", "m4", "m5"]]
 
 
+def test_a_turn_the_label_scope_hides_is_never_summarized_or_tombstoned(monkeypatch) -> None:
+    """The summary row carries no label, so a turn the request may not read stays out of
+    the prompt and out of the tombstones: it stays live and verbatim."""
+    import server.core.ch
+    import server.llm.client
+
+    rows = [_turn(i) | {"admitted": i != 2} for i in range(7)]
+    fake = ConversationsCH(rows)
+    llm = _FakeLLM()
+    monkeypatch.setattr(server.core.ch, "get_client", lambda: fake)
+    monkeypatch.setattr(server.llm.client, "get_llm_client", lambda: llm)
+
+    out = asyncio.run(
+        ch_mod.handle_conversation_compact(
+            ConversationCompactInput(
+                org="o", namespace="n", agent="a", thread_id="t", keep_recent=1, min_to_compact=2
+            )
+        )
+    )
+    assert out.compacted is True and out.messages_summarized == 5
+    assert all("turn 2" not in prompt for prompt in llm.prompts)
+    [summary] = fake.inserted
+    assert json.loads(summary["metadata"])["compacted_from"] == ["m0", "m1", "m3", "m4", "m5"]
+    tombstoned = [
+        params["ids"] for sql, params in fake.executed if "ALTER TABLE loom.conversations\n" in sql
+    ]
+    assert tombstoned == [["m0", "m1", "m3", "m4", "m5"]]
+
+
 @pytest.mark.parametrize("held", ["saved", "credential"])
 def test_a_window_of_only_held_turns_has_nothing_to_compact(monkeypatch, held) -> None:
     """Every turn before the recent ones is saved, or reads as high: none can be

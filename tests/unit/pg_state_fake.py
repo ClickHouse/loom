@@ -120,9 +120,11 @@ class FakePg:
                 self._reset((org, ns, vi.RESET), detail, actor, now)
         elif sql in (s.WRITE_RESET_EVERY_INDEX, s.WRITE_RESTORE_RESET):
             detail, actor = args
+            restore = sql == s.WRITE_RESTORE_RESET
+            methods = (vi.HNSW, vi.IVF) if restore else (vi.HNSW,)
             for org, ns, slot in sorted(self.rows):
-                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] == vi.HNSW:
-                    if sql == s.WRITE_RESTORE_RESET:
+                if slot == vi.METHOD and self.rows[(org, ns, slot)]["value"] in methods:
+                    if restore:
                         self._write((org, ns, vi.RESET), "", detail, actor, now)
                     else:
                         self._reset((org, ns, vi.RESET), detail, actor, now)
@@ -188,6 +190,8 @@ class FakePg:
                     "slot": slot,
                     "value": self.rows[(o, ns, slot)]["value"],
                     "reason": self.rows[(o, ns, slot)]["detail"].get("reason"),
+                    "model": self.rows[(o, ns, slot)]["detail"].get("model"),
+                    "total": self.rows[(o, ns, slot)]["detail"].get("total"),
                 }
                 for o, ns, slot in keys
                 if o == args[0]
@@ -229,6 +233,16 @@ class FakePg:
                 and k[2] == slot
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
+            ]
+        if sql == s.MODELS_HOLDING:
+            return [
+                {
+                    "org": o,
+                    "namespace": ns,
+                    "model": self.rows[(o, ns, slot)]["detail"].get("model"),
+                }
+                for o, ns, slot in keys
+                if slot == args[0] and self.rows[(o, ns, slot)]["value"] == args[1]
             ]
         if sql in (s.SLOT_ROWS, s.ORG_SLOT_ROWS, s.NAMESPACE_SLOT_ROWS):
             slots, sample, *scope = args

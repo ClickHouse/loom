@@ -18,6 +18,7 @@ from server.memory.api.models_bulk import (
     CHECKS_REQUIRED,
     LOCKED,
     PINNED,
+    PROTECTED,
     REFUSED,
     REJECTED,
     REVIEW_REQUIRED,
@@ -53,6 +54,7 @@ log = logging.getLogger(__name__)
 _CHECK_OF: dict[str, Reason] = {
     BLACKLISTED: "blacklist",
     UNCHECKED: "blacklist_unchecked",
+    PROTECTED: "memory_protected",
     PINNED: "pinned",
     LOCKED: "locked",
     REJECTED: "pinned_peer",
@@ -281,4 +283,5 @@ def _output(input: MemoryImportInput, results: list[_MemoryImportResult]) -> Mem
             for r in results
             if r.outcome == "written" and input.entries[r.index].valid_to is not None
         ),
+        skipped_protected=[r.key for r in results if r.reason == PROTECTED],
     )

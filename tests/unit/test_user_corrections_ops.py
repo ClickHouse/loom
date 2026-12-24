@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
+from server.core.label_scope import LabelScope
 from server.memory.api.models_crud import MemorySetOutput
 from server.memory.api.models_user_corrections import (
     UserCorrectionsAcceptInput,
@@ -284,11 +285,12 @@ async def test_undecline_by_subject_or_offer_id(
     ).undeclined == 0
 
 
-def test_decisions_are_audited_with_ids_and_a_subject_digest() -> None:
-    """`loom.audit_log` outlives an erasure of the events: an undecline keeps an offer id
-    as sent and a subject, model output from the user's session text, as its digest."""
+def test_decisions_are_audited_with_ids_and_a_subject_length() -> None:
+    """`loom.audit_log` outlives an erasure of the events, and any viewer reads it: an
+    undecline keeps an offer id as sent and a subject, model output from the user's
+    session text, as its length alone, since a guess of so short a text tests against
+    any hash of it."""
     from server.memory.api import ops_user_corrections
-    from server.observability import audit
 
     subject = ops_user_corrections.user_corrections_undecline.audit_subject
     assert subject is not None
@@ -297,13 +299,13 @@ def test_decisions_are_audited_with_ids_and_a_subject_digest() -> None:
         sent = UserCorrectionsUndeclineInput(org="o", namespace="n", subject=named)
         return subject(sent, {"undeclined": undeclined})
 
-    assert undecline("use_internal_db01_host", 1) == {
-        "subject": audit.digest("use_internal_db01_host"),
-        "undeclined": 1,
-    }
+    assert undecline("use_internal_db01_host", 1) == {"subject": {"chars": 22}, "undeclined": 1}
     assert undecline(OFFER, 0) == {"offer_id": OFFER, "undeclined": 0}
     # An id followed by a newline is a subject: the whole text must be the id.
-    assert undecline(f"{OFFER}\n", 0) == {"subject": audit.digest(f"{OFFER}\n"), "undeclined": 0}
+    assert undecline(f"{OFFER}\n", 0) == {
+        "subject": {"chars": len(OFFER) + 1},
+        "undeclined": 0,
+    }
     for op in ops_user_corrections.OPERATIONS:
         if op.audit and op.audit_subject is None:
             # Shaped by `audit.input_subject`, which keeps a naming field as sent.
@@ -435,7 +437,11 @@ class _Writes:
     async def get_by_id(self, memory_id: str, **kw: Any) -> MemoryRow | None:
         return self.row if self.row is not None and self.row.memory_id == memory_id else None
 
-    async def rows_at_keys(self, org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    async def rows_at_keys(
+        self, org: str, namespace: str, keys: list[str], *, label: LabelScope
+    ) -> list[dict[str, Any]]:
+        # A write reads every row of the key: the plain filter of its namespace.
+        assert label == LabelScope(targets=(namespace,))
         return self.held
 
     async def pin(self, input: Any) -> MemorySetOutput:
@@ -647,7 +653,9 @@ async def test_the_team_key_is_read_inside_the_barrier(
         yield
         events.append("barrier ends")
 
-    async def rows_at_keys(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    async def rows_at_keys(
+        org: str, namespace: str, keys: list[str], *, label: LabelScope
+    ) -> list[dict[str, Any]]:
         events.append(f"read {keys}")
         return writes.held
 

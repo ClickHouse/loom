@@ -725,8 +725,47 @@ that tells the bot to delete a memory or revoke a grant gets the read-only refus
 The plugins capture a coding session on their own. A bot outside them decides what to write.
 In short: record decisions and failures, not transcripts; recall once before a task, not once
 per step; hand a finished run's transcript to `memory.set_from_messages`; and report what the
-run relied on with `run.complete(memories_used=[...])`.
+run used with `run.complete(memories_used=[...])`.
 [Agent integration](agent-integration.md#3-decide-what-to-write) covers each choice.
+
+### Reads that label writes
+
+Loom records which namespaces each run of a bot that can write reads, before the read's
+reply leaves ([run reads](../features/runs.md#run-reads-and-parent-runs)), so the bot's
+writes can be labelled with what it read. Three things follow for a bot:
+
+- A read-only bot records nothing. A read-only bot whose reads another bot writes up is
+  registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
+  then recorded, and the writer may continue its runs (`run.begin` with `parent_run`).
+- `--declares-derivation` registers a bot that declares what each of its writes derives
+  from.
+- While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
+  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
+  `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
+  it writes; once it has written, its run is marked incomplete and its reply is served.
+
+### Declaring what a write came from
+
+A bot's write carries what its run read. When the run read nothing, or the content came
+from elsewhere, the write says so:
+
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
+  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
+  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+- `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
+- `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
+  read-only companion bot's.
+- `derived_from: ["memory:<namespace>/<key>", "knowledge:<namespace>/<source_uri>", ...]`
+  for the memories and documents a memory write was built from (`knowledge.upsert` takes
+  its source documents in its own `derived_from`).
+
+The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
+`labels` and `derived_from_run`; every field is on `agent.client`.
+
+A write whose label names a namespace that not every reader of the target reads is
+refused 422 `label_too_wide` with `cause: unstored` and the namespaces it names: write
+from content every reader of the target may read.
+[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules.
 
 ## 5. Read mirrored documents
 

@@ -169,6 +169,30 @@ def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> No
     assert scopes.may_cover_documents("speaker", broken, LEFT)
 
 
+def test_a_stored_scope_says_it_reads_an_included_mirror_by_every_version() -> None:
+    """Fails when a scope that includes a mirror is stored without the key a build before
+    MIRROR_VERSIONS_MIGRATION refuses, or one with no included mirror carries it."""
+    assert json.loads(_stored(mirrors={MIRROR: "include"}))["mirror_versions"] is True
+    for value in (_stored(), _stored(mirrors={LEFT: "leave"})):
+        assert "mirror_versions" not in json.loads(value)
+    with pytest.raises(ValueError):
+        scopes.parse_speaker_scope(_with(_stored(mirrors={MIRROR: "include"}), mirror_versions=1))
+
+
+def test_every_stored_scope_says_it_reads_the_versions_below_the_heads() -> None:
+    """Fails when a scope is stored without the key a build before SCOPE_VERSIONS_MIGRATION
+    refuses, when one an earlier build stored without it no longer parses, or when the key
+    parses with any value but true or in a request."""
+    for value in (_stored(), _stored(mirrors={MIRROR: "include"})):
+        assert json.loads(value)["scope_versions"] is True
+    earlier = json.loads(_stored())
+    del earlier["scope_versions"]
+    assert scopes.parse_speaker_scope(json.dumps(earlier)).namespaces == ("eng", "support")
+    for value in (_with(_stored(), scope_versions=1), _request(scope_versions=True)):
+        with pytest.raises(ValueError):
+            scopes.parse_speaker_scope(value)
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -229,6 +253,9 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
         "request": request,
         "request ignoring preview_turns": _request(preview_turns=[]),
         "stored with an unknown key": _with(stored, added_later=True),
+        "stored with a mirror included": _stored(mirrors={MIRROR: "include"}),
+        "request with mirror_versions": _request(mirror_versions=True),
+        "request with scope_versions": _request(scope_versions=True),
         "request with an unknown key": _request(added_later=True),
         "request with a stored key": _request(narrowed={}),
         "stored at an unknown version": _with(stored, v="speaker:v2"),
@@ -274,6 +301,8 @@ async def test_the_ledgers_namespaces_are_read_only_where_the_parser_reads_the_s
     assert read["a namespace that is no string"] == read["a namespace too many"] == []
     assert read["an unknown identifier kind"] == read["no identifiers"] == []
     assert read["upstream ids"] == ["eng", "support"]
+    assert read["stored with a mirror included"] == ["eng", "support"]
+    assert read["request with mirror_versions"] == read["request with scope_versions"] == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

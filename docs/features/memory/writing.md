@@ -9,30 +9,31 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 
 ## Choosing the operation
 
-| You want to                                           | Operation                       | Notes                                                                           |
-| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
-| Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                      |
-| Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                     |
-| Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                              |
-| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                 |
-| Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
-| Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
-| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
-| Say that a fact is still true                         | `memory.verify`                 | Clears its [out-of-date marks](./history-and-provenance.md#still-true).         |
-| Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
-| Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
-| Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
-| Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                |
-| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                         |
-| Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                 |
-| Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                          |
-| Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).    |
-| Mark a candidate fact as wrong                        | `memory.reject`                 | Keeps it from being re-extracted.                                               |
-| Try a fact out before it is served                    | `memory.set(proposed=true)`     | See [proposals](#proposals).                                                    |
-| Store a row with exact typed fields                   | `memory.record.write`           | See [typed records](#typed-records).                                            |
-| Store a document                                      | `knowledge.add`                 | Not a memory; see [knowledge](../knowledge.md).                                 |
-| Park scratch state (a cursor, a lease)                | `working_memory.set`            | Not embedded or ranked; see [working memory](./working-memory-and-profiles.md). |
-| Learn when a namespace's memory changes               | `webhook.register`              | Admin; see [change webhooks](#change-webhooks).                                 |
+| You want to                                           | Operation                       | Notes                                                                               |
+| ----------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------- |
+| Save a fact                                           | `memory.set`                    | The default. Idempotent on (identity tuple, `memory_key`).                          |
+| Save many facts in one call                           | `memory.bulk_set`               | Up to 1,000 `entries`; per-entry verdicts. Not an MCP tool.                         |
+| Let the server decide what a transcript taught        | `memory.set_from_messages`      | See [extraction](./extraction.md).                                                  |
+| Save a standing fact that later writes cannot replace | `memory.set` with `pinned`      | `memory.pin` is the same write.                                                     |
+| Keep a note for yourself, not for the team            | `memory.set` with `private`     | In your own namespace: [private notes](../namespaces-and-sharing.md#private-notes). |
+| Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                       |
+| Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                    |
+| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                    |
+| Say that a fact is still true                         | `memory.verify`                 | Clears its [out-of-date marks](./history-and-provenance.md#still-true).             |
+| Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                              |
+| Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                               |
+| Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                                   |
+| Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                    |
+| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                             |
+| Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                     |
+| Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                              |
+| Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).        |
+| Mark a candidate fact as wrong                        | `memory.reject`                 | Keeps it from being re-extracted.                                                   |
+| Try a fact out before it is served                    | `memory.set(proposed=true)`     | See [proposals](#proposals).                                                        |
+| Store a row with exact typed fields                   | `memory.record.write`           | See [typed records](#typed-records).                                                |
+| Store a document                                      | `knowledge.add`                 | Not a memory; see [knowledge](../knowledge.md).                                     |
+| Park scratch state (a cursor, a lease)                | `working_memory.set`            | Not embedded or ranked; see [working memory](./working-memory-and-profiles.md).     |
+| Learn when a namespace's memory changes               | `webhook.register`              | Admin; see [change webhooks](#change-webhooks).                                     |
 
 Each op is `POST /v1/<op>`, an SDK method, and, where exposed, the MCP tool
 `loom_<op with dots as underscores>`. The [operations reference](../../reference/operations.md#memory)
@@ -58,12 +59,20 @@ The write succeeds whatever the shape. `advisories` names a shape recall cannot 
 | double-encoded | A JSON object serialized inside a JSON string (`json.dumps` twice).                      | Send the object, or a plain-text claim with facets in `tags`.         |
 | oversized      | The serialized value is longer than `LOOM_MEMORY_VALUE_ADVISORY_CHARS` (default 30,000). | Write the claim as the value and put the document in `knowledge.add`. |
 
+**Any script.** A value in Chinese, Thai, Cyrillic or any other script is embedded and
+indexed by its words as written: the excerpt a row is searched by holds each non-ASCII
+character as itself, while the stored value and its `content_sha256` keep the JSON form
+that escapes it (`\u00e9` for `é`). A memory or shared copy whose excerpt was stored with
+those escapes is re-embedded by `memory.reindex`
+([maintenance](../../operations/maintenance.md)).
+
 **Documents go to knowledge.** A value past a couple of kilobytes is usually a document.
 Long values are split into verbatim chunks (`chunks_written`): any value whose stored JSON
-runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix, which
-a non-ASCII text reaches at about 200 characters, since each such character is stored as a
-six-character escape. A knowledge document is chunked on its headings and searched with its
-section. Store the document in [knowledge](../knowledge.md) and one short claim in memory.
+runs past the 1,200-character excerpt it is embedded by, less its ` (#<key>)` suffix. The
+stored JSON writes each non-ASCII character as a six-character escape, so a non-ASCII text
+is chunked from about 200 characters, though its excerpt holds up to 1,200 of them. A
+knowledge document is chunked on its headings and searched with its section. Store the
+document in [knowledge](../knowledge.md) and one short claim in memory.
 
 **Size limits.** No fixed value cap. The request body is capped by `LOOM_MAX_REQUEST_BYTES`
 (32 MiB, 413 `PAYLOAD_TOO_LARGE`). A `value` argument nests at most 100 arrays and objects
@@ -86,21 +95,27 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row, and `next` names the key to read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal; `scope_kept: ...` when a restatement that names no `only_for` [kept the row's scope](#undecided-or-only-for-this-session-or-branch); `still_undecided: ...` when a decided write [merged into a memory nobody decided](#undecided-or-only-for-this-session-or-branch); and `ownerless_namespace: ...` when this first write registered the namespace with no owner ([who owns it](../namespaces-and-sharing.md#registering-a-namespace)). |
-| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Field              | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row, and `next` names the key to read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `advisories`       | What the writer should know about the write, one line each: value-shape advice, `not_searchable: ...` for a write of a type `memory.search` leaves out (`episodic`, `profile`), a dry run included; `profile.render` and `search.query` serve a profile row; `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal; `scope_kept: ...` when a restatement that names no `only_for` [kept the row's scope](#undecided-or-only-for-this-session-or-branch); `everywhere_kept: ...` when a restatement's `repo:` tag was not stored, as the row [applies in every repository](#undecided-or-only-for-this-session-or-branch); `repository_kept: ...` when it was not stored as [a person stands behind the row](#undecided-or-only-for-this-session-or-branch); `branch_unknown: ...` when a write with `only_for: "branch"` [was kept for its session](#undecided-or-only-for-this-session-or-branch); `still_undecided: ...` when a decided write [merged into a memory nobody decided](#undecided-or-only-for-this-session-or-branch); and `ownerless_namespace: ...` when this first write registered the namespace with no owner ([who owns it](../namespaces-and-sharing.md#registering-a-namespace)). |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-- `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
+- `dry_run=true` runs the write's checks and writes nothing: no row, embedding or audit hash.
+  It answers the verdict, or the refusal the write gives the value: 422 for a text the
+  blacklist or an earlier deletion refuses, as the write answers it. A pinned row answers
+  the verdict `rejected` in place of the 409. The organization's memory limit and the
+  refusals of the commit's admission (a required regression suite, memory protection) are
+  not answered.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
-  `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
+  `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned`, `skipped_locked` and
+  `skipped_protected` ([protected memories](./conflicts-and-refusal.md#protected-memories)).
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
   (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
   the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
@@ -144,6 +159,10 @@ The first refusal ends the call.
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
    cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`.
+8. **A deleted value**, at the commit. A text that is, or contains, a value its writer
+   deleted answers 422 `VALIDATION_FAILED` with `reason: "forgotten"`
+   ([refusal](./conflicts-and-refusal.md#refusal-the-blacklist)). A dry run answers it
+   after its verdict, for a write that would store a row.
 
 `CHECKS_REQUIRED` names the content hash of the refused text in `detail.held` and in its
 message. There are two ways through:
@@ -155,8 +174,8 @@ message. There are two ways through:
   namespace, who records the results; the writer then sends the same write again.
 
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
-id, content hash, actor, source class, verdict; never the value). See
-[audit](../observability/audit.md).
+id, content hash, actor, source class, verdict; never the value, and no content hash of a
+`high` row). See [audit](../observability/audit.md).
 
 ### The review rule
 
@@ -503,7 +522,7 @@ a row past that date. A key read does not. `memory.get` still returns the row, a
 fact and a direct read should still show it.
 
 `ttl_seconds` with `on_expire` `demote` hides the row once the clock passes, until
-`memory.sweep_expired` (admin) applies the demotion. On one write with `ttl_seconds` 2,
+`memory.sweep_expired` (admin) lowers its confidence. On one write with `ttl_seconds` 2,
 `on_expire` `demote` and an `expire_reason`, `memory.get` returned the row with
 `confidence` 1.0 and `on_expire` `demote` before the deadline. After the deadline, and
 before the sweep, `memory.get` returned `found: false`. The sweep answered `demoted: 1`.
@@ -528,11 +547,11 @@ A save is a decided fact that applies everywhere. Two fields of `memory.set`, `m
 and each `memory.bulk_set` entry say otherwise. Each is stored as tags, so a read treats
 the memory as it treats a [captured](./extraction.md) one that is undecided or scoped.
 
-| Field                 | For                                                            | What it stores                                                                                                                                                                                                                                      |
-| --------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: the memory is served with the label `(undecided)`, never as a rule. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
-| `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`                                                                                                                                        |
-| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`, from the `X-Loom-Branch` and `X-Loom-Repo` headers; another `repo:` tag of the save is left out                                                                                                    |
+| Field                 | For                                                            | What it stores                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stage: "undecided"`  | an idea nobody has settled ("maybe", "what if we")             | the tag `decision:proposed`: a search serves the memory with the label `(undecided)`, never as a rule, and [automatic recall](./search-and-ask.md#memories-kept-for-one-session-branch-or-person) leaves it out. `stage: "decided"` removes the tag from the memory under the key; an undecided memory with the same text under another key stays undecided (below) |
+| `only_for: "session"` | a one-off instruction ("this time", "for now")                 | `scope:session` and `lineage:<id>`: the session of the `X-Loom-Lineage` header, else the call's `session_id`, else the `X-Loom-Conversation-Id` header                                                                                                                                                                                                              |
+| `only_for: "branch"`  | a choice for one branch or pull request ("for this PR, use X") | `scope:branch`, `branch:<name>` and `repo:<id>`: the branch of the `X-Loom-Branch` header, else of the save's own `branch:<name>` tag, in the repository of the `X-Loom-Repo` header, else of its own `repo:<id>` tag; another `repo:` tag of the save is left out                                                                                                  |
 
 The context a session is given holds a scoped memory only in that session or on that
 branch; `memory.search`, `memory.get` and `memory.list` serve it anywhere,
@@ -545,12 +564,37 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
     only_for=session session_id=s-41
 ```
 
-- **A call that names no session or branch is refused** with 422 `SCOPE_UNKNOWN`, and
-  nothing is written. Do not send the same save without `only_for`: the one-off would
-  apply everywhere. The coding plugins' MCP connection sends the repository but no session
-  lineage (`X-Loom-Lineage`) and no branch, so there `only_for: "branch"` is refused and
-  `only_for: "session"` needs a `session_id`; the conversation and run ids it sends label
-  its calls and scope no memory. The plugins' captures name both.
+- **A save for a branch names the branch and its repository** in one of three ways:
+  - **Headers.** The coding plugins send `X-Loom-Repo`, and their hooks `X-Loom-Branch`. A
+    header wins over a tag.
+  - **Tags.** Any other client, or an agent in one, tags the save `branch:<name>` and
+    `repo:<id>` ([an example](../integrations/mcp-clients.md#a-note-for-one-branch)). One
+    `repo:` tag counts; two different ones, or one that holds no repository id, name none.
+  - **A checkout.** [`loom memory set` and `loom call`](../../reference/cli.md#calling-an-operation)
+    send both headers for the branch checked out where they run:
+    `loom memory set oauth-retries "Cap the OAuth retries at 2." only_for=branch`.
+- **A save for a branch nobody named is kept for its session**, and says so in
+  `advisories` (`branch_unknown`; in `memory.bulk_set`, those of the entry's result): the
+  call names no branch or no repository, or its tag names `main` or `master`. The advisory
+  names the tag that is missing: save the memory again with it to keep it for the branch. A
+  text already kept for a branch stays kept for it.
+- **A default branch has no memories of its own.** The coding plugins send no branch on it,
+  so the tags `branch:main` and `branch:master` count as none, in every repository. The
+  server does not know a default branch of another name (`develop`): a memory kept for it is
+  stored with no advisory, and no session's recall serves it. Use `only_for: "session"`
+  there.
+- **A call that names no session either is refused** with 422 `SCOPE_UNKNOWN`, and nothing
+  is written. For a branch the message names the tag to add; else send `session_id`. Do not
+  send the same save without `only_for`: the one-off would apply everywhere.
+- **From a coding agent.** The Claude Code plugin's MCP connection sends the repository and
+  the conversation it opened with, and no branch, which a `git checkout` would leave out of
+  date: the agent adds the tag `branch:<name>`. After a `/clear`, after a `/resume` typed in
+  a running session and in a fork, the conversation is not the session that recall serves,
+  and the Codex plugin's connection names none, so there the session's start gives the agent
+  the `session_id` to pass. An agent that does not pass it keeps the memory for the session
+  its connection opened with, or is refused where the connection names no conversation: in
+  Codex, and in Claude Code with `LOOM_SHUNT_REPORT=off`.
+- **Keep a one-off under its own key.** Saved under a rule's key, it replaces the rule.
 - **Two statements that disagree are refused** with 422 `VALIDATION_FAILED`:
   `stage: "undecided"` with a pin, since a pin decides, and `only_for` with a `scope:`,
   `lineage:` or `branch:` tag of another scope. For this and for `SCOPE_UNKNOWN`, one
@@ -564,6 +608,17 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
   [`memory.apply_everywhere`](./search-and-ask.md#memories-kept-for-one-session-branch-or-person)
   lifts a scope. A `stage` the memory does not hold is stored. In a `memory.bulk_set` a
   repeat is compared with what earlier entries of the batch left under its key.
+- **Saying the same text again under its key from another repository** serves the memory in
+  both: the save's `repo:` tag is added to the stored ones. A memory with no `repo:` tag
+  applies in every repository and stays so: the save's tag is not stored, and `memory.set`
+  says so in `advisories` (`everywhere_kept`). `memory.update` with `tags` limits a memory
+  to one repository, and a `memory.set` with no `repo:` tag removes the stored ones.
+- **A memory a person pinned or verified keeps its repositories** when an agent says its
+  text again under its key: the save's `repo:` tag is not added, and a save without one
+  removes none. `memory.set` says so in `advisories` (`repository_kept`), and a
+  `memory.bulk_set` entry that changes nothing else writes no row. A person's own call over
+  HTTP adds the repository, with the same save or with `memory.update` and `tags`
+  ([memory protection](../../architecture/security.md#memory-protection)).
 - **A repeat without `stage`** decides the memory in `memory.set`, also when the call only
   adds `only_for`: send `stage: "undecided"` again to keep an idea open. A
   `memory.bulk_set` entry leaves an idea undecided unless it names a `stage` or pins it.
@@ -572,12 +627,14 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=skip-slow-
   `source:claude-code`. To decide it, leave those tags out, or send the `kept_tags` that
   `memory.get` answers when the user decided it.
 - **An idea under another key stays undecided.** A decided save of the same text and scope
-  merges into it and stores nothing. `memory.set` says so in `advisories`
+  merges into it and stores nothing. Until the idea is decided,
+  [automatic recall](./search-and-ask.md#memories-kept-for-one-session-branch-or-person)
+  serves neither the idea nor the save. `memory.set` says so in `advisories`
   (`still_undecided`): send `memory.update` for that key with its current `tags` except
   `decision:proposed`. When the user decided it, send the `kept_tags` that `memory.get`
   answers instead: they add `source_role:user`, which records that a person said the text.
   An idea that only the assistant said stays undecided without that tag. A
-  `memory.bulk_set` lists such an entry in `merged` or `identity_duplicates`.
+  `memory.bulk_set` only lists such an entry in `merged` or `identity_duplicates`.
 - **A memory narrowed to a branch, or replaced by a one-off for a branch, keeps the time of
   its key's first write**, which
   [retention](./retention-and-erasure.md#configured-retention) counts from. A branch memory
@@ -633,9 +690,8 @@ for an import.
   relates to other memories through its text, as a hand-written one does. A later
   `memory.set` or `memory.bulk_set` of the same key follows the same rule, so its vector
   stays comparable with the imported one; a key of any other shape keeps its suffix. Only
-  the first 1,200 characters of an item's JSON encoding are embedded and indexed (a non-
-  ASCII character takes six of them, one outside the Basic Multilingual Plane twelve), so
-  split a longer item into several.
+  the first 1,200 characters of an item's JSON are embedded and indexed, each non-ASCII
+  character counted once, so split a longer item into several.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
@@ -672,19 +728,21 @@ for an import.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. A
+  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
+  whose text an earlier deletion refuses answers the whole call 422 with
+  `reason: "forgotten"`, as the import answers it. A
   `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
   may land without the flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`:
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                  |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                          |
-| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                            |
-| `refused` | `blacklist`, `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                            |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                      |
+| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
@@ -725,7 +783,7 @@ fact. A proposal waits for review whatever its type or sensitivity: an `episodic
 render, the context pack and every search until they are accepted. The `relations` a
 proposal names stay out of the fact graph, and accepting it does not add them: state them
 again once it is established. A key that already holds a fact answers 409
-`KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
+`KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that used
 each. A run in the proposal's namespace counts toward its trial when it names the key in
 `run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
 proposal's current text was first written. Pass thresholds mark a
@@ -1116,7 +1174,7 @@ they support the proposal. An accepted proposal keeps its grade and its referenc
 A proposal adds a fact under a key that holds none. A change to a fact that is already
 served goes through a [correction](../../architecture/corrections.md): a host
 investigates the doubtful fact and submits a change plan, each item a `revise` of one
-row at the version it read or an `add` under a free key, with the citations and reports
+row holding the content it read or an `add` under a free key, with the citations and reports
 it rests on. Nothing in a plan is served. An admin who did not prepare the plan
 [accepts it by its hash](../../architecture/corrections.md#accepting-a-plan), under the
 reviewer rule of a proposal, and each item is then published as that reviewer's own
@@ -1519,7 +1577,7 @@ on a server without sign-in, where every namespace is the caller's own, a reopen
 proposal that is still pending, a value an earlier deletion refuses, a `high` row
 decided from the list and from its full read, a proposal written with no token on a
 server that requires none, an acceptance of a key a required suite covers with no
-results for its text, a proposal two graded runs relied on, a proposal filed under one
+results for its text, a proposal two graded runs used, a proposal filed under one
 user, of a key a required suite covers, whose graded runs are under no user, and a
 proposal filed under one user that a fact under no user contradicts. Three decisions are
 corrected with ordinary writes: the writer deletes an accepted fact and a proposal whose
@@ -1777,7 +1835,11 @@ They answer predicate questions without parsing text.
 
 - A field has a `type` (`string`, `number`, `integer`, `boolean`) and may be `required`,
   an `identity` field, an enum (`enum_values`), or constrained (`pattern`, `min_length`,
-  `max_length`, `min_value`, `max_value`).
+  `max_length`, `min_value`, `max_value`). A `pattern` is an RE2 regular expression of at
+  most 256 characters that compiles within 1 MiB of memory; a declaration with one past
+  either bound is refused (`BAD_CONSTRAINT`). Many copies of a wide character class are
+  past the memory bound, written out or as a long counted repeat such as `^\pL{1,64}$`:
+  write `^\pL+$` and bound the length with `min_length` and `max_length`.
 - Identity fields derive the key when none is given (`key_source="identity"`), so two
   writes of one entity land on one record. A name-like field (`name`, `title`, `label`,
   `*_name`, `*_title`, `*_label`) keys on its words without case, a leading article or a
@@ -1813,14 +1875,14 @@ so a secret or a fact never goes in a key. Copies into the namespace (`memory.co
 the receiver reads the namespace again. The full list of writes that send none is below
 the table.
 
-| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                  |
-| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that demotes or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
-| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                    |
-| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                              |
-| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                   |
+| Event               | Sent after                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.written`    | `memory.set` or `memory.bulk_set` writes a key that held no live row, or a proposal is accepted                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.revised`    | a new value of a live key (for `memory.set`, also a new type, tags, expiry, confidence, `valid_at`, `valid_to`, sensitivity, files or source): `memory.set`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`, `namespace.rollback`, the source of `memory.move` with `keep_redirect`, an expiry that lowers the confidence or anonymizes, a completed run's retention (`demote` or `expire`), the sensitivity sweep's new label, the peers a `conflicts.resolve` `revise` supersedes |
+| `memory.tombstoned` | `memory.delete`, `memory.delete_version`, `memory.clear` (one per row it clears), the row a `conflicts.resolve` `contract` tombstones, `memory.dedup_resolve` for the side it tombstones, `blacklist.add` and `blacklist.sweep` for each live row the sweep tombstones, `namespace.rollback` back to a tombstone or removing a key born later, the source of `memory.move` without `keep_redirect`, an expiry that tombstones                                                                  |
+| `memory.restored`   | `memory.restore`, or `namespace.rollback` reviving a key that is tombstoned now                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `memory.redacted`   | `memory.redact` scrubs a historical version, and once for each profile key with versions built from that memory, naming its newest scrubbed version                                                                                                                                                                                                                                                                                                                                            |
+| `memory.erased`     | an erasure saga completes (`erasure.request`, `collection.delete`, `code.repo.remove`, `code.repo.remove_all`)                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Ops that write through `memory.set` (procedures, profiles, learnings, decisions) send its
 events. A `memory.set` of the same value with the same type, tags, expiry, confidence,

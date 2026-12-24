@@ -3,9 +3,9 @@
 import { ApiError } from "./errors";
 import { isRecord } from "./guards";
 
-/** One rule of a profile's list key. The server checks every field: the editor reads only
- *  the id, and the summary its kind words. */
-export type ProfileRule = { id: string } & Record<string, unknown>;
+/** One rule of a profile's list key, or its container rule. The server checks every field:
+ *  the editor reads only the name its kind gives the row, and the summary its kind words. */
+export type ProfileRule = { id?: string } & Record<string, unknown>;
 
 /** The stored profile with this server's defaults. A key a later server adds is kept as
  *  sent and never edited here. */
@@ -14,6 +14,20 @@ export interface SourceProfile {
   person_edges?: boolean;
   links?: ProfileRule[];
   trust?: ProfileRule[];
+  /** Inline reference rules and `{default: id}` entries, run in this order. */
+  extractors?: ProfileRule[];
+  /** How an item's own container is read from its address; null for none. */
+  container?: ProfileRule | null;
+  /** Facet rules: typed field values read of each item, the first rule of a field with a
+   *  value winning it. */
+  facets?: ProfileRule[];
+  /** Block rules: the machine blocks read of each item, a listed author's setting facets. */
+  blocks?: ProfileRule[];
+  /** Strip rules: the template text removed from each item before it is stored. */
+  boilerplate?: ProfileRule[];
+  /** Schemes whose link targets are never looked up: `legacy`, or a site as
+   *  `https://<host>`, stored lower-cased and sorted. */
+  unresolvable_schemes?: string[];
   [key: string]: unknown;
 }
 
@@ -35,6 +49,63 @@ export interface PreviewLink {
   asserter: string;
 }
 
+/** One match a reference extractor makes in a previewed item. */
+export interface PreviewMatch {
+  /** `<origin>/<id>@<version>`. */
+  extractor: string;
+  field: string;
+  /** Its characters in the field: start, end. */
+  span: [number, number];
+  text: string;
+  /** Up to 60 characters of the field before the match, and after it. */
+  before: string;
+  after: string;
+  /** The first end the match asserted; "" when it asserted none. */
+  address: string;
+  /** accepted, or why nothing was asserted. */
+  outcome: string;
+}
+
+/** One exact key a write under the previewed profile gives an item's chunks; the stored
+ *  key is `<kind>:<value>`. */
+export interface PreviewKey {
+  kind: string;
+  value: string;
+  /** The match's characters in the stored text: start, end. */
+  span: [number, number];
+}
+
+/** One facet value a change would give, take from or keep on a previewed item. */
+export interface PreviewFacet {
+  field: string;
+  value: string;
+  type: string;
+  rule_id: string;
+  change: "added" | "removed" | "unchanged";
+}
+
+/** One passage a change's strip rules would remove from a previewed item's stored text. */
+export interface PreviewStrip {
+  rule: string;
+  start: number;
+  end: number;
+  chars: number;
+  /** Its first 80 characters. */
+  excerpt: string;
+}
+
+/** One machine block a change's block rules would read in a previewed item. */
+export interface PreviewBlock {
+  block: string;
+  /** Who wrote it, case-folded; "" when no author is known. */
+  author: string;
+  state: "valid" | "invalid" | "malformed";
+  /** Whether the rule lists its author: only such a block sets facets. */
+  trusted: boolean;
+  /** Why it is ignored; null or absent for a valid block. */
+  reason?: string | null;
+}
+
 export interface PreviewItem {
   source_uri: string;
   title?: string;
@@ -46,6 +117,28 @@ export interface PreviewItem {
   refused?: Record<string, number>;
   invalid?: Record<string, number>;
   dropped?: Record<string, number>;
+  /** The extractors' matches, at most 10, and every candidate they found; null or absent
+   *  when the profile runs no extractor. */
+  matches?: PreviewMatch[] | null;
+  matches_total?: number | null;
+  /** The exact keys a write would give its chunks, one for each key output of a match, at
+   *  most 20, and the count of those matches; null or absent when no extractor has a key
+   *  output. */
+  keys?: PreviewKey[] | null;
+  keys_total?: number | null;
+  /** Its facet values under the change, added and removed first, at most 50; null or
+   *  absent when neither the stored profile nor the change has a facet rule. Its facet
+   *  drops are in `dropped` as `facet:<rule id>:<reason>`. */
+  facets?: PreviewFacet[] | null;
+  /** What the change's strip rules would remove from its stored text, at most 20; null or
+   *  absent when the change has no strip rule. */
+  stripped?: PreviewStrip[] | null;
+  /** The machine blocks the change's block rules read, at most 20; null or absent when it
+   *  has no block rule. */
+  blocks?: PreviewBlock[] | null;
+  /** True when a strip rule that removed some of its text is gone or changed, so only a
+   *  fetch makes it whole; null or absent when no strip rule removed any. */
+  refetch?: boolean | null;
 }
 
 /** The rule ids one key of a change adds, removes and changes. */
@@ -64,12 +157,27 @@ export interface ProfilePreview {
   items: PreviewItem[];
   totals: Record<string, number>;
   rules: Record<string, RuleChanges>;
-  /** An item or a link list was cut at its bound. */
+  /** An item, a link list, an item's keys, facets, strips or blocks were cut at their bound. */
   truncated: boolean;
+  /** What the backfill an apply starts would re-derive: the source's stored items, 0 when
+   *  no profile class changes or where the source's sync counts are not shown (a mirrored
+   *  source), and the classes that do. Absent from an older server. */
+  backfill?: { items: number; classes: string[] } | null;
 }
 
 /** The keys this editor changes, in the order it shows them. */
-export const PROFILE_KEYS = ["link_edges", "person_edges", "links", "trust"] as const;
+export const PROFILE_KEYS = [
+  "link_edges",
+  "person_edges",
+  "links",
+  "trust",
+  "extractors",
+  "container",
+  "facets",
+  "blocks",
+  "boilerplate",
+  "unresolvable_schemes",
+] as const;
 export type ProfileKey = (typeof PROFILE_KEYS)[number];
 
 /** The same value as JSON with each object's keys sorted: two bodies that differ only in

@@ -125,6 +125,12 @@ async def hidden_names(org: str) -> list[str]:
     return sorted((await _state(org)).hidden)
 
 
+async def default_label(org: str, namespace: str) -> frozenset[str]:
+    """The namespaces `namespace`'s default label names, from the org's cached settings
+    alone: no incarnation is read. Raises `LabelStateUnavailable` when unread."""
+    return frozenset((await _state(org)).settings.get(namespace, _DEFAULT).default_label)
+
+
 async def configured_names(org: str) -> list[str]:
     """The org's namespaces whose stored settings differ from the defaults, sorted. Raises
     `LabelStateUnavailable` when unread."""
@@ -400,19 +406,22 @@ async def _scope(
     return LabelScope(targets=targets, unheld=unheld)
 
 
-async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
-    """What holds now for `target`'s removals of `names`: its default label, the names'
-    incarnations, those of them granted to everyone in the org, and those of these that
-    are org-readable code. Nothing reaches a target as the public, and no name is granted
-    to the public: Loom serves no public reader of a labelled table. Raises
-    `LabelStateUnavailable` when the label state cannot be read, and the grant cache's
-    error when a grant cannot."""
-    return (await _grant_facts(org, {target: set(names)}))[target]
+async def everyone_granted(org: str, names: Iterable[str]) -> tuple[frozenset[str], frozenset[str]]:
+    """`_everyone_granted` of `names`, which a write's label removes under `everyone` and
+    `org_readable`. Nothing reaches a target as the public, and no name is granted to the
+    public: Loom serves no public reader of a labelled table. Raises
+    `LabelStateUnavailable` when the collection tree or a grant cannot be read."""
+    try:
+        return await _everyone_granted(org, sorted(set(names)))
+    except Exception as e:  # an unread grant refuses the write (503), never decides a removal
+        raise LabelStateUnavailable("A grant to everyone in the org could not be read.") from e
 
 
 async def _grant_facts(org: str, names_of: Mapping[str, set[str]]) -> dict[str, GrantFacts]:
-    """`grant_facts` of each target of `names_of` over its names, from one read of the
-    label state (`facts`) and one of the grants to everyone for every target together."""
+    """What holds now for each target of `names_of`'s removals of its names: its default
+    label, the names' incarnations, those of them granted to everyone in the org and those
+    of these that are org-readable code; from one read of the label state (`facts`) and
+    one of the grants to everyone for every target together."""
     every = sorted({n for names in names_of.values() for n in names})
     known = await facts(org, [*names_of, *every])
     everyone, org_readable = await _everyone_granted(org, every)

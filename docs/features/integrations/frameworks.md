@@ -85,11 +85,12 @@ await tools.close();
   `definitions()` before `load()` raises.
 - `instructions` is the text the server's `initialize` answered with: how to use the
   toolset's tools and, for a caller with a token, the caller's authored profile. It holds
-  no memories recalled at session start, which the server adds for other MCP clients: the
-  helper reads memory through its own calls, which carry the Agent's audience. An MCP
-  client's host gives it to its model, and the server records the handshake as a read of
-  the profile, so put it in the model's system prompt. For an Agent with an audience it
-  raises `LoomError`: the profile is the caller's own, which no audience narrows.
+  none of the memories served at session start, which the server adds for other MCP
+  clients: the helper reads memory through its own calls, which carry the Agent's
+  audience. An MCP client's host gives it to its model, and the server records the
+  handshake as a read of the profile, so put it in the model's system prompt. For an Agent
+  with an audience it raises `LoomError`: the profile is the caller's own, which no
+  audience narrows.
 - The connection runs as the Agent. The Agent's name is the MCP client name, which the
   server takes as the connection's agent for its writes and ledger rows, lower-cased with
   each run of other characters made one hyphen, and `codex-mcp-client` taken as `codex`.
@@ -140,6 +141,30 @@ await tools.close();
 - A server of an earlier release answers `initialize` without naming the toolset it
   serves, so `load()` raises `NotAppliedError` for `toolset`. Use the helper once every
   replica runs this release.
+
+## What `loom_recall` returns
+
+The SDKs' `loom_recall` tool runs `memory.search` and gives the model its hits in
+`memories`, in the search's order, each with its text, `similarity`, provenance and state.
+These fields say how far a memory holds, each present only when set:
+
+| Field                  | What it says                                                                                                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_changed_since`   | The commit since which the code the memory is linked to is changed or gone; `code_state` says which                                                                                         |
+| `upstream_changed`     | A memory it rests on changed after it was written or last confirmed                                                                                                                         |
+| `names_replaced`       | It names what a decision was about, and that decision was replaced or set aside: the newest one                                                                                             |
+| `contradicted_by_user` | The day a person said it is wrong                                                                                                                                                           |
+| `protected`            | Only a person may change it ([protected memories](../memory/conflicts-and-refusal.md#protected-memories))                                                                                   |
+| `fact_scope_label`     | It applies in one session or branch, or to one person ([scopes](../memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)); on a private note the label ends in `private` |
+| `fact_branch`          | The branch it is kept for                                                                                                                                                                   |
+| `fact_scope_ended`     | That session ended or that branch merged                                                                                                                                                    |
+| `private`              | It is the caller's own [private note](../namespaces-and-sharing.md#private-notes), which the model is told not to copy into a team note                                                     |
+
+Up to three of the caller's private notes come in addition to `top_k`, placed among the
+other memories by `similarity`, after a team memory of equal similarity and after a
+governed definition. They count toward `max_result_chars`, and `omitted` counts those left
+out. `abstain` judges the team's memories alone, so a private note can come with
+`abstain: true`. When nothing was found, `searched` says where the search looked.
 
 ## LangChain
 
@@ -1609,7 +1634,7 @@ await agent.invoke("Which seat should I pick for my trip?");
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
 - **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
   **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager injects no context at all; a hit below the floor
+  a weak match, so the Memory Manager adds no context at all; a hit below the floor
   in a response that does not abstain is left out too. Each entry's metadata carries
   `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
 

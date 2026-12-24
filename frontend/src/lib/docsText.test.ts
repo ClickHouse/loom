@@ -140,8 +140,42 @@ const ITEM_LINKS: Record<string, string> = {
   "ui.item_links.depth_clamped": "Depth limited to {n} by this server.",
   "ui.item_links.empty_strong": "No strong links.",
   "ui.item_links.empty_all": "No links.",
+  "ui.item_links.empty_stored_strong": "No strong stored links.",
+  "ui.item_links.empty_stored_all": "No stored links.",
   "ui.item_links.missing": "This document is not available.",
   "ui.item_links.retry": "Retry",
+  "ui.item_links.derived.label": "Include derived",
+  "ui.item_links.derived.hint": "Links computed at read from this namespace's rules. Nothing is stored.",
+  "ui.item_links.derived.heading": "Derived",
+  "ui.item_links.derived.empty": "No derived links.",
+  "ui.item_links.derived.filtered":
+    "Derived links come only from the rules the Relations filter names. Clear it to apply every rule.",
+  "ui.item_links.derived.via": "via",
+  "ui.item_links.derived.field": "derived links",
+  "ui.item_links.derived.relation_retired": "{rule} answers nothing: its relation {relation} was retired.",
+  "ui.item_links.derived.nodes": "{rule} stopped at the node limit.",
+  "ui.item_links.derived.seeds": "{rule} stopped where one step reached too many items.",
+  "ui.item_links.derived.hub": "{rule} did not walk through an item with too many links.",
+  "ui.item_links.derived.rules_capped": "{rule} was not walked: this read reached its limit on rules.",
+  "ui.item_links.derived.rule_unreadable": "{rule} is stored in a form this server cannot read.",
+  "ui.item_links.derived.rule_too_long": "{rule} was skipped: its path is longer than this server allows.",
+  "ui.item_links.derived.warning": "{rule} answered fewer links than it could:",
+};
+
+// The Properties panel's Facets block: its caption and column heads, the Explain toggle,
+// its states, and the words of each value's origin.
+const FACETS: Record<string, string> = {
+  "ui.facets.title": "Facets",
+  "ui.facets.field": "Field",
+  "ui.facets.values": "Values",
+  "ui.facets.explain": "Explain",
+  "ui.facets.explain_loading": "Reading where each value came from…",
+  "ui.facets.explain_retry": "Retry",
+  "ui.facets.explain_unserved": "This server does not explain facets yet.",
+  "ui.facets.from": "{rule} · {input}",
+  "ui.facets.entry": "map entry {n}",
+  "ui.facets.generation": "template {generation}",
+  "ui.facets.inputs": "from {inputs}",
 };
 
 // The `ui.review.*` group: a place's Agent drafts and protected prefixes, a collection's
@@ -386,6 +420,11 @@ describe("DOCS_TEXT", () => {
   it("holds the ui.item_links group, each key with its wording and no key past it", () => {
     const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.item_links.")));
     expect(served).toEqual(ITEM_LINKS);
+  });
+
+  it("holds the ui.facets group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.facets.")));
+    expect(served).toEqual(FACETS);
   });
 
   it("holds the ui.review group, each key with its wording and no key past it", () => {

@@ -408,6 +408,70 @@ def test_a_full_listing_records_its_size_and_digest_and_a_moved_item_its_lookup(
     ]
 
 
+def test_a_caller_s_own_mechanism_replaces_the_listing_s_for_what_its_lookup_confirmed(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a caller whose `listed` is no listing gets a record that names one (its
+    count and digest), or when an item at another address loses its lookup."""
+
+    async def gone(file_id: str) -> bool:
+        return True
+
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    files = ((GONE, "f-gone"), (MOVED, "f-moved"), (KEPT, "f-kept"))
+    turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
+    undecided = asyncio.run(
+        source_sync.retire_absent(
+            _source(), LISTED, gone, run(), turn, mechanism_of=lambda file_id: "rule"
+        )
+    )
+    assert sorted(deletes.deleted) == [GONE, MOVED] and turn.removed == 2
+    recorded = {r["source_uri"]: _decided(r) for rows in inserts for r in rows}
+    assert recorded == {GONE: Decided("rule"), MOVED: Decided("lookup")}
+    # Every document judged was decided, and what follows in the turn leaves the retired.
+    assert undecided == set() and turn.addresses_touched == {GONE, MOVED}
+
+
+@pytest.mark.parametrize("end", ["stop", "pass_bound", "holds_unread"])
+def test_retire_absent_names_the_documents_it_left_undecided(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+    end: str,
+) -> None:
+    """Fails when a caller that keeps its own candidates between turns is told each was
+    decided while a stop `gone` answered, the pass bound or unread holds left one, or is
+    not told which: it would drop that candidate for good."""
+    if end == "holds_unread":
+        sync["held"] = None
+
+    async def gone(file_id: str) -> bool | None:
+        return None if end == "stop" else True
+
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    files = ((GONE, "f-gone"), (MOVED, "f-moved"), (KEPT, "f-kept"))
+    turn = source_sync.TurnResult(copies=[{"source_uri": u, "file_id": f} for u, f in files])
+    # The pass bound leaves room for the first document alone.
+    bounded = run(left=1 if end == "pass_bound" else 100)
+    undecided = asyncio.run(source_sync.retire_absent(_source(), LISTED, gone, bounded, turn))
+    assert deletes.deleted == ([GONE] if end == "pass_bound" else [])
+    # From where the lookups ended; every one when the holds were unread.
+    assert (
+        undecided
+        == {
+            "stop": {"f-gone", "f-moved"},
+            "pass_bound": {"f-moved"},
+            "holds_unread": {"f-gone", "f-moved", "f-kept"},
+        }[end]
+    )
+
+
 def test_a_lookup_that_fails_retires_nothing_and_writes_no_record(
     inserts: list[list[dict[str, Any]]],
     sync: dict[str, Any],
@@ -524,8 +588,9 @@ def test_a_person_s_erasure_records_its_removals_as_the_erasure(
     monkeypatch.setattr(document_removals, "privacy_remove", privacy_remove)
     asyncio.run(
         speaker_documents.remove_deleted(
-            ORG, NS, ["doc://a"], erasure_id="e_1", held=HeldSet({}, {})
+            ORG, NS, {"doc://a": "d-1"}, erasure_id="e_1", held=HeldSet({}, {})
         )
     )
     (call,) = calls
     assert (call["cause"], call["decided"]) == ("erasure", Decided("erasure"))
+    assert call["expected"] == {"doc://a": "d-1"}  # only the document read at the head

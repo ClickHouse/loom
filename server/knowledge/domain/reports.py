@@ -382,11 +382,11 @@ def check_reference(
 
 
 def reference_gone() -> ReportRefused:
-    """The refusal of a reference no read found. One message for an absent key, a user's
-    private row and a mirrored copy, so the answer confirms none of them."""
+    """The refusal of a reference no read found. One message for an absent key, a row of
+    one user or session and a mirrored copy, so the answer confirms none of them."""
     return ReportRefused(
-        "nothing at that key is served to the whole namespace: a user's private memory and"
-        " a mirrored document cannot be named",
+        "nothing at that key is served to the whole namespace: a memory saved for one user"
+        " or session and a mirrored document cannot be named",
         reason="reference_gone",
     )
 

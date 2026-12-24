@@ -233,7 +233,7 @@ class HoldsWorld:
         if self.unreadable:
             raise ConnectionError("clickhouse is down")
 
-    async def active_rows(self, org: str, ns: str) -> list[dict[str, Any]]:
+    async def active_rows(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         """A mirror's are those of its namespace: it holds none of its own."""
         self._check()
         ns = self.mirrors.get(ns, ns)

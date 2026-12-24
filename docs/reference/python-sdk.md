@@ -3,7 +3,7 @@
 The Python SDK (`clickhouse-loom`, source in `sdk/python/loom/`) is an async client over the
 [HTTP API](./http-api.md). It binds an identity once and calls any operation by its dotted
 name. It sends an `Idempotency-Key` with every op call, except a call of a read-only op
-(the server ignores the key where it keeps no replay of the op), paces on the rate-limit
+(the server ignores the key where it keeps no replay of the call), paces on the rate-limit
 headers, retries transient failures and stamps a `consumer` tag. Errors are typed and carry
 the server's `code`, the HTTP `status` and the `request_id`. The op table is generated from
 the server's registry, so every served op has a name and a typed shape.
@@ -133,7 +133,9 @@ caller's namespaces the search did not read (address one by name to search it), 
 `next_page` holds the handle a search sent with `paging=True` asked for: send it back as
 `page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
-`taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
+`taken_up_results`, apart from the list, each with its `namespace` and `author`. The
+caller's own [private notes](../architecture/security.md#private-notes) about the namespace
+are in `private_results` in the same way. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
@@ -292,7 +294,7 @@ process.
   call; a read whose `agent` defaults to every agent's rows, such as
   `memory.search`, gets `"*"` unless `agent_id=` names one), sends the
   `idempotency_key=` you pass, else a fresh `Idempotency-Key` unless the op is read-only
-  (the server ignores a key where it keeps no replay of the op), and returns the response
+  (the server ignores a key where it keeps no replay of the call), and returns the response
   dict. This is the path for an op or a field the group clients do not cover. An op name
   is two or more parts joined by a dot, each an ASCII
   letter followed by ASCII letters, digits and underscores. Any other value raises
@@ -348,8 +350,7 @@ process.
 
   ```python
   answer = await bot.live.query(
-      calls=[{"op": "team/events/count_by_service",
-              "params": {"service": "api", "since": "now-1d"}}],
+      calls=[{"op": "team/events/count_by_service", "params": {"service": "api", "since": "now-1d"}}],
   )
   [call] = answer["calls"]
   print(call["status"], call.get("rows"))
@@ -385,6 +386,10 @@ process.
   `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
   `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
   `proposal_policy=`, `user_corrections=`, `link_suggestions=` and `coverage_sweep=`.
+- **Undecided and one-off memories.** `memory.set` and `memory.pin` take `stage=` (a pin
+  refuses `"undecided"`) and `only_for=` (`"session"` or `"branch"`), each sent only when
+  given; an answer that shows one was not applied raises `NotAppliedError`
+  ([undecided, or only for this session or branch](../features/memory/writing.md#undecided-or-only-for-this-session-or-branch)).
 - **Agent drafts.** `namespaces.register` takes `document_review=` (`"agent_drafts"` or
   `"off"`), and `knowledge.get` takes `draft="mine"` and `draft_id=`, each sent only when
   given: the answer's `draft` holds the draft with its text, and a deleted document's
@@ -526,7 +531,9 @@ What an agent framework holds between turns:
   definitions, `.definitions("openai" | "anthropic" | "generic")`, with one
   `await execute(name, arguments)` that returns the string the model reads:
   `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_read_parked`,
-  `loom_note`. The schemas match the TypeScript SDK's.
+  `loom_note`. The schemas match the TypeScript SDK's. A memory `loom_recall` returns
+  carries the marks that say how far it holds, and the caller's private notes are among
+  the memories ([the fields](../features/integrations/frameworks.md#what-loom_recall-returns)).
   An explicit `code_namespace` offers `loom_code_lookup` first; `only=["loom_code_lookup"]`
   selects just that read-only tool. The application fixes the code scope separately
   from memory. See [code tools](../guides/code-tools.md) for arguments, evidence limits
@@ -617,7 +624,11 @@ What an agent framework holds between turns:
   key or a hit (a mapping with `memory_key` and `version`). The first version recorded
   for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
-  no version, and leaves the field out when no key has one. On entry the scope also
+  no version, and leaves the field out when no key has one. `misled()` takes the same items
+  for the memories that sent the run the wrong way, sent as `memories_misled` in the same
+  call; a key named both ways counts as misled only. A server that predates the field
+  refuses such a call, so the scope sends the close again without it, and `run.completed`
+  has no `misled_applied`. On entry the scope also
   sends a `run.progress` that opens the run's turn, beside the block, so the run reads
   `working` until it goes idle; the scope's `progress(...)` reports more and, while
   that entry report is in flight, waits for it. The scope's
@@ -635,9 +646,12 @@ What an agent framework holds between turns:
   block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
-  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
-  header value (a character outside printable ASCII) is not sent as the header, and a
-  call whose body carries no `run_id` goes out unlabelled. Once the scope's
+  ([the version a report names](../features/runs.md#the-version-a-report-names)).
+  `memories_misled=[...]` names the keys that sent the agent the wrong way, and
+  `memories_likely_used=[...]` those your client judges were used
+  ([served is not used](../features/runs.md#served-is-not-used)).
+  A run id that is not a header value (a character outside printable ASCII) is not sent as
+  the header, and a call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
   keys among them and the cited ones earn credit. `await bot.run.retract_credit(run_id)`
   (or `since=`, `until=` for the caller's own labels in a window, `dry_run=True` to only
@@ -1018,6 +1032,7 @@ whose body has neither, or one the SDK raised itself:
 | `LoomError`            | `INVALID_RESPONSE`                                            | a 2xx body that is not a JSON object                                                                                                         |
 | `NotAppliedError`      | `NOT_APPLIED`                                                 | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
 | `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                           | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
+| `PrivateNotKept`       | `PRIVATE_NOT_KEPT`                                            | subclass of `NotAppliedError`; an older server stored a `private=True` save for every reader of the namespace; the message says where        |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -1029,11 +1044,18 @@ Only `PRECONDITION_FAILED` carries `.current_sha256`. The other 409s that land i
 `PreconditionFailed` (`PINNED_CONFLICT`, `GRANT_WOULD_DOWNGRADE`, `READS_LLM_FREE`,
 `LLM_DISABLED`) are not fixed by resending; match on `.code`.
 
+A write that a pinned key (`PreconditionFailed`, code `PINNED_CONFLICT`) or a protected
+memory (`Locked`, `.reason == "memory_protected"`) refuses has `.next`, the
+`memory.suggest_change` call (`op` and `arguments`) that
+[asks a person for the change](../features/memory/conflicts-and-refusal.md#asking-for-a-change),
+or `.rejected_on`, the day a person rejected it. `.next` is `None` and `.rejected_on` is
+`''` when the refusal carries neither.
+
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`, `AuthInsufficient`,
 `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
 `AnswerAlreadyStarted`, `Locked`, `BackendUnavailable`, `RateLimited`,
-`PastTimeNotAnswered`, `NotAppliedError` and `OlderReplicaError`, with the two codes
-`NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
+`PastTimeNotAnswered`, `NotAppliedError`, `OlderReplicaError` and `PrivateNotKept`, with
+the two codes `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`, `BackendTimeout`,
 `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).
 

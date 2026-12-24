@@ -14,6 +14,8 @@ memory tables and reads the vector leg before and after; `fleet` sends `memory.s
 loop at a fixed rate over several servers; `parts` inserts a flush's rows into the memory
 tables from several loops at a flush's pace, with no server; `drain` times the
 publication lanes' passes over a staged backlog in this process (`bench/scale_drain.py`);
+`run-reads` writes days of a run's record of the namespaces it read and reports its size
+(`bench/scale_run_reads.py`);
 `authority` rewrites the recorded storage authority (`loom.storage_authority`,
 `loom.authority`), so it is only for stores of the harness's own.
 
@@ -150,9 +152,11 @@ def _key_cte(
     versions: int = 0,
     org_name: str = "",
     created_at: str = "",
+    namespace: str = "",
 ) -> str:
     """The keys' columns as a CTE. `created_at` is SQL for every key's creation time, in
-    place of the spread over `months` months."""
+    place of the spread over `months` months. `namespace` names the keys' namespace in place
+    of the shape's, and their memory ids then differ by namespace too."""
     org, ns = tenant_sql(shape, tenants, orgs)
     created = created_at or f"toDateTime({BASE_TS} - (n * 7919) % ({months} * {MONTH_S}))"
     id_of = "toString(n)"
@@ -160,6 +164,9 @@ def _key_cte(
         org = f"'{org_name}'"
         # no org holds a '/', so ids differ by org
         id_of = f"concat({org}, '/', toString(n))"
+    if namespace:
+        ns = f"'{namespace}'"
+        id_of = f"concat({org}, '/', {ns}, '/', toString(n))"
     user = f"concat('u', toString(cityHash64(n, 'user') % {users}))" if users else "'-'"
     words = _words_literal()
     nw = len(WORDS)
@@ -209,11 +216,35 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
+# A random unit-variance vector of each key, every element drawn on its own. `randNormal`'s
+# last argument is ignored, but what it names decides how often ClickHouse draws: naming
+# nothing draws one value a row, repeated in every element; naming the element alone draws
+# one vector for a whole block, as `range` is a constant array; naming the key's number `n`
+# and the element draws each element of each key. The key's number, not its name: the lambda
+# copies what it names once per element. Two columns drawn by the same expression are drawn
+# once, so a second random vector of the key names a salt of its own.
+def random_vector(salt: str = "") -> str:
+    """The SQL of a random vector of each key, drawn apart for each `salt`."""
+    named = f"n, j, '{salt}'" if salt else "n, j"
+    return f"arrayMap(j -> toBFloat16(randNormal(0, 1, ({named}))), range({EMBED_DIM}))"
+
+
+RANDOM_VECTOR = random_vector()
+# Rows per block of the vectors' insert: each block's vectors are drawn whole in memory.
+# With 8,192 rows, the insert of a 20,000-key batch with two random vectors a key (the
+# default of `search_speed.py load`) peaks under 1 GiB.
+_VECTOR_BLOCK_ROWS = 8192
+CONSTANT_KEY_VECTOR = f"arrayWithConstant({EMBED_DIM}, toBFloat16(0.01))"
+
+
+def _insert_keys(
+    ch: Any, keys: str, *, vectors: bool = True, key_vector: str = CONSTANT_KEY_VECTOR
+) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
     keeps each key's head alone), and, with `vectors`, the head's vectors into
-    `loom.memory_embeddings`."""
+    `loom.memory_embeddings`: a random content vector and `key_vector`, the SQL of the key
+    vector, such as `random_vector` of a salt (see there)."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -239,16 +270,16 @@ def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
             memory_key_embedding_dim, last_reinforced_at, source_class, content_sha256)
         SELECT org, namespace, agent, user_id, session_id, memory_key, 'semantic', 'private',
             concat('"', text, '" (#', memory_key, ')'), '{EMBED_MODEL}', {EMBED_DIM},
-            arrayMap(j -> toBFloat16(randNormal(0, 1)), range({EMBED_DIM})),
+            {RANDOM_VECTOR},
             created_at + nversions * 60,
             toUInt64(toUnixTimestamp(created_at)) * 1000000000 + nversions * 1000,
             'active',
-            arrayWithConstant({EMBED_DIM}, toBFloat16(0.01)), {EMBED_DIM},
+            {key_vector}, {EMBED_DIM},
             created_at + nversions * 60, 'asserted',
             lower(hex(SHA256(concat('"', text, '"'))))
         FROM ({keys})
         """,
-        settings={"max_insert_threads": 8, "max_threads": 16},
+        settings={"max_insert_threads": 8, "max_threads": 16, "max_block_size": _VECTOR_BLOCK_ROWS},
     )
 
 
@@ -1743,9 +1774,10 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--out", required=True)
     a = sub.add_parser("authority", help="switch this private deployment's recorded authority")
     a.add_argument("--to", choices=("clickhouse", "postgres"), required=True)
-    from bench import scale_drain
+    from bench import scale_drain, scale_run_reads
 
     scale_drain.add_parser(sub, _number)
+    scale_run_reads.add_parser(sub)
     args = p.parse_args(argv)
     {
         "load-ch": load_ch,
@@ -1758,6 +1790,7 @@ def main(argv: list[str] | None = None) -> int:
         "fleet": fleet,
         "parts": publish_parts,
         "drain": scale_drain.drain,
+        "run-reads": scale_run_reads.run,
     }[args.cmd](args)
     return 0
 

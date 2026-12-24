@@ -85,9 +85,9 @@ describe("the rail reads as groups", () => {
     expect(new Set(keys).size).toBe(keys.length);
   });
 
-  it("Recall, Copy rules, Namespaces in your org and Graph are not rail destinations but stay resolvable views", () => {
+  it("Clean up, Recall, Copy rules, Namespaces in your org and Graph are not rail destinations but stay resolvable views", () => {
     const rail = MAIN.map((m) => m.id);
-    for (const v of ["recall", "copy-rules", "browse", "graph"] as const) {
+    for (const v of ["clean-up", "recall", "copy-rules", "browse", "graph"] as const) {
       expect(rail, v).not.toContain(v);
       expect(ALL_VIEWS, v).toContain(v);
     }

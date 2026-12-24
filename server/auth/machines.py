@@ -80,6 +80,8 @@ class FlagColumns(TypedDict):
     grants_only_max_role: str  # '' reads as viewer
     acting_for: str  # '' reads as attribution
     require_audience: bool
+    companion_writer: str  # the bot that writes what this one reads; '' for none
+    declares_derivation: bool
     delegation: str
     public_client: bool
     client_id_url: str
@@ -142,7 +144,7 @@ async def fleet_state(ch: Any, migration: int) -> bool | None:
 
     try:
         live = await instances.read_live(ch, all_deployments=True)
-        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
+        return instances.every_row_at(live, migration) if live else None
     except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
         return None
@@ -171,11 +173,17 @@ async def fleet_at_cached(migration: int) -> bool:
     return await fleet_state_cached(migration) is True
 
 
+def rollout_refusal() -> OverloadedError:
+    """The refusal of a call that waits for every live replica to run a migration: 503
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds."""
+    return OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+
+
 async def require_fleet(ch: Any, migration: int) -> None:
-    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
-    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    """Refuse a write (`rollout_refusal`) until every live replica runs `migration`
+    (`fleet_at`); an unread fleet refuses."""
     if not await fleet_at(ch, migration):
-        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+        raise rollout_refusal()
 
 
 async def require_fleet_cached(migration: int) -> None:
@@ -266,6 +274,8 @@ def _machine(row: dict[str, Any]) -> Machine:
         "grants_only_max_role": str(row.get("grants_only_max_role") or ""),
         "acting_for": str(row.get("acting_for") or ""),
         "require_audience": bool(row.get("require_audience", 0)),
+        "companion_writer": str(row.get("companion_writer") or ""),
+        "declares_derivation": bool(row.get("declares_derivation", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),

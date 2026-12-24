@@ -34,7 +34,7 @@ from server.code.app.index.entry_lock import (
     pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
+from server.code.app.index.gitrepo import git_args, is_local_remote, upload_pack_args
 from server.code.app.index.local_paths import path_entry_reason
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
@@ -1139,7 +1139,16 @@ async def git(
         try:
             done = await run_job(
                 # never a repack inside a fetch: the tier's own gc does it (`gc_checkout`)
-                ["git", "-C", str(cwd), "-c", "gc.auto=0", "-c", "maintenance.auto=false", *args],
+                [
+                    "git",
+                    "-C",
+                    str(cwd),
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    *git_args(*args),
+                ],
                 **job,
             )
         except GitProxyRefused as e:

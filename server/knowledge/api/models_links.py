@@ -1,7 +1,8 @@
 """The wire shapes of reading an item's links: the `links` request field and the `graph`
-an answer carries (docs/features/knowledge.md#reading-an-items-links), and a search's
+an answer carries (docs/features/knowledge.md#reading-an-items-links), a search's
 `expand` field and the `linked` items each hit then carries
-(docs/features/knowledge.md#expanding-hits-with-links).
+(docs/features/knowledge.md#expanding-hits-with-links), and a search's link filters,
+`linked_to` and `not_linked` (docs/features/knowledge.md#link-filters).
 
 `LinksRequest` declares every field and bound a links read takes, so no build refuses a
 value another build serves: a field this build does not serve yet is named in
@@ -26,6 +27,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import NextCall
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.item_links import (
     CURSOR_CHARS_MAX,
     LINKS_DEPTH_WIRE_MAX,
@@ -62,7 +64,8 @@ class LinksRequest(ClosedModel):
     # The links as they stood at this time: asserted by then, not retracted by then, and
     # holding then.
     as_of: AwareDatetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
-    # Also links derived from other links; this server names it in `ignored_args`.
+    # Add links computed at read from this namespace's derived rules (`derived: true` on
+    # each edge, with `via` and projected facet values). Off by default.
     derived: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The cursor a cut's `next` carried; send the other fields as first sent.
     cursor: str | None = Field(default=None, min_length=1, max_length=CURSOR_CHARS_MAX)
@@ -89,6 +92,34 @@ class ExpandRequest(ClosedModel):
     links: ExpandLinks | None = None
 
 
+class LinkedTo(ClosedModel):
+    """Keep only documents with a link to the item at `address`."""
+
+    # The item's address, as a search hit or a graph node names it.
+    address: str = Field(min_length=1, max_length=ADDRESS_CHARS_MAX)
+    # The namespace that holds the item (`@me`: your personal collection), as a search
+    # hit or a graph node names it; unset is the namespace the search addresses.
+    namespace: str | None = Field(default=None, min_length=1, max_length=256)
+    # Relations to follow, by name, inverse name or upstream spelling; unset follows
+    # every relation.
+    relations: RelationNames | None = None
+    # Read from the address's side. out: links from it; in: links to it; both (default).
+    direction: Literal["out", "in", "both"] = "both"
+    # strong (default): strong links only; all adds leads.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+
+
+class NotLinked(ClosedModel):
+    """Keep only documents with no link of these relations."""
+
+    # Relations, by name, inverse name or upstream spelling.
+    relations: RelationNames
+    # Read from the document's side. out: links from it; in: links to it; both.
+    direction: Literal["out", "in", "both"]
+    # strong (default): only a strong link counts; all counts leads too.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+
+
 class _Sparse(BaseModel):
     """A graph part that leaves its unset optional fields out of the answer."""
 
@@ -108,7 +139,23 @@ class Validity(_Sparse):
     to: datetime | None = None
 
 
-class GraphEdge(BaseModel):
+class EntityResolution(_Sparse):
+    """How a link to an entity address resolves for the caller."""
+
+    # The record addresses the link resolves to, at most 10.
+    targets: list[str] = Field(default_factory=list, max_length=10)
+    # strong: one record, or the records of one verified key, answers; lead: several
+    # candidates, none chosen; unset when no record answers.
+    strength: Literal["strong", "lead"] | None = None
+    # exact (by key or alias), verified (by a verified key), tied, suggested (a name only,
+    # with suggestions waiting for a namespace admin) or unresolved.
+    outcome: Literal["exact", "verified", "suggested", "tied", "unresolved"]
+    # The rule that chose the target: context:<attribute>, recency:<seconds> or
+    # decision:<id>.
+    rule: str | None = None
+
+
+class GraphEdge(_Sparse):
     """One logical link, however many rows assert it."""
 
     model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
@@ -135,6 +182,38 @@ class GraphEdge(BaseModel):
     validity: Validity = Field(default_factory=Validity)
     # Hops from the item read.
     hop: int = Field(ge=1)
+    # For a link to an entity address: how it resolves for the caller; left out
+    # otherwise.
+    entity: EntityResolution | None = None
+    # True: computed at read from a derived rule, never stored; left out otherwise.
+    derived: bool | None = None
+    # A derived link: the addresses of the items its path passes through, in order.
+    via: list[str] | None = None
+    # A derived link: the rule's facet field and the linked item's values of it.
+    projected: Annotated[dict[str, list[str]], CONTENT] | None = None
+
+
+class DerivedWarning(BaseModel):
+    """Why a derived rule answered fewer links than it could."""
+
+    # The derived rule.
+    rule: str
+    # relation_retired (a relation of its path is not accepted), nodes (the node cap),
+    # seeds (too many items at one step), hub (an item past the hub degree was not
+    # walked through), rules_capped (more rules than one read evaluates),
+    # rule_unreadable (stored in a form this server cannot read) or rule_too_long (its
+    # path is longer than knowledge_derived_rule_max_path).
+    reason: Literal[
+        "relation_retired",
+        "nodes",
+        "seeds",
+        "hub",
+        "rules_capped",
+        "rule_unreadable",
+        "rule_too_long",
+    ]
+    # relation_retired: the relation that is not accepted; '' otherwise.
+    relation: str = ""
 
 
 class NodeCut(_Sparse):
@@ -178,8 +257,9 @@ class GraphNode(_Sparse):
     # `external`, `imported`); left out for an entity and an item that names none, which
     # take the answer's.
     source_class: str | None = None
-    # live; revised (changed since the link named a revision); gone (deleted); or
-    # unresolved (an entity no item stands for).
+    # live (an entity: one record, or one verified key's records, answers it); revised
+    # (changed since the link named a revision); gone (deleted); or unresolved (an entity
+    # no record answers strongly).
     state: NodeState
     # Hops from the item read: 0 for the item itself.
     hop: int = Field(ge=0)
@@ -209,6 +289,9 @@ class Graph(_Sparse):
     truncated: bool = False
     # Where the graph was cut, and the call that serves the rest.
     cut: GraphCut | None = None
+    # With `links.derived`: why a derived rule answered fewer links, [] when none did;
+    # left out otherwise.
+    derived_warnings: list[DerivedWarning] | None = None
 
 
 class LinkedItem(BaseModel):

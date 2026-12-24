@@ -391,9 +391,16 @@ export function inheritanceLine(
  *  it: only the `field` block, on a restricted repository. Other blocks have the reason line. */
 export const INHERIT_NEEDS_GRANT = "Only an org admin with a direct admin grant on this branch can turn this on";
 
+/** What a change of the trunk's access reaches, as the trunk's controls say it: every
+ *  branch that takes the trunk's readers, and for a restriction also a branch set to take
+ *  them that a stricter join rule alone keeps apart, which is restricted and keeps its rule
+ *  where that is stricter than the one written. */
+export const TRUNK_CHANGE_REACHES =
+  "Applies to the trunk and every branch that takes its readers. Restricting the trunk also restricts a branch set to take its readers that only a stricter join rule keeps apart.";
+
 /** The repository's trunk among the listed rows: the one the server names its own
- *  `trunk_namespace`, a call on which reaches every branch that takes its readers. None
- *  where the trunk is not listed, the repository has none or the server does not say:
+ *  `trunk_namespace`, whose access change reaches its branches (`TRUNK_CHANGE_REACHES`).
+ *  None where the trunk is not listed, the repository has none or the server does not say:
  *  each branch then has controls of its own. */
 export function trunkOf(facet: Pick<CodeFacet, "branches">): CodeRepoSummary | undefined {
   return facet.branches.find((b) => b.readable !== false && !!b.namespace && b.trunk_namespace === b.namespace);
@@ -407,8 +414,9 @@ export function takesTrunkReaders(branches: readonly CodeRepoSummary[], trunk: s
   );
 }
 
-/** The listed branches of the trunk `trunk` that keep their own readers, which a change of
- *  the trunk's access leaves. */
+/** The listed branches of the trunk `trunk` that keep their own readers. A change of the
+ *  trunk's access leaves them, except a restriction, which also restricts one set to take
+ *  the trunk's readers that a stricter join rule alone keeps apart. */
 export function keepsOwnReaders(branches: readonly CodeRepoSummary[], trunk: string): CodeRepoSummary[] {
   return branches.filter((b) => b.namespace !== trunk && b.trunk_namespace === trunk && b.inheritance === "off");
 }

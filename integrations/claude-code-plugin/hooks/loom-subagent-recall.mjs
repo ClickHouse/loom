@@ -4,7 +4,7 @@
 // A subagent starts with none of the session's context: the primer and the
 // prompt's recall reach the main agent only. The event carries no task, so the
 // query is the prompt of the parent's pending Agent call for the subagent's
-// type, read from the tail of the parent's transcript (subagentQuery,
+// type, read from the tail of the parent's transcript (pendingTasks,
 // lib/prompt-recall.mjs). The recall is the prompt's (hooks/loom-prompt-recall.mjs),
 // under its switches and LOOM_PROMPT_RECALL_* bounds. What the main thread was
 // shown is not in the subagent's context, so the subagent has its own list of
@@ -22,7 +22,8 @@
 // session's files; the terms it was told are its own seen set.
 //
 // Before any of these switches the start is counted: the run's close says how many
-// subagents the session had (recallRecord in lib/recall-gate.mjs).
+// subagents the session had (recallRecord in lib/recall-gate.mjs). What the task names is
+// noted there too: a memory gets no credit for it (lib/likely-used.mjs).
 
 import { checkoutRepoIds, holdPromptRecords } from "../lib/file-context.mjs";
 import {
@@ -44,6 +45,7 @@ import {
 import {
   acceptedSections,
   heldCommits,
+  pendingTasks,
   recallBody,
   recallBoundMs,
   recallPayload,
@@ -51,7 +53,15 @@ import {
   renderRecall,
   subagentQuery,
 } from "../lib/prompt-recall.mjs";
-import { answeredCall, mayRecall, noteAdded, noteCall, noteSubagent, recallHeaders } from "../lib/recall-gate.mjs";
+import {
+  answeredCall,
+  likelyUsedLib,
+  mayRecall,
+  noteAdded,
+  noteCall,
+  noteSubagent,
+  recallHeaders,
+} from "../lib/recall-gate.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { addShown, shown } from "../lib/shown-records.mjs";
@@ -71,7 +81,7 @@ import {
  *  came), whether the server refused its token for good (refusedToken), the citations of
  *  the records it gives whole, as a Set, and the text to print. */
 async function packRecall(scope, payload, query, token, bound, vocabulary) {
-  const { minConf, topK, budget, maxChars } = recallSettings();
+  const { minConf, topK, budget, maxChars, format } = recallSettings();
   const cwd = payload.cwd || process.cwd();
   const { session_id: session, agent_id: agentId } = payload;
   const labels = recallHeaders(payload, { trigger: "subagent", repoIds: checkoutRepoIds(scope, cwd) });
@@ -98,16 +108,19 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
   const held = await heldCommits(res, cwd);
   // Without its id the subagent's records would count as the main thread's.
   const before = agentId ? shown(session, agentId) : [];
-  const { text, seen, whole } = renderRecall(res, before, {
+  const { text, seen, whole, printed } = renderRecall(res, before, {
     maxChars,
     holds: (commit) => held.has(commit),
     accepted,
+    format,
   });
   const added = seen.filter((cite) => !before.includes(cite));
   noteAdded(session, { kind: "subagent", notes: added.length });
   if (agentId) {
     addShown(session, agentId, added);
     if (envSwitch("LOOM_FILE_CONTEXT", true)) holdPromptRecords(session, whole, { agentId });
+    const likely = printed.length ? await likelyUsedLib() : null;
+    likely?.noteServed(session, agentId, likely.packRecords(printed, scope.namespace));
   }
   // A cut definition gave its key, not its text: its term's vocabulary line still comes.
   return { res, refused, held: new Set(whole), text };
@@ -116,16 +129,21 @@ async function packRecall(scope, payload, query, token, bound, vocabulary) {
 async function recall() {
   const payload = await readStdinJson();
   const view = offView(payload);
-  if (!view.off && planeEnabled("ledger") && runLedgerEnabled()) noteSubagent(payload.session_id);
+  if (view.off) return undefined;
+  if (planeEnabled("ledger") && runLedgerEnabled()) noteSubagent(payload.session_id);
+  if (!planeEnabled("memory")) return undefined;
+  const tasks = pendingTasks(parseLines(readTail(payload.transcript_path)), String(payload.agent_type || ""));
+  // With no recall too: a search of the subagent can serve it the note that its task repeats.
+  if (tasks.length) (await likelyUsedLib())?.noteSpoken(payload.session_id, tasks.join("\n"));
   const recallOn = promptRecallMode() !== "off";
-  if (!planeEnabled("memory") || (!recallOn && vocabularyMode() === "off")) return undefined;
+  if (!recallOn && vocabularyMode() === "off") return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   if (!mayRecall({ payload, kind: "subagent", view }).ok) return undefined;
   // Only that the session holds terms: the server matches the task.
   const vocabulary = vocabularyMode() !== "off" && hasVocabularyMatch(payload.session_id);
   if (!recallOn && !vocabulary) return undefined;
-  const query = subagentQuery(parseLines(readTail(payload.transcript_path)), String(payload.agent_type || ""));
+  const query = subagentQuery(tasks);
   if (!query) return undefined;
   const scope = resolveScope(payload.cwd || process.cwd());
   const bound = recallBoundMs();

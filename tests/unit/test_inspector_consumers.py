@@ -83,7 +83,7 @@ async def test_inspector_consumers() -> None:
             found = await self.query_all(sql, params)
             return found[0] if found else None
 
-    audit = na.new_audit(NamespaceAuditInput(org="o", namespace="ns"), ch=_Local())
+    audit = await na.new_audit(NamespaceAuditInput(org="o", namespace="ns"), ch=_Local())
     await audit.summary_ledger()
     s = audit.summary
     assert (s.gets, s.searches, s.inspector_calls, s.ledger_calls) == (1, 1, 2, 2)

@@ -11,20 +11,23 @@ the `X-Loom-Code-Scope: <org>/<namespace>` header the coding-agent plugins send 
 current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
-read is refused, never widened. With no default set, a code read of an MCP client that
-says nothing of its checkout runs on the only repository its token reads, and the answer
-says so ([a connection bound to no
+read is refused, never widened. With no default set, or one the caller cannot read, a code
+read of an MCP client that says nothing of its checkout runs on the only repository its
+caller reads, and the answer says so ([a connection bound to no
 repository](../../reference/mcp.md#sessions-and-identity)). Any other call that names no
 namespace is refused with a validation error, or with `IDENTITY_INCOMPLETE` for a
-namespace-scoped token. Either refusal names the code namespaces the caller can read in
-the org the call acts in, the ones `code.repos` lists to it as readable: up to 20,
-sorted, in the message and in `detail.namespaces` (`namespaces` in an MCP result). To an
-MCP client bound to no repository the message names up to three and says how to bind it.
-A caller that reads none gets an empty list and is pointed to `code.repos`. The names
-are read within a rate limit of the caller's own: each lookup draws the `code` buckets
-on a slot per caller, and the org's. Past it, or when the listing cannot be read, the
-refusal points to `code.repos` and carries no `namespaces`: a missing list means the
-names were not read, an empty one that the caller reads none.
+namespace-scoped token. Where the deployment sets a default the caller cannot read, an MCP
+client bound to no repository that reads several gets `IDENTITY_INCOMPLETE` whatever its
+token, and any other call is refused on that default (`AUTH_INSUFFICIENT`). The validation
+error and `IDENTITY_INCOMPLETE` name the code namespaces the caller can read in the org the
+call acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the
+message and in `detail.namespaces` (`namespaces` in an MCP result). To an MCP client bound
+to no repository the message names up to three and says how to bind it. A caller that
+reads none gets an empty list and is pointed to `code.repos`. The names are read within a
+rate limit of the caller's own: each lookup draws the `code` buckets on a slot per caller,
+and the org's. Past it, or when the listing cannot be read, the refusal points to
+`code.repos` and carries no `namespaces`: a missing list means the names were not read, an
+empty one that the caller reads none.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the
@@ -97,8 +100,18 @@ are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
 **CLI.** `loom lookup def <name>`, `loom lookup callers <name>` and
 `loom lookup outline <path>` print the places `code.symbol`, `code.callers` and
 `code.outline` answer, one `path:line` a line, and exit 3 for an ambiguous name and 4 when
-the index holds nothing to print ([CLI reference](../../reference/cli.md#commands));
-`loom call <op>` reaches every other search and read op and prints its answer as JSON.
+the index holds nothing to print ([CLI reference](../../reference/cli.md#commands)). In a
+checkout they read the repository its origin names, and `<path>` from the current directory;
+`--namespace` names another. When the server does not index the checkout's repository, its
+default one answers, `<path>` is then a path in that one, and standard error says so. A
+function that a table, an event or a list registers can be called indirectly: `callers`
+names those places on standard error, and exits 4 when no direct call is recorded. The
+places are those of the indexed commit, and so is the line of a `path:line` given as
+`<name>`: standard error names the printed files, and the file of that `path:line`, that
+differ in the checkout and, for `callers`, the other changed source files. `loom lookup`
+sends no edited files. To include your edits, call the op
+[with your edited files](freshness.md#ask-with-your-edited-files).
+`loom call <op>` reaches every search and read op and prints its answer as JSON.
 `loom agent-use` prints the
 adoption report ([agent-use.md](agent-use.md#compare-repositories-from-the-terminal)).
 `loom code …` (`init`, `backfill`,
@@ -281,12 +294,16 @@ parser resolved are not read. A recursive call is listed in `callers`, as a call
 site into the definition, and left out of `callees`. A type carries neither: the
 lines that name it are a grep of the whole index, which `code.symbol` lists for
 one type. An overload, a name with several definitions and several members a
-file clue matched carry neither. Both are read beside the body within one
-`LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted in `tokens_returned`; a block
-whose read fails or runs past the bound is left out and named in `degraded`, and
-a callee has `signature: ""` when the index holds no readable signature for it
-or the signature read failed or ran past the bound, which is also named in
-`degraded`.
+file clue matched carry neither. When `callers` has a `count` of 0, `registrations`
+and `registrations_more` say where the definition is put in a table, handed to an
+event emitter or added to a list: what calls through those can call it although no
+caller outside the tests is recorded ([structure and change](#structure-and-change)).
+In a batch they are on the name's `edit_targets` entry. Callers and callees are
+read beside the body within one `LOOM_CODE_ENRICH_TIMEOUT_S` bound and counted
+in `tokens_returned`; a block whose read fails or runs past the bound is left
+out and named in `degraded`, and a callee has `signature: ""` when the index
+holds no readable signature for it or the signature read failed or ran past the
+bound, which is also named in `degraded`.
 
 `at_commit` reads the `path:line` and `path:symbol` names of `code.edit_context`
 at an older commit, such as a merged PR's merge commit, and answers them at the
@@ -621,7 +638,9 @@ lesson that check found `fresh` or `moved` reads `code_state: "unknown"`, carrie
 no `rev` or `code_moved`, and its `use_guidance` never reads
 `follow_if_applicable`. A lesson the check found `changed`, `unresolved` or
 `missing` reads as on trunk and still asks for a check. `unlinked` and an empty
-`code_state` report no check, so they read the same on every branch.
+`code_state` report no check, so they read the same on every branch. A lesson names the
+changed code that its linked code calls or reads (`dependencies_changed`,
+`dependencies_note`) on an answer from the trunk only, a `code.symbol` lesson too.
 
 A `code.symbol` lesson compares the branch's own definition with the text the
 memory was written against. Where the branch's files cannot be read, the lesson
@@ -912,9 +931,30 @@ missing one, and a role that could not be checked answers 503.
 | `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
-grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
-resolver declined as a separate `candidate_sites` block. Read `epistemic` and `causes`
-on the answer ([overview.md](overview.md#reading-an-answer)).
+grade (compiler edges are always 1.0). `candidate_sites` lists apart from the edges the
+call sites that may call the function: those the resolver declined, and in JavaScript,
+TypeScript and Python those that send an event or a signal the function handles
+(`reason: "same_event"`). `code.callees` lists there the calls of the function that the
+resolver declined, and the functions that handle an event or a signal it sends.
+`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+([overview.md](overview.md#reading-an-answer)).
+
+`code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
+handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
+"registered in `redisCommandTable` (field `proc` of `struct redisCommand`) at
+`server.c:210`". Such a function can be called although no caller is indexed. When the
+place can mean several functions, the text says so ("one of 3 functions named `init`"). Only
+the repository's functions are counted, so a function of a library is taken for the one of
+the repository that has its name. At most 20 are listed and `registrations_more` counts the
+rest, a floor when more than 200 places have the name.
+
+`code.impact`, `code.verify` and `code.edit_context` list them when no direct call is
+recorded: `code.impact` with the verdict `no_static_callers`, for the first five functions
+the change touches, `code.verify` for an `unused` claim that ends in `no_caller_edges`, for
+the first five definitions of the subject, and `code.edit_context` when `callers` counts
+none. `code.impact` does not list them when it has a radius. They are in no count and no
+verdict: the radius, `epistemic`, the claim's verdict, the tests `code.test_gate` obliges and
+fan-in are the same with and without them.
 
 `code.callers` and `code.impact` take `repo_group` to add a `cross_repo` block: the call
 sites in the group's other repositories that reach the target through an HTTP route it
@@ -1419,27 +1459,27 @@ no GitHub call; a title alone never reads as a duplicate.
 
 ## Status and administration
 
-| Op                      | Role   | Returns                                                                                                                                                                                                                                                         |
-| ----------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index); `groups`, the repository groups holding its namespace                            |
-| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier)), `groups`, the repository groups holding the namespace                                                                                                    |
-| `code.coverage`         | viewer | per-language `tier` (`compiler`, `fast`, `text_search_only`), files, chunks, symbols per tier, edges, `text_languages` (source languages held only as text, with the re-read command for one not re-read yet), and `gaps` — what the index does not know        |
-| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                                                                     |
-| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                                                                       |
-| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                                                                 |
-| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                                                               |
-| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                        |
-| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                            |
-| `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use)) |
-| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions))              |
-| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))      |
-| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                          |
-| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                           |
-| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                    |
-| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                             |
-| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                           |
-| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                        |
-| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                         |
+| Op                      | Role   | Returns                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repos`            | viewer | readable entries with freshness, access and bootstrap stage; `repo` / `repos` narrow it to one checkout (a fork named by its `github.com` URL resolves to its parent's index); `groups`, the repository groups holding its namespace                                                                                    |
+| `code.index_status`     | viewer | watermarks, lags, tiers, `commit_coverage` ([freshness.md](freshness.md#is-one-commit-in-every-tier)), `groups`, the repository groups holding the namespace                                                                                                                                                            |
+| `code.coverage`         | viewer | per-language `tier` (`compiler`, `fast`, `text_search_only`), files, chunks, symbols per tier, edges, `text_languages` (source languages held only as text, with the re-read command for one not re-read yet), and `gaps` — what the index does not know                                                                |
+| `code.index_errors`     | viewer | files the indexer failed on                                                                                                                                                                                                                                                                                             |
+| `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                                                                                                                                                               |
+| `code.context_packs`    | viewer | stored PR packs                                                                                                                                                                                                                                                                                                         |
+| `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                                                                                                                                                                       |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete                                                                                                                                                |
+| `code.hook_events`      | viewer | records what a code hook decided about the local reads and searches of one session ([agent-use.md](agent-use.md#what-a-code-hook-records), [`code.hook_events`](../../reference/operations/code.md#codehook_events))                                                                                                    |
+| `code.agent_use`        | viewer | how coding agents used the index, per repository, client and week: counts only, for a repository, a group or every repository you read ([agent-use.md](agent-use.md#the-adoption-report), [`code.agent_use`](../../reference/operations/code.md#codeagent_use))                                                         |
+| `code.agent_sessions`   | viewer | the coding-agent sessions you may see, latest first and paged: everyone's on repositories you maintain, your own elsewhere; those that used only memory follow the memory namespace they ran in ([agent-use.md](agent-use.md#sessions), [`code.agent_sessions`](../../reference/operations/code.md#codeagent_sessions)) |
+| `code.session_timeline` | viewer | one coding-agent session's code calls and hook decisions in order, by session or run id, with an optional compare ([agent-use.md](agent-use.md#one-sessions-timeline), [`code.session_timeline`](../../reference/operations/code.md#codesession_timeline))                                                              |
+| `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                                                                                                                                                                  |
+| `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                                                                                                                                                                   |
+| `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                                                                                                                                                            |
+| `code.refresh`          | writer | trigger an ingest pass now ([freshness.md](freshness.md#pushing-freshness-from-ci))                                                                                                                                                                                                                                     |
+| `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                                                                                                                                                                   |
+| `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                                                                                                                                                                |
+| `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                                                                                                                                                                 |
 
 Each `code.repos` row names its repository's `default_branch`: the branch the remote's
 HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror

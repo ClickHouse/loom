@@ -843,15 +843,25 @@ def _readable(h: Any, *names: str) -> Any:
     return patch.object(h, "readable_namespaces", readable)
 
 
-# `-` is the label of a read made outside a run; `run.begin` never stores a row under it.
-@pytest.mark.parametrize("run_id", ["zz", "-"])
-def test_an_unknown_run_reads_no_receipt(env, run_id: str) -> None:
+def test_an_unknown_run_reads_no_receipt(env) -> None:
     fake, h = env
 
-    out = _reliance(h, run_id)
+    out = _reliance(h, "zz")
 
     assert out.found is False and out.items == [] and out.truncated is False
     assert [kind for kind, _, _ in fake.calls] == ["one"]
+
+
+def test_the_label_of_a_read_made_outside_a_run_names_no_run(env) -> None:
+    """`-` labels a read made outside a run, and `run.begin` never stores a row under it:
+    the call is refused before the store is read, so those reads are never listed as a
+    run's."""
+    from pydantic import ValidationError as Invalid
+
+    fake, h = env
+
+    with pytest.raises(Invalid, match="send exactly one of run_id and request_id"):
+        _reliance(h, "-")
 
 
 def test_the_receipt_read_binds_the_addressed_org_namespace_and_run_id(env) -> None:
@@ -1673,12 +1683,14 @@ _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
 # The two names no other code has a reason to write as a whole string, and the files
 # that may: `not_recorded` is also a reason a read of the past gives for a gap, the
-# state of a proposal's source when its row holds no trace, and the worklist's word for
-# run numbers a deployment does not record.
+# state of a proposal's source when its row holds no trace, the worklist's word for
+# run numbers a deployment does not record, and the refusal reason of a bot approval
+# cut off after its link was spent.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
     "not_recorded": {
         _DOMAIN,
+        "server/auth/consent.py",
         "server/core/past_time.py",
         "server/identity/api/models_worklist.py",
         "server/knowledge/app/past_time.py",

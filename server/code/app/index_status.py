@@ -50,6 +50,7 @@ from server.code.domain.index.state import (
     shipment_unfinished,
     shipped_stamps,
     shown_detail,
+    shown_value,
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
 from server.core.background import create_deferred_task
@@ -540,7 +541,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         counts=counts,
         state={
             k: {
-                "value": _s(v.get("value")),
+                "value": shown_value(k, _s(v.get("value"))),
                 "detail": shown_detail(k, _s(v.get("detail"))),
                 "updated_at": str(v.get("updated_at") or ""),
             }

@@ -17,6 +17,8 @@ import {
   hasPlatformAdminClaim,
   isNamespaceAdmin,
   rolePerRow,
+  rowRole,
+  tokenRolesUnread,
   wieldedRoles,
 } from "./role";
 import { loadingLine, rolesUnseen, unreadLine } from "./callReason";
@@ -26,8 +28,8 @@ import { WILDCARD_NAMESPACE, isPersonalCollection, roleWord } from "./namespace"
 import { isServiceSubject } from "./grantSubject";
 
 // Apart from role.ts and canCall.ts, which the boot chunk holds: only lazy pages ask (the
-// settings dialog, Spending, Users, a repository's Access tab, its card's verbs and Refresh
-// now), so these gates stay out of it.
+// settings dialog, Spending, Users, the Audit log, a repository's Access tab, its card's
+// verbs and Refresh now), so these gates stay out of it.
 
 /** How the caller's token stands to a grant row on `ns` (`authz.claim_cap`). `claimed`: the
  *  token names `ns`, and a row there caps all it reaches. `uncapped`: it may reach what no row
@@ -56,6 +58,19 @@ export const withdrawWords = ({ held, claimed = false, kind }: { held: boolean; 
     ? `Keeps your current access; the request just leaves the ${admin} queue.`
     : `The ${admin}s stop seeing it.${claimed && kind !== "code" ? " Your token's access here does not come back: the withdrawn request still caps it." : ""} You can ask again any time.`;
 };
+
+/** Whether the caller administers some namespace of the org, which the Audit log's Reads tab
+ *  is shown on: `audit.reads` answers each admin the receipts of the namespaces it
+ *  administers, whichever is current. An org admin claim, an admin claim read as admin
+ *  everywhere, or an admin row on any namespace list_mine names (`rowRole`); while list_mine
+ *  or the token's roles are unread (`mine` null, `tokenRolesUnread`), shown, and the server
+ *  decides. */
+export function canSeeReads(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): boolean {
+  if (hasOrgAdminClaim(whoami) || adminEverywhere(whoami)) return true;
+  if (!whoami) return false;
+  if (mine === null || tokenRolesUnread(whoami, mine)) return true;
+  return mine.some((row) => rowRole(whoami, row) === "admin");
+}
 
 const WRITER_CLAIMS = new Set(["writer", "admin", "org_admin", "platform_admin"]);
 
@@ -216,7 +231,6 @@ export type RowOp = Extract<
   | "knowledge.source.rotate"
   | "knowledge.source.remove"
   | "knowledge.source.sync_now"
-  | "knowledge.source.set_retention"
   | "knowledge.source.set_rules"
   | "code.repo.set_documents"
 >;

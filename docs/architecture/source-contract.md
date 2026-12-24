@@ -90,17 +90,19 @@ on, recorded from the upstream once before and once after a few seeded changes (
 the recording, through a fake upstream that answers only what was recorded: a request
 the fixtures do not hold fails the word `fixture_miss`.
 
-| Word                   | Holds when, on the fixtures                                                                                                                                 | Live check                                                       |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                   | two pages, twice: unique ids, the same both times                |
-| `list_changes`         | from the last checkpoint of a walk of `e0`, the changed-since listing of `e1` names the edits, the one at the newest second included, and nothing unchanged | none                                                             |
-| `revisions`            | an unchanged document keeps its revision across the epochs, and the edited one gets another                                                                 | none                                                             |
-| `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                          | a lookup of a document listed now answers, and not `gone`        |
-| `complete_enumeration` | a walk of `e0` ends on a complete page naming the recorded set, and a walk whose second call fails ends on none                                             | none                                                             |
-| `document_permissions` | each recorded grant arrives as the fetched document's access list                                                                                           | none                                                             |
-| `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                        | every membership names a listed user and group                   |
-| `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                    | the live checks ran on that credential, with no person's session |
-| `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                | the golden runs, against the upstream                            |
+| Word                   | Holds when, on the fixtures                                                                                                                                                                                                                | Live check                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `listing`              | a walk of `e0` reads at least two pages, the first with a checkpoint; ids are unique, the same on a second walk, and are the recorded set                                                                                                  | two pages, twice: unique ids, the same both times                |
+| `list_changes`         | from the last checkpoint of a walk of `e0`, the changed-since listing of `e1` names the edits, the one at the newest second included, and nothing unchanged                                                                                | none                                                             |
+| `revisions`            | an unchanged document keeps its revision across the epochs, and the edited one gets another                                                                                                                                                | none                                                             |
+| `removal_evidence`     | the deleted document reads `gone` in `e1`, and under each transient fault no present document does                                                                                                                                         | a lookup of a document listed now answers, and not `gone`        |
+| `complete_enumeration` | a walk of `e0` ends on a complete page naming the recorded set, and a walk whose second call fails ends on none                                                                                                                            | none                                                             |
+| `document_permissions` | each recorded grant arrives as the fetched document's access list                                                                                                                                                                          | none                                                             |
+| `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                                                                                                       | every membership names a listed user and group                   |
+| `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                                                                                                   | the live checks ran on that credential, with no person's session |
+| `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                                                                                               | the golden runs, against the upstream                            |
+| `relations`            | each document the recording names links for, fetched in `e0`, states exactly its recorded links, each a declared relation to a recorded id or an https link; fetched in `e1`, the edited document no longer states a link its edit removed | none                                                             |
+| `facets`               | each document the recording names values for, fetched in `e0`, gives exactly its recorded values by field, each a well-formed field and value; fetched in `e1`, the edited document's values changed                                       | none                                                             |
 
 A transient failure is never evidence of a removal: `removal_evidence` injects a server
 error, a rate limit, a timeout and a refusal on the fetch, on the lookup and on a
@@ -109,12 +111,69 @@ listing's second call, and any of them read as `gone` fails the word
 the document: in a segment of its path, a query value or its body over HTTP, or in a
 tool call's arguments. Live, a lookup the reader raises on, such as a rate limit,
 proves nothing either: the word fails `live:reader:<code>`. A claimed word with no
-criterion (`search`, `subscriptions`, `relations`, `facets`) fails `no_criterion`, so no
-claim lifts a mode unchecked. A criterion that raises fails its own word alone
-(`harness_error`), a word the recording holds no evidence for fails `no_fixtures`, and a
-walk of the recording that passes 10,512 pages, one for each file a recording may hold
-and one for each id its manifest may name, fails `too_many_pages`, so a reader whose
-cursors cycle through the recorded answers ends before the deadline.
+criterion (`search`, `subscriptions`) fails `no_criterion`, so no claim lifts a mode
+unchecked. A criterion that raises fails its own word alone (`harness_error`), a word
+the recording holds no evidence for fails `no_fixtures`, and a walk of the recording
+that passes 10,512 pages, one for each file a recording may hold and one for each id
+its manifest may name, fails `too_many_pages`, so a reader whose cursors cycle through
+the recorded answers ends before the deadline.
+
+**Cursor steps.** Once its walk holds, `listing` checks how a reader resumes, and
+`list_changes`, once the changed-since listing holds, how the cursor moves:
+
+| Step              | Holds when                                                                                                                                                                                                                                                                                                                                                                                         | Fails with                                                              |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| checkpoint replay | a fresh reader resumed from the checkpoint of the first, the middle and the last page with pages after it lists exactly the documents of the pages after it, in order                                                                                                                                                                                                                              | `checkpoint_replay`                                                     |
+| expired cursor    | over the epoch the manifest names `expired_epoch`, whose first call answers that the cursor expired, a reader resumed from the first page's checkpoint starts its listing over rather than raise: it ends no page complete before it listed the recorded set, and reports nothing gone                                                                                                             | `expired_cursor`                                                        |
+| future cursor     | with `future_item` modified a day past the recording's `clock`, the changed-since listing still names the edit: the checkpoint stays at or before the clock                                                                                                                                                                                                                                        | `future_cursor`                                                         |
+| concurrent writes | the first page listed from one epoch and the rest, resumed at its checkpoint, from one that holds inserts, edits and deletes made in between: each document both epochs hold is listed once, each insert and edit by the rest or the changes after it, and nothing still held is reported gone, nor anything unless the spec claims `removal_evidence`                                             | `resume_skipped`, `resume_repeated`, `concurrent_missed`, `resume_gone` |
+| watermark         | with `watermark` set, sync turns over the recording against a Loom held in memory: when every put of the second page's last document fails for a turn, the stored cursor stays at the first page's checkpoint, so the next turn resumes at the second page and holds every recorded document; a changed-since turn over `e1` then puts `boundary_edited`, the document edited at the newest second | `watermark`, `skew`                                                     |
+
+The expired-cursor step runs on fixtures that name the epoch, which a spec records once
+its reader declares how its upstream says a cursor expired. The concurrent-writes step
+needs the manifest's `ids` and a first page with more after it, and fails `no_fixtures`
+without them. The watermark step runs when the manifest sets `watermark`, which needs
+`ids` and `boundary_edited`. Its turns fetch each document they list, so its fixtures
+hold a fetch of every document of `e0` and of each change in `e1`, more than the one
+fetch an epoch that `record_mapped.py` records. On a recording of one page it runs its
+turns with no failed put. It reads through the sync engine, which the harness does not
+import, so the turn's qualification and the `qualify` command hand it to the harness
+(`watermark.STEPS`).
+
+**Fuzzing.** The worker's tests drive each reference reader (`mapped`, `sitemap`,
+`table`) through a model upstream with Hypothesis
+(`source_worker/tests/test_conformance_fuzz.py`): creates, edits, deletes and reorders,
+an upstream clock up to two minutes ahead of the reader's or behind it, sync turns
+against a Loom held in memory, and a transient fault on one turn's listing, fetches or
+removal lookups. After every turn no copy is retired whose document the upstream held,
+each stored cursor ends a page the reader listed and stands after only documents the
+turn stored or failed to fetch, and an absence check runs only after a listing that
+named every document. Once the upstream is quiet and its clock the reader's, a few turns
+hold exactly its documents at their revisions.
+
+**The MCP conformance suite.** `loom-source-sync qualify --mcp-conformance DIR --url
+URL` runs the published MCP conformance suite against an MCP server before a mapping
+reads it: the read-only scenarios `server-initialize` and `tools-list`, judged at the
+protocol revision the worker's MCP client asks for, `2025-11-25`. The suite is pinned
+with its lockfile in `source_worker/conformance-suite/` and runs on node 22. It never
+holds the credential: it talks to a relay on a loopback address (`mcp_relay.py`), at a
+random path that only the suite's command line names, which adds the bearer token
+`--credential-file` holds and sends on only `initialize`, `notifications/initialized`,
+`ping`, `tools/list` and the session's GET and DELETE, by the outbound rules of the
+worker's MCP client: a public address resolved at each request, only the protocol's own
+headers, no redirect followed and no proxy setting read. Every other request is answered
+`-32601`, so no scenario calls a tool that could write, and a message is sent on as the
+relay parsed it, with an `Mcp-Method` header that names its method. The relay refuses a
+request whose `Host` is not its own address or that carries an `Origin`, so a browser
+page cannot reach it, and answers 404 on any other path, so a local process that cannot
+read the suite's command line cannot use the token. The command prints the check
+`mcp_conformance`: `passed`, `failed` with `exit_<code>` or `timeout`, or `not_run` with
+`node_missing`, `suite_missing` or `not_started`. With `--json` it keeps what the suite
+printed, which names the scenario that failed, in a file only its owner may read and
+names its path as `output`; it never logs it. It proves no word. CI runs the whole suite
+against the model upstream the worker's tests use, with a baseline of the scenarios the
+model does not serve (`source_worker/tests/fixtures/mcp_suite_baseline.yml`): a scenario
+that fails and is not listed fails the job, and so does a listed one that passes.
 
 **The digest binding.** The `conformance` block sits inside the spec and pins its
 fixtures by `fixtures_sha256`: the SHA-256 over the sorted lines
@@ -761,22 +820,26 @@ Each adapter in `tests/integration/native_conformance.py` reads through the call
 kind's sync makes, replaying `tests/fixtures/native_conformance/<kind>/`. A kind whose
 sync reads its whole listing in one call is listed in pages of two. The `repository`
 adapter replays the documents leg's git reads (`head_sha`, `ls_tree_blobs`,
-`show_file`) as calls by those names. A word no adapter proves stays unproven on every
-card:
+`show_file`) as calls by those names. The `github` adapter walks each epoch as a turn
+does, by `updated_at` from the stamp the epoch before left, proves a deletion by the
+issue's own lookup, records the installation's read-only permissions as its granted
+scopes, and replays the fresh read of a cited issue as its live operation. A word no
+adapter proves stays unproven on every card:
 
-- `identities` and `live_ops`: no adapter records an identity reader or a live
-  operation.
-- `service_auth`: no recording holds the granted scopes, from which the criterion reads
-  a read-only credential.
+- `identities`: no adapter records an identity reader.
+- `live_ops`: only the `github` adapter records a live operation.
+- `service_auth`: only the `github` recording holds the granted scopes, from which the
+  criterion reads a read-only credential.
 - `subscriptions`: the word has no criterion.
 
-| Kind         | Proven                                                                             | Also unproven                                                               |
-| ------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions` | `complete_enumeration`                                                      |
-| `linear`     | `listing`, `revisions`, `removal_evidence`                                         | `list_changes`, `complete_enumeration`, `document_permissions`              |
-| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                         | —                                                                           |
-| `repository` | `listing`, `revisions`, `complete_enumeration`                                     | `list_changes`, `removal_evidence`                                          |
-| `slack`      | `listing`, `removal_evidence`                                                      | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
+| Kind         | Proven                                                                                                         | Also unproven                                                               |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `gdrive`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `document_permissions`                             | `complete_enumeration`                                                      |
+| `github`     | `listing`, `list_changes`, `revisions`, `removal_evidence`, `complete_enumeration`, `service_auth`, `live_ops` | —                                                                           |
+| `linear`     | `listing`, `revisions`, `removal_evidence`                                                                     | `list_changes`, `complete_enumeration`, `document_permissions`              |
+| `notion`     | `listing`, `list_changes`, `revisions`, `removal_evidence`                                                     | —                                                                           |
+| `repository` | `listing`, `revisions`, `complete_enumeration`                                                                 | `list_changes`, `removal_evidence`                                          |
+| `slack`      | `listing`, `removal_evidence`                                                                                  | `revisions`, `list_changes`, `complete_enumeration`, `document_permissions` |
 
 Why each of those stays unproven:
 
@@ -986,7 +1049,8 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
   `server/knowledge/api/models_contract.py`.
 - `source_worker/loom_source_worker/conformance/`: `spec.Conformance`, `spec.Contract`,
   `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
-  `criteria.CRITERIA`, `harness.qualify`, and the `qualify` command (`cli.py`).
+  `fake_loom.MemoryLoom`, `criteria.CRITERIA`, `watermark.STEPS`, `harness.qualify`,
+  `mcp_suite.run_suite`, `mcp_relay.relay`, and the `qualify` command (`cli.py`).
 
 ## Invariants
 

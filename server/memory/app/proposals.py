@@ -21,7 +21,7 @@ session memories it wrote (captures, `server.memory.domain.capture_review`): its
 attests nothing and its audit rows say `self_review` (`Decider`). The namespace's
 automatic policy only rejects proposals at `reject_after_fails` fails (0 = never). Pass
 thresholds mark a proposal ready for review. A decision writes a full version and
-mirrors its status and tags onto embeddings.
+mirrors its status, its tags and whether it is attested onto embeddings.
 
 Where the regression suite that covers a proposal's key is required, an acceptance
 also needs the suite's checks satisfied for the exact content accepted, at the suite's
@@ -52,6 +52,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scop
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
 from server.memory.app import graph_write_marks, webhooks
+from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
@@ -426,6 +427,7 @@ async def decide(
         else {}
     )
     own = decision == "accept" and await _accepts_own(org, namespace, decider, picked)
+    mark = await hold_mark() if decision == "accept" else ""
     to_write: list[dict[str, Any]] = []
     decided: list[Any] = []
     # Each decided row's memory id -> how it attests nothing (`SELF_REVIEW`, `SELF_ACCEPTED`).
@@ -447,7 +449,9 @@ async def decide(
         gone, flagged = _keep_effects(row, peers, replaces=adopt)
         effects[str(row.memory_id)] = (gone, flagged)
         to_write.append(
-            _decided_version(row, decision, actor, reason, flagged=flagged, kind=kind, adopt=adopt)
+            _decided_version(
+                row, decision, actor, reason, mark=mark, flagged=flagged, kind=kind, adopt=adopt
+            )
         )
         if kind:
             unattested[str(row.memory_id)] = kind
@@ -472,8 +476,10 @@ async def decide(
         await webhooks.announce([("memory.written", r) for r in to_write])
     # Every decided row, `active` included: write_versions_by_ids mirrors only
     # non-active flips, and an accepted proposal's mirror still says proposed. A keep of a
-    # capture changes its tags too, which a search filters on.
-    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags",))
+    # capture changes its tags too, which a search filters on. An acceptance writes or
+    # removes the attestation, carried as `verified`: the drift repair reaches the row
+    # only a grace period later.
+    await memory_repo.mirror_status_to_embeddings(to_write, ch=ch, carry=("tags", "verified"))
     await _audit_decisions(
         org,
         namespace,
@@ -864,12 +870,15 @@ def _decided_version(
     actor: str,
     reason: str,
     *,
+    mark: str,
     flagged: list[str] | None = None,
     kind: str = "",
     adopt: bool = False,
 ) -> dict[str, Any]:
-    """The version that records `decision` on `row`. `flagged`: the peers an accept
-    flags as conflicting beside it (`_keep_effects`), which land it `conflicted`.
+    """The version that records `decision` on `row`. `mark`: who the acceptance's
+    attestation says made it (`provenance.hold_mark`), '' for the other decisions.
+    `flagged`: the peers an accept flags as conflicting beside it (`_keep_effects`), which
+    land it `conflicted`.
     `kind`: how an acceptance attests nothing (`_refusal`): it records no verifier.
     `adopt`: the keep is a person's adoption of a capture, so the row drops
     `decision:proposed` and its roles join the user's (`memory_stage.adopted_tags`); a
@@ -901,6 +910,7 @@ def _decided_version(
             verified_by=actor,
             verified_at=naive_utc_now(),
             verified_sha256=row_content_sha256(row),
+            verified_via=mark,
         )
     if kind == SELF_REVIEW or adopt:
         overrides["tags"] = memory_stage.adopted_tags(row.tags or [], roles=("user",))
@@ -929,12 +939,13 @@ async def _audit_decisions(
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
-    # reaches; the audit row, which it does not, holds its hash and length. A policy
+    # reaches; the audit row, which it does not and any viewer reads, holds its length
+    # alone, since a viewer tests a guess of the reason against any hash of it. A policy
     # decision records the policy's mode and thresholds: configuration, not content.
     why: dict[str, Any] = (
         {"policy": policy.model_dump()}
         if policy is not None
-        else {"reason": _audit.digest(reason) if reason else ""}
+        else {"reason": {"chars": len(reason)} if reason else ""}
     )
     # One insert for the batch: its rows are audited together or not at all.
     await _audit.emit_many(

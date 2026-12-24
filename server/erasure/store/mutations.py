@@ -192,6 +192,8 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.item_link_ends": "owner_doc",
     "loom.address_aliases": "owner_doc",
     "loom.address_alias_owners": "owner_doc",
+    # A link's target check goes with the link: a held owner keeps it.
+    "loom.link_target_checks": "owner_doc",
     # An item's facet values and the record of what was derived from it.
     "loom.document_facets": "doc",
     "loom.document_facet_items": "doc",
@@ -438,15 +440,16 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
 # included) at once, and their bytes stay in the part until a merge rewrites it or the
 # compaction pass (`erasure_reclaim`) applies the mask. The tables here are wide, hold
 # large rows (a vector, a document, a message, an offloaded blob), or are narrow but large
-# (both `read_receipts` stores and `memory_exposures`, where one reader's rows sit in
-# every monthly part, and `chunk_terms`). Every other table keeps the mutation: its
-# rewrite is cheap, and the bytes leave when it finishes.
+# (both `read_receipts` stores, `memory_exposures` and `run_reads`, where one reader's
+# rows sit in every monthly part, and `chunk_terms`). Every other table keeps the
+# mutation: its rewrite is cheap, and the bytes leave when it finishes.
 # No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
         "loom.read_receipts_private",
         "loom.memory_exposures",
+        "loom.run_reads",
         "loom.memory_embeddings",
         "loom.memory_chunks",
         "loom.code_answers",
@@ -505,12 +508,13 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Copies of a code namespace's declaration heads and member lines: every version
         # goes at once, and the table has no projection.
         "loom.ontology_code_refs",
-        # Links, aliases, facet values, derivation records and audit samples: unpartitioned,
-        # so a namespace's rows sit in every part and a mutation would rewrite them all; the
-        # user steps and the privacy purge delete them lightweight too. No projection, for
-        # good.
+        # Links, their target checks, aliases, facet values, derivation records and audit
+        # samples: unpartitioned, so a namespace's rows sit in every part and a mutation
+        # would rewrite them all; the user steps and the privacy purge delete them
+        # lightweight too. No projection, for good.
         "loom.item_links",
         "loom.item_link_ends",
+        "loom.link_target_checks",
         "loom.address_aliases",
         "loom.address_alias_owners",
         "loom.document_facets",

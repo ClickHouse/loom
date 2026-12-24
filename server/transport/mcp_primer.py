@@ -35,7 +35,6 @@ from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
 from server.transport import code_answers
-from server.transport._common import begin_call
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
     _LOOM_PROMPT_NAME,
@@ -223,7 +222,6 @@ async def _render_primer_and_emit(
     line for it. Shared by the `loom` prompt and the loom_activate tool so
     picker- and tool-driven activations record identically in cost/audit."""
     request_id = str(uuid.uuid4())
-    begin_call()  # a batch's earlier entry leaves nothing on this row
     bind_request(op_name, request_id)
     started = request_work.request_began()
     defaults = await _caller_defaults(auth, client_name)
@@ -402,43 +400,36 @@ async def _profile_section(auth: Any, defaults: dict[str, Any] | None) -> str:
     """The caller's authored profile sections, fenced, for the end of the primer; ""
     when the default workspace has none or the render fails. Inlined because a "call
     profile.render at conversation start" nudge does not fire reliably. The render runs
-    as the caller, under the token's read scope: a token pinned to one user gets that
-    user's sections and the namespace's own, and one whose scope needs a user or a
-    session the handshake cannot name gets none, and nor does a caller whose profile the
-    primer withholds (`profile_withheld`)."""
+    as the token `mcp._dispatch_request` bound, `auth`, under its read scope: a token
+    pinned to one user gets that user's sections and the namespace's own, and one whose
+    scope needs a user or a session the handshake cannot name gets none, and nor does a
+    caller whose profile the primer withholds (`profile_withheld`)."""
     if not (defaults and defaults["namespace"]) or profile_withheld(auth):
         return ""
     try:
-        from server.auth.context import current_auth_var
         from server.identity.app.namespace_classification import is_restricted
         from server.identity.app.restricted_access import note_restricted_access
         from server.memory.api.models_profile import ProfileRenderInput
         from server.memory.app.profile import handle_profile_render
 
-        # The render resolves its read scope from the bound token, as `profile.render`
-        # does, and the note's row reads its token_id column.
-        bound = current_auth_var.set(auth)
-        try:
-            # fills the snapshot the row reads; no gate classified this default
-            if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
-                await note_restricted_access(
-                    auth,
-                    op="mcp.primer",
-                    org=defaults["org"],
-                    namespace=defaults["namespace"],
-                    transport="mcp",
-                )
-            rendered_out = await handle_profile_render(
-                ProfileRenderInput(
-                    org=defaults["org"],
-                    namespace=defaults["namespace"],
-                    agent=defaults.get("agent", "claude-desktop"),
-                    format="xml",
-                    scope="namespace",
-                )
+        # fills the snapshot the row reads; no gate classified this default
+        if auth is not None and await is_restricted(defaults["org"], defaults["namespace"]):
+            await note_restricted_access(
+                auth,
+                op="mcp.primer",
+                org=defaults["org"],
+                namespace=defaults["namespace"],
+                transport="mcp",
             )
-        finally:
-            current_auth_var.reset(bound)
+        rendered_out = await handle_profile_render(
+            ProfileRenderInput(
+                org=defaults["org"],
+                namespace=defaults["namespace"],
+                agent=defaults.get("agent", "claude-desktop"),
+                format="xml",
+                scope="namespace",
+            )
+        )
     except Exception:  # noqa: BLE001 — the primer ships without the profile when the classification or the render fails
         return ""
     if rendered_out.section_count == 0:
@@ -706,8 +697,8 @@ async def _emit_initialize_event(auth: Any, client_name: str | None) -> None:
         log.warning("initialize ledger row failed (non-fatal): %s", e)
 
 
-# What reading the caller's repositories may add to the handshake.
-_CONNECTION_WAIT_S = 1.0  # not a setting
+# not a setting: what reading the caller's repositories may add to the handshake
+_CONNECTION_WAIT_S = 1.0
 
 
 async def _code_connection(
@@ -726,11 +717,8 @@ async def _code_connection(
         or not any(op.name.startswith("code.") for op in listed_ops(toolset))
     ):
         return "", ""
-    # A message sent alone has no work bag, and without one what the caller reads is
-    # looked up twice.
-    work = request_work.current() or request_work.RequestWork()
     try:
-        with request_work.bind(work), stops_when_cut():
+        with stops_when_cut():
             async with asyncio.timeout(_CONNECTION_WAIT_S):
                 return await code_answers.connection_binding(
                     auth, for_audience=profile_withheld(auth)
@@ -1017,7 +1005,7 @@ async def _mentor_line(
         from server.identity.domain.read_scope import resolve_read_filters
         from server.insights.app import mentor as _mentor
 
-        # The handshake binds no request, so the token alone answers. A token whose
+        # The handshake names no user or session, so the token alone answers. A token whose
         # scope does not resolve raises here and gets no line.
         token_scope = resolve_read_filters(requested=None, user_id=None, session_id=None, auth=auth)
         if token_scope.narrowed:

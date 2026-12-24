@@ -86,15 +86,15 @@ scope's gate; its row count does not change what it takes. Under Postgres a deli
 takes none: its delivery lease bounds it, and the erasure waits that lease out. A verified
 session digest's send takes none either: the transaction that checks it commits delivery
 rows of its own, whose lease the erasure waits out before capturing the digests. Nor does a
-content send (evidence, chunks, a user correction, a search document no delivery owes): it
-commits a content delivery row before its checked transaction and deletes it once its send
-answered, and an erasure waits until that row is gone or past its lease and the insert
-bound. A deletion takes the gate of each scope it covers, then every stripe of it, in one
-order shared by all deletions, holding what it has while it waits for the rest: a successful
-delete covers its user's scope, or its namespace's when the user id is `'-'`, the default
-shared across namespaces, records refusal under the exact head's write fence, and takes one
-free stripe of each other scope its rows are in; an erasure covers its scope, and a user
-erasure the organization's too. A deletion and a fenced publisher of one scope therefore
+content send (evidence, chunks, a user correction, a change request, a search document no
+delivery owes): it commits a content delivery row before its checked transaction and deletes
+it once its send answered, and an erasure waits until that row is gone or past its lease and
+the insert bound. A deletion takes the gate of each scope it covers, then every stripe of it,
+in one order shared by all deletions, holding what it has while it waits for the rest: a
+successful delete covers its user's scope, or its namespace's when the user id is `'-'`, the
+default shared across namespaces, records refusal under the exact head's write fence, and
+takes one free stripe of each other scope its rows are in; an erasure covers its scope, and a
+user erasure the organization's too. A deletion and a fenced publisher of one scope therefore
 always share a stripe, so one waits for the other. Two publishers wait for each other only
 on a shared key fence, or when every stripe of a scope is held. Each pass of a deletion's
 wait ends once its gate has used half its work time, so the deletion's own work keeps the
@@ -221,8 +221,10 @@ writer deleted. The write fence refuses a whole batch that holds one such value,
 queued capture would repeat that refusal on every attempt. A deletion is a decision, not
 a failure: the extraction skips that fact, reports it in `refused` with the verdict
 `forgotten`, and writes the other facts, so the capture ends `done` with no attempt spent.
-The check costs one policy read per user of the write and, inside a group that matches,
-reads by halves until each refused fact is found (`refusals.refused_rows`). A value too
+Loom checks each user's facts together. If a deletion matches the user's only fact,
+that check identifies it. If the user has several facts and any match,
+`refusals.refused_rows` identifies them in one batch using the same matcher as a read
+of the past. Large sets of fingerprints can take several statements. A value too
 large to verify and an unfinished erasure that may reach the write still fail it. The
 fence remains the authority: a deletion that lands between this check and the insert
 refuses the batch once, and the next replay skips the fact.
@@ -237,7 +239,12 @@ server's log line names the same ids and no text. An unfinished erasure that may
 the call fails it, whether or not its digests have the source proof the insert asks
 for, and so does a deletion that lands between this check and the insert.
 `memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
-answer 422 with the reason `forgotten`.
+answer 422 with the reason `forgotten`. Their dry runs insert no row, so no commit checks
+one: a dry run of `memory.set` and of `memory.import` asks `refusals.check_rows` about the
+rows it would insert, after every other check it makes. That is the fence's check on
+ClickHouse and the commit's under Postgres, on a transaction that holds the rows' refusal
+locks, so a dry run answers the write's 422, or its 503 while an unfinished erasure may
+reach the value. It takes no fence: the write checks again.
 
 An owed `memory.delete_version` check carries a hash of the exact checked state.
 Recovery compares that hash before writing a missing tombstone. A numeric version

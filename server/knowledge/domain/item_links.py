@@ -52,6 +52,11 @@ from server.knowledge.domain.screen import strip_link_signature
 from server.memory.domain.trust import fold_principal
 
 if TYPE_CHECKING:
+    from server.knowledge.domain.discussion import TurnMap
+    from server.knowledge.domain.extraction import CompiledExtractor, ContainerSpec, MatchNote
+    from server.knowledge.domain.facets import FacetResult
+    from server.knowledge.domain.hidden_text import HiddenSpan
+    from server.knowledge.domain.machine_blocks import Evaluated
     from server.knowledge.domain.source_profile import StoredProfile
 
 # schemas/migrations/317_item_links.sql: the tables.
@@ -60,6 +65,11 @@ LINK_STORE_MIGRATION: Final = 317
 # write waits until every live replica runs it, so no replica that cannot alias or
 # retract what it stores still serves.
 LINK_WRITE_MIGRATION: Final = 324
+# schemas/migrations/386_served_text_derive_gate.sql: a record without the `text` part
+# every derive of this build stamps (`source_profile.TEXT_CLASS`) reads behind only once
+# every live replica derives from the text a read serves, so an item an earlier build
+# derived from the stored text, hidden passages in, is derived again.
+SERVED_TEXT_MIGRATION: Final = 386
 # The rows and estimated bytes of one link or alias insert, far under the server's
 # min_insert_block_size_rows and _bytes, so one statement is one part and one block of
 # its view: an item's new versions and tombstones land together or not at all.
@@ -270,6 +280,12 @@ def extractor_asserter(source_key: str, extractor_id: str, version: int) -> str:
     return _asserter("extractor", source_key, "/", extractor_id, "@", str(version))
 
 
+def extractor_versions(source_key: str, extractor_id: str) -> str:
+    """`extractor:<source key>/<id>@`: every version of a source's reference extractor,
+    as `owns` reads an entry ending in `@`."""
+    return _asserter("extractor", source_key, "/", extractor_id, "@")
+
+
 def block_asserter(source_key: str, block_id: str, version: int) -> str:
     """`block:<source key>/<id>@<version>`: a source's machine block."""
     return _asserter("block", source_key, "/", block_id, "@", str(version))
@@ -313,7 +329,9 @@ DERIVE_ALIAS_REASONS: Final = frozenset({AliasReason.LOOKUP_FORM, AliasReason.EX
 ALL_ALIAS_REASONS: Final = frozenset(AliasReason)
 # Why an assertion was refused by the relation registry, and why it was invalid: each is
 # counted on the owner's derivation record and the source's sync state, never stored.
-REFUSALS: Final = frozenset({"relation_unknown", "relation_retired", "endpoint_type", "self_link"})
+REFUSALS: Final = frozenset(
+    {"relation_unknown", "relation_retired", "derived_relation", "endpoint_type", "self_link"}
+)
 INVALIDS: Final = frozenset(
     {
         "address_invalid",
@@ -673,9 +691,10 @@ def statements[R: Mapping[str, Any]](
     return out
 
 
-# The rows the link statement of one page of a source's retraction writes at most, its
-# tombstones and their end rows: a few seconds of a loaded server, inside the tightest
-# bound a statement of it runs under, the per-statement bound of a turn lease or claim
+# The rows one statement of one page of a source's retraction writes at most, the views'
+# copies included (a link's tombstone and its two end rows, a facet's tombstone and its
+# item-keyed copy): a few seconds of a loaded server, inside the tightest bound a
+# statement of it runs under, the per-statement bound of a turn lease or claim
 # (`leases.statement_bound`: 9 s under a 60 s claim, 18 s under the two-minute turn
 # lease).
 RETRACT_PAGE_ROWS: Final = 3_000_000  # not a setting: bounds one statement's work
@@ -688,15 +707,17 @@ _ROWS_PER_LINK: Final = 3  # a tombstone and its two end rows
 
 def first_page(links_per_item: int) -> int:
     """The items of a retraction's first page: as many as `RETRACT_PAGE_ROWS` holds when
-    each item has `links_per_item` links, the most any item may hold."""
+    each item has `links_per_item` links, the most any item may hold. At the cap's upper
+    bound (`links_per_item_cap`) its facet rows fit as well: an item's facet values are
+    bounded far lower."""
     return max(1, RETRACT_PAGE_ROWS // (_ROWS_PER_LINK * links_per_item))
 
 
-def next_page(items: int, link_rows: int, *, floor: int) -> int:
+def next_page(items: int, rows: int, *, floor: int) -> int:
     """The items of a retraction's next page: as many as `RETRACT_PAGE_ROWS` holds at the
-    link rows per item of the page before (`items`, `link_rows`), at most
+    rows per item the page before's largest statement wrote (`items`, `rows`), at most
     `RETRACT_PAGE_GROWTH` times its items and `RETRACT_PAGE_MAX`, and at least `floor`."""
-    held = RETRACT_PAGE_ROWS * items // max(link_rows, 1)
+    held = RETRACT_PAGE_ROWS * items // max(rows, 1)
     return max(floor, min(RETRACT_PAGE_MAX, RETRACT_PAGE_GROWTH * items, held))
 
 
@@ -714,10 +735,23 @@ class WriteCounts:
     refused: Mapping[str, int] = field(default_factory=dict)
     capped: int = 0
     reasons: Mapping[str, int] = field(default_factory=dict)
+    # the reference extractors' matches dropped before asserting (`Contribution`)
+    matches_dropped: int = 0
+    # the facet rows written, and the facet values the item's rules dropped
+    facets_written: int = 0
+    facets_dropped: int = 0
 
     @classmethod
     def of(
-        cls, reasons: Mapping[str, int], *, written: int, retracted: int, capped: int
+        cls,
+        reasons: Mapping[str, int],
+        *,
+        written: int,
+        retracted: int,
+        capped: int,
+        matches_dropped: int = 0,
+        facets_written: int = 0,
+        facets_dropped: int = 0,
     ) -> WriteCounts:
         """The counts of a write that counted `reasons`."""
         return cls(
@@ -727,6 +761,9 @@ class WriteCounts:
             refused={r: n for r, n in reasons.items() if r in REFUSALS},
             capped=capped,
             reasons=dict(reasons),
+            matches_dropped=matches_dropped,
+            facets_written=facets_written,
+            facets_dropped=facets_dropped,
         )
 
     def derivation(self) -> DerivationCounts:
@@ -737,8 +774,71 @@ class WriteCounts:
             links_invalid=self.invalid,
             links_refused=sum(self.refused.values()),
             links_capped=self.capped,
+            matches_dropped=self.matches_dropped,
+            facets_written=self.facets_written,
+            facets_dropped=self.facets_dropped,
             counts=self.reasons,
         )
+
+
+@dataclass
+class ExtractorCount:
+    """What one reference extractor did: the matches it accepted, the link and mention
+    outputs it asserted, every candidate or output it did not assert, by reason,
+    exclusions included, and the items its scan stopped short in, at the scan budget or
+    the reads, so the rest of each went unread."""
+
+    matched: int = 0
+    linked: int = 0
+    dropped: Counter[str] = field(default_factory=Counter)
+    read_in_part: int = 0
+
+    def add(self, other: ExtractorCount) -> None:
+        self.matched += other.matched
+        self.linked += other.linked
+        self.dropped.update(other.dropped)
+        self.read_in_part += other.read_in_part
+
+    @classmethod
+    def stored(cls, value: object) -> ExtractorCount:
+        """The counts a sync state stores, read back; a value of another shape reads as
+        none."""
+        out = cls()
+        if not isinstance(value, Mapping):
+            return out
+        out.matched = _count(value.get("matched"))
+        out.linked = _count(value.get("linked"))
+        dropped = value.get("dropped")
+        if isinstance(dropped, Mapping):
+            out.dropped.update({str(r): n for r, v in dropped.items() if (n := _count(v))})
+        out.read_in_part = _count(value.get("read_in_part"))
+        return out
+
+    def stored_form(self) -> dict[str, Any]:
+        return {
+            "matched": self.matched,
+            "linked": self.linked,
+            "dropped": dict(self.dropped),
+            "read_in_part": self.read_in_part,
+        }
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+@dataclass
+class FacetRuleCount:
+    """What one facet rule did over a turn's items: the values it produced, those it
+    dropped, and the items whose template matched no generation."""
+
+    written: int = 0
+    dropped: int = 0
+    unmatched: int = 0
+
+
+# not a setting: the ignored machine blocks one sync turn's state lists
+BLOCK_ISSUES_KEPT: Final = 20
 
 
 @dataclass
@@ -750,6 +850,17 @@ class LinkTally:
     invalid: int = 0
     capped: int = 0
     refused: Counter[str] = field(default_factory=Counter)
+    # each reference extractor's counts, by label (`<origin>/<id>@<version>`)
+    extractors: dict[str, ExtractorCount] = field(default_factory=dict)
+    # the labels of every extractor the turn's derives ran; None while none read a profile
+    running: set[str] | None = None
+    # the facet rows written, the facet values dropped, and each facet rule's counts
+    facets_written: int = 0
+    facets_dropped: int = 0
+    facet_rules: dict[str, FacetRuleCount] = field(default_factory=dict)
+    # the last BLOCK_ISSUES_KEPT machine blocks the turn's derives ignored, oldest first:
+    # {"address", "block", "reason"}
+    block_issues: list[dict[str, str]] = field(default_factory=list)
 
     def add(self, c: WriteCounts) -> None:
         self.written += c.written
@@ -757,6 +868,46 @@ class LinkTally:
         self.invalid += c.invalid
         self.capped += c.capped
         self.refused.update(c.refused)
+        self.facets_written += c.facets_written
+        self.facets_dropped += c.facets_dropped
+
+    def add_facets(self, result: FacetResult) -> None:
+        """One item's facet values by rule: produced, dropped and unmatched."""
+        for rule_id, n in result.produced().items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).written += n
+        for dropped, n in result.dropped.items():  # `<rule id>:<reason>`
+            rule_id = dropped.rpartition(":")[0]
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).dropped += n
+        for rule_id, n in result.unmatched.items():
+            self.facet_rules.setdefault(rule_id, FacetRuleCount()).unmatched += n
+
+    def add_block_issues(self, address: str, issues: Iterable[tuple[str, str]]) -> None:
+        """The blocks one item's derive ignored, as (block rule id, reason), the last
+        BLOCK_ISSUES_KEPT of the turn kept."""
+        self.block_issues += [{"address": address, "block": b, "reason": r} for b, r in issues]
+        del self.block_issues[:-BLOCK_ISSUES_KEPT]
+
+    def add_extractors(self, counts: Mapping[str, ExtractorCount]) -> None:
+        for label, c in counts.items():
+            self.extractors.setdefault(label, ExtractorCount()).add(c)
+
+    def ran(self, labels: Iterable[str]) -> None:
+        """A derive ran the extractors `labels` under the source's profile."""
+        self.running = (self.running or set()) | set(labels)
+
+    def extractor_counts(self, stored: object) -> dict[str, dict[str, Any]]:
+        """Each extractor's counts since its version first ran: the `stored` ones with
+        this turn's added, a label naming one version. Once a derive read the profile, a
+        label it no longer runs is dropped."""
+        out = {
+            str(label): ExtractorCount.stored(v)
+            for label, v in (stored.items() if isinstance(stored, Mapping) else ())
+        }
+        for label, c in self.extractors.items():
+            out.setdefault(label, ExtractorCount()).add(c)
+        if self.running is not None:
+            out = {label: c for label, c in out.items() if label in self.running}
+        return {label: c.stored_form() for label, c in sorted(out.items())}
 
     def detail(self) -> dict[str, Any]:
         return {
@@ -765,6 +916,13 @@ class LinkTally:
             "links_invalid": self.invalid,
             "links_capped": self.capped,
             "links_refused": dict(self.refused),
+            "facets_written": self.facets_written,
+            "facets_dropped": self.facets_dropped,
+            "facet_rules": {
+                rule_id: {"written": c.written, "dropped": c.dropped, "unmatched": c.unmatched}
+                for rule_id, c in sorted(self.facet_rules.items())
+            },
+            "block_issues": list(self.block_issues),
         }
 
 
@@ -775,21 +933,72 @@ class DeriveInput:
     item: ItemRef
     owner_address: str  # canonical(owner_uri)
     title: str
+    # the text an agent's read serves of the stored row (`hidden_text.served`): no passage
+    # a read leaves out
     text: str
     tags: tuple[str, ...]
     metadata: Mapping[str, Any]
     profile: StoredProfile  # the source's profile: the defaults while none is stored
     writer_is_sync: bool
+    # the highest number known under each container prefix of the wave's items
+    known_numbers: Mapping[str, int] = field(default_factory=dict)
+    # the profile's reference extractors and container rule, compiled before the wave's
+    # contributors run; no container rule is None
+    extractors: tuple[CompiledExtractor, ...] = ()
+    container: ContainerSpec | None = None
+    # the ids of the extractors the profile names that this build does not run (a later
+    # build's default, a rule it cannot compile): their links are kept as stored
+    unloaded: tuple[str, ...] = ()
+    # a preview's: the matches kept as notes per item
+    notes: int = 0
+    # the profile's facet rule patterns and path lookups by rule id, built on the event
+    # loop, and the facet values one item keeps (`knowledge_facets_per_item_max`), read
+    # there too
+    facet_compiled: Mapping[str, Any] = field(default_factory=dict)
+    facet_limit: int = 0
+    # the passages `text` keeps (a hidden slide or sheet, a passage a person shows to
+    # agents), offsets into it: no facet value is read of them
+    hidden: tuple[tuple[int, int], ...] = ()
+    # the ranges of the stored text `text` leaves out, in order (`Served.cuts`): a facet
+    # value's span is stored as offsets into the stored text (`hidden_text.stored_span`)
+    cuts: tuple[tuple[int, int], ...] = ()
+    # for a profile with block rules, the text they read, the row's as the derive holds
+    # it (a write's stored text, a dry run's served one), and the passages it hides: no
+    # block is read of them but one written as an HTML comment that no other passage
+    # overlaps, which the text hides by its form, so a write reads such a block though
+    # no read serves it
+    block_text: str = ""
+    block_hidden: tuple[HiddenSpan, ...] = ()
+    # the item's turn map, read on the event loop for a profile with block rules: who
+    # wrote each block, offsets into `block_text`
+    turn_map: TurnMap | None = None
+    # the item's machine blocks under its profile's block rules, read in the
+    # contributors' step before any contributor runs; None for a profile with none
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
     """What a contributor asserts for one item, and what it dropped before asserting, by
-    reason."""
+    reason; a reference extractor's also its matches dropped, its counts by extractor
+    label, the asserters whose links it holds and, for a preview, its notes."""
 
     links: tuple[LinkAssertion, ...] = ()
     aliases: tuple[AliasAssertion, ...] = ()
     counts: Mapping[str, int] = field(default_factory=dict)
+    matches_dropped: int = 0
+    extractors: Mapping[str, ExtractorCount] = field(default_factory=dict)
+    # asserters whose references are unknown, not absent: past a scan's stop, or of an
+    # extractor this build does not run (an entry ending in `@`, every version, as `owns`
+    # reads it). The write keeps the live links they hold as stored.
+    held: frozenset[str] = frozenset()
+    notes: tuple[MatchNote, ...] = ()
+    # the facets contributor's values and drops; None from every other contributor
+    facets: FacetResult | None = None
+    # the machine blocks the item's derive ignored, as (block rule id, reason), and
+    # every block it read, from the blocks contributor
+    block_issues: tuple[tuple[str, str], ...] = ()
+    blocks: Evaluated | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1046,11 +1255,13 @@ def hub_order(links: Iterable[LogicalLink]) -> list[LogicalLink]:
 class WalkLimits:
     """The bounds of one links read, read from the settings once a request so one read
     never mixes values: the hops it walks, the nodes one answer lists (the items read
-    included) and the visible links past which a node it reaches is a hub."""
+    included), the visible links past which a node it reaches is a hub, and the most
+    items one step of a derived rule reads from: as many as a links read starts from."""
 
     max_hops: int
     max_nodes: int
     hub_degree: int
+    max_seeds: int
 
 
 class WalkPoint(NamedTuple):

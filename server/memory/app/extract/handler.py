@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any
 
 from fastapi import HTTPException
@@ -36,7 +37,7 @@ from server.memory.api.models_bulk import (
     _RefusedFact,
     refused_facts,
 )
-from server.memory.app import user_corrections
+from server.memory.app import private_echo, private_notes, user_corrections, write_notes
 from server.memory.app.agent_rules import request_rule_agent
 from server.memory.app.bulk_set import (
     detect_updates_override,
@@ -55,6 +56,8 @@ from server.observability import degradations as _degradations
 from server.observability.otel import traced
 
 log = logging.getLogger(__name__)
+
+_OP = "memory.set_from_messages"
 
 
 def _message_dict(m: Any) -> dict[str, Any]:
@@ -325,12 +328,15 @@ async def _set_record_from_messages(
             )
         ],
     )
-    bulk_input._states_scope = True
+    bulk_input._states_scope = bulk_input._extracted = True
     from server.memory.app.pipeline import drop_deleted_values
 
     identity = input.model_dump(include={"org", "namespace", "agent", "user_id", "session_id"})
     kept, forgotten = await drop_deleted_values(get_client(), identity, bulk_input.entries)
-    bulk_out = await handle_memory_bulk_set(bulk_input) if kept else None
+    # The fields together: a field alone is a name the record and the note may share.
+    text = " ".join(f"{name} {value}" for name, value in record.record.items())
+    [private] = await private_echo.repeated(input.org, input.namespace, [text])
+    bulk_out = await handle_memory_bulk_set(bulk_input) if kept and not private else None
     results = bulk_out.written if bulk_out is not None else []
     # A refused record (a value its writer deleted, a blacklisted value, a pinned or
     # locked key) gets no evidence, typed record or count: the message did not produce
@@ -385,6 +391,7 @@ async def _set_record_from_messages(
         written=[r.model_copy() for r in written],
         refused=[*forgotten, *refused_facts(results)],
         proposed=list(getattr(bulk_out, "proposed", None) or []),
+        skipped_protected=list(getattr(bulk_out, "skipped_protected", None) or []),
         tokens_in=llm.tokens_in,
         tokens_out=llm.tokens_out,
         llm_provider=llm.provider,
@@ -392,6 +399,7 @@ async def _set_record_from_messages(
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         stubbed_fields=stubbed_fields,
+        dropped_private=int(private),
         value_updates_linked=last_value_updates_linked.get(),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
@@ -444,50 +452,6 @@ def _pipeline_steps(input: MemorySetFromMessagesInput) -> list[Any]:
             steps = DEFAULT_PIPELINE
 
     return steps
-
-
-async def _ontology_warnings(input: MemorySetFromMessagesInput, state: Any) -> list[str]:
-    """Ontology warnings: each entity type the model gave and relation verb outside the
-    namespace's accepted ontology yields one soft warning (an unaccepted type is not
-    stored). A verb is compared and named in the form triples store it, against the
-    stored form of each accepted verb's name and alias, as declared cardinality and a
-    closure read the registry. Cold (no ontology) namespaces return empty."""
-    ontology_warnings: list[str] = []
-    try:
-        from server.identity.app.namespace_ontology import load_namespace_ontology
-        from server.memory.domain.graph_quality import lemma_relation
-
-        ont = await load_namespace_ontology(input.org, input.namespace)
-        if ont.get("entity_type") or ont.get("relation_verb"):
-            accepted_types = {n.lower() for n in ont.get("entity_type", [])}
-            accepted_verbs = set(ont.get("relation_verb", []))
-            seen_type_warnings: set[str] = set()
-            seen_verb_warnings: set[str] = set()
-            for fact in state.extracted_facts or []:
-                for t_lc in (fact.get("entity_types") or {}).values():
-                    if (
-                        accepted_types
-                        and t_lc not in accepted_types
-                        and t_lc not in seen_type_warnings
-                    ):
-                        seen_type_warnings.add(t_lc)
-                        ontology_warnings.append(f"entity_type:{t_lc} not in accepted ontology")
-                for triple in fact.get("relations") or []:
-                    if not isinstance(triple, (list, tuple)) or len(triple) < 3:
-                        continue
-                    stored = lemma_relation(str(triple[1]))
-                    if (
-                        stored
-                        and accepted_verbs
-                        and stored not in accepted_verbs
-                        and stored not in seen_verb_warnings
-                    ):
-                        seen_verb_warnings.add(stored)
-                        ontology_warnings.append(f"relation_verb:{stored} not in accepted ontology")
-    except Exception as e:  # noqa: BLE001 — warnings are advisory
-        _degradations.partial("memory.set_from_messages", "ontology_warnings_dropped", e)
-        log.warning("ontology-warning check failed (non-fatal): %s", e)
-    return ontology_warnings
 
 
 async def _project_extraction(
@@ -675,10 +639,16 @@ async def handle_memory_set_from_messages(
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
     kept = await _without_removed_turns(input) if input.source_class is not None else input
+    kept = kept and await _without_private_echoes(kept)
     if kept is None:
         return MemorySetFromMessagesOutput(ignored_args=ignored)
     out = await _set_from_messages(kept, rule_agent, learnings_on)
     out.ignored_args = [*out.ignored_args, *ignored]
+    if out.dropped_private:
+        # Told to a caller who reads the notes, as every count of them is.
+        reach = partial(private_notes.reach, input.org, input.namespace)
+        if await private_notes.beside(_OP, reach, None) is None:
+            out.dropped_private = 0
     return out
 
 
@@ -709,6 +679,34 @@ async def _without_removed_turns(
         return None
     context = [m for m in input.last_messages if m.msg_id not in gone]
     return input.model_copy(update={"messages": kept, "last_messages": context})
+
+
+async def _without_private_echoes(
+    input: MemorySetFromMessagesInput,
+) -> MemorySetFromMessagesInput | None:
+    """`input` without what its turns, and the texts of the session's Loom calls, repeat of
+    the private notes of the session's person, and without the keys the team does not
+    hold; None when no message is left. Before anything is stored or queued, and again on a
+    replay, for a note saved in between."""
+    org, team = input.org, input.namespace
+    # The keys too: the notes of a caller they are not shown to are not split from the team's.
+    texts = (input.messages, input.last_messages, input.session_values, input.served_keys)
+    cut = await private_echo.unechoed(org, team, texts)
+    if cut is texts:
+        return input
+    messages, context, values, served = cut
+    messages = [m for m in messages if m.content]
+    if not messages:
+        return None
+    keys = await private_notes.split_keys(_OP, org, team, served)
+    return input.model_copy(
+        update={
+            "messages": messages,
+            "last_messages": [m for m in context if m.content],
+            "session_values": values,
+            "served_keys": keys.team,
+        }
+    )
 
 
 async def _without_capture_review(
@@ -863,8 +861,6 @@ async def _set_from_messages(
     belief_source_links = await _project_extraction(input, msgs, state, evidence_ids)
     _ing_clock.mark("projections")
 
-    ontology_warnings = await _ontology_warnings(input, state)
-    _ing_clock.mark("ontology")
     _ing_clock.finish()
 
     _account_build(state.tokens_in, state.tokens_out, len(state.written), len(msgs))
@@ -880,14 +876,18 @@ async def _set_from_messages(
         foresight=int(getattr(state, "foresight", 0) or 0),
         forgotten=int(getattr(state, "forgotten", 0) or 0),
         forgotten_keys=list(getattr(state, "forgotten_keys", []) or []),
+        # Once a key: a forget request names one the batch then writes a replacement under.
+        skipped_protected=list(dict.fromkeys(state.skipped_protected)),
         forget_requests=int(getattr(state, "forget_requests", 0) or 0),
         about_other=int(getattr(state, "about_other", 0) or 0),
         premise_facts=int(getattr(state, "premise_facts", 0) or 0),
         learning_candidates=state.learning_candidates,
         adopted=state.adopted,
+        dropped_private=state.dropped_private,
         segmenter=str(getattr(state, "segmenter", "") or "whole"),
         cached_tokens_in=int(getattr(state, "cached_tokens_in", 0) or 0),
-        ontology_warnings=ontology_warnings,
+        ontology_notes=write_notes.wire(state.ontology_notes),
+        ontology_warnings=write_notes.warning_texts(state.ontology_notes),
         evidence_ids=evidence_ids,
         belief_source_links=belief_source_links,
         pipeline_errors=list(state.errors),

@@ -1,8 +1,8 @@
 """The links read's statements on clickhouse-local over the production tables: each key's
 rows in key order, a page past the one before, the newest version of each assertion,
-the owner namespaces and the one authority rule, the rows live and holding at a past
-time and the aliases each item owns; and the index analysis of each read, which prunes
-by its key and starts a later page at its position's granule."""
+the owner namespaces, the one authority rule and the relations a read skips, the rows
+live and holding at a past time and the aliases each item owns; and the index analysis of
+each read, which prunes by its key and starts a later page at its position's granule."""
 
 from __future__ import annotations
 
@@ -57,7 +57,7 @@ def row(
 
 
 def terms(authority: str) -> Any:
-    scope = LinkScope(ORG, ("pub",), 0, None, (), None)  # type: ignore[arg-type]
+    scope = LinkScope(ORG, ("pub",), 0, None, (), None, StrongOnly(frozenset()))  # type: ignore[arg-type]
     return authority_terms(scope, authority)  # type: ignore[arg-type]
 
 
@@ -136,6 +136,9 @@ async def test_end_rows_reads_the_stored_pairs_and_directions(tmp_path: Path) ->
     assert seen(await read(ch, pairs=[("fixes", "in")])) == {("fixes", "in", "kb://docs/c.md")}
     assert seen(await read(ch, direction="in")) == {("fixes", "in", "kb://docs/c.md")}
     assert len(await read(ch, direction="out")) == 2
+    # Rows under a derived rule's name are skipped, whether pairs name it or not.
+    assert seen(await read(ch, skip=["fixes"])) == {("mentions", "out", "kb://docs/b.md")}
+    assert await read(ch, pairs=[("fixes", "out")], skip=["fixes"]) == []
 
 
 async def test_a_downgraded_extractor_is_served_as_a_lead(tmp_path: Path) -> None:

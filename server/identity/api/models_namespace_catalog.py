@@ -31,7 +31,7 @@ from server.identity.domain.vocabulary import (
 from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
-from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
+from server.settings.catalog import DERIVED_PATH_CEILING, RELATION_ATTRIBUTES_CEILING
 
 
 class NamespaceTaxonomyInput(ReplyResume, PerItemInput, AudienceInput):
@@ -217,6 +217,8 @@ _Authority = Literal["", "strong", "lead"]
 _Endpoint = Annotated[str, Field(min_length=4, max_length=72)]
 _Spelling = Annotated[str, Field(min_length=1, max_length=64)]
 _Origin = Literal["seed", "namespace"]
+# A term's digest as list_ontology serves it, or 'absent' for no row.
+SHA256_OR_ABSENT = r"^(absent|[0-9a-f]{64})$"
 
 
 class RelationAttributeIn(ClosedModel):
@@ -232,20 +234,53 @@ class RelationAttributeIn(ClosedModel):
     required: bool = False
 
 
+class DerivedStepIn(ClosedModel):
+    """One step of a derived rule's path: a stored relation followed one way."""
+
+    # An accepted relation of this namespace by its name, inverse name or alias; a stored
+    # relation, never another derived rule.
+    relation: str = Field(min_length=1, max_length=64)
+    # out: from the current item along the relation; in: against it. An inverse name
+    # flips it.
+    direction: Literal["out", "in"] = "out"
+    # True: a path may also end before this step. Only the last steps of a path, never
+    # the first, may be optional.
+    optional: bool = False
+
+
+class DerivedIn(ClosedModel):
+    """A relation computed at read from a path of stored relations."""
+
+    # The steps from the item read to the linked item, 1 to
+    # knowledge_derived_rule_max_path.
+    path: list[DerivedStepIn] = Field(min_length=1, max_length=DERIVED_PATH_CEILING)
+    # A facet field of the linked items to return with each derived link; '' returns
+    # none.
+    project: str = Field(default="", max_length=64, pattern=r"^([a-z][a-z0-9_]{0,63})?$")
+
+
 class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     """Register an entity type or relation verb for a namespace.
 
     The extractor reads the accepted set and prefers registered names (cuts
-    synonym sprawl). Names outside the set surface as soft `ontology_warnings`
-    on the write — never reject, so the discovery flow keeps working.
+    synonym sprawl). A memory write that uses a name outside the set answers an
+    `ontology_notes` entry for it and is never refused, so the discovery flow keeps
+    working.
 
     A relation verb also describes links: its inverse, direction, authority class,
     endpoint types, typed attributes and upstream spellings. Those relation fields apply
     to a relation_verb only and each left out (null) keeps the stored value. A memory
     verb's aliases count for declared cardinality, for a closure and for the ontology
-    warnings. A closure also accepts the verb's inverse, which walks the verb's facts the
-    other way; facts stated under the inverse are not walked. The other relation fields
-    apply to links only."""
+    notes, and a fact stated under one is stored under the verb's own form. A closure
+    also accepts the verb's inverse, which walks the verb's facts the other way; facts
+    stated under the inverse are not walked. The other relation fields apply to links
+    only. A relation verb's name, inverse or alias that triples would store as another
+    live verb's spelling, or as one character, is refused.
+
+    Saves of one namespace's vocabulary take turns, so a field one save leaves out keeps
+    what another just stored. With if_match_sha256 a save over a term changed since it
+    was read is refused (409), naming who changed it and when. A save that would store
+    the entry as it stands writes nothing and answers written false."""
 
     org: str
     namespace: str
@@ -311,6 +346,14 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     # entity_type only: the entity kind's identity spec (key pattern, match keys, name
     # fields, context, tie rule). Omitted keeps the stored spec; null clears it.
     entity: EntitySpec | None = None
+    # relation_verb only: make this entry a rule computed at read from a path of stored
+    # relations, with no relation fields. Left out keeps the stored rule. A stored
+    # relation is tombstoned before its name becomes a rule, and the reverse.
+    derived: DerivedIn | None = None
+    # The sha256 list_ontology served for the term, or 'absent' for a term the namespace
+    # sets nothing of: the save is refused (409) when the term changed since; null checks
+    # nothing.
+    if_match_sha256: str | None = Field(default=None, pattern=SHA256_OR_ABSENT)
 
     def relation_fields(self) -> dict[str, Any]:
         """The relation fields sent, by name."""
@@ -342,6 +385,22 @@ class _RelationAttribute(BaseModel):
     type: str
     enum: list[str] = Field(default_factory=list)
     required: bool = False
+
+
+class _OntologyDerivedStep(BaseModel):
+    # The stored relation the step follows.
+    relation: str
+    # out: along the relation; in: against it.
+    direction: Literal["out", "in"]
+    # True: a path may also end before this step.
+    optional: bool = False
+
+
+class _OntologyDerivedRule(BaseModel):
+    # The steps from the item read to the linked item.
+    path: list[_OntologyDerivedStep]
+    # The facet field returned with each derived link; '' for none.
+    project: str = ""
 
 
 class _OntologyRef(BaseModel):
@@ -427,6 +486,12 @@ class _OntologyEntry(BaseModel):
     # entity_type: the entity kind's identity spec; null for a type that is no entity
     # kind.
     entity: EntitySpec | None = None
+    # relation_verb: the rule a relation computed at read follows; null for a relation
+    # links are stored under.
+    derived: _OntologyDerivedRule | None = None
+    # Digest of this namespace's own entry for the term, or 'absent' when it sets nothing;
+    # send it as if_match_sha256 to save only over what you read.
+    sha256: str = "absent"
 
 
 class NamespaceRegisterOntologyOutput(AudienceEcho):
@@ -444,6 +509,11 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
     previous: _OntologyEntry | None = None
     # The entry as list_ontology now serves it; null from a server a release behind.
     entry: _OntologyEntry | None = None
+    # Digest of the entry now stored, as list_ontology serves it.
+    sha256: str = "absent"
+    # False when the stored entry already equalled the request: nothing was stored and
+    # nothing needs retrying.
+    written: bool = True
 
 
 class NamespaceListOntologyInput(ReplyResume, PerItemInput, AudienceInput):
@@ -476,6 +546,10 @@ class NamespaceListOntologyOutput(AudienceEcho):
     entries: list[_OntologyEntry]
     org: str
     namespace: str
+    # Steps a derived rule's path may hold on this deployment
+    # (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. Null
+    # from a server a release behind.
+    derived_max_path: int | None = None
     # Whether agents are told this namespace's entries, once per answer; null under a
     # `kind`, a `status` other than accepted, or `origin` seed, which read only some of
     # them.

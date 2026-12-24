@@ -126,6 +126,7 @@ def _change() -> dict[str, Any]:
         "filed_on": "namespace",
         "change_id": f"load-{record_id.hex[:12]}",
         "actor": "alice@example.com",
+        "config_generation": "",
         "body": json.dumps({"keys": ["fact/launch"]}),
         "agent": "-",
         "user_id": "-",
@@ -299,7 +300,7 @@ def _no_outbox_mutation(shape: ReplicaStack, since: datetime) -> None:
     for i in range(len(shape.ports)):
         client = shape.client(i)
         try:
-            client.command("SYSTEM FLUSH LOGS")
+            client.command("SYSTEM FLUSH LOGS query_log")
             [(mutations,)] = client.query(_MUTATIONS, parameters={"db": shape.database}).result_rows
             [(removals,)] = client.query(
                 _REMOVALS,

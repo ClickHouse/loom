@@ -142,13 +142,24 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
     return [hit_row(h, namespace) for h in hits]
 
 
+def served_hits(out: Any) -> list[Any]:
+    """The hits a memory search's answer carries: its results, then those of the namespaces
+    the caller took up and the caller's own private notes, which `memory.ask` answers
+    neither of."""
+    return [
+        *out.results,
+        *getattr(out, "taken_up_results", ()),
+        *getattr(out, "private_results", ()),
+    ]
+
+
 def search_keys(input: Any, out: Any) -> Keys:
-    """memory.search: the hits served, the taken-up ones with them, unless the caller
-    asked for no usage or the answer is a page of the hits a reply budget cut from an
-    earlier one (`_reply_cut`), whose call wrote every key of its answer."""
+    """memory.search: the hits served (`served_hits`), unless the caller asked for no usage
+    or the answer is a page of the hits a reply budget cut from an earlier one
+    (`_reply_cut`), whose call wrote every key of its answer."""
     if not input.auto_touch or getattr(out, "_reply_cut", False):
         return []
-    return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
+    return _hit_keys(served_hits(out), input.namespace)
 
 
 def ask_keys(input: Any, out: Any) -> Keys:
@@ -190,14 +201,15 @@ def stack_keys(input: Any, out: Any) -> Keys:
 
 
 def search_query_keys(input: Any, out: Any) -> Keys:
-    """search.query: the memory section's hits it kept, unless the call came through the
-    assistant toolset, whose memory section records no usage (`fanout._memory_input`)."""
+    """search.query: the memory section's hits it kept and the caller's private notes beside
+    them, unless the call came through the assistant toolset, whose memory section records
+    no usage (`fanout._memory_input`)."""
     if assistant_call():
         return []
     memory = out.memory or {}
     return [
         hit_row(h, input.namespace)
-        for h in memory.get("results") or []
+        for h in [*(memory.get("results") or []), *(memory.get("private_results") or [])]
         if isinstance(h, dict) and h.get("memory_key")
     ]
 

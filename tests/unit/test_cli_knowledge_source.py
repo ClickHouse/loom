@@ -48,10 +48,11 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
     base |= {"archived_on": None, "preferred": None}
     base |= {"item": [], "remove_item": [], "kind_option": [], "rolling_days": None}
+    base |= {"exclude_data_source": []}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None}
-    base |= {"profile_file": None, "apply": False, "json": False}
+    base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -1186,6 +1187,25 @@ def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: 
         _slack_args(tmp_path, extra=["--private-channels", "all"])
 
 
+def test_the_private_team_attestation_flag_sends_the_kind_option(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    """Fails when `--private-teams-attested` is not sent as the attestation the server
+    reads beside the access a `--kind-option` names."""
+    key = tmp_path / "key.txt"
+    key.write_text("lin_api_unit-test-key\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng", "--org", "acme"]
+    argv += ["--name", "tracker", "--kind", "linear", "--item", "team:ENG"]
+    argv += ["--credential-file", str(key), "--private-teams-attested"]
+    argv += ["--kind-option", 'private_teams:={"access": "namespace"}']
+    assert cli._cmd_add(_command(argv)) == 0
+    [(_, body)] = calls
+    assert body["kind_options"] == {
+        "private_teams": {"access": "namespace"},
+        "private_teams_attested": True,
+    }
+
+
 def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1808,6 +1828,35 @@ def test_list_says_which_upstream_api_is_turned_off_and_what_an_admin_does(
     for sync in ({"status": "failed", "disabled": off}, {"status": "upstream_disabled"}):
         quiet = {"name": "decks", "kind": "gdrive", "sync": sync}
         assert _list_lines(monkeypatch, capsys, quiet) == [""]
+
+
+def test_list_says_what_each_extractor_did_since_its_version_first_ran(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extractors = [
+        {
+            "id": "ticket_refs",
+            "version": 2,
+            "origin": "deployment",
+            "matched": 7,
+            "linked": 6,
+            "dropped": {"capped": 1, "out_of_range": 2},
+            "read_in_part": 4,
+        },
+        {"id": "url_references", "version": 1, "origin": "default", "read_in_part": 1},
+        {"id": "commit_references", "version": 1, "origin": "default"},
+    ]
+    source = {"name": "tickets", "kind": "gdrive", "extractors": extractors}
+    assert _list_lines(monkeypatch, capsys, source) == [
+        "tickets: extractor deployment/ticket_refs@2: 7 matched, 6 linked, 3 dropped, "
+        "4 items read in part since this version first ran",
+        "tickets: extractor default/url_references@1: 0 matched, 0 linked, 0 dropped, "
+        "1 item read in part since this version first ran",
+        "tickets: extractor default/commit_references@1: 0 matched, 0 linked, 0 dropped "
+        "since this version first ran",
+    ]
+    # An older server's answer without the field: no line.
+    assert _list_lines(monkeypatch, capsys, {"name": "tickets", "kind": "gdrive"}) == [""]
 
 
 def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
@@ -2575,12 +2624,16 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: audience_attested, author_tags, "
-            "include_comments, private_channels, private_repositories_attested, rolling_days, "
-            "rolling_rederive",
+            "later_option: not a kind option; known: archived, audience_attested, author_tags, "
+            "include_comments, private_channels, private_repositories_attested, private_teams, "
+            "private_teams_attested, rolling_days, rolling_rederive, unshare_bound_s",
         ),
         ("rolling_rederive=no", "rolling_rederive: expected true or false, got 'no'"),
         ("rolling_days=ten", "rolling_days: expected a whole number, got 'ten'"),
+        (
+            "private_teams=members",
+            "private_teams takes JSON, not text: write private_teams:=<json>",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(
@@ -2617,6 +2670,29 @@ def test_add_and_update_send_their_kind_options(tmp_path: Path, calls: list[Any]
     assert calls[-1][1]["kind_options"] == {"author_tags": False}
     # Without the flag the body carries no options.
     assert _run([*update, "--link", LINK]) == 0 and "kind_options" not in calls[-1][1]
+
+
+def test_an_archived_choice_is_sent_as_its_word_and_the_server_judges_the_word(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--kind-option archived=...` is not sent as its text, or when the
+    transport's refusal of a word the option does not take is not printed as it answered."""
+    update = ["update", "--namespace", "eng", "--org", "acme", "--name", "tracker"]
+    sent = _answers(monkeypatch, 200, {"name": "tracker", "kind": "linear"})
+    assert _run([*update, "--kind-option", "archived=retire"]) == 0
+    assert sent[-1]["kind_options"] == {"archived": "retire"}
+    error = {"loc": ["kind_options", "archived"], "msg": "Input should be 'keep' or 'retire'"}
+    refusal = {"code": "VALIDATION_FAILED", "message": "Input validation failed"}
+    sent = _answers(monkeypatch, 422, {"detail": refusal | {"errors": [error]}})
+    assert _run([*update, "--kind-option", "archived=later"]) == 1  # a server refusal
+    assert sent[-1]["kind_options"] == {"archived": "later"}
+    assert (
+        capsys.readouterr()
+        .err.strip()
+        .endswith(
+            "HTTP 422 VALIDATION_FAILED: kind_options.archived: Input should be 'keep' or 'retire'"
+        )
+    )
 
 
 def test_update_sends_a_rolling_window(calls: list[Any]) -> None:
@@ -2658,6 +2734,40 @@ def test_an_item_is_given_as_type_and_value(tmp_path: Path, calls: list[Any]) ->
     body = calls[-1][1]
     assert body["add_items"] == [{"type": "file", "id": "f1"}]
     assert body["remove_items"] == [{"type": "folder", "id": "1AbC"}]
+
+
+def test_a_workspace_s_exclusions_are_given_by_link_or_id(tmp_path: Path, calls: list[Any]) -> None:
+    key = tmp_path / "token"
+    key.write_text("ntn_integration_token_for_tests", encoding="utf-8")
+    rows = "https://www.notion.so/acme/Rows-0123456789abcdef0123456789abcdef?v=1"
+    person = "66666666-6666-4666-8666-666666666666"
+    add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
+    add += ["--credential-file", str(key), "--item", "workspace"]
+    assert _run([*add, "--exclude-data-source", rows, "--item", f"exclude_creator:{person}"]) == 0
+    assert calls[-1][1]["items"] == [
+        {"type": "workspace"},
+        {"type": "exclude_creator", "id": person},
+        {"type": "exclude_data_source", "id": rows},
+    ]
+    update = ["update", "--namespace", "docs", "--name", "wiki"]
+    assert _run([*update, "--remove-item", f"exclude_data_source:{rows}"]) == 0
+    assert calls[-1][1]["remove_items"] == [{"type": "exclude_data_source", "id": rows}]
+    assert _run([*update, "--exclude-data-source", rows]) == 0
+    assert calls[-1][1]["add_items"] == [{"type": "exclude_data_source", "id": rows}]
+    assert _run([*update, "--remove-item", f"exclude_creator:{person}"]) == 0
+    assert calls[-1][1]["remove_items"] == [{"type": "exclude_creator", "id": person}]
+
+
+def test_a_page_store_s_workspace_item_takes_no_include_into_it(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "token"
+    key.write_text("ntn_integration_token_for_tests", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "wiki", "--kind", "notion"]
+    add += ["--credential-file", str(key), "--item", "workspace", "--include", "docs"]
+    assert _run(add) == 0
+    body = calls[-1][1]
+    assert (body["items"], body["include"]) == ([{"type": "workspace"}], ["docs"])
 
 
 def test_a_team_is_given_by_key_or_id_and_its_data_sets_go_into_the_item(
@@ -2716,7 +2826,7 @@ def test_every_update_flag_that_changes_the_source_is_refused_beside_pause() -> 
     update = source._subparsers._group_actions[0].choices["update"]  # type: ignore[union-attr]
     dests = {a.dest for a in update._actions}
     own = {"namespace", "org", "server_url", "token", "profile", "name", "paused", "help"}
-    own |= {"profile_file", "dry_run", "apply", "json"}
+    own |= {"profile_file", "dry_run", "apply", "json", "derivation"}
     assert dests - own == {*cli._UPDATE_CHANGES, *cli._CARD_OPTIONS}
 
 
@@ -3302,6 +3412,113 @@ def test_a_profile_file_is_previewed_unless_apply_is_given(
     assert sent_apply == [{**call, "name": "handbook", "profile": PROFILE}]
 
 
+def test_a_preview_prints_each_items_extractor_matches_on_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a match's text breaks its line, or when the matches past those listed
+    are not counted."""
+    match = {
+        "extractor": "deployment/ticket_refs@1",
+        "field": "body",
+        "span": [4, 10],
+        "text": "ENG-12",
+        "before": "See ",
+        "after": " now",
+        "address": "https://tracker.example.com/ENG/12",
+        "outcome": "accepted",
+    }
+    dropped = {**match, "span": [20, 26], "text": "OPS\n99", "address": "", "outcome": "invalid"}
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "matches": [match, dropped],
+        "matches_total": 5,
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        '    * deployment/ticket_refs@1 4-10 "ENG-12" -> https://tracker.example.com/ENG/12 '
+        "accepted",
+        '    * deployment/ticket_refs@1 20-26 "OPS\\n99" -> - invalid',
+        "    3 more matches",
+    ]
+
+
+def test_a_preview_prints_each_items_keys_and_counts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key line drops its kind or span, or when the keys past those listed
+    are not counted."""
+    key = {"kind": "error_code", "value": "62", "span": [12, 20]}
+    item = {"source_uri": "linear://acme/ENG-1", "unchanged": 0, "keys": [key], "keys_total": 3}
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": True}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    key error_code:62 12-20",
+        "    2 more keys",
+        "  more items, links, facets, keys, strips or blocks than listed",
+    ]
+
+
+def test_a_preview_prints_each_items_strips_blocks_and_refetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a strip's excerpt breaks its line, when an untrusted valid block reads
+    as counted, or when an item only a fetch makes whole is not said."""
+    strip = {"rule": "footer", "start": 40, "end": 62, "chars": 22, "excerpt": "-- sent\nby"}
+    blocks = [
+        {"block": "verdict", "author": "bo@example.com", "state": "valid", "trusted": False},
+        {"block": "verdict", "author": "", "state": "invalid", "reason": "block_invalid_enum"},
+    ]
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "stripped": [strip],
+        "blocks": blocks,
+        "refetch": True,
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    strip footer 40-62 '-- sent\\nby'",
+        "    block verdict by bo@example.com: untrusted",
+        "    block verdict by ?: block_invalid_enum",
+        "    refetch: a changed strip rule left text only a fetch restores",
+    ]
+
+
+def test_a_preview_prints_each_items_facets_and_their_drops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a facet line loses its sign or rule, when a facet drop is folded into the
+    plain dropped line, or when a value breaks its line."""
+    facet = {"field": "component", "type": "enum", "rule_id": "component"}
+    item = {
+        "source_uri": "linear://acme/ENG-1",
+        "unchanged": 0,
+        "facets": [
+            {**facet, "value": "A", "change": "added"},
+            {**facet, "value": "B", "change": "removed"},
+            {**facet, "field": "owner", "value": "x\ny", "rule_id": "owner", "change": "unchanged"},
+        ],
+        "dropped": {"cap": 1, "facet:component:enum_unknown": 2, "facet:due:empty": 1},
+    }
+    preview = {"sampled": 1, "items": [item], "totals": {}, "rules": {}, "truncated": False}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[2:] == [
+        "    + facet component=A  (component)",
+        "    - facet component=B  (component)",
+        "      facet owner=x y  (owner)",
+        "    dropped: cap 1",
+        "    dropped component: enum_unknown 2",
+        "    dropped due: empty 1",
+    ]
+
+
 def test_a_profile_answer_prints_as_json_with_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -3432,3 +3649,117 @@ def test_add_names_the_update_when_the_stored_source_lacks_its_profile(
     ]
     assert _run([*add, "--dry-run"]) == 0
     assert capsys.readouterr().err == ""
+
+
+# ---- the re-derivation after a profile change ----
+
+
+def test_list_notes_a_derivation_that_is_not_current(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a lap's progress or its unprocessed items leave the notes, when a
+    current source gets a line, or when the answer's JSON is not printed."""
+    lap = {"state": "backfill", "profile_version": 3, "done": 1200, "total": 5000}
+    sources = [
+        {"name": "tickets", "kind": "linear", "derivation": lap},
+        {"name": "wiki", "kind": "web", "derivation": {"state": "current", "profile_version": 3}},
+        {"name": "runbooks", "kind": "web", "derivation": {**lap, "unprocessed": {"too_large": 2}}},
+        {"name": "specs", "kind": "web", "derivation": {**lap, "state": "cancelled"}},
+        {
+            "name": "shared",
+            "kind": "gdrive",
+            "derivation": {"state": "catch_up", "profile_version": 1},
+        },
+    ]
+    _slack_server(monkeypatch, 200, {"sources": sources})
+    argv = ["knowledge", "source", "list", "--namespace", "eng", "--org", "acme"]
+    assert cli._cmd_list(_command(argv)) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["sources"] == sources
+    assert err.strip().split("\n") == [
+        "tickets: derivation backfill v3, 1,200 / 5,000",
+        "runbooks: derivation backfill v3, 1,200 / 5,000, unprocessed: too_large 2",
+        "specs: derivation cancelled at 1,200 / 5,000: the backfill stops; items the sync "
+        "reads again still re-derive",
+        "shared: derivation catch_up v1",
+    ]
+
+
+def test_derivation_cancel_sends_the_name_and_the_action_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = {
+        "name": "handbook",
+        "derivation": {"state": "cancelled", "profile_version": 3, "done": 1200, "total": 5000},
+    }
+    sent = _answers(monkeypatch, 200, answer)
+    assert _run([*UPDATE, "--derivation", "cancel"]) == 0
+    call = {"op": "knowledge.source.update", "org": "acme", "namespace": "docs"}
+    assert sent == [{**call, "name": "handbook", "derivation": "cancel"}]
+    assert capsys.readouterr().out.strip() == (
+        "handbook: derivation cancelled at 1,200 / 5,000: the backfill stops; items the "
+        "sync reads again still re-derive"
+    )
+
+
+def test_update_help_tells_derivation_resume_from_resume(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        _run(["update", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--derivation {cancel,resume}" in help_text
+    assert "(not --resume, which resumes a paused source)" in help_text
+
+
+@pytest.mark.parametrize(
+    ("flags", "line"),
+    [
+        (["--profile-file", "{p}"], "--derivation is given alone: run it without --profile-file"),
+        (["--pause"], "--derivation is given alone: run it without --pause"),
+        (["--link", LINK], "--derivation is given alone: run it without --link"),
+        (["--description", "x"], "--derivation is given alone: run it without --description"),
+    ],
+)
+def test_derivation_beside_another_change_sends_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    line: str,
+) -> None:
+    sent = _answers(monkeypatch, 200, {"name": "handbook"})
+    path = _profile_file(tmp_path)
+    argv = [*UPDATE, "--derivation", "cancel", *(f.replace("{p}", path) for f in flags)]
+    assert _run(argv) == 2
+    assert sent == [] and line in capsys.readouterr().err
+
+
+def test_a_server_that_ignores_derivation_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _answers(monkeypatch, 200, {"name": "handbook", "ignored_args": ["derivation"]})
+    assert _run([*UPDATE, "--derivation", "resume"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "derivation" in err
+
+
+def test_a_preview_prints_its_backfill_and_an_apply_the_lap_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preview = {**PREVIEW, "backfill": {"items": 1200, "classes": ["links"]}}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": preview})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "backfill: 1,200 items"
+    # 0 where the source's counts are not shown, as for a mirrored source: no line
+    hidden = {**PREVIEW, "backfill": {"items": 0, "classes": ["links"]}}
+    _answers(monkeypatch, 200, {"name": "handbook", "preview": hidden})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path)]) == 0
+    assert "backfill:" not in capsys.readouterr().out
+    derivation = {"state": "backfill", "profile_version": 2}
+    _answers(monkeypatch, 200, {"name": "handbook", "profile": APPLIED, "derivation": derivation})
+    assert _run([*UPDATE, "--profile-file", _profile_file(tmp_path), "--apply"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "profile: version 2, digest links=0123456789abcdef, changed true",
+        "backfill: started for profile version 2",
+    ]

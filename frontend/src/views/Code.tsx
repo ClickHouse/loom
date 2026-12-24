@@ -11,8 +11,8 @@
  * since a point, oldest first), Access (who can read it, how tokens get
  * the claim), Agent use (how coding agents used the index, a lazy chunk). Any
  * PR opens in the review brief drawer at `?pr=`. A coding-agent session's
- * timeline opens at `?session=`, from the Agent use tab or a run, in the same
- * chunk.
+ * timeline opens at `?session=`, from the Agent use tab, a run or Usage, in the
+ * same chunk.
  */
 import {
   lazy,
@@ -101,7 +101,7 @@ import {
   type CodeRepoSummary,
   type CodeIndexStatus,
   type CodeUnit,
-  type CodeEdge,
+  type CodeEdgesResult,
   type CodeContextPackRow,
   type GrantEntry,
   type GrantRole,
@@ -304,12 +304,12 @@ export function CodeView() {
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
-  // compare and the window that go with it.
+  // compare, the window and the kind of step that go with it.
   const session = useUrlParam("session");
   const timeline = isSessionId(session);
   useEffect(() => {
     if (session === null || timeline) return;
-    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+    for (const key of ["session", "compare", "hours", "show"]) setViewParam(key, null);
   }, [session, timeline]);
   if (timeline) {
     return (
@@ -717,8 +717,10 @@ function RepositoriesHome({
   /** The links a repository holds now, primary first. */
   const linksOf = (g: RepoGroup): string[] => g.primary.bound_trackers ?? [];
 
-  // One call on the branch: a trunk's access reaches every branch that takes its readers.
-  // Opening asks for that branch's own namespace, typed, never filled in from another's.
+  // One call on the branch: a trunk's access reaches every branch that takes its readers,
+  // and a restriction also a branch set to take them that only a stricter join rule keeps
+  // apart. Opening asks for that branch's own namespace, typed, never filled in from
+  // another's.
   const setAccess = async (
     g: RepoGroup,
     b: CodeRepoSummary,
@@ -3153,17 +3155,28 @@ function UnitCard({ u, onOpen, covering }: { u: CodeUnit; onOpen: (symbol: strin
   );
 }
 
+/** `answer` is null when its read failed. */
 function EdgeList({
   title,
-  edges,
+  answer,
   side,
   onOpen,
 }: {
   title: string;
-  edges: CodeEdge[];
+  answer: CodeEdgesResult | null;
   side: "from" | "to";
   onOpen: (s: string) => void;
 }) {
+  const indirectId = useId();
+  if (!answer) {
+    return (
+      <div>
+        <div className="section-label mb-1.5">{title}</div>
+        <div className="text-xs text-text-muted">could not be read</div>
+      </div>
+    );
+  }
+  const { edges, note, registrations = [], registrations_more: more = 0 } = answer;
   const names = Array.from(new Set(edges.map((e) => (side === "from" ? e.from_symbol : e.to_symbol)).filter(Boolean)));
   return (
     <div>
@@ -3171,7 +3184,9 @@ function EdgeList({
         {title} <span className="tabular">({names.length})</span>
       </div>
       {names.length === 0 ? (
-        <div className="text-xs text-text-muted">none in the graph</div>
+        <div className="text-xs text-text-muted">
+          {registrations.length > 0 ? "no direct call in the graph" : note || "none in the graph"}
+        </div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {names.slice(0, 60).map((n) => (
@@ -3186,6 +3201,19 @@ function EdgeList({
           ))}
           {names.length > 60 && <span className="text-xs text-text-muted">+{names.length - 60} more</span>}
         </div>
+      )}
+      {registrations.length > 0 && (
+        <>
+          <div id={indirectId} className="section-label mt-3 mb-1.5">
+            Can be called indirectly
+          </div>
+          <ul aria-labelledby={indirectId} className="space-y-1 text-xs break-words">
+            {registrations.map((r) => (
+              <li key={`${r.path}:${r.line} ${r.text}`}>{r.text}</li>
+            ))}
+          </ul>
+          {more > 0 && <div className="mt-1 text-xs text-text-muted">and {more} more</div>}
+        </>
       )}
     </div>
   );
@@ -3206,8 +3234,8 @@ export function ExploreTab({ id }: { id: CodeId }) {
   const [sym, setSym] = useState<{
     name: string;
     defs: CodeUnit[];
-    callers: CodeEdge[];
-    callees: CodeEdge[];
+    callers: CodeEdgesResult | null;
+    callees: CodeEdgesResult | null;
     ambiguous: boolean;
   } | null>(null);
   const [symBusy, setSymBusy] = useState(false);
@@ -3231,10 +3259,10 @@ export function ExploreTab({ id }: { id: CodeId }) {
     try {
       const [s, callers, callees] = await Promise.all([
         codeSymbol(id, name),
-        codeCallers(id, name).catch(() => ({ edges: [] as CodeEdge[], seed_symbols: [], truncated: false })),
-        codeCallees(id, name).catch(() => ({ edges: [] as CodeEdge[], seed_symbols: [], truncated: false })),
+        codeCallers(id, name).catch(() => null),
+        codeCallees(id, name).catch(() => null),
       ]);
-      setSym({ name, defs: s.definitions, callers: callers.edges, callees: callees.edges, ambiguous: s.ambiguous });
+      setSym({ name, defs: s.definitions, callers, callees, ambiguous: s.ambiguous });
     } catch (e) {
       toastError("Symbol lookup failed", e, { read: true });
     } finally {
@@ -3323,8 +3351,8 @@ export function ExploreTab({ id }: { id: CodeId }) {
             />
           </section>
           <div className="grid md:grid-cols-2 gap-4">
-            <EdgeList title="Callers" edges={sym.callers} side="from" onOpen={openSymbol} />
-            <EdgeList title="Callees" edges={sym.callees} side="to" onOpen={openSymbol} />
+            <EdgeList title="Callers" answer={sym.callers} side="from" onOpen={openSymbol} />
+            <EdgeList title="Callees" answer={sym.callees} side="to" onOpen={openSymbol} />
           </div>
         </div>
       )}

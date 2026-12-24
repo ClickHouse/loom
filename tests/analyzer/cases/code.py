@@ -368,6 +368,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.orphan_contract_paths(ORG, NS, 1800)
     # Registration facts: the key-diff's read, the fill step's files and its orphan paths
     await repo.live_registrations_for_path(ORG, NS, "src/a.c")
+    await repo.registrations_of(ORG, NS, ["get_command"], ("table", "on"), ["src/a.c"])
+    await repo.registrations_at(ORG, NS, ["command#1"])
     await repo.files_without_registrations(ORG, NS, ["cpp"], 1, "", 100, 86400)
     await repo.orphan_registration_paths(ORG, NS, 3600, 2000)
     # The closest-test candidate read (union + whole facet sets)
@@ -380,6 +382,9 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.live_symbols_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.live_call_misses_for_path(ORG, NS, "src/a.py")
     await repo.call_misses_for_names(ORG, NS, ["f"])
+    # The part of that count in a pull request's files, and the ids still defined outside them
+    await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
+    await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
@@ -437,6 +442,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, ["s1"], rows=[{"symbol_id": "s1", "path": "src/a.py", "start_line": 3}]
     )
     await repo.symbol_ids_for_names(ORG, NS, ["f"])
+    # The ids a memory link's callees and callers are read by, with the members of a class
+    await repo.ids_at_paths(ORG, NS, [("src/a.py", "m::A")], members=tests_flag)
     # The member fold's direct members (`::` and Java's `.` arm) and dispatch's read of a
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])
@@ -631,8 +638,8 @@ async def _cross_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
     """code.agent_use's reads: the scope's activity, org-wide or within its namespaces,
     then every report statement over one scope; code.agent_sessions' list, page 1 and a
-    later page; and code.session_timeline's reads of one session, its namespaces
-    org-wide or among the readable ones."""
+    later page, and which sessions have code rows; and code.session_timeline's reads of one
+    session, its namespaces org-wide or among the readable ones."""
     from server.code.domain.agent_use import ReportQuery, Window
     from server.code.domain.clients import REPORT_CLIENTS
     from server.code.domain.session_timeline import SessionQuery
@@ -667,6 +674,9 @@ async def _agent_use(ch: RecordingCH, c: dict[str, Any]) -> None:
         own=["alice"],
         after=after,
         limit=51,
+    )
+    await repo.sessions_with_code(
+        ORG, window, ["sess-1"], namespaces=[NS], admin_ns=[NS], own=["alice"]
     )
     await repo.session_namespaces(ORG, "sess-1", window, readable=named)
     session = SessionQuery(

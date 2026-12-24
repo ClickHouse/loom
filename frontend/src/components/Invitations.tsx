@@ -11,7 +11,7 @@ import {
 import { errorLine } from "../lib/errorWords";
 import { fmtInt, listTimeTitle } from "../lib/format";
 import { CopyButton } from "./CopyButton";
-import { subjectLabel } from "../lib/grantSubject";
+import { subjectLabel } from "../lib/subjectLabel";
 import { toast, toastError } from "./Toast";
 
 type Scope = { org: string; namespace: string };

@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/installation/repositories",
+    "query": {
+      "per_page": "100"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"total_count\":1,\"repositories\":[{\"id\":1000,\"full_name\":\"acme/handbook\",\"private\":false}]}"
+  }
+}

@@ -114,6 +114,8 @@ export interface SearchHit {
   /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
    *  names none. */
   author?: string | null;
+  /** The caller's own private note, which `namespace` holds. */
+  private?: boolean;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -167,6 +169,9 @@ export async function searchMemory(
    *  took up, each with its `namespace` and `author`. A server one release behind refuses
    *  the scope, so it sends none. */
   taken_up_results?: SearchHit[];
+  /** The reader's own private notes about the namespace that match, at most three, most
+   *  similar first, each with its `namespace`. */
+  private_results?: SearchHit[];
   /** The namespaces read: the addressed one, then each other one whose read completed. */
   namespaces_searched?: string[];
   /** The caller's namespaces the search did not read. */

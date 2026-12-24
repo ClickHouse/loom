@@ -215,6 +215,31 @@ def test_an_unchanged_document_is_not_fetched_and_a_changed_one_is(
     assert tracker.fetches(_doc_id(1)) == 0 and tracker.fetches(_doc_id(2)) == 1
 
 
+def test_a_document_marked_for_a_fetch_is_fetched_and_written_again_at_its_revision(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy a changed strip rule left without text is marked as the turn reads every
+    copy (`source_sync.mark_refetch`): it is fetched and written again though the tracker
+    shows the same revision, and an unmarked one is not."""
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
+    _sync()
+    tracker.requests.clear()
+    written = len(world.upserts)
+
+    async def marked(src: Any, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            if c["file_id"] == _doc_id(1):
+                c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    _sync()
+    assert tracker.fetches(_doc_id(1)) == 1 and tracker.fetches(_doc_id(2)) == 0
+    assert [inp.source_uri for inp, _ in world.upserts[written:]] == [
+        "https://tracker.example.com/acme/document/design-1-1"
+    ]
+
+
 def test_a_renamed_document_moves_to_its_new_address(world: _World, tracker: _Tracker) -> None:
     tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
     _sync()

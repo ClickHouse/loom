@@ -11,12 +11,11 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
-from urllib.parse import unquote
 
-from server.core.keyed_hash import contains_contact
 from server.knowledge.domain.addresses import (
     canonical,
     entity_address,
+    holds_contact,
     is_person_address,
     person_address,
 )
@@ -44,13 +43,6 @@ STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
 
 
-def _holds_contact(text: str) -> bool:
-    """Whether `text` holds a contact as it stands or percent-decoded once: an address
-    keeps its query byte for byte, and an email in a query value is most often encoded
-    (`?attendee=ada%40example.com`)."""
-    return contains_contact(text) or ("%" in text and contains_contact(unquote(text)))
-
-
 def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
     """The values at a dotted metadata path: a list's items, flattened once; [] when a
     part is missing."""
@@ -71,7 +63,7 @@ def _target(rule: LinkFieldRule, value: str) -> str:
     An address keeps its value in clear, so no link may carry one.
     ValueError("address_invalid") for a key no entity address takes."""
     filled = rule.template.replace("{value}", value)
-    if _holds_contact(filled):  # the value's own contact is still one in the template
+    if holds_contact(filled):  # the value's own contact is still one in the template
         raise ValueError("contact_in_clear")
     if rule.to == "person":
         return person_address(value)
@@ -180,7 +172,7 @@ def stated(inp: DeriveInput) -> Contribution:
         forms = _forms(target)
         if forms & seen:
             continue  # a form already linked or cut, or the item itself
-        if _holds_contact(target):
+        if holds_contact(target):
             # its forms stay unseen, so a later URL of the document without one still links
             if not forms & dropped:
                 counts["contact_dropped"] += 1

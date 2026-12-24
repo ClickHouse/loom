@@ -108,6 +108,8 @@ vi.mock("../api/structure", async (importOriginal) => {
     tryOntology: vi.fn(),
     registerOntologyTerm: vi.fn(async () => ({ registered: true })),
     confirmOntology: vi.fn(),
+    listDerivedRules: vi.fn(async () => ({ rules: [], relations: ["fixes", "parent_of"], maxPath: 3 })),
+    registerDerivedRule: vi.fn(async () => ({ registered: true })),
     listCategories: vi.fn(async () => [{ category_id: "c1", name: "Billing", description: "", item_count: 4 }]),
     registerCategory: vi.fn(async () => ({ category_id: "c2", embedded: true })),
   };
@@ -1001,6 +1003,75 @@ describe("StructureTab team vocabulary", () => {
     );
   });
 
+  // Fails if a row action or its Undo lands over a change made since the list was read, or
+  // is said as a failure with no way on.
+  it("says who changed a term a row action or its Undo was refused over, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    const moved = new ApiError({
+      status: 409,
+      code: "PRECONDITION_FAILED",
+      message: "Customer changed since it was read",
+      detail: {
+        reason: "ontology_entry_moved",
+        current_sha256: "c".repeat(64),
+        changed_by: "ann@acme.com",
+        changed_at: new Date(Date.now() - 3 * 60_000 - 5_000).toISOString(),
+      },
+    });
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(moved);
+    render(<StructureTab />);
+    const retire = await screen.findByRole("button", { name: "Retire Customer" });
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(retire);
+    const said = "ann@acme.com changed Customer 3m ago, after this list was read; try again on the updated row.";
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "info"));
+    expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), customer, {
+      status: "tombstoned",
+    });
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+    expect(toastError).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Retire Customer" })).toHaveFocus();
+    // The retry lands, and its Undo goes only over the term as the retire left it.
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce({ registered: true, sha256: "b".repeat(64) })
+      .mockRejectedValueOnce(moved);
+    await userEvent.click(screen.getByRole("button", { name: "Retire Customer" }));
+    toastAction("Retired Customer.").run();
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenLastCalledWith(
+        expect.objectContaining(scope),
+        expect.objectContaining({ name: "Customer", sha256: "b".repeat(64) }),
+        { status: "accepted" },
+      ),
+    );
+    await waitFor(() => expect(vi.mocked(toast).mock.calls.filter((c) => c[0] === said)).toHaveLength(2));
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  // Fails if a retire that wrote nothing, because another change had already retired the
+  // term, offers an Undo: that Undo would restore the term over the other change.
+  it("says a row action the term already stood as changed nothing, with no Undo", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    listed(customer);
+    signIn("admin");
+    vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({
+      registered: true,
+      sha256: "b".repeat(64),
+      written: false,
+    });
+    render(<StructureTab />);
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Retire Customer" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Customer is already stored this way; nothing changed.", "info"),
+    );
+    expect(vi.mocked(toast).mock.calls.filter((c) => c[2] !== undefined)).toEqual([]);
+    expect(api.registerOntologyTerm).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(api.listOntology).mock.calls.length).toBeGreaterThan(reads));
+  });
+
   // A pending term accepted before is retired by a Reject, not rejected: the toast and the
   // row follow the answer.
   it.each([
@@ -1154,6 +1225,49 @@ describe("StructureTab team vocabulary", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Open Old" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Restore Old" })).toHaveFocus());
     expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+  });
+
+  // Fails if Reload draws the row from the list as first read: a term retired since is not
+  // listed under Retired, so the focus falls to the heading.
+  it("reloads a term retired after the list was read at its Restore, and reads the list again", async () => {
+    const customer = term("entity_type", "Customer", { sha256: "a".repeat(64) });
+    const retired = { ...customer, status: "tombstoned" as const, sha256: "b".repeat(64) };
+    listed(customer);
+    vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "Customer changed since it was read",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: retired.sha256,
+          changed_by: "ann@acme.com",
+          changed_at: new Date(Date.now() - 60_000).toISOString(),
+        },
+      }),
+    );
+    vi.mocked(api.listOntologyNames).mockResolvedValueOnce([retired]);
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await openButton("Customer"));
+    const dialog = await screen.findByRole("dialog", { name: "Entity type Customer" });
+    await userEvent.type(within(dialog).getByLabelText("Description"), "A paying account.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    const reload = await within(dialog).findByRole("button", { name: "Reload" });
+    await waitFor(() => expect(reload).toBeEnabled());
+    // The list read again answers only once the row has taken the focus.
+    let reread: (list: ReturnType<typeof vocabulary>) => void = () => {};
+    vi.mocked(api.listOntology).mockReturnValueOnce(new Promise((resolve) => (reread = resolve)));
+    const reads = vi.mocked(api.listOntology).mock.calls.length;
+    await userEvent.click(reload);
+    // The row is drawn as the dialog read it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus());
+    expect(screen.getByRole("radio", { name: "Retired and rejected" })).toBeChecked();
+    expect(api.listOntology).toHaveBeenCalledTimes(reads + 1);
+    // The list read again keeps the row, and the focus on it.
+    reread(vocabulary(retired, term("entity_type", "Old", { status: "tombstoned" })));
+    expect(await screen.findByRole("button", { name: "Restore Old" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Restore Customer" })).toHaveFocus();
   });
 
   // Fails if the accepted term's row is not drawn when the dialog closes: its dialog opens
@@ -1660,5 +1774,78 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Still accurate: Customer" })).toHaveFocus());
       expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true");
     });
+  });
+});
+
+describe("StructureTab derived rules", () => {
+  const rule = (name: string, path: api.DerivedStep[], extra: Partial<OntologyEntry> = {}) =>
+    term("relation_verb", name, { derived: { path, project: "component" }, ...extra });
+  const fixes: api.DerivedStep = { relation: "fixes", direction: "out", optional: false };
+  const parent: api.DerivedStep = { relation: "parent_of", direction: "in", optional: true };
+  const rules = (read: Partial<api.DerivedRulesRead>) =>
+    vi.mocked(api.listDerivedRules).mockResolvedValue({ rules: [], relations: ["fixes"], maxPath: 3, ...read });
+
+  it("lists each rule's path and facet, and says a rule past the limit is skipped", async () => {
+    rules({ rules: [rule("fix_scope", [fixes, parent]), rule("long_way", [fixes, fixes, fixes])], maxPath: 2 });
+    vi.mocked(api.listOntology).mockResolvedValue(vocabulary(rule("fix_scope", [fixes, parent])));
+    signIn("viewer");
+    render(<StructureTab />);
+    const list = await screen.findByRole("list", { name: "Derived rules" });
+    expect(within(list).getByText("fixes → parent_of (in, optional)")).toBeInTheDocument();
+    expect(within(list).getAllByText("Facet: component")).toHaveLength(2);
+    expect(within(list).getByText("Skipped: longer than this deployment's limit of 2 steps")).toBeInTheDocument();
+    // A rule is not listed again as a term of the vocabulary.
+    expect(screen.getAllByText("fix_scope")).toHaveLength(1);
+    const admin = "Needs admin on team. An admin of it can grant that.";
+    for (const name of ["Add rule", "Edit fix_scope", "Tombstone fix_scope"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(admin);
+    }
+  });
+
+  it("says when there is no rule yet, and offers Retry when the read fails", async () => {
+    rules({});
+    signIn("admin");
+    render(<StructureTab />);
+    expect(
+      await screen.findByText(
+        "No derived rule yet. A derived rule computes links at read from a path of stored relations.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    vi.mocked(api.listDerivedRules).mockRejectedValueOnce(new Error("down"));
+    render(<StructureTab />);
+    const failed = (await screen.findByText("Couldn't load derived rules")).closest("[role=alert]") as HTMLElement;
+    await userEvent.click(within(failed).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.listDerivedRules).toHaveBeenCalledTimes(3));
+  });
+
+  it("tombstones a rule once confirmed", async () => {
+    const stored = rule("fix_scope", [fixes]);
+    rules({ rules: [stored] });
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Tombstone fix_scope" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Tombstone fix_scope?", message: "Reads stop returning its links." }),
+    );
+    await waitFor(() =>
+      expect(api.registerOntologyTerm).toHaveBeenCalledWith(expect.objectContaining(scope), stored, {
+        status: "tombstoned",
+      }),
+    );
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    vi.mocked(api.registerOntologyTerm).mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Tombstone fix_scope" }));
+    expect(api.registerOntologyTerm).not.toHaveBeenCalled();
+  });
+
+  it("opens the dialog to add a rule", async () => {
+    rules({});
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add rule" }));
+    expect(await screen.findByRole("dialog", { name: "Add derived rule" })).toBeInTheDocument();
   });
 });

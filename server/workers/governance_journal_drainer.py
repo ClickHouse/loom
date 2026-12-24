@@ -4,7 +4,8 @@ A pass appends the outbox rows the journal lacks in (committed_at, record_id) or
 once, as signed notes (`server/core/governance_journal_store.py`):
 
 1. With no record yet, it waits until every live replica runs the outbox migration, then
-   appends the genesis, whose coverage start is the outbox store's clock.
+   appends the genesis, whose coverage start is the outbox store's clock and which names
+   the store the deployment journalled to before, with its head.
 2. A new audit key gets a rotation record signed by the old key and the new one; a
    governed field whose migration every replica now runs gets a coverage record.
 3. It reads the outbox from its watermark (the latest committed_at the journal holds) less
@@ -261,13 +262,21 @@ def _spent(started: float) -> bool:
     return time.monotonic() - started > PASS_BUDGET_S
 
 
-async def _hold(ch: Any) -> timedelta:
+async def hold_back(ch: Any) -> timedelta:
     """How far behind the watermark a pass reads again: the longest a write may draw its
-    time before it commits, or the outbox's most delayed replica."""
+    time before it commits, or the outbox's most delayed replica, which a process that has
+    not held the lease reads whatever the replica shape."""
     delay = 0.0
     if not _in_pg() and _STATE.replicated:
         delay = await outbox.replica_delay(ch=ch)
     return max(pg.write_margin(), timedelta(seconds=delay))
+
+
+def reread_floor(watermark: datetime, hold: timedelta) -> datetime:
+    """The oldest outbox commit a pass at `watermark` reads again, its straggler check
+    and `seen` included: `STRAGGLER_HOLDS` of `hold` behind it. An older row is appended
+    only once its day leaves the outbox (`_drop`)."""
+    return watermark - STRAGGLER_HOLDS * hold
 
 
 async def _take_over(st: journal_store.JournalStore, ch: Any) -> None:
@@ -305,7 +314,7 @@ async def _drain(st: journal_store.JournalStore, ch: Any) -> _Out:
         return out
     await _rotation(st, out)
     await _coverage(st, ch, out)
-    hold = await _hold(ch)
+    hold = await hold_back(ch)
     await _new_rows(st, ch, out, hold, started)
     if not out.behind:
         await _stragglers(st, ch, out, hold, started)
@@ -345,7 +354,8 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
     """Append the genesis once every live replica runs the outbox migration; whether
     the journal has one now, JournalFault when it holds one that does not read. It
     names the active key and every key before it, never one a rotation made that signs only
-    later: that key's rotation record introduces it."""
+    later: that key's rotation record introduces it; and the store the deployment journalled
+    to before, with its head (`_previous_store`)."""
     _STATE.genesis_waiting = not await machines.fleet_at(ch, OUTBOX_MIGRATION)
     if _STATE.genesis_waiting:
         out.genesis_waiting = 1
@@ -369,7 +379,7 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
             for k in await audit_keys.keys()
             if k.activate_at <= active.activate_at
         ],
-        "previous_store": None,
+        "previous_store": await _previous_store(st),
     }
     genesis = journal_store.control("genesis", journal_store.genesis_id(), _STATE.watermark, body)
     await _append(st, [genesis], out)
@@ -379,6 +389,34 @@ async def _genesis(st: journal_store.JournalStore, ch: Any, out: _Out) -> bool:
         # bucket's first object hides the journal, and nothing may chain after it.
         raise JournalFault("the journal holds its genesis, and no record of it reads")
     return True
+
+
+async def _previous_store(st: journal_store.JournalStore) -> dict[str, Any] | None:
+    """The store this deployment journalled to before `st`, named with its head: the other
+    store it can open (the document bucket while originals go to S3, Postgres under the
+    Postgres authority) when that one holds a journal, so a restore to a point before the
+    change reads that chain up to the head. None when there is none. The genesis is appended
+    once, so a pass whose read of that store fails appends none, and the next pass reads it
+    again."""
+    kind: journal_store.StoreKind = "postgres" if st.kind == "bucket" else "bucket"
+    opens = settings.document_object_store == "s3" if kind == "bucket" else pg.enabled()
+    if not opens:
+        return None
+    former = journal_store.open_store(kind, read_only=True)
+    assert former is not None  # a named kind opens
+    try:
+        head = await former.head()
+    except (JournalUnavailable, ObjectStoreError) as e:
+        raise JournalUnavailable(
+            f"the previous journal store ({former.shown}) was not read: {journal_store.reason(e)}"
+        ) from e
+    if head is None:
+        return None
+    return {
+        "store": kind,
+        "seq": head.seq,
+        "record_hash": base64.b64encode(head.record_hash).decode(),
+    }
 
 
 async def _rotation(st: journal_store.JournalStore, out: _Out) -> None:
@@ -482,7 +520,7 @@ async def _new_rows(
         if _spent(started):
             out.behind = True
             break
-    floor = _STATE.watermark - STRAGGLER_HOLDS * hold
+    floor = reread_floor(_STATE.watermark, hold)
     _STATE.seen = {k for k in _STATE.seen if k[1] >= floor}
 
 
@@ -492,7 +530,7 @@ async def _stragglers(
     """Rows that became visible after the watermark passed them by more than `hold`: a
     count of the window behind the hold, and its ids, page by page, only when the count
     differs."""
-    a = _STATE.watermark - STRAGGLER_HOLDS * hold
+    a = reread_floor(_STATE.watermark, hold)
     b = _STATE.watermark - hold
     if b <= a or b <= START:
         return

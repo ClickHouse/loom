@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -759,10 +760,11 @@ async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans,
     monkeypatch.setattr(http.gates, "tenant_slot", lambda *args: nullcontext())
     monkeypatch.setattr(http.llm_free, "serving", lambda *args: nullcontext())
     monkeypatch.setattr(http, "_emit_event", lambda *args, **kwargs: None)
-    op = SimpleNamespace(name="memory.search", handler=handler, idempotent=True)
-    call = SimpleNamespace(
-        request_id="request", raw_body={}, identity={"namespace": "ns"}, auth=None, target="ns"
+    op = dataclasses.replace(OPERATIONS_BY_NAME["memory.search"], handler=handler)
+    target = http.gates.Target(
+        org="o", namespace="ns", named_namespace="ns", register_namespace="ns"
     )
+    call = http._HttpCall(request_id="request", identity={"namespace": "ns"}, target=target)
     with pytest.raises(HTTPException) as raised:
         with invocation.http_call({}, op.name):
             await http._run_handler(op, None, call)

@@ -1,10 +1,12 @@
 """The statements on `loom.chunk_ivf`, the narrow coded copy of each document chunk's
 vector (`server/knowledge/domain/vector_copy.py`), that write it: a batch's rows, and the
-rows of the chunks a move, a re-flag or a tag rewrite copies; and those of the copy fill,
-the `ivf` build's samples, rewrites and recall check, and the `ivf` read. Each path that
+rows of the chunks a move, a re-flag or a tag rewrite copies; and those of the copy fill
+and its back-fill's order and repair check, the `ivf` build's samples, rewrites and
+recall check, the upkeep of a clustered copy (an erasure's re-centre and a split), and
+the reads of a search: the `ivf` read and the scan of a complete copy. Each path that
 removes chunk rows deletes their copy rows beside its own deletes: a delete of versions
-(`chunks.delete_versions`), the retired-version purge (`retired_purge.delete_copies`) and
-the erasure's steps (`server/erasure/store/steps_memory.py`).
+(`chunks.delete_versions`), the retired-version purge (`retired_purge.delete_copies`)
+and the erasure's steps (`server/erasure/store/steps_memory.py`).
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them, from the same chunk rows: no vector passes through the process, and the
@@ -15,19 +17,28 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
 
 from server.core import ch_params, ch_stream, label_scope
-from server.core.ch import CHClient, get_client, own_write_reads, statement_timeout
+from server.core.ch import (
+    CHClient,
+    decision_reads,
+    get_client,
+    own_write_reads,
+    statement_timeout,
+)
+from server.core.ch_class_settings import traffic_class_settings
 from server.core.ch_names import split_table
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index.domain import COPY_NAMESPACES
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.domain.live_chunks import live_copy_sql
+from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store.chunks import (
     FLAGGED_HIDDEN,
@@ -219,9 +230,21 @@ REWRITE_SETTINGS: Final = {
 # namespace's tag (`rewrite_tag`) is a term that holds for every row and that
 # system.mutations keeps in the delete's command, where `REWRITES_UNAPPLIED` finds it.
 DELETE_REWRITTEN: Final = (
-    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND ({{tag:String}} = {{tag:String}}) AND <keys> "
-    "SETTINGS lightweight_deletes_sync = 0"
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND ({{tag:String}} = {{tag:String}}) AND <keys>"
 )
+# Of the keys (set, cluster, address, chunk, version) a rewrite read, those still stored
+# after it inserted them again: a delete outside the clusters lease took the others
+# while the batch was in flight.
+HELD_KEYS: Final = (
+    f"SELECT set_id, cid, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} WHERE {_NS} "
+    "AND (set_id, cid, source_uri, chunk_idx, doc_version) IN "
+    "{keys:Array(Tuple(UInt64, UInt32, String, UInt32, UInt64))}"
+)
+# The deletes of a namespace's rewritten rows ClickHouse may hold unapplied before a
+# rewrite (the build's, or the upkeep's assignment) begins no batch: a table past
+# `number_of_mutations_to_delay` unapplied mutations delays every insert into it.
+# not a setting: it bounds the mutations one rewrite queues.
+REWRITE_DELETES_AHEAD: Final = 8
 # The deletes of a namespace's rewritten rows ClickHouse has not applied yet: until it
 # has, a moved row is read under its former cluster too.
 REWRITES_UNAPPLIED: Final = (
@@ -262,6 +285,42 @@ SAMPLE_CHUNKS: Final = (
 CHUNK_ROWS: Final = (
     f"SELECT count() AS n FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} "
     "AND doc_superseded_at IS NULL"
+)
+# The copy rows a namespace holds of one model, of every set: where a walk's count of
+# its progress starts, and the rows of a complete copy.
+COPY_ROWS: Final = f"SELECT count() AS n FROM {COPY_TABLE} WHERE {_NS}"
+# The chunk rows of the model that carry a vector, written since `{since:DateTime}`:
+# `loom.chunks` is partitioned by month of `created_at`, so they are read from the
+# months since then alone.
+_WRITTEN_SINCE = (
+    f"FROM loom.chunks WHERE {_NS} AND {_CARRIES_VECTOR} AND created_at >= {{since:DateTime}}"
+)
+# One of those that is live and has no copy row: the repair check of a complete copy.
+# The copy is read at their addresses alone, which its `source_bloom` index finds. The
+# namespace's chunk rows of each month since `since` are read whole, since no index on
+# `created_at` narrows a merged part, so the back-fill runs the check hourly.
+MISSING_SINCE: Final = (
+    f"SELECT 1 AS missing {_WRITTEN_SINCE} "
+    f"AND {live_chunk_sql(namespace='ns', model='model')} "
+    "AND (source_uri, chunk_idx, doc_version) NOT IN ("
+    f"SELECT source_uri, chunk_idx, doc_version FROM {COPY_TABLE} WHERE {_NS} "
+    f"AND source_uri IN (SELECT source_uri {_WRITTEN_SINCE})) LIMIT 1"
+)
+# The searches of each namespace over the last `{days:UInt16}` days, which order the
+# back-fill: a namespace read most has its copy first. A receipt is one returned item,
+# so a search is counted by its request; a mirror's receipts are in the private table.
+_SEARCH_RECEIPTS = (
+    "SELECT org, namespace, request_id FROM {table} "
+    "WHERE ts >= now() - toIntervalDay({{days:UInt16}}) "
+    "AND operation IN ('knowledge.search', 'search.query')"
+)
+READ_SHARE: Final = (
+    "SELECT org, namespace, uniq(request_id) AS reads FROM ("
+    + " UNION ALL ".join(
+        _SEARCH_RECEIPTS.format(table=t)
+        for t in ("loom.read_receipts", "loom.read_receipts_private")
+    )
+    + ") GROUP BY org, namespace"
 )
 # Up to `per` live copy rows of each cluster of a generation's id range: a retrain that
 # keeps the ids takes each one's mean, so every cluster that holds a row is sampled. A
@@ -317,6 +376,27 @@ def _ns(org: str, namespace: str, model: str) -> dict[str, Any]:
     return {"org": org, "ns": namespace, "model": model}
 
 
+def copy_key(row: Mapping[str, Any]) -> tuple[int, int, str, int, int]:
+    """A copy row's key under its cluster: (set, cluster, address, chunk, version)."""
+    return (
+        int(row["set_id"]),
+        int(row["cid"]),
+        str(row["source_uri"]),
+        int(row["chunk_idx"]),
+        int(row["doc_version"]),
+    )
+
+
+def moved_key(row: Mapping[str, Any]) -> tuple[int, str, int, int]:
+    """A copy row's key in either cluster of a split: (set, address, chunk, version)."""
+    return (
+        int(row["set_id"]),
+        str(row["source_uri"]),
+        int(row["chunk_idx"]),
+        int(row["doc_version"]),
+    )
+
+
 async def fill_uris(
     org: str, namespace: str, *, model: str, after: str, uris: int, ch: _CHClient | None = None
 ) -> list[tuple[str, int]]:
@@ -345,12 +425,17 @@ async def missing_copy(
 async def fill_copy(
     org: str, namespace: str, *, model: str, uris: Sequence[str], ch: _CHClient | None = None
 ) -> None:
-    """Copy the rows of `uris` the copy lacks, inside ClickHouse, unclustered."""
+    """Copy the rows of `uris` the copy lacks, inside ClickHouse, unclustered, at the
+    background traffic class: an `INSERT … SELECT` takes no read class of its own."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
             FILL_COPY,
             params={**_ns(org, namespace, model), "uris": list(uris)},
-            settings={**committed_insert_settings(), "max_execution_time": FILL_SECONDS},
+            settings={
+                **traffic_class_settings("background"),
+                **committed_insert_settings(),
+                "max_execution_time": FILL_SECONDS,
+            },
         )
 
 
@@ -426,18 +511,23 @@ async def delete_rewritten(
     *,
     model: str,
     keys: Sequence[RewriteKey],
+    wait: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
-    """Delete the copy rows a rewrite inserted again, by (set, former cluster, address,
-    chunk, version): one statement for each group of `rewrite_groups`, its parameters
-    sent as form fields. ClickHouse applies each one after it answers."""
+    """Delete the copy rows at these keys (set, cluster, address, chunk, version): those
+    a rewrite inserted again, by their former cluster, or the copies of rows a delete
+    outside the clusters lease took. One statement for each group of `rewrite_groups`,
+    its parameters sent as form fields; with `wait`, each returns once every replica
+    applied it, else ClickHouse applies it after it answers."""
     client = ch or _default_client()
     tag = rewrite_tag(org, namespace)
+    applied = {"lightweight_deletes_sync": 2 if wait else 0}
     for some in rewrite_groups(keys):
         term, params = ch_params.one_of(_REWRITTEN_KEY, some, "keys", of=_REWRITTEN_TYPE)
         await client.execute(
             DELETE_REWRITTEN.replace("<keys>", term),
             params={**_ns(org, namespace, model), "tag": tag, **params},
+            settings=applied,
             form_params=True,
         )
 
@@ -492,11 +582,75 @@ async def rewrites_unapplied(org: str, namespace: str, *, ch: _CHClient | None =
     return int((row or {}).get("n") or 0)
 
 
+async def held_keys(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    keys: Sequence[RewriteKey],
+    ch: _CHClient | None = None,
+) -> set[RewriteKey]:
+    """Which of these keys (set, cluster, address, chunk, version) the copy holds now: a
+    decision read, since the copies of those it misses are deleted."""
+    client = ch or _default_client()
+    held: set[RewriteKey] = set()
+    with own_write_reads(), decision_reads():
+        for some in ch_params.chunks(keys):
+            found = await client.query_all(
+                HELD_KEYS, params={**_ns(org, namespace, model), "keys": some}
+            )
+            held |= {copy_key(r) for r in found}
+    return held
+
+
 async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
     """The namespace's stored chunk rows of `model` that hold a vector (`CHUNK_ROWS`)."""
     with statement_timeout(FILL_SECONDS):
         row = await (ch or _default_client()).query_one(CHUNK_ROWS, _ns(org, namespace, model))
     return int((row or {}).get("n") or 0)
+
+
+async def copy_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
+    """The copy rows the namespace holds of `model`, of every set."""
+    with statement_timeout(FILL_SECONDS):
+        row = await (ch or _default_client()).query_one(COPY_ROWS, _ns(org, namespace, model))
+    return int((row or {}).get("n") or 0)
+
+
+async def missing_since(
+    org: str, namespace: str, *, model: str, since: datetime, ch: _CHClient | None = None
+) -> bool:
+    """Whether a live chunk row of `model` written since `since` carries a vector and
+    has no copy row."""
+    with statement_timeout(FILL_SECONDS):
+        row = await (ch or _default_client()).query_one(
+            MISSING_SINCE, {**_ns(org, namespace, model), "since": since}
+        )
+    return row is not None
+
+
+async def read_shares(*, days: int, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
+    """The searches that returned an item of each (org, namespace) over the last `days`
+    days, about: one a request. A read of the whole deployment, given as long as a
+    back-fill statement."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            READ_SHARE, params={"days": days}, settings={"max_execution_time": FILL_SECONDS}
+        )
+    return {(str(r["org"]), str(r["namespace"])): int(r["reads"]) for r in rows}
+
+
+async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
+    """The live chunk rows of `model` that carry a vector, of every (org, namespace)
+    that holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long
+    as a back-fill statement."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            COPY_NAMESPACES,
+            params={"model": model},
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {(str(r["org"]), str(r["namespace"])): int(r["n"]) for r in rows}
 
 
 async def sample_clusters(
@@ -668,34 +822,38 @@ async def exact_copy_neighbours(
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-async def candidates_ivf(
+async def candidates(
     org: str,
-    namespace: str,
+    namespaces: Sequence[str],
     *,
     model: str,
     vector: Sequence[float],
-    cids: Sequence[int] | None,
     count: int,
-    multiplier: float,
     seconds: int,
+    cids: Sequence[int] | None = None,
+    multiplier: float | None = None,
+    shared_only: bool = False,
+    exact: bool = False,
     ch: _Reads | None = None,
 ) -> list[dict[str, Any]]:
-    """The `count` live, shown copy rows of the namespace nearest `vector` that the
-    request may read, codes first: the rows of the clusters `cids`, or of the whole copy
-    for None. The label condition of the current request over the namespace keeps a row
+    """The `count` live, shown copy rows of `namespaces` nearest `vector` that the
+    request may read: of the clusters `cids`, or of the whole copy for None; for
+    `shared_only` those written for no one user. Codes first, with a shortlist of
+    `count` x `multiplier` (the deployment's for None), or at full precision for
+    `exact`. The label condition of the current request over the namespaces keeps a row
     the reader may not see out of the shortlist; the keyed read of the hits is the
     authority. Each row holds the namespace, key and distance. The read has `seconds`,
     in ClickHouse and in this process."""
     params: dict[str, Any] = {
         "org": org,
         "model": model,
-        "nss": [namespace],
+        "nss": list(namespaces),
         "q": list(vector),
         "c": count,
     }
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(params, org=org, targets=namespaces),
         "embedding_model = {model:String}",
         "set_id = 0",
         "hidden = 0",
@@ -704,11 +862,326 @@ async def candidates_ivf(
     if cids is not None:
         where.append("cid IN {cids:Array(UInt32)}")
         params["cids"] = [int(c) for c in cids]
+    if shared_only:
+        where.append("user_id = '-'")
+    settings = vector_search_settings(
+        limit=count,
+        fetch_multiplier=multiplier,
+        quantized=False if exact else None,
+        table=COPY_TABLE,
+    )
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
         f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
-        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} "
-        + vector_search_settings(limit=count, fetch_multiplier=multiplier, table=COPY_TABLE)
+        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(sql, params=params)
+
+
+# --- The upkeep of a clustered copy: an erasure's re-centre and a split ---
+
+# Every statement here runs under the namespace's clusters lease, whose claim bounds
+# each one (`leases.statement_bound`).
+
+# The rows an erasure deletes, a condition its caller passes with its parameters: a
+# user's rows, or a namespace's, under the legal-hold filter of the step.
+_ERASED = "<erased>"
+# The (namespace, model) pairs of the org whose copy holds an erased row.
+ERASED_NAMESPACES: Final = (
+    f"SELECT DISTINCT namespace, embedding_model FROM {COPY_TABLE} "
+    f"WHERE org = {{org:String}} AND ({_ERASED}) ORDER BY namespace, embedding_model"
+)
+# The clusters of a namespace that hold an erased row; the fresh tier has no centroid.
+TOUCHED: Final = (
+    f"SELECT groupUniqArray(cid) AS cids FROM {COPY_TABLE} WHERE {_NS} AND cid != 0 AND ({_ERASED})"
+)
+# Each cluster's mean of the unit vectors of its live rows that `<kept>` keeps, as
+# training takes a centroid's mean (`ivf.train`), with the rows it counted.
+_KEPT = "<kept>"
+CLUSTER_MEANS: Final = (
+    "SELECT cid, count() AS n, avgForEach(arrayMap(x -> x / if(norm > 0, norm, 1), v)) AS mean "
+    "FROM (SELECT cid, CAST(embedding AS Array(Float32)) AS v, L2Norm(v) AS norm "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND cid IN {{cids:Array(UInt32)}} AND {_LIVE_COPY} "
+    f"AND {_KEPT}) GROUP BY cid"
+)
+# The rows one mean statement reads at most, by each cluster's count (a cluster past it
+# is read alone).
+# not a setting: the sort key holds `cid` after the set, so a statement reads the
+# granules of its clusters alone, seconds of reading even on one thread and well inside
+# the clusters lease's statement bound, and enough rows that ClickHouse reads them on
+# many threads, where a batch of a few small clusters reads on one
+MEAN_ROWS: Final = 1_000_000
+# Of a cluster split in two: the rows nearer its second centre than its first.
+_NEARER_B = (
+    "cosineDistance(embedding, {b:Array(Float32)}) < cosineDistance(embedding, {a:Array(Float32)})"
+)
+# A cluster's rows a split keeps: those nearer its first centre, and every row of the
+# new cluster.
+_SPLIT_SIDES = f"(cid = {{to:UInt32}} OR NOT ({_NEARER_B}))"
+# Up to `n` vectors of one cluster, a split's 2-means sample.
+SPLIT_SAMPLE: Final = (
+    f"SELECT CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND cid = {{cid:UInt32}} AND {_LIVE_COPY} "
+    "ORDER BY sipHash64(source_uri, chunk_idx, doc_version) LIMIT {n:UInt32}"
+)
+# The rows of cluster `from` nearer the new centre, copied under the new cluster `to`
+# inside ClickHouse with every other column as stored (set, label columns, band and
+# stamps among them); `part_key` takes its default, so the rows stay in their band.
+COPY_SIDE_B: Final = (
+    f"{_INSERT}SELECT org, namespace, embedding_model, set_id, {{to:UInt32}}, band, source_uri, "
+    "chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed, "
+    "embed_input_sha256, embedding, created_at, retention_days, org_retention_days, warm_days "
+    f"FROM {COPY_TABLE} WHERE {_NS} AND cid = {{from:UInt32}} AND {_NEARER_B}"
+)
+# The keys a split copied under its new cluster, a page after a cursor in key order.
+MOVED_KEYS: Final = (
+    f"SELECT set_id, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND cid = {{to:UInt32}} "
+    "AND (set_id, source_uri, chunk_idx, doc_version) > "
+    "({s:UInt64}, {u:String}, {i:UInt32}, {v:UInt64}) "
+    "ORDER BY set_id, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+)
+# The keys a split copied under its new cluster `to` that its former cluster no longer
+# holds: a delete outside the clusters lease took them while the copy ran. No writer
+# assigns a row to `to` before reads switch to it, so every row under it is a copy.
+UNHELD_COPIES: Final = (
+    f"SELECT set_id, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND cid = {{to:UInt32}} AND (set_id, source_uri, chunk_idx, doc_version) "
+    f"NOT IN (SELECT set_id, source_uri, chunk_idx, doc_version FROM {COPY_TABLE} "
+    f"WHERE {_NS} AND cid = {{from:UInt32}})"
+)
+# The rows of the former cluster at the keys a split copied, by literal key: never by
+# the distance, which would also take a row a writer put there after the copy.
+DELETE_MOVED: Final = (
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND cid = {{from:UInt32}} "
+    "AND (set_id, source_uri, chunk_idx, doc_version) IN "
+    "{keys:Array(Tuple(UInt64, String, UInt32, UInt64))}"
+)
+# The rows of a split's new cluster when the split stopped before reads switched to it:
+# copies, whose rows are still under the cluster they were copied from.
+DELETE_COPIES: Final = (
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND cid = {{cid:UInt32}} "
+    "SETTINGS lightweight_deletes_sync = 0"
+)
+Mean = tuple[int, np.ndarray]
+
+
+async def erased_namespaces(
+    org: str, *, where: str, params: dict[str, Any], ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """The (namespace, model) pairs of the org whose copy holds a row of `where`."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            ERASED_NAMESPACES.replace(_ERASED, where), params={**params, "org": org}
+        )
+    return [(str(r["namespace"]), str(r["embedding_model"])) for r in rows]
+
+
+async def touched_clusters(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    where: str,
+    params: dict[str, Any],
+    ch: _CHClient | None = None,
+) -> list[int]:
+    """The clusters of the namespace that hold a row of `where`, ascending."""
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            TOUCHED.replace(_ERASED, where), {**params, **_ns(org, namespace, model)}
+        )
+    return sorted(int(c) for c in (row or {}).get("cids") or ())
+
+
+def mean_batches(cids: Sequence[int], rows: Mapping[int, int]) -> list[list[int]]:
+    """`cids` in order, cut so the clusters of each batch hold at most `MEAN_ROWS` rows
+    by `rows`; a cluster past it is a batch alone."""
+    batches: list[list[int]] = []
+    held = 0
+    for cid in cids:
+        n = int(rows.get(cid, 0))
+        if not batches or held + n > MEAN_ROWS:
+            batches.append([])
+            held = 0
+        batches[-1].append(int(cid))
+        held += n
+    return batches
+
+
+async def _means(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    batches: Iterable[Sequence[int]],
+    kept: str,
+    params: dict[str, Any],
+    ch: _CHClient | None,
+) -> dict[int, Mean]:
+    """Each cluster's rows `kept` keeps and their mean, a statement a batch of
+    clusters; a cluster with no such row is absent."""
+    client, sql = ch or _default_client(), CLUSTER_MEANS.replace(_KEPT, kept)
+    out: dict[int, Mean] = {}
+    with own_write_reads():
+        for batch in batches:
+            found = await client.query_all(
+                sql, params={**params, **_ns(org, namespace, model), "cids": list(batch)}
+            )
+            out |= {
+                int(r["cid"]): (int(r["n"]), np.asarray(r["mean"], dtype=np.float32)) for r in found
+            }
+    return out
+
+
+async def survivor_means(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    cids: Sequence[int],
+    where: str,
+    params: dict[str, Any],
+    rows: Mapping[int, int],
+    ch: _CHClient | None = None,
+) -> dict[int, Mean]:
+    """Each of `cids`' rows left once the rows of `where` are gone, and their mean, read
+    in `mean_batches` of the clusters' `rows`; a cluster with no row left is absent."""
+    return await _means(
+        org,
+        namespace,
+        model=model,
+        batches=mean_batches(cids, rows),
+        kept=f"NOT ({where})",
+        params=params,
+        ch=ch,
+    )
+
+
+async def split_means(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    cid: int,
+    to: int,
+    centres: tuple[np.ndarray, np.ndarray],
+    ch: _CHClient | None = None,
+) -> dict[int, Mean]:
+    """The rows and mean of each side of a split of `cid`: the rows it keeps (nearer its
+    first centre) and those of the new cluster `to`."""
+    a, b = centres
+    params = {"to": to, "a": [float(x) for x in a], "b": [float(x) for x in b]}
+    return await _means(
+        org, namespace, model=model, batches=[(cid, to)], kept=_SPLIT_SIDES, params=params, ch=ch
+    )
+
+
+async def split_sample(
+    org: str, namespace: str, *, model: str, cid: int, rows: int, ch: _CHClient | None = None
+) -> np.ndarray:
+    """Up to `rows` live vectors of the cluster `cid`, as float16 rows."""
+    found = await (ch or _default_client()).query_all(
+        SPLIT_SAMPLE,
+        params={**_ns(org, namespace, model), "cid": cid, "n": rows},
+    )
+    return np.asarray([r["v"] for r in found], dtype=np.float16)
+
+
+async def copy_side_b(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    cid: int,
+    to: int,
+    centres: tuple[np.ndarray, np.ndarray],
+    ch: _CHClient | None = None,
+) -> None:
+    """Copy the rows of `cid` nearer its second centre under the new cluster `to`,
+    committed before it returns."""
+    a, b = centres
+    await (ch or _default_client()).execute(
+        COPY_SIDE_B,
+        params={
+            **_ns(org, namespace, model),
+            "from": cid,
+            "to": to,
+            "a": [float(x) for x in a],
+            "b": [float(x) for x in b],
+        },
+        settings=committed_insert_settings(),
+    )
+
+
+async def unheld_copies(
+    org: str, namespace: str, *, model: str, cid: int, to: int, ch: _CHClient | None = None
+) -> list[tuple[int, str, int, int]]:
+    """The keys (set, address, chunk, version) a split of `cid` copied under `to` that
+    `cid` no longer holds: a decision read, since their copies are deleted."""
+    with own_write_reads(), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            UNHELD_COPIES, params={**_ns(org, namespace, model), "from": cid, "to": to}
+        )
+    return [moved_key(r) for r in found]
+
+
+async def moved_keys(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    to: int,
+    after: tuple[int, str, int, int],
+    rows: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[int, str, int, int]]:
+    """The next `rows` keys (set, address, chunk, version) of cluster `to` after `after`."""
+    s, u, i, v = after
+    with own_write_reads():
+        found = await (ch or _default_client()).query_all(
+            MOVED_KEYS,
+            params={
+                **_ns(org, namespace, model),
+                "to": to,
+                "s": s,
+                "u": u,
+                "i": i,
+                "v": v,
+                "n": rows,
+            },
+        )
+    return [moved_key(r) for r in found]
+
+
+async def delete_moved(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    cid: int,
+    keys: Sequence[tuple[int, str, int, int]],
+    wait: bool = False,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the rows of cluster `cid` at `keys`, as many keys a statement as one
+    parameter carries; with `wait`, each statement returns once every replica applied
+    it, else at once."""
+    client = ch or _default_client()
+    applied = {"lightweight_deletes_sync": 2 if wait else 0}
+    for some in ch_params.chunks(keys):
+        await client.execute(
+            DELETE_MOVED,
+            params={**_ns(org, namespace, model), "from": cid, "keys": some},
+            settings=applied,
+        )
+
+
+async def delete_copies(
+    org: str, namespace: str, *, model: str, cid: int, ch: _CHClient | None = None
+) -> None:
+    """Delete every row of the cluster `cid`: a stopped split's copies."""
+    await (ch or _default_client()).execute(
+        DELETE_COPIES, params={**_ns(org, namespace, model), "cid": cid}
+    )

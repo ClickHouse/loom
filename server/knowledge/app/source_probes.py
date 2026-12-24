@@ -16,10 +16,11 @@ private, which a person attests before they are read.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -27,20 +28,22 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.core.errors import BadConfigError
+from server.knowledge.api.models_sources import CHECK_DETAIL_MAX
 from server.knowledge.domain import failures, recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
-    channel_items,
     include_in,
     include_mime_types,
     item_ids,
+    probed_items,
 )
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.clients.github_issues import Installation, InstalledRepo
+    from server.clients.github_feed import Application
+    from server.clients.github_issues import Installation, InstalledRepo, IssuePage
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
@@ -64,12 +67,35 @@ GITHUB_ATTESTED = "attested"
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
 
+# The steps of a github probe's checklist, each named once and in the order they run;
+# the source's mode is the last, added by the op that knows the source.
+CheckName = Literal[
+    "credential", "permissions", "repositories", "private_repositories", "issues", "mode"
+]
+# Repositories one checklist line names, then how many more.
+_LINE_NAMES = 5  # not a setting: a line stays short enough to read
+
+
+@dataclass(frozen=True, slots=True)
+class CheckLine:
+    """One line of a probe's checklist: a step, how it ended, and what it found, in plain
+    text that names no key, token or issue text."""
+
+    name: CheckName
+    outcome: Literal["passed", "refused", "attention"]
+    detail: str = ""
+
+    def as_dict(self) -> dict[str, str]:
+        return {"name": self.name, "outcome": self.outcome, "detail": self.detail}
+
+
 @dataclass(frozen=True)
 class Probe:
     # Documents the source lists now: the first page, 1000 at most, of the folders, of
     # each shared drive and of each filter, and each file item (gdrive); at most 1000
     # (recording); each project's first page (linear); the listed pages and the first
-    # 100 pages of each of up to three databases (notion).
+    # 100 pages of each of up to three databases, or the first 100 pages shared with the
+    # integration for a workspace item (notion).
     documents: int
     # Up to five of their titles, most recently changed first.
     sample: list[str] = field(default_factory=list)
@@ -109,6 +135,8 @@ class Probe:
     repositories: list[dict[str, Any]] = field(default_factory=list)
     # A tracker source of team or workspace items: the private teams it withholds.
     withheld: int = 0
+    # GitHub: the checklist of the steps the probe ran, in order; [] for another kind.
+    checks: list[CheckLine] = field(default_factory=list)
 
 
 class SourceUnreachable(Exception):
@@ -151,14 +179,13 @@ class CredentialRefused(Exception):
 
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
-    """The items a probe checks: all of them, or the SAMPLE_ITEMS added last. Every
-    channel item of a slack source (at most 50): whether each may be read at all is the
-    probe's answer; its follow item's channels are checked by each sync turn. Every
-    repository of a github source: which of them are private is what a person attests,
-    and a repository the installation lists costs no request."""
-    if kind == "slack":
-        return channel_items(items)
-    return items if kind == "github" else items[-SAMPLE_ITEMS:]
+    """The items a probe checks, of those it samples from (`probed_items`): all of them,
+    or the SAMPLE_ITEMS added last. Every channel item of a slack source (at most 50):
+    whether each may be read at all is the probe's answer. Every repository of a github
+    source: which of them are private is what a person attests, and a repository the
+    installation lists costs no request."""
+    items = probed_items(kind, items)
+    return items if kind in ("slack", "github") else items[-SAMPLE_ITEMS:]
 
 
 async def _check_gdrive_item(
@@ -390,7 +417,12 @@ async def _probe_notion(
     found: list[dict[str, Any]] = []
     more = False
     sampled = 0
-    try:
+    with _page_store_errors():
+        if any(i["type"] == "workspace" for i in items):
+            # One page of what is shared with the integration, the latest edit first.
+            shared = await notion.search(credential, object_type="page")
+            found.extend(shared.results)
+            more = bool(shared.next_cursor)
         # Every listed page and database must be one the integration sees: one
         # shared with it answers, one that is not answers 404.
         for page_id in item_ids(items, "page"):
@@ -410,17 +442,64 @@ async def _probe_notion(
                 more = more or has_more or len(sources) > 1
             elif sources:
                 more = True  # not sampled: its pages are not counted
+    # A listed page may also be a listed database's.
+    found = list({str(p.get("id")): p for p in found}.values())
+    found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
+    titles = [notion.title_of(p) for p in found[:SAMPLE_TITLES]]
+    # The items are kept as sent: the probe names none otherwise.
+    return Probe(documents=len(found), sample=titles, more=more)
+
+
+@contextlib.contextmanager
+def _page_store_errors() -> Iterator[None]:
+    """A page store request's failure as a probe's: a refused token, an id the integration
+    does not see, or a store that refused or failed the request."""
+    from server.clients import notion
+
+    try:
+        yield
     except notion.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except notion.NotFound as e:
         raise SourceUnreachable(f"{e}; share it with the integration") from None
     except notion.VendorError as e:
         raise SourceUnreachable(str(e), unanswered=_no_answer(e)) from None
-    # A listed page may also be a listed database's.
-    found = list({str(p.get("id")): p for p in found}.values())
-    found.sort(key=lambda p: str(p.get("last_edited_time") or ""), reverse=True)
-    titles = [notion.title_of(p) for p in found[:SAMPLE_TITLES]]
-    return Probe(documents=len(found), sample=titles, more=more, items=items)
+
+
+async def _check_exclusions(excluded: Sequence[str], credential: Credential) -> None:
+    """The SAMPLE_ITEMS last of the data sources a page store source's add or update
+    excludes, each one the integration sees: BAD_CONFIG for one it does not see, and with
+    reason `database_not_data_source` for a database's id, naming its data sources
+    (`data_sources`) to exclude instead. A database's id stored past them still keeps its
+    rows out (`kinds.notion.excluded`). `exclude_creator` ids are only checked for their
+    form: reading people takes a capability an integration may lack."""
+    with _page_store_errors():
+        for data_source_id in excluded[-SAMPLE_ITEMS:]:
+            await _excluded_data_source(credential, data_source_id)
+
+
+async def _excluded_data_source(credential: Credential, data_source_id: str) -> None:
+    from server.clients import notion
+
+    try:
+        await notion.data_source(credential, data_source_id)
+        return
+    except notion.NotFound:
+        pass
+    try:
+        db = await notion.database(credential, data_source_id)
+    except notion.NotFound:
+        raise BadConfigError(
+            f"exclude_data_source {data_source_id}: not shared with the integration"
+        ) from None
+    sources = notion.data_source_ids(db)
+    raise BadConfigError(
+        f"exclude_data_source {data_source_id}: a database's id; exclude its data sources: "
+        + ", ".join(sources),
+        reason="database_not_data_source",
+        database=data_source_id,
+        data_sources=sources,
+    )
 
 
 async def _probe_recording(
@@ -525,23 +604,19 @@ def unknown_user_refusal(found: Probe) -> BadConfigError | None:
 async def _probe_github(
     items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
 ) -> Probe:
-    """Mint the installation's token, refusing one that holds more than reads of issues and
-    metadata, check each item is one the installation reads, and sample the first item a
+    """Mint the installation's token, refusing any permission beyond read, a missing read
+    of issues or metadata, and a missing `pull_requests` read when an item sets `pulls`,
+    check each item is one the installation reads, and sample the first item a
     turn reads (`GITHUB_ATTESTED`): a page of its SAMPLE_TITLES issues and pull requests
     changed last, the pull requests left out. The installation's list is read as far as it
     names the items, a few pages at most; each repository it does not name is looked up:
     one GitHub answers the token is read, and a private one is the installation's, since
-    the token reads no other."""
+    the token reads no other. Each step adds its line to the checklist (`Probe.checks`),
+    and a refusal carries the lines reached so far in its `checks`."""
     from server.clients import github_issues
-    from server.knowledge.app import source_sync_github
 
-    try:
-        app = source_sync_github.application(credential if isinstance(credential, str) else "")
-    except ValueError:
-        # The form's own text, which echoes no value, and nothing of the caught error's.
-        raise CredentialRefused(
-            github.CREDENTIAL_FORM, detail={"reason": "credential_form"}
-        ) from None
+    checks: list[CheckLine] = []
+    app = _github_app(credential, checks)
     keys = item_ids(items, "repository")
     attested: bool | Collection[int] = config.get(GITHUB_ATTESTED) or ()
     gate = asyncio.Semaphore(_PROBE_AT_ONCE)
@@ -551,7 +626,7 @@ async def _probe_github(
             return await _github_repository(inst, key)
 
     try:
-        inst = await github_issues.installation(app)
+        inst = await _github_installation(app, checks, pulls=any(map(github.takes_pulls, items)))
         listed, _complete = await github_issues.installed_repositories(
             inst, keys, pages=_PROBE_REPOSITORY_PAGES
         )
@@ -565,11 +640,8 @@ async def _probe_github(
                 lookups = {k: group.create_task(look_up(k)) for k in missed}
             found = {k: by_name.get(k) or lookups[k].result() for k in keys}
             repos = {k: r for k, r in found.items() if r is not None}
-            if unreadable := [k for k in keys if k not in repos]:
-                raise SourceUnreachable(
-                    "repositories not readable with this installation: " + ", ".join(unreadable),
-                    detail={"reason": "repository_unreadable", "repositories": unreadable},
-                )
+            _require_repositories(keys, repos, checks)
+            checks.append(_private_line(repos, attested))
             read = next((k for k, r in repos.items() if _turn_reads(r, attested)), None)
             page = (
                 await github_issues.issue_page(
@@ -579,10 +651,11 @@ async def _probe_github(
                 else None
             )
     except ExceptionGroup as failed:
-        raise _github_refusal(failed.exceptions[0]) from None
+        raise _github_refusal(failed.exceptions[0], checks) from None
     except github_issues.VendorError as e:
-        raise _github_refusal(e) from None
+        raise _github_refusal(e, checks) from None
     issues = page.issues if page is not None else []
+    checks.append(CheckLine("issues", "passed", _issues_line(len(issues), page)))
     return Probe(
         documents=len(issues),
         sample=[f"#{i['number']} {i.get('title') or ''}" for i in issues[:SAMPLE_TITLES]],
@@ -596,7 +669,149 @@ async def _probe_github(
             }
             for k, r in repos.items()
         ],
+        checks=checks,
     )
+
+
+def _github_app(credential: Credential, checks: list[CheckLine]) -> Application:
+    """What mints the source's installation token (`github_feed.Application`); a credential
+    in any other form is refused with the form's own text, which echoes no value, and its
+    checklist's one refused line."""
+    from server.knowledge.app import source_sync_github
+
+    try:
+        return source_sync_github.application(credential if isinstance(credential, str) else "")
+    except ValueError:
+        # Nothing of the caught error's text, which may hold the credential's.
+        checks.append(CheckLine("credential", "refused", _CREDENTIAL_FORM_LINE))
+        raise CredentialRefused(
+            github.CREDENTIAL_FORM, detail={"reason": "credential_form", "checks": _wire(checks)}
+        ) from None
+
+
+async def _github_installation(
+    app: Application, checks: list[CheckLine], *, pulls: bool
+) -> Installation:
+    """The installation's token, minted, with the credential's and the permissions' lines;
+    a refused mint adds the line it failed at and raises as the client does. With `pulls`
+    (an item sets it), an installation that does not read pull requests is refused
+    (`permission_refused`, naming that read)."""
+    from server.clients import github_issues
+
+    answers = f"The App key signs and installation {app.installation_id} answers"
+    try:
+        inst = await github_issues.installation(app)
+    except (github_issues.PermissionRefused, github_issues.MissingPermission) as e:
+        missing = isinstance(e, github_issues.MissingPermission)
+        checks.append(CheckLine("credential", "passed", answers))
+        checks.append(CheckLine("permissions", "refused", _permissions_line(e.names, missing)))
+        raise
+    except github_issues.CredentialRefused as e:
+        checks.append(
+            CheckLine("credential", "refused", _credential_line(app.installation_id, e.status))
+        )
+        raise
+    checks.append(CheckLine("credential", "passed", answers))
+    if pulls and not github.pulls_readable(inst.permissions):
+        names = [f"{github.PULLS_PERMISSION}:read"]
+        checks.append(CheckLine("permissions", "refused", _PULLS_LINE))
+        raise CredentialRefused(
+            "the installation must read pull requests for an item that sets pulls: "
+            + ", ".join(names),
+            detail={"reason": "permission_refused", "permissions": names, "checks": _wire(checks)},
+        )
+    held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
+    checks.append(CheckLine("permissions", "passed", _cut(held)))
+    return inst
+
+
+def _require_repositories(
+    keys: list[str], repos: dict[str, InstalledRepo], checks: list[CheckLine]
+) -> None:
+    """The repositories' line: passed when each item answered, else refused naming the ones
+    that did not, with SOURCE_UNREACHABLE (reason repository_unreadable)."""
+    if unreadable := [k for k in keys if k not in repos]:
+        line = f"{_names(unreadable)} {_verb(unreadable, 'does', 'do')} not answer"
+        checks.append(CheckLine("repositories", "refused", _cut(line)))
+        raise SourceUnreachable(
+            "repositories not readable with this installation: " + ", ".join(unreadable),
+            detail={
+                "reason": "repository_unreadable",
+                "repositories": unreadable,
+                "checks": _wire(checks),
+            },
+        )
+    n = len(keys)
+    answered = f"{n} of {n} " + ("repository answers" if n == 1 else "repositories answer")
+    checks.append(CheckLine("repositories", "passed", answered))
+
+
+_CREDENTIAL_FORM_LINE = "The credential is not a GitHub App's id, installation id and private key"
+_PULLS_LINE = "pull_requests: read is missing: an item that sets pulls reads pull requests"
+# What a private repository's checklist line asks for, refused on an add or update that
+# reads one without the attestation.
+PRIVATE_LINE = "a person states the namespace's readers are their audience"
+
+
+def _wire(checks: list[CheckLine]) -> list[dict[str, str]]:
+    return [c.as_dict() for c in checks]
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= CHECK_DETAIL_MAX else text[: CHECK_DETAIL_MAX - 1] + "…"
+
+
+def _verb(names: Collection[str], one: str, more: str) -> str:
+    return one if len(names) == 1 else more
+
+
+def _names(names: list[str]) -> str:
+    """At most _LINE_NAMES of `names`, then how many more."""
+    shown = ", ".join(names[:_LINE_NAMES])
+    left = len(names) - _LINE_NAMES
+    return f"{shown} and {left} more" if left > 0 else shown
+
+
+def _credential_line(installation_id: int, status: int) -> str:
+    """Why the installation's mint was refused (`status`, 0 when the key could not sign):
+    a key GitHub does not accept, or an installation it does not answer the App for."""
+    if status in (0, 401):
+        return "The App key cannot sign an assertion GitHub accepts"
+    return f"Installation {installation_id} does not answer"
+
+
+def _permissions_line(names: Collection[str], missing: bool) -> str:
+    """The permissions a mint refused, each `name: level`, sorted: `missing` reads, or
+    ones beyond read."""
+    shown = ", ".join(n.replace(":", ": ", 1) for n in sorted(names))
+    verb = _verb(names, "is", "are")
+    if missing:
+        return _cut(f"{shown} {verb} missing: Loom reads issues and metadata")
+    return _cut(f"{shown} {verb} refused: Loom reads with a read-only installation")
+
+
+def _private_line(repos: dict[str, InstalledRepo], attested: bool | Collection[int]) -> CheckLine:
+    """The private repositories' line: passed when none is private or every private one
+    is attested, else `attention`, naming those a person still has to attest."""
+    private = [k for k, r in repos.items() if r.private]
+    if not private:
+        return CheckLine("private_repositories", "passed", "No repository is private")
+    unattested = [k for k, r in repos.items() if r.private and not _turn_reads(r, attested)]
+    if not unattested:
+        return CheckLine("private_repositories", "passed", "Attested")
+    return CheckLine("private_repositories", "attention", private_detail(unattested))
+
+
+def private_detail(names: list[str]) -> str:
+    """The private repositories' line for `names`, the ones still to attest."""
+    return _cut(f"{_names(names)} {_verb(names, 'is', 'are')} private: {PRIVATE_LINE}")
+
+
+def _issues_line(count: int, page: IssuePage | None) -> str:
+    if page is None:
+        return "None read until a person attests the private repositories"
+    more = ", and more" if page.next_url else ""
+    return f"{count} {'issue' if count == 1 else 'issues'} listed on the first page{more}"
 
 
 def _turn_reads(repo: InstalledRepo, attested: bool | Collection[int]) -> bool:
@@ -623,28 +838,30 @@ async def _github_repository(inst: Installation, key: str) -> InstalledRepo | No
         raise
 
 
-def _github_refusal(e: Exception) -> Exception:
-    """A GitHub client error as a probe refusal; an installation holding more than reads
-    of issues and metadata, or lacking one of them, names every permission at fault."""
+def _github_refusal(e: Exception, checks: list[CheckLine]) -> Exception:
+    """A GitHub client error as a probe refusal, with the checklist lines reached so far;
+    an installation holding more than reads of issues and metadata, or lacking one of
+    them, names every permission at fault."""
     from server.clients import github_issues
 
+    lines = {"checks": _wire(checks)}
     if isinstance(e, github_issues.PermissionRefused | github_issues.MissingPermission):
         names = list(e.names)
         return CredentialRefused(
             "the installation must hold read-only access to issues and metadata, and "
             "nothing more: " + ", ".join(names),
-            detail={"reason": "permission_refused", "permissions": names},
+            detail={"reason": "permission_refused", "permissions": names, **lines},
         )
     if isinstance(e, github_issues.RateLimited):
         wait = max(1, math.ceil(e.retry_after_s))
         return SourceUnreachable(
             f"GitHub limited the requests; retry in {wait} s",
-            detail={"reason": "rate_limited", "retry_after_s": wait},
+            detail={"reason": "rate_limited", "retry_after_s": wait, **lines},
         )
     if isinstance(e, github_issues.CredentialRefused):
-        return CredentialRefused(str(e), detail={"reason": "refused"})
+        return CredentialRefused(str(e), detail={"reason": "refused", **lines})
     if isinstance(e, github_issues.VendorError):
-        return SourceUnreachable(str(e))
+        return SourceUnreachable(str(e), detail=lines)
     return e
 
 
@@ -764,13 +981,16 @@ async def probe(
     *,
     items: list[dict[str, Any]],
     private: bool = False,
+    excluded: Sequence[str] = (),
     limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids, a github source's `GITHUB_ATTESTED`), bounded as a whole,
     its waits for the upstream budget included, by `limit_s`, else
     LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut past it. `private`: a slack source
-    of private channels (`_probe_slack`); no other kind takes it."""
+    of private channels (`_probe_slack`); no other kind takes it. `excluded`: the data
+    sources a page store source's add or update keeps out, checked after the probe within
+    its bound (`_check_exclusions`)."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
@@ -779,7 +999,10 @@ async def probe(
             with upstream_draw.step(deadline=time.monotonic() + limit):
                 if private:
                     return await _probe_slack(items, config, credential, private=True)
-                return await PROBES[kind](items, config, credential)
+                found = await PROBES[kind](items, config, credential)
+                if excluded:
+                    await _check_exclusions(excluded, credential)
+                return found
     except TimeoutError:
         raise SourceTimedOut(
             f"the source did not answer within {limit:g} s", unanswered=True

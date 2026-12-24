@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from server.memory.api.models_instructions import (
@@ -17,10 +18,11 @@ from server.operations.reply_shape import ReplyShape
 
 
 def _sync_audit_subject(
-    input: InstructionsSyncInput, out: InstructionsSyncOutput
+    input: InstructionsSyncInput, response: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Counts only: `loom.audit_log` outlives erasures, so it never holds the markers or
-    the remote URL (which may carry a credential)."""
+    the remote URL (which may carry a credential). `response` is the answer as the
+    transport dumped it, not the handler's model."""
     return {
         "repo": normalise_repo(input.repo),
         "commit": input.commit,
@@ -28,8 +30,8 @@ def _sync_audit_subject(
         "declined": len(input.declined),
         "kept": len(input.kept),
         "undeclined": len(input.undeclined),
-        "applied": out.applied,
-        "rows": out.present + out.declined + out.kept + out.undeclined,
+        "applied": response["applied"],
+        "rows": sum(response[k] for k in ("present", "declined", "kept", "undeclined")),
     }
 
 
