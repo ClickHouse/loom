@@ -1130,11 +1130,16 @@ async def test_a_retracted_alias_names_no_end_of_a_pair() -> None:
         "FINAL",
         [{"namespace": "eng", "owner_uri": "entity:service/billing", "alias_address": "x"}],
     )
-    from server.knowledge.store import item_links
-
-    await item_links.owned_alias_addresses(ORG, [("eng", "entity:service/billing")], ch=ch)  # type: ignore[arg-type]
+    owned_read = await entity_link_reads.owned_alias_addresses(
+        ORG,
+        "eng",
+        ["entity:service/billing"],
+        ch=ch,  # type: ignore[arg-type]
+    )
     [stmt] = ch.calls
     assert "AND removed = 0" in " ".join(stmt.sql.split())
+    assert stmt.params["names"] == [("eng", "entity:service/billing", "entity:service/billing")]
+    assert owned_read == {"entity:service/billing": ["x"]}
     owned = {"entity:service/billing": ["entity:service/pay"]}
     assert sp._end_keys(ORG, "entity:service/billing", "", owned) == [
         key(ORG, "entity:service/billing"),

@@ -1249,27 +1249,40 @@ def _entity(res: entity_read.Resolution) -> EntityResolution:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _ServedEnd:
+    """A link an answer serves, as its entity end's resolution reads it: where the item of
+    the node that lists it is stored, what its other end names, its edge and the node
+    listed with it."""
+
+    link: LogicalLink
+    owner: Address
+    end: Resolved
+    edge: GraphEdge
+    node: GraphNode | None
+
+
 async def _with_entities(
-    org: str, served: Sequence[tuple[Address, Resolved, GraphEdge, GraphNode | None]]
-) -> list[Resolved]:
-    """Set how the entity end of each link of `served` (the item of the node that lists
-    the link, where it is stored; what its other end names; its edge; the node listed
-    with it) resolves, as that item mentions it: the edge carries the resolution and the
-    node takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
-    call for every entity end, a link each. Returns what each end names, an entity's
-    state the one its resolution gives."""
-    ends = [end for _, end, _, _ in served]
-    at = [i for i, end in enumerate(ends) if parse_entity(end.address) is not None]
+    org: str, served: Sequence[_ServedEnd]
+) -> list[tuple[LogicalLink, Resolved]]:
+    """Set how the entity end of each link of `served` resolves, as the item of the node
+    that lists the link mentions it: the edge carries the resolution and the node listed
+    with it takes its state (`entity_read.node_state`). One `entity_read.resolve_links`
+    call for every entity end, a link each. Returns each link with what its other end
+    names, an entity's state the one its resolution gives."""
+    out = [(s.link, s.end) for s in served]
+    at = [i for i, s in enumerate(served) if parse_entity(s.end.address) is not None]
     if not at:
-        return ends
-    mentions = [entity_read.MentionRef(ends[i].address, *served[i][0]) for i in at]
+        return out
+    mentions = [entity_read.MentionRef(served[i].end.address, *served[i].owner) for i in at]
     for i, res in zip(at, await entity_read.resolve_links(org, mentions), strict=True):
-        _, end, edge, node = served[i]
-        edge.entity = _entity(res)
-        ends[i] = replace(end, state=entity_read.node_state(res))
-        if node is not None:
-            node.state = ends[i].state
-    return ends
+        s = served[i]
+        s.edge.entity = _entity(res)
+        end = replace(s.end, state=entity_read.node_state(res))
+        if s.node is not None:
+            s.node.state = end.state
+        out[i] = (s.link, end)
+    return out
 
 
 def _end_nodes(
@@ -1544,8 +1557,7 @@ class _Walk:
         served: list[_Served] = []
         cut: GraphCut | None = None
         start = WalkPoint(1, ahead.frontier[0].node_key, WALK_START) if ahead.frontier else None
-        links: list[LogicalLink] = []
-        served_ends: list[tuple[Address, Resolved, GraphEdge, GraphNode | None]] = []
+        served_ends: list[_ServedEnd] = []
         for hop in range(1, self.depth + 1):
             read_at = {r.node_key: ahead.reads[r] for r in ahead.frontier}
             ref_at = {r.node_key: r for r in ahead.frontier}
@@ -1573,8 +1585,7 @@ class _Walk:
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
                 edge = _edge(s.node, s.link, s.other, hop, self.ix)
                 served.append(_Served(s.point, edge, node, _proofs(read_at[s.point.node], s.link)))
-                links.append(s.link)
-                served_ends.append((_at(ref_at[s.point.node]), end, edge, node))
+                served_ends.append(_ServedEnd(s.link, _at(ref_at[s.point.node]), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -1583,8 +1594,7 @@ class _Walk:
             if not ahead.frontier:
                 break
         await _with_kinds(self.scope.org, kinds)
-        ends = await _with_entities(self.scope.org, served_ends)
-        _record_unresolved(zip(links, ends, strict=True))
+        _record_unresolved(await _with_entities(self.scope.org, served_ends))
         return LinkWalk(
             nodes,
             served,
@@ -1640,7 +1650,6 @@ class _Walk:
                 cut = GraphCut(reason="nodes", next=nxt)
         kinds = [(node, _at(seed), seed.tags)]
         served: list[_Served] = []
-        served_ends: list[tuple[Address, Resolved, GraphEdge, GraphNode | None]] = []
         listed: set[str] = set()
         for link in page:
             end = nl.resolved[link.link]
@@ -1657,10 +1666,12 @@ class _Walk:
             point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
             edge = _edge(seed.address, link, end.address, 1, self.ix)
             served.append(_Served(point, edge, other, _proofs(nl, link)))
-            served_ends.append((_at(seed), end, edge, other))
         await _with_kinds(self.scope.org, kinds)
-        ends = await _with_entities(self.scope.org, served_ends)
-        _record_unresolved(zip(page, ends, strict=True))
+        ends = [
+            _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
+            for link, s in zip(page, served, strict=True)
+        ]
+        _record_unresolved(await _with_entities(self.scope.org, ends))
 
         def resume(point: WalkPoint) -> NextCall:
             again = WalkCursor(mode, 1, cursor.node, point.position, self.as_of)
@@ -2010,7 +2021,7 @@ async def expand(
         for at, seed in seeds.items()
     }
     linked = [
-        (at, read[seed].resolved[link.link], item.edge, item.node)
+        _ServedEnd(link, at, read[seed].resolved[link.link], item.edge, item.node)
         for at, seed in seeds.items()
         for link, item in zip(read[seed].links[:limit], built[at].linked, strict=True)
     ]

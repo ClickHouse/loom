@@ -269,6 +269,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_document_instruments(meter)
+        _init_entity_instruments(meter)
         _init_ontology_instruments(meter)
         _init_ontology_write_instruments(meter)
         _init_lineage_instruments(meter)
@@ -418,7 +419,7 @@ def _init_memory_instruments(meter: Any) -> None:
     global _names_replaced_cut, _oriented_reads
     global _suggestion_events, _links_refused, _vocabulary_reads, _links_written
     global _links_deferred, _link_read_seconds, _links_unresolved, _link_read_cuts
-    global _extractor_matches, _memory_protected, _entity_resolutions, _entity_suggestions
+    global _extractor_matches, _memory_protected
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -520,18 +521,6 @@ def _init_memory_instruments(meter: Any) -> None:
     _extractor_matches = meter.create_counter(
         name="loom.extractor.matches",
         description="Reference extractor matches in derives, by origin and outcome",
-        unit="1",
-    )
-    # Entity links resolved per served link, by `outcome` (exact, verified, suggested,
-    # tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`.
-    _entity_resolutions = meter.create_counter(
-        name="loom.entity.resolution",
-        description="Entity links resolved per served link, by outcome",
-        unit="1",
-    )
-    _entity_suggestions = meter.create_counter(
-        name="loom.entity.suggestions",
-        description="Entity suggestions the suggestion pass opened or dropped, by state",
         unit="1",
     )
 
@@ -810,6 +799,22 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+
+
+def _init_entity_instruments(meter: Any) -> None:
+    """Entity links resolved per served link, by `outcome` (exact, verified, suggested,
+    tied, unresolved); and suggestion rows the entity pass opened or dropped, by `state`."""
+    global _entity_resolutions, _entity_suggestions
+    _entity_resolutions = meter.create_counter(
+        name="loom.entity.resolution",
+        description="Entity links resolved per served link, by outcome",
+        unit="1",
+    )
+    _entity_suggestions = meter.create_counter(
+        name="loom.entity.suggestions",
+        description="Entity suggestions the suggestion pass opened or dropped, by state",
         unit="1",
     )
 

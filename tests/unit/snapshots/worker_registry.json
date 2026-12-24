@@ -607,6 +607,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 240.0,
    "name": "entity_resolution",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_resolution:run_pass"
@@ -2360,6 +2361,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 240.0,
    "name": "entity_resolution",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_resolution:run_pass"
@@ -4090,6 +4092,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 240.0,
    "name": "entity_resolution",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_resolution:run_pass"
@@ -5881,6 +5884,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 240.0,
    "name": "entity_resolution",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.entity_resolution:run_pass"

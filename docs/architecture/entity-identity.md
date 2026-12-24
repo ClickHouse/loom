@@ -259,7 +259,7 @@ The reads it binds:
    `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` days ago (default 180) reads as absent.
 4. A read per kind of the decisions in force between the records one address reached in one
    namespace, from `loom.entity_pairs`, binding the records of as many addresses as one form
-   field holds; none before every live replica runs migration 364.
+   field holds; none before every live replica runs migration 377.
 5. A read of the mentioning items' facets for the links that tie (below), and a read of the
    open suggestions for the name-only addresses, each in chunks that fit one form field.
 
@@ -312,7 +312,7 @@ build decides on entity addresses yet.
 
 The `entity_resolution` worker (`server/memory/app/entity_suggest_pass.py`) proposes pairs of
 entity addresses for a namespace admin to decide on. It writes nothing until every live replica
-runs migration 364. Each pass walks the namespaces that hold an entity kind, from where the last
+runs migration 377. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
 ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
@@ -398,9 +398,9 @@ force or revoked as it was. The suggestion rows carry the pass's own actor.
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
 `entity_spec` and the two entity tables; no spec or record is written until every live replica
-runs migration 325 ([rule 598](rolling-upgrades.md#the-rules)). A build that predates entity pairs
+runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). A build that predates entity pairs
 answers links without `entity` and never reads `loom.entity_pairs`; no suggestion is written until
-every live replica runs migration 364 ([rule 599](rolling-upgrades.md#the-rules)). What it does
+every live replica runs migration 377 ([rule 743](rolling-upgrades.md#the-rules)). What it does
 with decisions, and what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

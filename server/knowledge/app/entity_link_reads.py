@@ -122,13 +122,10 @@ async def owned_alias_addresses(
     org: str, namespace: str, owners: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, list[str]]:
     """Each of `owners` (record addresses) -> the addresses of the live aliases it owns in
-    the namespace, at most `item_links.ALIASES_READ_MAX`: a retracted alias names none.
-    One read per form field's worth of owners."""
-    out: dict[str, list[str]] = {}
-    for part in ch_params.chunks(sorted({(namespace, o) for o in owners})):
-        held = await store.owned_alias_addresses(org, part, ch=ch)
-        out |= {owner: sorted(addresses) for (_ns, owner), addresses in held.items()}
-    return out
+    the namespace, each naming the record itself, at most `item_links.ALIASES_READ_MAX`:
+    a retracted alias names none. One read per form field's worth of owners."""
+    held = await store.owned_alias_addresses(org, {(namespace, o): [o] for o in owners}, ch=ch)
+    return {owner: sorted(addresses) for (_ns, owner), addresses in held.items()}
 
 
 async def context_facets(
