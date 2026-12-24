@@ -1148,6 +1148,7 @@ export function CuratorPanel() {
               userId: row.user_id,
               sessionId: row.session_id,
               namespace: row.namespace,
+              memoryId: row.memory_id,
               exact: true,
             });
           }

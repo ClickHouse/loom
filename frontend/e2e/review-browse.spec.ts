@@ -54,11 +54,12 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     };
     await visit("auto");
-    await expect(button("Open memory hint:earlier")).toBeVisible();
-    await expect(button("Open memory hint:current")).toBeVisible();
+    await expect(button("Open retired memory hint:earlier")).toBeVisible();
+    await expect(button("Open replacement memory hint:current")).toBeVisible();
     await check();
     await visit("exceptions");
-    await button("Open Definitions").click();
+    await button("Open Definitions").press("Enter");
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
     await expect(page.getByText("No definitions were compared.")).toBeVisible();
     await expect(button("Open Memories")).toBeVisible();
     await expect(page).toHaveURL(/tab=definitions/);
@@ -78,7 +79,8 @@ for (const width of [1400, 375]) {
     await visit("corrections");
     await button("Open Reports").click();
     await expect(page).toHaveURL(/tab=reports/);
-    await button("Show all reports").click();
+    await button("Show all reports").press("Enter");
+    await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
     await expect(page.getByRole("heading", { name: "No reports" })).toBeVisible();
     await check();
     await button("Open Memories").click();

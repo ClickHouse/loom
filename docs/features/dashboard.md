@@ -3598,9 +3598,10 @@ The Browse tabs, each shown to a role that reads it; an address that names one t
 cannot read opens it with what the role needs. After them come the To decide tabs above
 that hold more than what waits, while nothing waits in them.
 
-- **Auto-resolved** shows the last 30 days of automatic retirements. Open the
-  retired memory and its replacement by key before choosing **Undo**. A memory
-  that automatic cleanup expired can be brought back for 14 days.
+- **Auto-resolved** shows the last 30 days of automatic retirements. The links
+  open the current version of the retired memory and its replacement. Expired
+  and deleted memories show their status. **Undo** can bring back a memory that
+  automatic cleanup expired for up to 14 days.
 - **Exceptions** lists pairs an admin allowed to coexist, for the recorded text or
   for any text. The empty list links to **Conflicts** and **Definitions**, where an
   admin can choose **Allow both**.

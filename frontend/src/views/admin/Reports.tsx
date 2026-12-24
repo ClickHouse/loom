@@ -431,7 +431,13 @@ export function ReportsPanel() {
           icon="flag"
           title="No open reports"
           description="Resolved and dismissed reports are hidden. To flag an issue, open a memory or document and choose Report a problem. A steward can also request a correction during review."
-          action={{ label: "Show all reports", onClick: () => filter(() => setStates(STATES)) }}
+          action={{
+            label: "Show all reports",
+            onClick: () => {
+              filter(() => setStates(STATES));
+              focusViewHeading();
+            },
+          }}
           actions={<ReviewItemLinks />}
         />
       ) : reports.length === 0 && allStates ? (

@@ -82,6 +82,7 @@ import { ScopeBadge } from "../../components/ScopeBadge";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
+import { focusViewHeading } from "../../lib/place";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -239,7 +240,7 @@ type QueueTab =
   | "entity_suggestions"
   | "other";
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
-  auto: "Check why Loom retired a memory. Open its key and any replacement to compare them before choosing Undo.",
+  auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   exceptions:
     "Exceptions let two memories or definitions coexist. Remove an exception when the pair should be checked for disagreement again.",
   stewardship:
@@ -782,11 +783,16 @@ export function ReviewQueue() {
             // switch; a namespace switch drops it.
             <Tabs.Content value="auto" forceMount className="data-[state=inactive]:hidden">
               {/* Keyed by namespace: another namespace's rows are a new panel. */}
-              <AutoResolvedPanel key={scopeKey} />
+              <AutoResolvedPanel key={scopeKey} active={tab === "auto"} />
             </Tabs.Content>
           )}
           <Tabs.Content value="exceptions">
-            <AllowlistPanel onOpen={pick} />
+            <AllowlistPanel
+              onOpen={(next) => {
+                pick(next);
+                focusViewHeading();
+              }}
+            />
           </Tabs.Content>
           <Tabs.Content value="proposals" aria-describedby={describedBy}>
             {/* Keyed by namespace: another namespace's proposals are a new panel. */}
@@ -2441,7 +2447,15 @@ function mergeUndone(a: Map<string, string>, b: Map<string, string>): Map<string
   return out;
 }
 
-function AutoResolvedPanel() {
+function AutoResolvedPanel({ active }: { active: boolean }) {
+  // Pages survive a tab switch. A request to open a drawer belongs only to the latest selection on this visit.
+  const lookup = useRef<AbortController | null>(null);
+  useEffect(() => () => lookup.current?.abort(), [active]);
+  const beginLookup = () => {
+    lookup.current?.abort();
+    lookup.current = new AbortController();
+    return lookup.current.signal;
+  };
   const identity = useIdentity();
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
@@ -2613,6 +2627,19 @@ function AutoResolvedPanel() {
     }
   };
 
+  const retiredKey = (r: AutoResolvedRow) => {
+    const unavailable = r.current?.status === "deleted" ? "Deleted" : r.current?.expired ? "Expired" : null;
+    if (unavailable && outcome.get(entryKey(r)) !== "restored") {
+      return (
+        <div className="text-sm text-text-muted">
+          <span className="block break-all font-mono text-xs">{r.memory_key}</span>
+          <span>{unavailable}</span>
+        </div>
+      );
+    }
+    return <MemoryKey kind="retired" beginLookup={beginLookup} memoryId={r.memory_id} memKey={r.memory_key} />;
+  };
+
   const status = (r: AutoResolvedRow) => {
     const cleanedUp = CLEAN_UP_REASONS.includes(r.reason);
     const o = outcome.get(entryKey(r)) ?? (cleanedUp ? cleanUpState(r) : undefined);
@@ -2691,7 +2718,7 @@ function AutoResolvedPanel() {
           rows={(rows ?? []).map((r) => ({
             id: entryKey(r),
             items: [
-              { label: <MemoryKey memoryId={r.memory_id} memKey={r.memory_key} /> },
+              { label: retiredKey(r) },
               {
                 label: (
                   <span className="text-sm">
@@ -2704,7 +2731,12 @@ function AutoResolvedPanel() {
                 label: CLEAN_UP_REASONS.includes(r.reason) ? (
                   <span className="text-sm text-text-muted">Nothing replaced it</span>
                 ) : r.superseded_by && r.superseded_by_key ? (
-                  <MemoryKey memoryId={r.superseded_by} memKey={r.superseded_by_key} />
+                  <MemoryKey
+                    kind="replacement"
+                    beginLookup={beginLookup}
+                    memoryId={r.superseded_by}
+                    memKey={r.superseded_by_key}
+                  />
                 ) : (
                   <span className="block min-w-0 truncate font-mono text-xs">
                     {r.superseded_by_key || r.superseded_by || "—"}
@@ -2926,16 +2958,30 @@ function PeerSide({
 }
 
 /** A key can belong to several writers. Resolve the exact identity on demand. */
-function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
+function MemoryKey({
+  memoryId,
+  memKey,
+  beginLookup,
+  kind,
+}: {
+  kind?: "retired" | "replacement";
+  memoryId: string;
+  memKey: string;
+  beginLookup?: () => AbortSignal;
+}) {
   const { org, namespace } = useIdentity();
   const inspect = useStore((s) => s.inspect);
   const mounted = useMounted();
   const [opening, setOpening] = useState(false);
   const open = async () => {
+    const signal = beginLookup?.();
     setOpening(true);
     try {
-      const row = await getMemoryById(org, memoryId, { omit_high_value: true });
-      if (!mounted.current) return;
+      const row = await getMemoryById(org, memoryId, {
+        omit_high_value: true,
+        signal: signal && queueReadSignal(signal),
+      });
+      if (!mounted.current || signal?.aborted) return;
       if (
         !row.found ||
         row.namespace !== namespace ||
@@ -2946,9 +2992,16 @@ function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
         toast("This memory is no longer available here.", "error");
         return;
       }
-      inspect(memKey, { agent: row.agent, userId: row.user_id, sessionId: row.session_id, namespace, exact: true });
+      inspect(memKey, {
+        memoryId,
+        agent: row.agent,
+        userId: row.user_id,
+        sessionId: row.session_id,
+        namespace,
+        exact: true,
+      });
     } catch (e) {
-      if (mounted.current) toastError("Couldn't open the memory", e, { read: true });
+      if (mounted.current && !signal?.aborted) toastError("Couldn't open the memory", e, { read: true });
     } finally {
       if (mounted.current) setOpening(false);
     }
@@ -2959,7 +3012,7 @@ function MemoryKey({ memoryId, memKey }: { memoryId: string; memKey: string }) {
       type="button"
       size="sm"
       weight="mono"
-      aria-label={`Open memory ${memKey}`}
+      aria-label={kind ? `Open ${kind} memory ${memKey}` : `Open memory ${memKey}`}
       disabled={opening}
       className="max-w-full break-all text-left underline"
       onClick={() => void open()}

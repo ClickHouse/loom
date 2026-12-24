@@ -614,7 +614,11 @@ describe("CuratorPanel", () => {
     await waitFor(() =>
       expect(opened()).toEqual({ key: "refund-window", agent: "support", owner: { user_id: "-", session_id: "-" } }),
     );
-    expect(useStore.getState().inspectedScope).toEqual({ namespace: "team", exact: true });
+    expect(useStore.getState().inspectedScope).toEqual({
+      namespace: "team",
+      exact: true,
+      memoryId: "id-refund-window",
+    });
     // The holder is read by the finding's id, without a high-sensitivity value.
     const [org, id, opts] = vi.mocked(getMemoryById).mock.calls[0];
     expect([org, id, opts?.omit_high_value]).toEqual(["acme", "id-refund-window", true]);
