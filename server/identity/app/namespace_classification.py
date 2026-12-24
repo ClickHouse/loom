@@ -28,7 +28,10 @@ readable, and within `jwt_revocation_max_stale_seconds` while it is not. A stale
 snapshot can never widen access on a namespace already restricted, and the config
 input is never stale. The same read keeps each code namespace's effective join rule
 (`code_join_policy`), which decides whether a repository branch takes its trunk's
-readers (`branch_access`).
+readers (`branch_access`). Under either authority, once the read that filled the snapshot
+began `jwt_revocation_max_stale_seconds` ago, `may_be_closed` takes every namespace of the
+org as maybe closed, as with no snapshot. Under Postgres a namespace a notice named since
+the read is maybe closed too, until its row is read again.
 
 Under the Postgres authority the org's restricted, closed and code rows are read from the
 head (the partial indexes `namespaces_restricted` and `namespaces_code`, one per arm of the
@@ -76,8 +79,8 @@ _TTL_S = 30.0
 
 # org -> (expires_at_monotonic, frozenset of restricted namespaces)
 _cache: dict[str, tuple[float, frozenset[str]]] = {}
-# org -> when the ClickHouse read that filled `_cache` began (monotonic): how old the
-# snapshot a failed read may serve is (`_stand_in`).
+# org -> when the read that filled `_cache` began (monotonic), under either authority: how
+# old the snapshot is (`_past_limit`).
 _read_began: dict[str, float] = {}
 # org -> namespaces whose directory row's rule is `closed`, from the read that fills `_cache`
 # and kept as long (`may_be_closed`).
@@ -243,8 +246,7 @@ def _keep(
     for ns in noted:
         _, closed, policy = rules.get(ns, (False, False, None))
         rules[ns] = (True, closed, policy)
-    _read_began[org] = began
-    return _kept(org, rules, None)
+    return _kept(org, rules, None, began)
 
 
 @contextlib.contextmanager
@@ -270,17 +272,27 @@ def _stand_in(org: str) -> frozenset[str] | None:
     longer ago, so that the caller refuses rather than serve a set that may lack a
     restriction stored since."""
     hit = _cache.get(org)
-    began = _read_began.get(org)
-    if hit is None or began is None:
-        return None
-    if time.monotonic() - began >= settings.jwt_revocation_max_stale_seconds:
+    if hit is None or org not in _read_began or _past_limit(org):
         return None
     return hit[1]
 
 
-def _kept(org: str, rules: Mapping[str, _Rule], expires: float | None) -> frozenset[str]:
-    """The restricted names of `rules`, kept with the closed names and code join rules
-    until `expires` (`_TTL_S` from now for None)."""
+def _past_limit(org: str) -> bool:
+    """Whether the read that filled the org's snapshot began
+    `jwt_revocation_max_stale_seconds` or longer ago; False with no read behind it (a
+    process that never connected, an org Postgres stores no row of)."""
+    began = _read_began.get(org)
+    return (
+        began is not None and time.monotonic() - began >= settings.jwt_revocation_max_stale_seconds
+    )
+
+
+def _kept(
+    org: str, rules: Mapping[str, _Rule], expires: float | None, began: float
+) -> frozenset[str]:
+    """The restricted names of `rules`, from the read that began at `began`, kept with the
+    closed names and code join rules until `expires` (`_TTL_S` from now for None)."""
+    _read_began[org] = began
     names = frozenset(ns for ns, (restricted, _, _) in rules.items() if restricted)
     _closed[org] = frozenset(ns for ns, (_, closed, _) in rules.items() if closed)
     _code_join[org] = {ns: policy for ns, (_, _, policy) in rules.items() if policy is not None}
@@ -392,17 +404,21 @@ async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]
 
 def _served(org: str, snapshot: Snapshot[_Rule]) -> frozenset[str]:
     """The restricted names of `snapshot`, kept for the readers that do no I/O."""
-    return _kept(org, snapshot.rows, snapshot.expires)
+    return _kept(org, snapshot.rows, snapshot.expires, snapshot.began)
 
 
 def may_be_closed(org: str, namespace: str) -> bool:
     """Whether (org, namespace)'s directory row may say `closed`: the org's snapshot
-    (`restricted_set`, stale or not) lists it, or there is none, so the rule is unknown.
-    No I/O. For a refusal's join hint, which on a closed repository would tell a caller
-    with no grant or request there that the name exists, where `namespace.join` and
-    `code.repos` answer it as absent."""
+    (`restricted_set`, stale or not) lists it, or the rule is unknown: there is no
+    snapshot, the read that filled it began `jwt_revocation_max_stale_seconds` or longer
+    ago (`_past_limit`), or under Postgres a notice named the namespace since (pending in
+    the head's snapshot until its next use reads the row again). No I/O. For a refusal's
+    join hint, which on a closed repository would tell a caller with no grant or request
+    there that the name exists, where `namespace.join` and `code.repos` answer it as
+    absent, and for the names an MCP refusal suggests (`namespace_resolve.suggestable`)."""
     closed = _closed.get(org)
-    return closed is None or namespace in closed
+    heard = (head := _head.kept(org)) is not None and namespace in head.pending
+    return closed is None or namespace in closed or heard or _past_limit(org)
 
 
 def code_join_policy(org: str, namespace: str) -> str | None:

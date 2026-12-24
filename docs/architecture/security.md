@@ -608,14 +608,19 @@ a closed repository's refusals carry no join hint, and a token whose claim does 
 it is refused in a missing name's words; only the note, for a token holding
 `platform_admin` without wielding it, still tells the two apart, as the restricted gate's
 does. A scoped token's grant hint stays where its claim names the repository, since a
-grant admits there. The gate reads the rule from the org's classification snapshot, read before the
-refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
-held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
-namespace from such a caller as it keeps a restricted one, unless the token's claim names
-it, which the gate's refusal answers (`namespace_membership.kept_from`): a near name or a
-branch spelling resolves past it. A missing name's suggestions leave a closed or
-restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`). Only a code read of a missing name that is
+grant admits there. The gate reads the rule from the org's classification snapshot, read
+before the refusal, which notes each closed row (`directory().may_be_closed`). With no
+snapshot held, or one whose read began `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` or longer
+ago, every repository may be closed: no repository's refusal has the join hint, and a
+token whose claim does not cover the repository is refused in a missing name's words.
+Under Postgres so may a repository a notice named since the snapshot was read, until its
+row is read again. The MCP namespace screen keeps a closed namespace from such a caller
+as it keeps a restricted one, unless the token's claim names it, which the gate's refusal
+answers (`namespace_membership.kept_from`): a near name or a branch spelling resolves
+past it. A missing name's suggestions leave a closed or restricted namespace out unless
+the claim names it, for its members too, who find it in `code.repos`
+(`namespace_resolve.suggestable`), and past that staleness limit they leave
+out every namespace the claim does not name. Only a code read of a missing name that is
 near no suggestion is offered such a namespace: the repository of its own connection
 (`X-Loom-Code-Scope`, else `X-Loom-Repo`), where the caller is told of it
 (`source.resolve_code_source`). A code call that names no namespace,
@@ -650,11 +655,13 @@ and the join hint read a namespace's kind from this process's snapshot
 is refused as a repository at writer or above, and that refusal can carry the note and no
 join hint until the snapshot holds it. And the join hint reads the closed rule from the
 classification snapshot, which refreshes on its TTL while reads succeed and stays the
-last good one while they fail: a repository closed since it was read can still get the
-hint, though the join answers it as a missing name, and one opened since then gets none.
-And the refusal of an MCP connection that says nothing of its checkout names namespaces
-from the list kept for 60 seconds: one whose grant was revoked within that time can still
-be named, and the gate refuses it.
+last good one while they fail, until its read began
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` ago: a repository closed since it was read can
+still get the hint until then, though the join answers it as a missing name, and one
+opened since then gets none. Under Postgres a repository closed since gets no hint once
+the change's notice reaches the process. And the refusal of an MCP connection that says
+nothing of its checkout names namespaces from the list kept for 60 seconds: one whose
+grant was revoked within that time can still be named, and the gate refuses it.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim

@@ -1939,7 +1939,8 @@ def _is_code_namespace(org: str, namespace: str) -> bool:
 def _closed_repository(org: str, namespace: str) -> bool:
     """A configured repository whose directory row may say `closed`: the org's
     classification snapshot, which the gate reads before refusing (`may_be_restricted`),
-    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    lists it, holds nothing for the org, or its read began past the staleness limit, or
+    under Postgres a notice named the repository since (`may_be_closed`). No I/O."""
     return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 
