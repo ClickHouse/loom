@@ -192,10 +192,10 @@ for one namespace, `namespace IN [...]` for several, every name but the reserved
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
 read that selects the label columns only to test them selects none
 (`LabelScope.reads_labels`). A read of whole rows selects them as it selects every other
-column and tests none in SQL: a namespace snapshot selects them so that `snapshot_fields`
-refuses a row that carries one, which its payload cannot hold; the report queue reads
-every column of a report but its search reference; and a keyed read selects the row it
-then judges with `admits`. One read selects
+column: a namespace snapshot selects them so that `snapshot_fields` refuses a row that
+carries one, which its payload cannot hold; the report queue reads every column of a
+report but its search reference; and a keyed read selects the row it then judges with
+`admits`. One read selects
 a label column to decide what it derives: the rows a hypothesis's status is derived from
 (`reads.kind_heads`, `kind_heads_for_write`) carry their `reach_removed`, since whether an
 experiment counts for a row compares the entries both carry (`record_kinds.assesses`), so

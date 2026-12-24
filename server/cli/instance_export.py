@@ -644,11 +644,13 @@ async def refuse_labelled_shadows(ch: Any, content: Mapping[str, Sequence[str]])
             if kinds:
                 held.append(f"{org}/{ns} ({', '.join(kinds)})")
     if held:
+        # The count and the instruction come first: a job keeps the first 2000 characters.
         raise TransferRefused(
-            "the derived shadows of these namespaces, where writes whose label names a "
-            "namespace or a person are stored, hold rows a bundle of this release does not "
-            f"carry: {', '.join(held)}. Export the other namespaces, each named with "
-            "--namespace, and leave these on the source."
+            "derived shadows, where writes whose label names a namespace or a person are "
+            "stored, hold rows a bundle of this release does not carry for "
+            f"{len(held)} of the namespaces to export. Export the other namespaces by name "
+            "(--namespace, or namespaces in instance.export) and leave these on the source: "
+            f"{', '.join(held)}."
         )
 
 

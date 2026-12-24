@@ -6,6 +6,7 @@ with no refusal, the namespace's own rows and another org's shadow refuse nothin
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -82,13 +83,19 @@ async def test_a_live_head_or_a_refusal_in_a_derived_shadow_refuses_the_export(
     await _refusal(conn, "team~derived")  # the deleted head's
     await _refusal(conn, "old~derived", "namespace")  # an erasure's, of a shadow it emptied
     await _refusal(conn, "user~derived", "erased_identity")  # a user erasure's, of another's row
+    held = (
+        "acme/notes (memory), acme/old (deletion refusal), "
+        "acme/team (document, deletion refusal), acme/user (deletion refusal)"
+    )
     match = (
-        r"^the derived shadows of these namespaces, where writes whose label names a "
-        r"namespace or a person are stored, hold rows a bundle of this release does not "
-        r"carry: acme/notes \(memory\), "
-        r"acme/old \(deletion refusal\), acme/team \(document, deletion refusal\), "
-        r"acme/user \(deletion refusal\)\. Export the other namespaces, each named with "
-        r"--namespace, and leave these on the source\.$"
+        "^"
+        + re.escape(
+            "derived shadows, where writes whose label names a namespace or a person are "
+            "stored, hold rows a bundle of this release does not carry for 4 of the namespaces "
+            "to export. Export the other namespaces by name (--namespace, or namespaces in "
+            f"instance.export) and leave these on the source: {held}."
+        )
+        + "$"
     )
     with pytest.raises(TransferRefused, match=match):
         await instance_export.refuse_labelled_shadows(

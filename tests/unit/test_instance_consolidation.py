@@ -1911,6 +1911,22 @@ def _refusal(ns: str, scope_kind: str = "identity", *, org: str = "acme") -> str
     )
 
 
+def _shadows_refused(count: int, held: str) -> str:
+    """The whole refusal of an export `count` of whose namespaces have shadows holding
+    rows, `held` naming each, as a pattern."""
+    return (
+        "^"
+        + re.escape(
+            "derived shadows, where writes whose label names a namespace or a person are "
+            "stored, hold rows a bundle of this release does not carry for "
+            f"{count} of the namespaces to export. Export the other namespaces by name "
+            "(--namespace, or namespaces in instance.export) and leave these on the source: "
+            f"{held}."
+        )
+        + "$"
+    )
+
+
 def _shadow_export(
     monkeypatch: pytest.MonkeyPatch, rows: list[str]
 ) -> tuple[Any, list[tuple[str, Any, Any]]]:
@@ -2006,13 +2022,7 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
     ]
     client, sent = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
-    held = (
-        r"^the derived shadows of these namespaces, where writes whose label names a "
-        r"namespace or a person are stored, hold rows a bundle of this release does not "
-        r"carry: acme/notes \(memory\), "
-        r"acme/team \(document, deletion refusal\)\. Export the other namespaces, each "
-        r"named with --namespace, and leave these on the source\.$"
-    )
+    held = _shadows_refused(2, "acme/notes (memory), acme/team (document, deletion refusal)")
     with pytest.raises(TransferRefused, match=held):
         await export(client, orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
@@ -2025,10 +2035,7 @@ async def test_a_namespace_whose_derived_shadow_holds_a_live_row_refuses_the_exp
     assert len(probes) == 6, sent
     assert all(sql.endswith(" LIMIT 1") for sql, _ in probes), probes
     assert all(s == {"use_query_condition_cache": 0} for _, s in probes), probes
-    alone = (
-        r": acme/notes \(memory\)\. Export the other namespaces, each named with "
-        r"--namespace, and leave these on the source\.$"
-    )
+    alone = _shadows_refused(1, "acme/notes (memory)")
     with pytest.raises(TransferRefused, match=alone):
         await export(client, orgs=["acme"], namespaces=["notes"], out=out)
     assert not out.exists()
@@ -2047,10 +2054,7 @@ async def test_a_shadow_an_erasure_emptied_refuses_while_it_holds_the_erasures_r
     rows = [_memory("notes", "plain"), _refusal("notes~derived", scope_kind)]
     client, _ = _shadow_export(monkeypatch, rows)
     out = tmp_path / "bundle"
-    held = (
-        r": acme/notes \(deletion refusal\)\. Export the other namespaces, each named "
-        r"with --namespace, and leave these on the source\.$"
-    )
+    held = _shadows_refused(1, "acme/notes (deletion refusal)")
     with pytest.raises(TransferRefused, match=held):
         await export(client, orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
@@ -2198,7 +2202,7 @@ async def test_under_postgres_the_shadow_probe_reads_the_authoritys_tables(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
-    match = r"does not carry: acme/notes \(document, deletion refusal\), acme/team \(memory\)\. "
+    match = _shadows_refused(2, "acme/notes (document, deletion refusal), acme/team (memory)")
     with pytest.raises(TransferRefused, match=match):
         await exp.refuse_labelled_shadows(NoClickHouse(), {"acme": ["notes", "team"]})
     assert sorted((table(sql), args) for sql, args in sent) == [
