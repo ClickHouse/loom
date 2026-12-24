@@ -488,20 +488,39 @@ async def test_a_row_only_a_completion_leg_brought_is_judged_by_its_own_day_and_
 
 
 @pytest.mark.asyncio
-async def test_a_memory_about_a_friend_is_named_as_one(world: World) -> None:
-    world.complete(_home(tags=(OTHER,)), _job(tags=(OTHER,)))
+async def test_a_memory_about_a_friend_does_not_record_what_the_asker_does(world: World) -> None:
+    friend = _home("friend", "2024-03-01", tags=(OTHER,))
+    world.pool, world.dated = [_home(), friend], [_job(day="2024-02-01")]
     await world.ask()
-    assert world.later() == ["job"]
+    assert "[home], dated 2024-01-10" in world.prompt and world.later() == ["job"]
+    world.pool, world.dated = [friend], [_job()]
+    await world.ask()
+    assert world.later() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["my", "the user's"])
+async def test_a_memory_about_another_person_records_a_clause_about_them(
+    world: World, whose: str
+) -> None:
+    wife = _row("wife", "The user's wife is at home on Fridays", "2024-01-10", tags=(OTHER,))
+    world.complete(wife, _job(tags=(OTHER,)))
+    await world.ask(f"Since {whose} wife is at home on Fridays, can you plan a lunch for that day?")
+    assert "[wife], dated 2024-01-10" in world.prompt and world.later() == ["job"]
     assert world.prompt.count("(about someone other than the user)") == 2
 
 
 @pytest.mark.asyncio
-async def test_rows_whose_tags_could_not_be_read_are_not_compared(world: World) -> None:
-    world.pool, world.dated, world.tags_fail = [_home()], [_job()], True
-    world.complete(_home("planned", "2024-03-01"), _job("said"))
+async def test_nothing_is_compared_when_the_tags_could_not_be_read(world: World) -> None:
+    # One row without tags holds the last time the home was told, the other a second user's.
+    world.pool, world.dated, world.tags_fail = [_home()], [_job(day="2024-02-01")], True
+    world.complete(_home("again", "2024-03-01"))
     await world.ask()
-    assert "[home], dated 2024-01-10" in world.prompt and world.later() == ["job"]
-    assert "assumption_rows_dropped" in world.noted
+    assert world.later() == [] and "assumption_rows_dropped" in world.noted
+    world.pool = [_home()]
+    world.complete(_home("home2", user_id="priya"))
+    await world.ask(user_id="-")
+    assert world.later() == [] and world.noted.count("assumption_rows_dropped") == 2
 
 
 @pytest.mark.asyncio

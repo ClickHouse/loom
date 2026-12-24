@@ -70,6 +70,8 @@ _STATE_RE = re.compile(
     re.IGNORECASE,
 )
 _OWN_RE = re.compile(r"\b(?:I|my|me|mine|the user)\b", re.IGNORECASE)
+# "I work from home", not "my wife is at home" or "the user's wife is at home".
+_OF_ASKER_RE = re.compile(r"(?:I|the user)\b(?!['’]s\b)", re.IGNORECASE)
 # Nearly every extracted fact says "The user …", so the word tells no two facts apart.
 _ASKER = {"user"}
 
@@ -93,6 +95,12 @@ def words_restated(given: str, text: str) -> int:
 def is_own(given: str) -> bool:
     """Whether the clause speaks of the asker, so that another user's memory cannot record it."""
     return bool(_OWN_RE.search(given))
+
+
+def is_about_asker(given: str) -> bool:
+    """Whether the asker is the clause's subject, so that a memory about another person cannot
+    record it."""
+    return bool(_OF_ASKER_RE.match(given))
 
 
 def is_later(date: str, than: str) -> bool:

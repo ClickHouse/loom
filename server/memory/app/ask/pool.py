@@ -75,6 +75,7 @@ from server.memory.domain.assumption import (
     LATER_READ,
     MAX_LATER,
     Assumption,
+    is_about_asker,
     is_later,
     is_own,
     words_restated,
@@ -727,15 +728,18 @@ def _comparable(rows: list[Any], last_day: str) -> list[Any]:
 async def _said_by_people(rows: list[Any], org: str, namespace: str) -> list[Any]:
     """`rows` without the assistant's own, each memory with the speaker and the subject its
     tags name, which only the vector legs put on a hit. The tags no leg read come from one
-    keyed read. A memory it gives none for is left out: it can be the assistant's."""
+    keyed read. A memory it gives none for is left out: it can be the assistant's. [] when
+    that read failed, which `degraded` names: without those rows an older memory can pass
+    for the one that recorded the assumption, and two users' memories for one user's."""
     unread = [row for row in rows if tagged_row_hit(row) and row._row_tags is None]
     found: RowTags = {}
     if unread:
         names = sorted({row.namespace or namespace for row in unread})
         try:
             found = await read_row_tags(org, names, [row.memory_key for row in unread])
-        except Exception as exc:  # noqa: BLE001 — additive: the rows whose tags a leg read count
+        except Exception as exc:  # noqa: BLE001 — additive: the ask keeps the prompt it had
             degradations.partial("memory.ask", "assumption_rows_dropped", exc)
+            return []
     told = []
     for row in rows:
         if tagged_row_hit(row):
@@ -813,7 +817,13 @@ async def _compare_assumption(run: _AskRun) -> None:
     if not any(map(restated, pool)):
         return
     pool = await _said_by_people(pool, org, namespace)
-    restating = [(words, _recorded_date(row), row) for row in pool if (words := restated(row))]
+    # A friend who works from home on Fridays too does not record that the asker does.
+    of_asker = is_about_asker(run.given)
+    restating = [
+        (words, _recorded_date(row), row)
+        for row in pool
+        if not (of_asker and row.about_other) and (words := restated(row))
+    ]
     own = is_own(run.given)
     # A request that names no user reads everybody's memories: "I'm on call this week" may
     # then be a colleague's, and nothing says whose the asker's is.
