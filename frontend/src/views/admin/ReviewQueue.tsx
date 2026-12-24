@@ -2414,7 +2414,11 @@ function AutoResolvedPanel() {
       if (!mounted.current) return;
       const restored = became === "restored";
       setOutcome((m) => new Map(m).set(k, became));
-      const said = restored ? `Restored ${r.memory_key}` : `${r.memory_key} changed since; nothing undone`;
+      const said = restored
+        ? `Restored ${r.memory_key}`
+        : became === "too_late"
+          ? `${r.memory_key} can no longer be restored`
+          : `${r.memory_key} changed since; nothing undone`;
       // A screen reader repeats nothing when the text does not change: a trailing non-breaking
       // space makes a second Undo of the same key read again.
       setAnnouncement((prev) => (prev === said ? `${said}\u00a0` : said));

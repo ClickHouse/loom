@@ -855,11 +855,11 @@ read: a repeat Undo of a restored row answers restored.
 
 A memory the automatic clean-up expired shows its `detail` as the reason and "Nothing
 replaced it" in place of the row it is behind. It offers Undo while `memory.statuses` reads
-it `expired` or `deleted` and `memory.history` shows that nothing happened to it since but
-the sweep's delete. A memory that was brought back and then expired or was deleted again
-reads "Changed since". A row reads "Restored" once it is live again, and "Can no longer be
-restored" when it is deleted and its record is 14 days old. It offers nothing while its
-state is not known.
+it `expired` or `deleted` and `memory.history` shows no version since but a delete. A delete
+made after the expiry and before the sweep reads as the sweep's, so Undo reverses it too. A
+memory that was brought back and then expired or was deleted again reads "Changed since". A
+row reads "Restored" once it is live again, and "Can no longer be restored" when it is
+deleted and its record is 14 days old. It offers nothing while its state is not known.
 
 #### Undo
 

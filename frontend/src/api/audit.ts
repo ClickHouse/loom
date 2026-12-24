@@ -2,6 +2,7 @@
 // auditLog.ts, so it loads with them.
 import { memoryHistory, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import { inTurn } from "../lib/inTurn";
 
 /** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, because
  *  a person kept a session memory in review that replaces it (`kept_in_review`), because
@@ -30,8 +31,8 @@ export interface MemoryState {
   superseded_by: string;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;
-  /** On an expired or deleted memory of the automatic clean-up: that expiry, or the sweep's
-   *  delete of it, is still the last thing that happened to the memory. Absent when not known. */
+  /** On an expired or deleted memory of the automatic clean-up: that expiry, or a delete right
+   *  after it, is still the last thing that happened to the memory. Absent when not known. */
   as_cleaned_up?: boolean;
 }
 
@@ -82,16 +83,22 @@ const CLEAN_UP_TAKEN = "clean-up:taken";
 
 /** `MemoryState.as_cleaned_up`: whether the newest version, a delete aside, is the first one
  *  with the tag. The state alone does not tell: a memory that an Undo brought back can expire
- *  or be deleted again. */
+ *  or be deleted again. The delete is the sweep's or anyone's: their versions read the same. */
 async function asCleanedUp(
   id: Pick<Identity, "org" | "namespace">,
-  { agent, user_id, session_id, memory_key }: AutoResolvedRow,
+  { memory_id, agent, user_id, session_id, memory_key }: AutoResolvedRow,
+  opts: RequestOpts,
 ): Promise<boolean | undefined> {
-  const { rows } = await memoryHistory({ ...id, agent, user_id, session_id }, memory_key, 3);
+  const { rows } = await memoryHistory({ ...id, agent, user_id, session_id }, memory_key, 3, {}, opts);
   if (rows.length === 0) return undefined;
+  // A save of a deleted key makes another memory, which the clean-up can take too.
+  if (rows[0].memory_id !== memory_id) return false;
   const [last, before] = rows.slice(rows[0].tombstoned_at ? 1 : 0).map((v) => !!v.tags?.includes(CLEAN_UP_TAKEN));
   return !!last && !before;
 }
+
+/** How many histories `autoResolvedNow` reads at once. */
+const HISTORIES_AT_ONCE = 4;
 
 /** `rows`, each with its state now. */
 export async function autoResolvedNow(
@@ -100,15 +107,13 @@ export async function autoResolvedNow(
   opts: RequestOpts = {},
 ): Promise<AutoResolvedRow[]> {
   const now = await memoryStatuses(id, [...new Set(rows.map((r) => r.memory_id))], opts);
-  return Promise.all(
-    rows.map(async (r) => {
-      const current = now.get(r.memory_id);
-      const gone = current?.expired || current?.status === "deleted";
-      if (!gone || !CLEAN_UP_REASONS.includes(r.reason)) return { ...r, current };
-      const as_cleaned_up = await asCleanedUp(id, r).catch(() => undefined);
-      return { ...r, current: { ...current, as_cleaned_up } };
-    }),
-  );
+  return inTurn(rows, HISTORIES_AT_ONCE, async (r) => {
+    const current = now.get(r.memory_id);
+    const gone = current?.expired || current?.status === "deleted";
+    if (!gone || !CLEAN_UP_REASONS.includes(r.reason)) return { ...r, current };
+    const as_cleaned_up = await asCleanedUp(id, r, opts).catch(() => undefined);
+    return { ...r, current: { ...current, as_cleaned_up } };
+  });
 }
 
 /** How far back the Auto-resolved tab looks by default. */

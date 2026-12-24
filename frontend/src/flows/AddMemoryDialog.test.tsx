@@ -232,7 +232,7 @@ describe("AddMemoryDialog", () => {
       expect(onAdded).toHaveBeenCalledTimes(1);
       const [line, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
       expect([line, kind]).toEqual([
-        expect.stringContaining("This note was not kept private. It is in team,"),
+        expect.stringMatching(/^coffee_pref: This note was not kept private\. It is in team,/),
         "error",
       ]);
       act(() => opts?.action?.run());

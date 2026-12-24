@@ -4049,14 +4049,26 @@ describe("ReviewQueue", () => {
       expect(screen.queryByRole("button", { name: /Undo retirement/ })).toBeNull();
     });
 
-    it.each<[string, AutoResolvedRow["current"], string]>([
-      ["expired anew", { ...expired, ...since }, "Changed since"],
-      ["was brought back", { status: "active", superseded_by: "" }, "Restored"],
-    ])("undoes nothing of one that %s after the page was read", async (_, now, said) => {
+    it.each<[string, AutoResolvedRow, string, string]>([
+      [
+        "expired anew",
+        cleaned("waiting", { ...expired, ...since }),
+        "Changed since",
+        "waiting changed since; nothing undone",
+      ],
+      ["was brought back", cleaned("waiting", { status: "active", superseded_by: "" }), "Restored", "Restored waiting"],
+      [
+        "passed its 14 days",
+        cleaned("waiting", deleted, daysAgo(14)),
+        "Can no longer be restored",
+        "waiting can no longer be restored",
+      ],
+    ])("undoes nothing of one that %s after the page was read", async (_, now, shown, announced) => {
       await show(cleaned("waiting", expired));
-      vi.mocked(autoResolvedNow).mockResolvedValueOnce([cleaned("waiting", now)]);
+      vi.mocked(autoResolvedNow).mockResolvedValueOnce([now]);
       await userEvent.click(undo("waiting")!);
-      expect(await screen.findByText(said, {}, WAIT)).toBeTruthy();
+      expect(await screen.findByText(shown, {}, WAIT)).toBeTruthy();
+      expect(screen.getByText(announced)).toHaveAttribute("aria-live");
       expect(clearMemoryExpiry).not.toHaveBeenCalled();
       expect(restoreMemory).not.toHaveBeenCalled();
     });

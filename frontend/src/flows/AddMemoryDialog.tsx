@@ -134,7 +134,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       const where = namespace || identity.namespace;
       onAdded();
       if (closed()) {
-        toastWithId(exposedLine(where), "error", null, { action: openIn(where) });
+        toastWithId(`${key}: ${exposedLine(where)}`, "error", null, { action: openIn(where) });
         return;
       }
       setExposedIn(where);

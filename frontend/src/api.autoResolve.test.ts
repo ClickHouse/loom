@@ -52,15 +52,17 @@ describe("listAutoResolved", () => {
   });
 
   // Fails when a later expiry or delete of a memory an Undo brought back reads as the clean-up's.
-  const before = { tombstoned_at: null, tags: ["team"] };
-  const taken = { tombstoned_at: null, tags: ["team", "clean-up:taken"] };
+  const before = { memory_id: "a", tombstoned_at: null, tags: ["team"] };
+  const taken = { ...before, tags: ["team", "clean-up:taken"] };
   const gone = { ...taken, tombstoned_at: "2026-10-02T00:05:00Z" };
+  const another = [gone, taken, before].map((v) => ({ ...v, memory_id: "b" }));
   it.each<[string, Record<string, unknown>, Record<string, unknown>[], boolean | undefined]>([
     ["expired by it", { status: "active", expired: true }, [taken, before], true],
     ["deleted by the sweep since", { status: "deleted" }, [gone, taken, before], true],
     ["brought back, then given another expiry", { status: "active", expired: true }, [taken, taken, taken], false],
     ["brought back, then deleted", { status: "deleted" }, [gone, taken, taken], false],
     ["deleted, written anew and deleted", { status: "deleted" }, [{ ...gone, tags: [] }, before, gone], false],
+    ["deleted, its key's next memory taken too", { status: "deleted" }, another, false],
     ["of no listed version", { status: "deleted" }, [], undefined],
   ])("says whether a memory the clean-up took stands as that left it: %s", async (_, now, versions, left) => {
     const bodies = stubAudit([
@@ -71,6 +73,33 @@ describe("listAutoResolved", () => {
     const { rows } = await listAutoResolved({ org: "o", namespace: "n" });
     expect(rows[0].current?.as_cleaned_up).toBe(left);
     expect(bodies[2]).toMatchObject({ memory_key: "key_a", agent: "a", user_id: "u", session_id: "s", limit: 3 });
+  });
+
+  // Fails when a page of cleaned-up memories sends a read for each at once, or reads on after the tab is left.
+  it("reads the histories of a page four at a time, under the caller's signal", async () => {
+    const ids = [..."abcdef"];
+    const { signal } = new AbortController();
+    const reads: { signal: unknown; land: () => void }[] = [];
+    const answer = (rows: Record<string, unknown>[]) => new Response(JSON.stringify({ rows }), { status: 200 });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.endsWith("memory.auto_retirements"))
+          return Promise.resolve(answer(ids.map((id) => retirement(id, { reason: "clean_up_unused" }))));
+        if (url.endsWith("memory.statuses"))
+          return Promise.resolve(answer(ids.map((id) => ({ memory_id: id, status: "deleted" }))));
+        return new Promise<Response>((r) => reads.push({ signal: init?.signal, land: () => r(answer([])) }));
+      }),
+    );
+    const page = listAutoResolved({ org: "o", namespace: "n" }, { signal });
+    await vi.waitFor(() => expect(reads).toHaveLength(4));
+    reads[0].land();
+    await vi.waitFor(() => expect(reads).toHaveLength(5));
+    for (const r of reads) r.land();
+    await vi.waitFor(() => expect(reads).toHaveLength(6));
+    reads[5].land();
+    expect((await page).rows.map((r) => r.memory_id)).toEqual(ids);
+    expect(reads.every((r) => r.signal === signal)).toBe(true);
   });
 
   it("reads memory.auto_retirements for the last 30 days, empty optional fields absent", async () => {
