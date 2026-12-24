@@ -36,7 +36,9 @@ import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from ".
 
 /** The field classes a member reads unmasked, one choice each, for a manager to change; an
  *  admin reads every class, so an admin's row has none. A class the member holds that the
- *  deployment no longer defines is listed too, so it can be cleared. */
+ *  deployment no longer defines is listed too, so it can be cleared. Classes are set here,
+ *  on a grant that exists, not when a member is added: adding a person by email may make an
+ *  invitation, which holds no grant to list them, and a new member reads no class. */
 function FieldClassesMenu({
   who,
   held,
