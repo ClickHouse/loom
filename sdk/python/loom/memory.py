@@ -646,7 +646,8 @@ class MemorySearchHit:
     acted_count: int | None = None
     pinned: bool | None = None
     # A hit of a search at another time (`known_as_of` / `as_of`); empty otherwise.
-    # `matched_on`: `vector` (the stored vector of a text unchanged since) or `words`.
+    # `matched_on`: how its similarity was measured, `vector` by the stored vector of a
+    # text unchanged since, or `words` not at all (its `similarity` of 0 is no score).
     # `recorded_at`: when the version served was recorded. `since`: `current` when the
     # key still holds that text, `changed` when it does not. `withheld`: `refused` on a
     # hit whose text a later deletion withholds; its `content_excerpt` is empty.
@@ -1105,7 +1106,10 @@ class MemoryClient:
 
         `fields` whitelists the output fields — e.g.
         `["value", "tags", "status"]` — so the response carries only
-        those plus `found`. None = every field.
+        those plus `found`, `unchanged` and `source_class`; `resolved_from`,
+        `next`, `searched`, `audience`, `private`, `private_to` and `namespace`
+        when set; and with a time field `verdict`, `coverage`, `withheld` and
+        `since`. None = every field.
         """
         payload: dict[str, Any] = self._identity(
             user_id, session_id, run_id=run_id, agent_id=agent_id
@@ -1976,8 +1980,12 @@ class MemoryClient:
 
         `tags` keeps only rows carrying any one of them, in any case (search
         matches exactly); `tags_every=True` needs every one. `fields`
-        whitelists the entry fields (`memory_key` always rides), e.g.
-        `["memory_key", "value", "tags"]`.
+        whitelists the entry fields, e.g. `["value", "tags"]`; each entry also
+        keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`,
+        `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
+        scope and code state fields and a copied row's `source_class`. An entry
+        of a list at another time also keeps `verdict`, `withheld`, `since` and
+        `source_class`.
 
         The first page also carries `private_entries`, at most 50 of your own private
         notes about the namespace, with `private_total` and `private_namespace`, when
@@ -2794,8 +2802,8 @@ class MemoryClient:
         The map key is `results` (not `found`) so it doesn't read as
         `found.found` against each entry's own `found: bool`.
 
-        `fields` whitelists the fields of every entry
-        (each keeps `found`); None = every field.
+        `fields` whitelists the fields of every entry, each of which also keeps
+        what `get` keeps under `fields`; None = every field.
 
         `known_as_of`, `as_of` and `stated_dates_only` read each key's version
         history, as on `get`: `results` then holds an entry for every key asked,

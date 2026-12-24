@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +42,7 @@ from server.memory.domain.definition_check import (
     source_lapse,
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX, written_names
+from server.memory.domain.provenance import fenced_class
 from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow
@@ -58,11 +60,14 @@ async def handle_memory_definitions_list(
     rows = await shared_repo.definition_rows(org, namespace, ceiling)
     listed = [_shared(r) for r in rows[:ceiling]]
     reasons = {d.memory_key: copy_lapse(d, org=org, namespace=namespace) for d in listed}
+    classes: dict[str, str] = {}
     reasons.update(
-        await source_reasons(org, namespace, [d for d in listed if reasons[d.memory_key] is None])
+        await source_reasons(
+            org, namespace, [d for d in listed if reasons[d.memory_key] is None], classes=classes
+        )
     )
     lost = lost_names([d for d in listed if reasons[d.memory_key] is None])
-    entries = [_entry(d, reasons[d.memory_key], lost) for d in listed]
+    entries = [_entry(d, reasons[d.memory_key], lost, classes) for d in listed]
     entries += [
         DefinitionEntry(memory_key=r["memory_key"], promoted_at=r["promoted_at"], capped=True)
         for r in rows[ceiling:]
@@ -121,9 +126,14 @@ async def _list_at(
     )
     at = to_naive_utc(bound_time(instants.record_ns))
     read_before = 0  # characters graded so far, so a long run yields to the loop
+    classes: dict[str, str] = {}
     for d in passed:
         answer = None if sources is None else sources.answers.get(d.memory_key)
-        reason = _reason_at(d, answer, at)
+        row = None if answer is None or answer.refused else answer.row
+        source = _source(row) if row is not None else None
+        if row is not None and source is not None:
+            _name_class(classes, d, source, row.source_class)
+        reason = _reason_at(d, answer, source, at)
         if reason is None and answer is not None and answer.row is not None:
             text = await decoded_text(answer.row.value)
             level = await detect_level(text, read_before=read_before)
@@ -133,7 +143,7 @@ async def _list_at(
     lost = lost_names([d for d in listed if reasons[d.memory_key] is None])
     by_key = {d.memory_key: d for d in listed}
     entries = [
-        _entry(by_key[key], reasons[key], lost)
+        _entry(by_key[key], reasons[key], lost, classes)
         if key in by_key
         else DefinitionEntry(memory_key=key, promoted_at=r["promoted_at"])
         for key, (_, r) in held.items()
@@ -150,12 +160,15 @@ async def _list_at(
     )
 
 
-def _reason_at(d: SharedDefinition, answer: KeyAnswer | None, at: datetime) -> LapseReason | None:
-    """Why `d` is not governed given what its source answers at the record bound, or
-    None. A source the guards withhold, or that held no version then, is `gone`."""
-    if answer is None or answer.row is None or answer.refused:
+def _reason_at(
+    d: SharedDefinition, answer: KeyAnswer | None, source: Source | None, at: datetime
+) -> LapseReason | None:
+    """Why `d` is not governed given what its source answers at the record bound
+    (`source`, as `answer` serves it), or None. A source the guards withhold, or that held
+    no version then, is `gone`."""
+    if answer is None or source is None:
         return "gone"
-    reason = source_lapse(d, _source(answer.row), now=at)
+    reason = source_lapse(d, source, now=at)
     if reason is None and answer.verdict != "value":
         return "ended" if answer.verdict == "ended" else "not_active"
     return reason
@@ -196,13 +209,16 @@ async def source_reasons(
     strong: bool = True,
     max_value_chars: int | None = None,
     reviewed: dict[str, bool] | None = None,
+    classes: dict[str, str] | None = None,
 ) -> dict[str, LapseReason | None]:
     """Why each of `definitions` (copies `copy_lapse` passed) is not governed given its
     source, read from the memory authority, or None when it is governed. `strong` reads
     ClickHouse with sequential consistency. An optional body's `max_value_chars` budget
     raises TimeoutError before oversized sources are hydrated or hashed. `reviewed`, when
     given, gains for each definition key whether the source head read here is one a
-    search that keeps reviewed rows only serves (`copy_rules.served_reviewed`)."""
+    search that keeps reviewed rows only serves (`copy_rules.served_reviewed`). `classes`,
+    when given, gains the `source_class` of each source head read here that holds the
+    text its copy holds."""
     heads = await memory_repo.get_many_by_keys(
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         [d.memory_key for d in definitions],
@@ -219,6 +235,8 @@ async def source_reasons(
         source = _source(head) if head is not None else None
         if reviewed is not None:
             reviewed[d.memory_key] = head is not None and served_reviewed(head)
+        if classes is not None and head is not None and source is not None:
+            _name_class(classes, d, source, head.source_class)
         reason = source_lapse(d, source, now=now)
         if reason is None and head is not None:  # a governed copy has a head
             # The value itself is graded, whatever its label: an import or a restore
@@ -251,9 +269,24 @@ def _source(head: MemoryRow) -> Source:
     )
 
 
+def _name_class(
+    classes: dict[str, str], d: SharedDefinition, source: Source, source_class: str
+) -> None:
+    """Name `d` by its source's class (`fenced_class`) when the source holds the text the
+    copy holds: a copy whose source changed since its promotion holds text the source no
+    longer vouches for."""
+    if source.served_sha256 == served_content_sha256(d.value):
+        classes[d.memory_key] = fenced_class(source_class)
+
+
 def _entry(
-    d: SharedDefinition, reason: LapseReason | None, lost: dict[str, list[tuple[str, str]]]
+    d: SharedDefinition,
+    reason: LapseReason | None,
+    lost: dict[str, list[tuple[str, str]]],
+    classes: Mapping[str, str],
 ) -> DefinitionEntry:
+    """The entry of `d`, named by its source head's class in `classes`, `imported` when
+    none is named: a copy whose source is unknown is fenced as copied text."""
     names = written_names(d.value)
     return DefinitionEntry(
         memory_key=d.memory_key,
@@ -263,4 +296,5 @@ def _entry(
         verdict="governed" if reason is None else "lapsed",
         lapse_reason=reason,
         lost=[LostName(name=n, winner=w) for n, w in lost.get(d.memory_key, [])],
+        source_class=classes.get(d.memory_key, "imported"),
     )

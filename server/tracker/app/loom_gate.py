@@ -4,10 +4,17 @@ through Loom's own ClickHouse client.
 A binding reads only its own org's namespaces, intersected with the caller's reach: each
 read namespace the caller may view (`authz.row_reach`, which also applies a narrowed
 audience), their derived shadows the caller's label scope admits, no document row the
-label condition leaves out (`label_scope.namespaces_sql`), no link of an extractor
-version the links audit serves as a lead (`link_audits.downgrade_for`) and no row stored
-under the name of a derived rule a read namespace registers. A verdict that could not be
-verified refuses the read rather than narrowing it in silence.
+label condition leaves out (`label_scope.namespaces_sql`), no document every read of the
+namespaces withholds now (`copy_freshness.withheld`), no link of an extractor version the
+links audit serves as a lead (`link_audits.downgrade_for`) and no row stored under the name
+of a derived rule a read namespace registers. A grant, directory, label or relation registry
+state that cannot be read refuses the read rather than narrowing it in silence. A withhold
+state that cannot be read does not refuse: the read leaves out what it could not judge, by
+`copy_freshness.withheld`'s rule (every copy in a namespace whose copy stamps were not read;
+where the withhold cards were not, each namespace's last whole answer serves for up to
+`WITHHOLD_CARDS_STALE_S`, and a namespace with none leaves out every document with a
+`source:` tag), and notes `copy_stamps_unread` or `source_withhold_unread` in its
+`degraded`.
 `ReadScope.digest` hashes all of it, so the rows cache never serves one caller's rows to
 another. Every namespace the scope reads counts as one the reply serves from
 (`request_work.note_served`), cache hits included.
@@ -16,6 +23,7 @@ another. Every namespace the scope reads counts as one the reply serves from
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 from typing import Any
@@ -25,6 +33,7 @@ from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, label_scope, naming, request_work
 from server.identity.app.namespace_ontology import load_relations
+from server.knowledge.app import copy_freshness
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain import store_loom
@@ -80,10 +89,18 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
     restricted = [ns for ns, flag in zip(readable, flags, strict=True) if flag]
     strong: list[tuple[str, str]] = []
     rules: tuple[str, ...] = ()
+    held = copy_freshness.Withheld()
     if readable:
-        strong, rules = await asyncio.gather(
-            _strong_extractors(cfg.org, [*readable, *shadows]), _rule_names(cfg.org, readable)
+        strong, rules, held = await asyncio.gather(
+            _strong_extractors(cfg.org, [*readable, *shadows]),
+            _rule_names(cfg.org, readable),
+            # a shadow's name is reserved, and so answered empty with no read
+            copy_freshness.withheld(cfg.org, readable),
         )
+    # and no document a read of the namespaces withholds now: a copy of an assigned source
+    # nobody verified within the bound, or a document of a native source withheld there
+    if held_sql := held.sql(label_params):
+        label_sql = f"({label_sql}) AND {held_sql}"
     # a restricted namespace's shadow holds its private items too
     private = sorted({*restricted, *(s for s in shadows if naming.target_of(s) in restricted)})
     prefixes: dict[str, tuple[str, ...]] = {
@@ -124,6 +141,7 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         prefixes,
         params,
         rules,
+        decides=any(held.needs_tags(ns) for ns in held.namespaces),
     )
 
 
@@ -155,9 +173,11 @@ async def query_rows(
     query_settings: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
     """A projected statement's rows, read with Loom's own client under the scope's values,
-    tagged after the request's operation, so the query log counts them as its own."""
+    tagged after the request's operation, so the query log counts them as its own; a
+    decision statement where the scope carries a native withhold (`ReadScope.decides`)."""
     limit = max_execution_s or settings.tracker_live_text_budget_ms / 1000
-    with ch.query_step_tag(f"tracker.loom_store.{tag}"):
+    decision = ch.decision_reads() if scope.decides else contextlib.nullcontext()
+    with ch.query_step_tag(f"tracker.loom_store.{tag}"), decision:
         rows: list[dict[str, Any]] = await ch.get_client().query_all(
             sql,
             {**params, **scope.params},

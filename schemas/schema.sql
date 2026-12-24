@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 318 tables + 8 views + 29 materialized views.
+-- Counts: 321 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (318)
+-- Tables (321)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6770,6 +6770,36 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY org
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.org_identity_groups
+CREATE TABLE IF NOT EXISTS loom.org_identity_groups
+(
+    `org` LowCardinality(String),
+    `group_id` String,
+    `display_name` String,
+    `emails` Array(String),
+    `member_groups` Array(String),
+    `complete` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, group_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.org_identity_people
+CREATE TABLE IF NOT EXISTS loom.org_identity_people
+(
+    `org` LowCardinality(String),
+    `address_sha256` String,
+    `state` LowCardinality(String),
+    `has_account` UInt8,
+    `synced_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, address_sha256)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.org_model_calls
 CREATE TABLE IF NOT EXISTS loom.org_model_calls
 (
@@ -7836,6 +7866,27 @@ CREATE TABLE IF NOT EXISTS loom.speaker_erasure_items
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, erasure_id, kind, namespace, key)
 TTL requested_at + toIntervalDay(90)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.speaker_outside_rows
+CREATE TABLE IF NOT EXISTS loom.speaker_outside_rows
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `row_key` String,
+    `erasure_id` UUID,
+    `kind` LowCardinality(String),
+    `basis` LowCardinality(String),
+    `label_set_id` UInt64 DEFAULT 0,
+    `person_sha256` Array(String),
+    `runs_sha256` Array(String),
+    `recorded_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `removed_by` String DEFAULT '',
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX person_bloom_idx person_sha256 TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, row_key, erasure_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.speaker_suppressions

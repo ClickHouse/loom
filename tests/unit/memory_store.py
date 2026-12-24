@@ -23,8 +23,9 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import to_naive_utc
-from server.core.naming import named
+from server.core.naming import is_shadow, named, shadow_of, target_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -213,6 +214,30 @@ class MemoryStore:
     ) -> mr.MemoryRow | None:
         return await self.get_by_key(identity, memory_key, scope=scope, **kw)
 
+    async def live_heads_of_key(
+        self,
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters,
+        include_tombstoned: bool = False,
+        **_: Any,
+    ) -> list[mr.MemoryRow]:
+        """The key's live head under its target and under the target's derived shadow, a
+        deleted one too with `include_tombstoned`."""
+        target = target_of(identity.namespace)
+        heads = []
+        for name in (target, shadow_of(target)):
+            head = await self.get_by_key(
+                identity.model_copy(update={"namespace": name}),
+                memory_key,
+                scope=scope,
+                include_tombstoned=include_tombstoned,
+            )
+            if head is not None:
+                heads.append(head)
+        return heads
+
     async def get_many_by_keys(
         self,
         identity: mr.Identity,
@@ -261,12 +286,18 @@ class MemoryStore:
         return [self._hydrate(r) for r in heads]
 
     async def get_by_id(
-        self, memory_id: str, *, org: str, namespace: str, **_: Any
+        self, memory_id: str, *, org: str, namespace: str, own_actor: str = "", **_: Any
     ) -> mr.MemoryRow | None:
+        """The id's row under `namespace`, or under its derived shadow when the request's
+        label scope admits it (`label_scope.key_sql`)."""
+        names = {namespace} if is_shadow(namespace) else {namespace, shadow_of(namespace)}
+        scope = await label_scope.scope(org, [namespace])
         for r in self.final().values():
-            if str(r["memory_id"]) == str(memory_id) and (r["org"], r["namespace"]) == (
-                org,
-                namespace,
+            if (
+                str(r["memory_id"]) == str(memory_id)
+                and r["org"] == org
+                and r["namespace"] in names
+                and label_scope.admits(r, scope, own_actor=own_actor, table="loom.memory")
             ):
                 return self._hydrate(r) if r["tombstoned_at"] is None else None
         return None
@@ -368,7 +399,8 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     The conflict check answers `clear` (a lifecycle test is about versions and
     status, not similarity), and the entity projection, same-key supersession,
     usage events and audit rows become no-ops or recorders. The fleet runs this build:
-    a write stores the evidence class it states, with no heartbeat read.
+    a write stores the evidence class it states and a pin or an attestation records who
+    made it, with no heartbeat read.
     """
     from server.memory.app import conflicts as cf
     from server.memory.app import handlers as mem
@@ -400,6 +432,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
     monkeypatch.setattr(mr, "get_by_key_for_write", store.get_by_key_for_write)
+    monkeypatch.setattr(mr, "live_heads_of_key", store.live_heads_of_key)
     monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
@@ -415,7 +448,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     async def _zero(*_: Any, **__: Any) -> int:
         return 0
 
-    async def _stored() -> bool:
+    async def _at_this_build(migration: int) -> bool:
         return True
 
     async def _audit(event_type: str, **kw: Any) -> str:
@@ -424,7 +457,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
 
     monkeypatch.setattr(cf, "check_on_commit", _check)
     monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
-    monkeypatch.setattr("server.memory.app.provenance.evidence_stored", _stored)
+    monkeypatch.setattr("server.memory.app.provenance.fleet_at_cached", _at_this_build)
     monkeypatch.setattr("server.observability.audit.emit", _audit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
     monkeypatch.setattr(mr, "record_usage_event", _none)
@@ -468,6 +501,33 @@ def heads_from(
         return out
 
     return heads_by_ids
+
+
+def pair_read_from(
+    monkeypatch: pytest.MonkeyPatch, get_by_key: Callable[..., Awaitable[Any]]
+) -> None:
+    """The keyed writes' pair read (`live_heads_of_key`) answered by a `get_by_key` fake:
+    the key's live head under the one name the fake holds, read as a write reads it, a
+    deleted one too with `include_tombstoned`."""
+
+    async def live_heads_of_key(
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters,
+        include_tombstoned: bool = False,
+        **_: Any,
+    ) -> list[Any]:
+        # Asked for only when wanted: a fake of the live read need not take the flag.
+        deleted = {"include_tombstoned": True} if include_tombstoned else {}
+        head = await get_by_key(
+            identity, memory_key, scope=scope, fresh=True, strong=True, **deleted
+        )
+        if head is None or (getattr(head, "tombstoned_at", None) and not include_tombstoned):
+            return []
+        return [head]
+
+    monkeypatch.setattr(mr, "live_heads_of_key", live_heads_of_key)
 
 
 async def one_holder(*_: Any, **__: Any) -> list[str]:

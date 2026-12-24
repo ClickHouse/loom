@@ -32,6 +32,7 @@ from server.memory.domain.record_kinds import STATUS_BY as BY
 from server.memory.store import lifecycle, pg_memory, refusals
 from server.memory.store.rows import identity_key
 from tests.unit.memory_rows import memory_head, projection_row
+from tests.unit.memory_store import pair_read_from
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=UTC).replace(tzinfo=None)
 EXP, HYP = "exp:latency-run", "hyp:ledger-latency"
@@ -647,8 +648,10 @@ def test_memory_set_hears_its_row_once_it_landed(
     async def resolve(inp: Any) -> tuple[Any, str, str]:
         return inp, "experiment", ""
 
-    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, None]:
-        return None, planned, None, None
+    async def fetch(inp: Any, ch: Any) -> tuple[None, Any, None, Any, None]:
+        from server.memory.domain.labels import Pair
+
+        return None, planned, None, Pair(served=planned, hidden=(), live=(planned,)), None
 
     async def unguarded(*_a: Any) -> tuple[bool, None]:
         return False, None
@@ -723,6 +726,7 @@ def delete(heard: _Heard, monkeypatch: pytest.MonkeyPatch) -> _Delete:
         return w.announces
 
     monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    pair_read_from(monkeypatch, get_by_key)
     monkeypatch.setattr(handlers, "get_client", lambda: None)
     monkeypatch.setattr(handlers, "_retire_derived", retired)
     monkeypatch.setattr(webhooks, "announce", announce)

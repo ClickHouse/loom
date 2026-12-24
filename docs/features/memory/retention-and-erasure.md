@@ -619,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 400 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 403 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `401_erasure_receipts.sql`
+holds erasures from the last time any build before migration `404_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -801,10 +801,12 @@ flowchart TD
   erasure included.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
-  deletes the originals that user uploaded and no other writer's live document shares,
-  found through `loom.blob_uploads` (one row per end user's upload, since the document
-  version that named an original may have been replaced and merged away) and through their
-  documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
+  deletes the originals that user uploaded and that no other writer's live document,
+  unexpired upload or open ingestion job names, found through `loom.blob_uploads` (one row
+  per end user's upload, since the document version that named an original may have been
+  replaced and merged away) and through their documents; then their rows of
+  `loom.blob_uploads` go. An open ingestion job names the file it was uploaded with, the
+  transcript it reads and the artifact it stored. The census counts both tables.
   Beside a legal hold a user erasure keeps only the originals a stored version of a held
   document names, with the user's upload records of them, and waits at each held
   document that names an original the user has an upload record of, whoever wrote it.
@@ -1177,7 +1179,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`401_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`404_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1783,8 +1785,10 @@ are not held: those that quote the person go at once, even from a held document.
 --confirm erase`. The file, which holds the identifiers in clear, is deleted once the
    erasure started.
 5. Follow it with `loom erasure status ID`. Its record is the receipt: the counts, the
-   documents a hold keeps and the decisions outside the namespaces this erasure could
-   reach, which an org admin's erasure deletes. Find it later by email: `loom erasure list
+   documents a hold keeps, the namespaces it reached and the decisions and derived
+   records outside the namespaces this erasure could reach, which it records: an org-wide
+   admin's confirmation erases them, or a later preview of the person by an admin of their
+   namespace, which lists them. Find it later by email: `loom erasure list
 --email ana@acme.com`.
 6. To also remove the memories, documents and agent conversations filed under the
    person's user id, an org admin erases the user id (`scope_type` `user_id`); what the

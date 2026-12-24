@@ -30,6 +30,7 @@ from server.knowledge.app import (
     source_sync,
     source_sync_connected,
     source_sync_linear_teams,
+    source_sync_mirror,
     writes,
 )
 from server.knowledge.app.document_removals import RemoveResult
@@ -1330,6 +1331,32 @@ def test_a_deleted_comment_leaves_its_issue_at_the_team_s_reconcile(
     assert _teams(world)[eng]["reconciled_at"] == (NOW + timedelta(days=7)).isoformat()
 
 
+def test_a_team_s_reconcile_is_due_the_set_number_of_days_after_the_last(
+    world: _World,
+    tracker: FakeTracker,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a team's comment reconcile is due on another day than
+    `knowledge_source_linear_comment_reconcile_days` after its last one."""
+    monkeypatch.setattr(settings, "knowledge_source_linear_comment_reconcile_days", 2)
+    eng = tracker.team(1, "ENG")
+    tracker.issue(1, eng, updated=10)
+    tracker.comment(1, 1, updated=11)
+    world.sources = [_teams_source(_team(eng))]
+    _sync()
+    del tracker.comments[uid(1)][0]
+    tracker.requests.clear()
+    clock.t += timedelta(days=1).total_seconds()
+    _sync()
+    assert tracker.ops("CommentIds") == []  # not due
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 1
+    clock.t += timedelta(days=1).total_seconds()
+    _sync()
+    assert world.docs[_uri(1)]["metadata"]["source_comment_count"] == 0
+    assert _teams(world)[eng]["reconciled_at"] == (NOW + timedelta(days=2)).isoformat()
+
+
 def test_a_failed_comment_listing_leaves_the_team_due(
     world: _World, tracker: FakeTracker, clock: ManualClock
 ) -> None:
@@ -2315,9 +2342,9 @@ def test_the_mirror_turn_records_a_full_listing_but_leaves_a_team_source_s_to_it
 
     connected = source_sync_connected
     monkeypatch.setattr(connected.sync, "require_current", _current)
-    monkeypatch.setattr(connected.mirrors, "ensure_mirror", _mirror)
+    monkeypatch.setattr(source_sync_mirror.mirrors, "ensure_mirror", _mirror)
     monkeypatch.setattr(connected.sync, "mirror_state", _state)
-    monkeypatch.setattr(connected.private_sync, "mirror_costs", _costs)
+    monkeypatch.setattr(source_sync_mirror.private_sync, "mirror_costs", _costs)
     monkeypatch.setattr(connected.source_sync_linear, "turn", _native)
     monkeypatch.setattr(connected.documents, "publications_owed", _owed)
     monkeypatch.setattr(connected.mirror_store, "record_listing", _record)

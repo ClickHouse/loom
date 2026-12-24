@@ -248,9 +248,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
-    # A head the caller's label scope leaves out restates no value, as on memory.set: its
-    # key holds "", which no entry's hash equals, so its lock and pin refuse every entry
-    # they would refuse a new value.
+    # A head the caller's label scope leaves out restates no value: its key holds "",
+    # which no entry's hash equals, so its lock and pin refuse every entry they would
+    # refuse a new value.
     label = await label_scope.scope(input.org, [input.namespace])
     state.existing_sha = {
         k: hash_text(r.content_sha256) if label_scope.admits(r, label) else ""

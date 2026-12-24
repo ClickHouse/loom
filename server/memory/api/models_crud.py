@@ -119,11 +119,11 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # writer (the answer is `no_recorded_assertion` and the coverage counts it). Refused
     # without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # A whitelist of output field names (`value`, `tags`,
-    # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` and `source_class` (and
-    # `resolved_from`, `next`, `searched` and what marks a private note when set); an
-    # unknown name is a 422. Empty (the default) = every field.
+    # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
+    # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
+    # and what marks a private note when set. With a time field it also keeps `verdict`,
+    # `coverage`, `withheld` and `since`. An unknown name is a 422. Empty (the default) =
+    # every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -238,9 +238,10 @@ class MemoryGetOutput(
     PrivateNoteOptional,
     AudienceEcho,
 ):
-    # `_projection` (a ProjectedRow) is the requested field whitelist (plus `found` /
-    # `unchanged` and `source_class`, and `resolved_from` and `next` when set), or None =
-    # every field. This row's own serializer drops two unset optionals first.
+    # `_projection` (a ProjectedRow) is the requested field whitelist plus
+    # `read_projection.GET_ALWAYS` (`GET_AT_ALWAYS` with a time field), or None = every
+    # field. This row's own serializer first drops the fields a plain answer leaves out
+    # while unset.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
         self, handler: SerializerFunctionWrapHandler
@@ -932,6 +933,9 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
     # the writer's own row; its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: the label the write stored, or would store: its own with the
+    # replaced version's added (`labels.stored_label`), which the answer names.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):
@@ -1008,10 +1012,11 @@ class MemoryDeleteOutput(BaseModel):
     # named no user (under the `*` agent with a session named, in that session); "" when a
     # row was deleted.
     next: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
@@ -1025,10 +1030,11 @@ class MemoryDeleteVersionOutput(BaseModel):
     # "version_changed" when the live row no longer carries `version`, or moved on while
     # the delete ran (its tombstone then stays in the key's history, under the newer row).
     reason: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
@@ -1382,10 +1388,11 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # them (`expired`), newest first whatever `sort_by` says. Hidden from the MCP listing:
     # it is a recovery view.
     deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope
-    # fields, the code state and a copied row's `source_class`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`,
+    # `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
+    # scope and code state fields and a copied row's `source_class`. An entry of a list at
+    # another time also keeps `verdict`, `withheld`, `since` and `source_class`. Empty =
+    # every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1409,7 +1416,10 @@ class _MemoryListEntry(
     KindStateOptional,
     PrivateNoteOptional,
 ):
-    # See MemoryGetOutput._projection; `memory_key` always rides.
+    # `_projection` is the requested field whitelist plus
+    # `read_projection.LIST_ENTRY_ALWAYS` (and `verdict`, `withheld` and `since` on a list
+    # at another time), or None = every field. The serializer drops a non-copied
+    # `source_class` only from an entry of today's list.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
         self, handler: SerializerFunctionWrapHandler

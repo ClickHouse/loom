@@ -22,13 +22,13 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 ## Choosing a backup
 
-| Method                                                | Covers                                                       | Consistent snapshot                              | Use for                                                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
-| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
-| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                 | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
-| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                     | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
-| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail    | one call                                         | copying or freezing a namespace through the API                                                              |
+| Method                                                | Covers                                                                          | Consistent snapshot                              | Use for                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| ClickHouse Cloud backups                              | every table of the service                                                      | yes (service-level)                              | disaster recovery on Cloud, beside `loom backup run` ([below](#native-backups))                              |
+| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state and rebuild copies, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
+| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                                    | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
+| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                                        | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
+| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail                       | one call                                         | copying or freezing a namespace through the API                                                              |
 
 ## Native backups
 
@@ -43,9 +43,13 @@ groups, each on its own schedule, and records every attempt in `loom.backup_poin
 
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
-restored deployment writes again, and are not backed up. A group's recovery point is the
-most data a restore of its newest backup loses; each group is backed up at half of it or
-more often, so one failed 30-minute backup stays inside the hour.
+restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
+table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
+restore brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
+only the rollback copy holds is in no backup. A group's recovery point is the most data a
+restore of its newest backup loses; each group is backed up at half of it or more often,
+so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of
@@ -976,7 +980,13 @@ says; then:
    content key, and takes a live one from the org's document count; the dry run counts them
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head. After the count the command lists the heads it matched by commit
+   publish such a head.
+   The delivery worker and that reconcile's publication send no delivery of such a
+   document: it is parked with the `last_error`
+   `not published: a purged privacy removal at its address`
+   ([parked deliveries](postgres.md#what-the-boot-checks)), and the reconcile of the
+   Postgres restore, with `--apply`, deletes it where it deletes the head.
+   After the count the command lists the heads it matched by commit
    time alone, the first twenty and a count of the rest, in the dry run too: have the
    source of a document written at such an address after the removal write it again once
    the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
@@ -1287,7 +1297,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   committed before the purge that is kept, the deliveries of older versions are
   deleted. One written between the removal and the purge whose delivery ClickHouse has
   not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted. Each
+  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  A publication (the delivery worker's pass, and the publication of a ClickHouse
+  restore's reconcile) sends no delivery at such an address whose row carries the
+  document id the record names, or a version older than the moment the record entered
+  `purged`: it parks the delivery with the `last_error`
+  `not published: a purged privacy removal at its address`,
+  and this step deletes it where it deletes its head; under a head that stays,
+  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
+  delivery ClickHouse has not taken of a
+  document written between the removal and the purge is parked the same way.
+  Each
   delete of a key marks its org owed a retirement of its wrap, which the
   `content_key_retire` worker runs
   ([content keys](../architecture/storage-authority.md#content-keys)).
@@ -1630,7 +1650,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `401_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `404_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1648,7 +1668,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 401 wrote it best effort after), or by its ledger row in the day before
+  before migration 404 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1787,13 +1807,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 400 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 403 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 400 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 403 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 400 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `401_erasure_receipts.sql` was
+  process of any build to 403 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `404_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats

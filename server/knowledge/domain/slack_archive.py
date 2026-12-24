@@ -21,7 +21,9 @@ members are all read (`cross_day`); a reply whose root the export lacks is an or
 (`orphans_of`). Messages outside a thread are planned by their UTC day, as live sync's
 channel-days hold them, whatever midnight the export cut its files at (`channel_days`).
 A walk's progress in day files comes from its position (`days_done`), and a finished
-preview's hash from the request and its counts (`preview_digest`).
+preview's hash from the request and its counts (`preview_digest`). Every address an
+import writes starts with its export's workspace (`job_prefix`), which bounds an undo's
+reads to the job's own addresses.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from typing import Any, Final, Literal
 from server.core.datetimes import iso_utc_ms
 from server.knowledge.domain.archive_jobs import JobRow
 from server.knowledge.domain.slack import (
+    ADDRESS_PREFIX,
     CONVERSATION_RE,
     MEMBER_RE,
     SLACKBOT,
@@ -50,10 +53,13 @@ from server.knowledge.domain.source_controls import preview_sha256
 ARCHIVE_KINDS: Final = ("slack",)  # the source kinds whose export format this reads
 MAX_ARCHIVE_PARTS: Final = 1024  # not a setting: the wire bound on an import's upload parts
 # One member's compressed and inflated size, and the JSON values (arrays, objects, keys and
-# scalars) it may hold. While json.loads builds a member, its text takes up to 8 times its
-# bytes (once decoded and once in its strings, at 4 bytes a character when one is past
-# U+FFFF) and each value up to about 110 bytes more: the two bound the reader's memory.
+# scalars) it may hold. While json.loads builds a member, its text takes up to
+# PARSE_BYTE_FACTOR times its bytes (once decoded and once in its strings, at 4 bytes a
+# character when one is past U+FFFF) and each value up to PARSE_VALUE_BYTES more
+# (`archive_parts.parse_bound`): the two bound the reader's memory.
 MEMBER_MAX_BYTES: Final = 64 * 2**20  # not a setting: the reader's stated memory bound
+PARSE_BYTE_FACTOR: Final = 8  # not a setting: measured
+PARSE_VALUE_BYTES: Final = 110  # not a setting: measured
 # 2,000,000 values take about 0.2 GiB once parsed. users.json holds about 100 values a
 # person and channels.json one for each channel member, so about 20,000 people or about
 # 2,000,000 channel memberships in all reach it. A member at both bounds holds about
@@ -65,6 +71,10 @@ BY_CHANNEL_MAX: Final = 500  # not a setting: the channels one answer lists
 TOO_LARGE_REMEDY: Final = (
     "export a shorter date range, or ask an operator to raise knowledge_source_archive_max_bytes"
 )
+# An undo walks the copies its job wrote in pages of addresses, and saves its progress on
+# the job row after each batch of them, so a crash repeats at most one batch.
+UNDO_PAGE: Final = 1_000  # not a setting: addresses one page of an undo reads
+UNDO_BATCH: Final = 100  # not a setting: addresses between two saves of an undo
 
 SkipReason = Literal[
     "live_window",
@@ -92,6 +102,9 @@ SkipReason = Literal[
     "root_not_in_archive",
     "source_full",
     "write_refused",
+    # The messages of a person with an active keep-out entry in the namespace, which the
+    # write stores as the placeholder; the key names no person.
+    "excluded: person",
 ]
 
 _DAY_MEMBER = re.compile(r"(?P<folder>[^/]+)/(?P<day>\d{4}-\d{2}-\d{2})\.json")
@@ -610,11 +623,21 @@ class ArchiveItem:
 class Judged:
     """What live sync's rules make of an item: `reason` keeps it out whole; otherwise the
     `kept` messages are written. `dropped` counts, per reason, the messages a rule left
-    out of it either way."""
+    out of it either way. `kept_out` counts the messages the namespace's keep-out entries
+    remove inside the write, which stores each as the placeholder: they stay in `kept`, so
+    the address is written and held, and are never counted written. The secret screen
+    runs after the entries, so an item it refuses keeps its `kept_out`."""
 
     reason: SkipReason | None
     kept: tuple[Mapping[str, Any], ...] = ()
     dropped: dict[SkipReason, int] = field(default_factory=dict)
+    kept_out: int = 0
+
+    @property
+    def written(self) -> int:
+        """The messages of `kept` the write stores as they are: none for an item kept out
+        whole, whose `kept_out` alone counts."""
+        return 0 if self.reason else len(self.kept) - self.kept_out
 
 
 class ArchivePaused(Exception):
@@ -814,6 +837,13 @@ def index_after(days: Sequence[tuple[date, str]], member: Any) -> int:
     where a walk that reached it goes on. 0 when it is none of them."""
     names = [name for _, name in days]
     return names.index(member) + 1 if member in names else 0
+
+
+def job_prefix(team_id: str) -> str:
+    """The start of every address an import of `team_id`'s export writes, `/`-ended as
+    `slack.channel_prefix` is, so a workspace id that starts another's is never matched. A
+    job that failed before it read its workspace has '', whose prefix no address holds."""
+    return f"{ADDRESS_PREFIX}{team_id}/"
 
 
 def preview_digest(job: JobRow, counts: ArchiveCounts, as_of: datetime) -> str:

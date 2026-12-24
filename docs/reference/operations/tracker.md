@@ -262,6 +262,7 @@ Which PR probably fixed this issue — or which issue this PR probably fixed —
 | `record` | `dict[str, Any]` | the tracker graph's fixes edges for the subject: {status served \| empty \| skipped \| tracker_unavailable, numbers: [...]} |
 | `computed_at` | `str` | the table's last write for this namespace (what `not_computed` is relative to) |
 | `tracker_unavailable` | `bool` | the record leg could not be read; the candidates above still stand |
+| `edges` | `list[GraphEdge] \| None` | On a binding over Loom's store, the subject's links as knowledge.get with `links` serves them for its document, less those to a private item the binding withholds; null on any other binding, for a subject with no document knowledge.get… |
 
 ## `tracker.release`
 
@@ -389,6 +390,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
 | `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
 | `store` | `Literal['external', 'loom']` | What the source reads. |
+| `health` | `StoreHealth \| None` | On a binding over Loom's store, what it holds, counted under the caller's reach; null on an external source, and when the caller's reach over the binding could not be read. |
 
 ## `tracker.source.inspect`
 

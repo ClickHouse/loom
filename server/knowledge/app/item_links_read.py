@@ -1370,7 +1370,9 @@ def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
     """`revised` for a live item whose revision is past one a link that found it names."""
     if end.state != "live":
         return end.state
-    named = [int(r) for link in links if (r := link.attributes.get("revision", "")).isdigit()]
+    # `str.isdigit` passes digits `int` refuses.
+    stated = (link.attributes.get("revision", "") for link in links)
+    named = [int(r) for r in stated if r.isascii() and r.isdigit()]
     return "revised" if any(end.revision > n for n in named) else "live"
 
 

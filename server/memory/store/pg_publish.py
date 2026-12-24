@@ -32,6 +32,7 @@ from server.core.ch_writes import (
 )
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
@@ -362,11 +363,13 @@ async def retire_kind_records(
     keeps a record whose writer the authority holds live, or written since. A group that
     fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
     owed); the first error is returned: the lane counts a refusal, and releases its claims
-    on an outage."""
+    on an outage. A kind's records are its key's, written under the key's target, so a
+    row deleted in a derived shadow retires them there."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
-        groups.setdefault((org, namespace, str(owed.row["memory_type"])), []).append(owed)
+        key = (org, target_of(namespace), str(owed.row["memory_type"]))
+        groups.setdefault(key, []).append(owed)
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})

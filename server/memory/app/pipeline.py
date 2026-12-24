@@ -948,7 +948,9 @@ async def _step_drop_activity_narration(
     """Drop extracted facts that narrate a session's tool activity ("User read
     lines 1-1000 of X", "Claude ran a command on …") with no durable outcome,
     and, in a trajectory replay, name the agent where the model wrote "User".
-    `state.skipped_activity` counts the drops."""
+    Outside a coding session only a sentence about the assistant, or one that
+    names code, files or Loom's tools, is dropped. `state.skipped_activity`
+    counts the drops."""
     del config
     from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
     from server.memory.domain import activity_facts
@@ -956,7 +958,7 @@ async def _step_drop_activity_narration(
     facts = list(state.extracted_facts or [])
     if not facts:
         return state
-    kept, dropped = activity_facts.partition(facts)
+    kept, dropped = activity_facts.partition(facts, coding=_is_coding_capture(state))
     if TRAJECTORY_EXTRACTION_INSTRUCTIONS in (state.extraction_instructions or ""):
         kept = [
             {**f, "value": activity_facts.subject_to_agent(f.get("value"), state.agent)}
@@ -1055,7 +1057,7 @@ def _verify_clients(state: WorkflowState) -> list[Any]:
     clients: list[Any] = []
     for name in (n for n in names if n):
         if provider_key_missing(settings.provider_of(name)):
-            continue  # a fake stand-in's vote would count as a real one
+            continue  # no key: a fake would vote, or the call would be refused
         client: Any = get_llm_client_for_model(name)
         if extractor_llm_cache_on(state.llm_cache):
             from server.llm.cache import CachedLLMClient

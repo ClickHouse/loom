@@ -28,6 +28,7 @@ from fastapi import HTTPException
 
 from server.auth import pg_service_accounts
 from server.auth.aliases import lowered
+from server.auth.authz import DELEGATED_RESTRICTED_CAP
 from server.core import pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.listed_names import quoted_name
@@ -40,7 +41,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-RESTRICTED_GRANT_CAP = "writer"
+# The most a token's own grant on a restricted namespace holds: the role the gate counts a
+# delegated token's own role there at most (`authz.restricted_own_role`).
+RESTRICTED_GRANT_CAP = DELEGATED_RESTRICTED_CAP.name.lower()
 
 
 def restricted_grant_role(is_code_namespace: bool, effective_role: str) -> str:

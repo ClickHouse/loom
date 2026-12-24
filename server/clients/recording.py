@@ -3,11 +3,12 @@
 The credential is a server-to-server app's JSON (account_id, client_id and
 client_secret), exchanged with the account-credentials grant. Ended meeting
 instances are listed by meeting id, or a store user's recordings, trashed recordings and
-meeting summaries by dated window (a page chain whose tokens live only in the call), each
-instance's TRANSCRIPT WebVTT files are downloaded, or its meeting transcript when it has
-no cloud transcript, and its past participants are read when the token holds a
-participants scope. A meeting's summary is read as the store's Markdown. Every source on
-one store account and app shares one upstream budget (`credential_key`).
+meeting summaries by dated window (a page chain whose tokens live only in the call), the
+account's active users are listed in pages, each instance's TRANSCRIPT WebVTT files are
+downloaded, or its meeting transcript when it has no cloud transcript, and its past
+participants are read when the token holds a participants scope. A meeting's summary is
+read as the store's Markdown. Every source on one store account and app shares one
+upstream budget (`credential_key`).
 
 Tokens must report read-only scopes. API hosts are fixed, and transcript downloads
 go only to the store's HTTPS hosts. A recording's share link is kept as its path on a
@@ -22,7 +23,7 @@ import base64
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Literal
@@ -44,10 +45,13 @@ from server.core.datetimes import parse_iso_aware
 
 _ZOOM_TOKEN_URL = "https://zoom.us/oauth/token"
 _ZOOM_URL = "https://api.zoom.us/v2"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _ZOOM_URL
 # The URLs the trace spans of a user's and a meeting's paged requests record
 # (`bearer_get`'s `span_url`): a user's path names a person as configured, and a next
 # page's query carries its page token.
-_USER_SPAN = f"{_ZOOM_URL}/users/{{user}}"
+_USERS_URL = f"{_ZOOM_URL}/users"
+_USER_SPAN = f"{_USERS_URL}/{{user}}"
 _RECORDINGS_SPAN = f"{_USER_SPAN}/recordings"
 _SUMMARIES_SPAN = f"{_USER_SPAN}/meeting_summaries"
 _PARTICIPANTS_SPAN = f"{_ZOOM_URL}/past_meetings/{{uuid}}/participants"
@@ -73,10 +77,14 @@ MEETING_TRANSCRIPT_SCOPES = (
 )
 SUMMARY_SCOPES = ("meeting:read:summary:admin", "meeting:read:summary")
 SUMMARY_LIST_SCOPES = ("meeting:read:list_summaries:admin", "meeting:read:list_summaries")
+# Scopes that list the account's users, which an account scope reads first: the granular
+# scope first, the one a missing scope is named by.
+USER_LIST_SCOPES = ("user:read:list_users:admin", "user:read:admin")
 MAX_PARTICIPANTS = 1000  # not a setting: bounds the pages one instance's read takes
 _PARTICIPANTS_PAGE = 300  # not a setting: the store's largest page
 RECORDINGS_PAGE = 300  # not a setting: the store's largest page
 SUMMARIES_PAGE = 300  # not a setting: the store's largest page
+USERS_PAGE = 300  # not a setting: the store's largest page
 
 
 @dataclass(frozen=True)
@@ -171,6 +179,17 @@ class UserGone(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class UserListing:
+    """The account's active users, as far as a listing read them."""
+
+    users: list[RecordingUser]
+    # The first page's `total_records` when the store answers a whole number; else None.
+    total: int | None
+    # No page was left unread.
+    complete: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Listing:
     """A user's recordings of one window, the whole page chain."""
 
@@ -184,18 +203,69 @@ async def get_user(token: str, user: str) -> RecordingUser | None:
     try:
         data = await bearer_get(
             get_client(),
-            f"{_ZOOM_URL}/users/{quote(user, safe='')}",
+            f"{_USERS_URL}/{quote(user, safe='')}",
             token,
             "user",
             span_url=_USER_SPAN,
         )
     except NotFound:
         return None
+    return _user(data)
+
+
+def _user(data: dict[str, Any]) -> RecordingUser:
     return RecordingUser(
         str(data.get("id") or ""),
         str(data.get("email") or "").lower(),
         str(data.get("status") or ""),
     )
+
+
+async def list_users(
+    token: str,
+    *,
+    max_users: int,
+    count_only: bool = False,
+    before_page: Callable[[], Awaitable[None]] | None = None,
+) -> UserListing:
+    """The account's active users, USERS_PAGE a page, with the first page's total. Reads
+    the first page alone when its total is `max_users` or more, or with `count_only` when
+    the store answers a total; else follows the chain until it ends, a page names no one,
+    or `max_users` users were read. `before_page`, when given, is awaited before each
+    page's request: a caller's pacing, whose exception ends the listing. PageTokenExpired
+    for a 400 on a request that carried a page token; every other answer raises as the
+    vendor client does. The tokens live only in this call."""
+    params: dict[str, Any] = {"status": "active", "page_size": USERS_PAGE}
+    users: list[RecordingUser] = []
+    total: int | None = None
+    # Each page read either ends the listing or names someone, so at most `max_users` pages.
+    while True:
+        paged = "next_page_token" in params
+        if before_page is not None:
+            await before_page()
+        try:
+            data = await bearer_get(
+                get_client(), _USERS_URL, token, "users", params=params, span_url=_USERS_URL
+            )
+        except VendorError as e:
+            if paged and e.status == 400:
+                raise PageTokenExpired() from None
+            raise
+        rows = [_user(u) for u in data.get("users") or [] if isinstance(u, dict)]
+        users += rows
+        if not paged:
+            raw = data.get("total_records")
+            total = raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0 else None
+        page = str(data.get("next_page_token") or "")
+        if not page:
+            return UserListing(users, total, complete=True)
+        if (
+            not rows
+            or len(users) >= max_users
+            or (total is not None and (count_only or total >= max_users))
+        ):
+            return UserListing(users, total, complete=False)
+        params["next_page_token"] = page
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,12 +605,15 @@ async def zoom_download(token: str, url: str, *, max_bytes: int) -> str:
 __all__ = [
     "MAX_PARTICIPANTS",
     "MEETING_TRANSCRIPT_SCOPES",
+    "ORIGIN",
     "PARTICIPANTS_SCOPE_NAMED",
     "PARTICIPANT_SCOPES",
     "RECORDINGS_PAGE",
     "SUMMARIES_PAGE",
     "SUMMARY_LIST_SCOPES",
     "SUMMARY_SCOPES",
+    "USERS_PAGE",
+    "USER_LIST_SCOPES",
     "CredentialRefused",
     "Gone",
     "ListedSummary",
@@ -557,11 +630,13 @@ __all__ = [
     "SummaryListing",
     "TooLarge",
     "UserGone",
+    "UserListing",
     "VendorError",
     "ZoomToken",
     "credential_key",
     "get_user",
     "lacking",
+    "list_users",
     "meeting_transcript",
     "meeting_transcript_state",
     "recording_state",

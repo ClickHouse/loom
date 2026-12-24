@@ -690,12 +690,13 @@ stands in for the gate. On a restricted namespace that gate also needs the token
 role at admin, beside the direct admin grant and the name in its claim, so the request is
 listed to the sign-in of an org admin or platform admin who administers the namespace, or
 to a token an operator mints at `admin` there in the name of an admin of the namespace
-(`loom mint-token`),
-and not to the `writer` sign-in of a person who is no org admin, which `grants.approve`
-refuses there too. A token a person makes (`loom token create`, the dashboard,
-`admin/token.mint`) holds at most `writer` on a restricted namespace, so it never lists
-or decides those requests. A namespace whose settings carry a
-default label, which the gate refuses to every caller
+(`loom mint-token`), and not to the `writer` sign-in of a person who is no org admin,
+which `grants.approve` refuses there too. Every delegated token (one with a creator: a
+token a person makes with `loom token create`, the dashboard or `admin/token.mint`, and a
+bot's token under a consent or a group consent) counts at most `writer` as its own role
+on a restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's
+roles say, so it never lists or decides those requests. A namespace whose settings carry
+a default label, which the gate refuses to every caller
 ([labels](labels.md#a-namespace-with-a-default-label)), has its requests listed to no
 one. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
 at most four a poll; behind a longer run of refused rows, older requests are not listed

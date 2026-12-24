@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from server.core import content_keys
+from server.core import content_keys, label_scope
 from server.core.seal import SEALED
 from server.erasure.domain.scopes import MEMORY_ACTS, MEMORY_PRINCIPALS, PERSON_COLUMNS
 from server.erasure.store import consent, steps_pg
@@ -136,6 +136,7 @@ _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}
 # plain fields only: the column constants they iterate are checked below. A new read changes
 # a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
+    ("server/core/label_scope.py", "writer"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,
@@ -216,6 +217,7 @@ def test_no_statement_reads_a_sealed_field() -> None:
         pg_memory._HEAD_FIELDS,
         pg_memory._PAYLOAD_FIELDS,
         (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),
+        tuple(label_scope.OWN_ACTOR_COLUMNS.values()),
     ):
         assert not _SEALED_FIELDS & set(columns), columns
 

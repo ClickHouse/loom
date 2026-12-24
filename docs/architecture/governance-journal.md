@@ -21,7 +21,9 @@ A removal runs inside `governance_journal.removal(path, ...)`:
 
 1. Its record goes to the outbox first. When the write fails, the removal is refused
    with `BACKEND_UNAVAILABLE` and `reason: "governance_outbox_unavailable"`, which is
-   retryable, and nothing is removed.
+   retryable, and nothing is removed. A `memory.delete` that finds only versions its
+   caller is not served removes nothing and answers as for a missing key instead, so
+   the error does not say such a version exists ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).
 3. Under the Postgres memory authority, a removal whose head commits in Postgres

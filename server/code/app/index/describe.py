@@ -175,8 +175,6 @@ async def _describe_chunk(llm: Any, chunk: Chunk, *, card: str = "", hints: Any 
     system, user, max_tokens = prompt
     try:
         res = await llm.complete(system, user, max_tokens=max_tokens)
-        if getattr(res, "provider", None) == "fake":
-            return ""
         return describe_line(system, res.text)
     except customer.HOLDS:
         raise  # the org's model calls are held: the repository waits
