@@ -4,8 +4,8 @@ A tracker binding with `store: loom` reads no external database. It serves the
 [record contract](record-contract.md) from the documents, facets and strong links that
 Loom already holds in a set of namespaces, such as the issues and pull requests a
 [GitHub source](../../architecture/document-sources.md#a-github-source) syncs. `tracker.item`, `tracker.links`,
-`tracker.release` and `tracker.answer` answer from it with no external registration, no
-credential and no feed job.
+`tracker.similar`, `tracker.release` and `tracker.answer` answer from it with no external
+registration, no credential and no feed job.
 
 ## What it reads
 
@@ -37,6 +37,69 @@ credential and no feed job.
 
 A logical table the binding does not project reads as an empty table, and the templates
 that need it answer `not_provided`, naming it.
+
+## Answers from Loom's reads
+
+The ops that answer about an item's document read it as `knowledge.get` and `search.query`
+read it, in-process and under the caller's reach. Each call is addressed to a read
+namespace the caller reads, and the called op checks every other read namespace it names
+as it checks a namespace a call names. The tracker checks the namespace it addresses
+`knowledge.get` to the same way before the call, so each restricted read namespace it
+reads leaves its `namespace.restricted_access` audit row once. `search.query` checks the
+namespaces it is sent as reads, which leave no audit row, so a restricted read namespace
+that a similar search reads leaves none, as the binding's own item reads leave none. No
+call is addressed to the tracker namespace: a reader of a repository linked to a
+standard tracker namespace reaches it with no role on it, so a call there would read a
+namespace the caller cannot read.
+
+- **`tracker.item` evidence.** Each item also carries `evidence`: its document as
+  `knowledge.get` serves it, with `source_uri`, `namespace`, `title`, `source_link`,
+  `created_at`, `authority` and `synced_from`, and no text. The title is the document's
+  own, with its `#<number> ` prefix. An item whose document `knowledge.get` does not read,
+  such as one stored only in a derived shadow, has no `evidence`. When the read fails, the
+  items are served without `evidence` and the answer's degradations name
+  `loom_evidence_unread`.
+- **`tracker.links` edges.** `edges` holds the subject's links as `knowledge.get` with
+  `links` (strong links, both directions, one hop) serves them for its document. That
+  read is addressed to the item's own namespace, as the caller's own read of the document
+  is, so it follows the link scope of a links read there, not the binding's read
+  namespaces: that namespace and the caller's search fan-out from it (the namespaces of
+  the kinds `knowledge_search_fanout_kinds` names, at most
+  `knowledge_search_max_namespaces` of them, and none for an end user). A far end outside
+  the binding is served, and a link stated only in a namespace outside that scope is not:
+  by default the fan-out spans no tracker namespace, so a link stated only in one, the
+  binding's own included, is not in `edges`. The relations are named as that namespace's
+  relation registry names them. The one exception: a link to a private item, a document
+  in a restricted read namespace or its shadow, is left out unless the tracker namespace
+  is restricted and its audience holds the item's container, as every item read of the
+  binding leaves it out. `edges` is null for a subject with no document `knowledge.get`
+  reads for the caller, and for a graph that read cut. When the read fails, `edges` is
+  null and the answer's degradations name `loom_links_unread`. A restricted tracker
+  namespace that declares no audience serves nothing, and the answer is
+  `tracker_unavailable: true`. The record's `fixes` numbers come from the subject's own
+  `fixes` links, read in the binding's read namespaces.
+- **`tracker.similar`.** One `search.query` of the knowledge section alone over the read
+  namespaces the caller reads, at most 100 of them, the search's own limit; past it,
+  `query.namespaces_unsearched` counts the ones left out. The query is the item's title
+  and body, the caller's text and frames, at most 4,000 characters. The search keeps to
+  the families' source kinds and, with an item, to documents created no later than it.
+  It sends no literal pass, no reranker, no preference and no similarity floor, folds
+  copies, keeps one hit per document and asks for twice the items requested and one, at
+  most `search_top_k_max`. The hits stay in their order when they are items of a
+  requested family in the binding's containers, other than the query item. Each item's
+  `why` is `["search"]` and its `distance` null; its `score` is 1 / (60 + its rank), the
+  score of the candidate at that rank of one tracker leg. In the fan-out of a repository
+  that links this binding and another tracker, it compares with the other tracker's
+  candidates that one leg found, and a candidate several legs found can outscore it.
+  `search_score` is the hit's own score. The one leg is `search`, and `query.store` is
+  `loom`. With an issue number, the record is read beside the search as on any binding:
+  each item's `relation` is what the tracker graph records between the query item and
+  it, and `query.record` is that read's status. A search that fails, that its deadline
+  cuts or that skips the knowledge section, or whose items cannot then be read, answers
+  `legs.search: tracker_unavailable` with `tracker_unavailable: true`, never an empty
+  result.
+  `incident` is in no family: a request that names it is answered over the others, and
+  `query.not_served` lists `incident`.
 
 ## The spec
 
@@ -148,12 +211,12 @@ write the run makes afterwards is labelled from them.
 
 - **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
   its record's `fixes` come from the binding's strong links.
-- **Text searches.** No worker embeds a binding on Loom's store, and a search of item text
-  would scan every item's body. `tracker.similar` answers no items on it, each leg
-  `not_computed`, and reads nothing. A duplicate check's lexical and frames legs and its
-  error names find nothing on it, a bisect reads no vocabulary and no cause statements
-  from it, and a review brief and a symbol history list no open issue that names a
-  function.
+- **The tracker's own similarity legs.** No worker embeds a binding on Loom's store, and a
+  search of item text by the tracker's own legs would scan every item's body: no lexical,
+  frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
+  A duplicate check's lexical and frames legs and its error names find nothing on it, a
+  bisect reads no vocabulary and no cause statements from it, and a review brief and a
+  symbol history list no open issue that names a function.
 - **Credential and mapping operations.** `tracker.source.rotate`, `tracker.source.inspect`
   and `tracker.source.set_mapping` refuse a binding on Loom's store with `NOT_EXTERNAL`.
   `tracker.source.set_mapping` refuses `store` and `store_spec` on any binding with
@@ -166,9 +229,38 @@ from its stored spec, with no credential: what it provides, the columns it holds
 template's readiness. `tracker.source.check` checks the audience of each restricted
 namespace against the same report, and `tracker.source.set_audience` the audience it sets.
 A namespace that declares no audience is named as serving nothing, and the containers an
-audience declares are not sampled. `tracker.source.list` shows its row with `store: loom`
-and `mode: loom`, a closed breaker, no freshness counts and no feed, and its `store_spec` to
-an admin of every one of its namespaces.
+audience declares are not sampled.
+
+`tracker.source.check` also reports `health`, counted in the read namespaces the caller
+reads. The figures are the whole binding's, not one tracker namespace's: they count the
+private items the caller reads, those of a restricted read namespace or its shadow,
+whatever audience a tracker namespace of the binding serves.
+
+- `items`: the items of each family, each counted once by its address, even when two read
+  namespaces, or one and its shadow, hold a copy;
+- `ids_follow_addresses`: the items whose document holds no host document id, so their id
+  follows their address until a sync of their source records the id;
+- `columns`: for each mapped item column, the share of the items that hold its facet;
+- `links`: for each mapped edge type, the strong links that hold now between two of the
+  items it counts;
+- `unreadable_namespaces`: how many read namespaces the caller cannot read, a count with
+  no names.
+
+Three statements read the figures side by side: one for the items and their ids, one for
+the columns and one for the links. Each reads every item of the binding, so each runs
+under `tracker_source_check_timeout_s` (8 seconds by default), the check's own bound.
+Each figure stands alone: one whose statement fails, such as one past that bound, is null
+while the others are served, and the answer's degradations name `loom_health_unread`;
+`columns` is null too when `items` is. A caller who reads none of the read namespaces
+gets every family, column and edge type at 0. `health` itself is null when the caller's
+reach over the binding cannot be read, for example with no signed-in caller where auth is
+required, and while `LOOM_TRACKER_LIVE_SERVE` is off, which refuses every tracker read.
+`loom tracker-contract-check` has no caller, so it prints where to read them:
+`loom call tracker.source.check name=<name>`.
+
+`tracker.source.list` shows its row with `store: loom` and `mode: loom`, a closed breaker,
+no freshness counts and no feed, and its `store_spec` to an admin of every one of its
+namespaces.
 
 ## Cache and erasure
 
@@ -190,11 +282,18 @@ A read by item ref or by one column's values reads about one granule of each tab
 item it names, whatever the store's size. A read by ref binds the items' addresses
 against the documents' primary key and reads their facets from the facet rows keyed by
 item, in one read for every facet column. A read by value first finds the items holding
-the value by the facets' `(field, value)` key, then reads those items the same way. A list
-read with neither, such as counts by severity, reads every item of the namespace's
+the value by the facets' `(field, value)` key, then reads those items the same way.
+`tracker.similar` reads its hits' items by their own refs, so that read names only the
+hits, however many repositories the namespace holds. A list read with neither, such as
+counts by severity or the health figures, reads every item of the namespace's
 containers, and each facet field it reads whole. `bench/tracker_store_load.py` loads a
 store of a given size on a dedicated ClickHouse and measures each tracker op's latency
-against its budget; it makes no provider call.
+against its budget; it makes no provider call. Its load writes each item's chunk, with a
+vector of the fake embedder, and a `github` source in each namespace, so Loom's search
+finds the items for `tracker.similar` on a server that runs that embedder on the
+ClickHouse storage authority; it refuses any other server. The op's verdict is
+`withheld` while no call returned an item. It also measures `tracker.source.check`,
+whose verdict is `withheld` when a call's health leaves a figure unread.
 
 ## Related
 
