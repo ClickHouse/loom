@@ -1200,8 +1200,7 @@ mirror ([the reader's scope](#the-readers-scope)); a plan that binds another sou
 same mirror admits none of them. A call whose plan does not bind them, as under an
 `include_per_item` of `false` or `"own"` or an audience, reads no sample and draws none,
 so it moves no arm. A label of one of the source's samples then answers as a missing
-sample, as
-`knowledge.get` answers a copy its read plan does not serve.
+sample, as `knowledge.get` answers a copy its read plan does not serve.
 
 The sample records the match's characters and the owner's revision. Drawn rows carry
 version 1 and every label a later one, so a draw repeated by a concurrent call never
@@ -2143,10 +2142,11 @@ anywhere in it is `block_malformed`, as are a YAML anchor and YAML nested past d
 A fenced block in a passage the text hides is not read; a block written as an HTML
 comment, which the text hides by its form, is, unless it overlaps a passage hidden for
 another reason, such as invisible text (`machine_blocks._in_hidden`): the stored spans
-merge overlapping passages into one named by the first, so only a comment passage that
-lies within the block is its own. An ingested file's screen marks the whole block that
-holds a comment (`screening._block_mark`), so there a comment block is read only when its
-block is the comment alone. The screen ends a comment at `-->` alone, so a block closed
+merge overlapping passages into one named by a held secret's placeholder among them, else
+by the first (`hidden_text.merged`), so only a comment passage that lies within the block
+is its own. An ingested file's screen marks the whole block that holds a comment
+(`screening._block_mark`), so there a comment block is read only when its block is the
+comment alone. The screen ends a comment at `-->` alone, so a block closed
 by `--!>` lies in a span that runs past it and is not read. A block's author is the turn
 that holds it, by its participant's name, email, store id and upstream id, or the item's
 author by name without a turn map; in a discussion with no map (its write deferred) no
@@ -2175,14 +2175,17 @@ missing required key or a value outside its `enums`), `block_untrusted` and
 lookup that fails raises before anything is written, so the wave is tried again.
 
 A `stack_signature` facet rule hashes the first frames of a section or a fenced block,
-each normalised by one linear scan. A `dictionary` facet rule names the codes another
-field holds through a dataset stored in the source's registration namespace: after the
-contributors return, the derive asks `facet_dictionaries.lookup_many` once a namespace
-for every code of the wave, one catalog read and one keyed read of the served
-snapshot's rows per dataset (`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two
-rows hold takes the first name, a row whose name cell is empty passed over, its slot
-columns sent as `Identifier` parameters), both cached a minute. A dataset with no served
-snapshot is not cached, so the next apply or wave after its ingest reads it.
+each normalised by one linear scan. A line a passage was cut out of is no frame. The
+value's span runs from the first frame line read to the last, so a passage cut out
+between them gives no value, and one cut out elsewhere in the section leaves it. A
+`dictionary` facet rule names the codes another field holds through a dataset stored in
+the source's registration namespace: after the contributors return, the derive asks
+`facet_dictionaries.lookup_many` once a namespace for every code of the wave, one
+catalog read and one keyed read of the served snapshot's rows per dataset
+(`SELECT ... ORDER BY row_id LIMIT 1 BY k`, so a code two rows hold takes the first
+name, a row whose name cell is empty passed over, its slot columns sent as `Identifier`
+parameters), both cached a minute. A dataset with no served snapshot is not cached, so
+the next apply or wave after its ingest reads it.
 
 A profile's `boilerplate` rules run in the sync's `write_document`, before the upsert
 input is built: the stored text holds none of it, hidden passages and the turn map are

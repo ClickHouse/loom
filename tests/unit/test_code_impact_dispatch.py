@@ -1,13 +1,22 @@
 """Override callers resolve through the base virtual; diff-shaped impact
 seeds by hunk-header function name (drift-proof) and keeps files past the
-20th."""
+20th; an empty radius says where the function is registered."""
 
 from __future__ import annotations
 
+from typing import Any
+from unittest.mock import patch
+
 import pytest
 
-from server.code.app.symbol import diff, dispatch, graph
+from server.code.app import registrations
+from server.code.app.symbol import diff, dispatch, graph, impact
+from server.observability import degradations
 from server.settings import settings
+from tests.unit.test_code_epistemic_envelope import _Repo as _GraphRepo
+from tests.unit.test_code_epistemic_envelope import intel
+
+__all__ = ["intel"]  # the fixture
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
@@ -446,3 +455,99 @@ def test_touched_rows_carry_a_definitions_tier_ids_and_rank_changed_lines_first(
     assert touched[0]["tier_ids"] == ["sc_f", "ts_f"]
     assert seed_ids == ["sc_f", "ts_f", "sc_g", "set", "sc_h", "sc_k"]
     assert unmapped == 1
+
+
+class TableRepo(_GraphRepo):
+    """`DB::A::insert` without a caller, put in the table `commands` under the name `symbol`:
+    its own file's name of it, or a bare one that `namesakes` functions have."""
+
+    OWN = "src/A.cpp::DB::A::insert"
+
+    def __init__(self, symbol: str = OWN, *, namesakes: int = 1) -> None:
+        super().__init__()
+        self.callers = {}
+        row = {"role": "table", "key": "Command.run", "container": "commands", "receiver": ""}
+        self.registrations = [{**row, "symbol": symbol, "path": "src/A.cpp", "line": 90}]
+        self.named = [
+            {**self.seed, "qualified_name": f"DB::N{i}::insert", "path": f"src/N{i}.cpp"}
+            for i in range(1, namesakes)
+        ]
+        self.registration_reads = 0
+
+    async def registrations_of(
+        self, org: str, ns: str, symbols: Any, roles: Any, first: Any
+    ) -> list[dict[str, Any]]:
+        self.registration_reads += 1
+        return [r for r in self.registrations if r["symbol"] in symbols and r["role"] in roles]
+
+    async def registrations_at(self, org: str, ns: str, keys: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def symbols_named(self, org: str, ns: str, names: Any, **_: Any) -> list[dict[str, Any]]:
+        return [self.seed, *self.named]
+
+
+async def table_impact(
+    monkeypatch: pytest.MonkeyPatch,
+    repo: _GraphRepo,
+    *,
+    check_unsearched: bool = True,
+    **fields: Any,
+) -> Any:
+    from server.code.api.models_symbol import CodeImpactInput
+
+    monkeypatch.setattr(registrations, "repo_for_namespace", lambda org, ns: None)
+    asked = CodeImpactInput(org="o", namespace="n", **(fields or {"name": "DB::A::insert"}))
+    with patch.object(impact, "CodeRepo", return_value=repo):
+        return await impact.handle_code_impact(asked, check_unsearched=check_unsearched)
+
+
+@pytest.mark.parametrize("asked", [{"name": "DB::A::insert"}, {"files": ["src/A.cpp"]}])
+async def test_an_empty_radius_says_where_the_function_is_registered(
+    intel: Any, monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any]
+) -> None:
+    wire = (await table_impact(monkeypatch, TableRepo(), **asked)).model_dump(mode="json")
+    assert wire["verdict"] == "no_static_callers" and wire["impacted_symbols"] == []
+    [row] = wire["registrations"]
+    assert "`commands`" in row["text"] and (row["path"], row["line"]) == ("src/A.cpp", 90)
+    assert "registrations_more" not in wire
+    assert wire["note"] == (
+        "No direct call is indexed. The function is registered, so it can be called "
+        "indirectly: see `registrations`."
+    )
+
+
+async def test_a_registration_that_can_be_of_several_functions_gets_no_note(
+    intel: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = await table_impact(monkeypatch, TableRepo("insert", namesakes=3))
+    assert "one of 3 functions" in out.registrations[0].text
+    assert "note" not in out.model_dump()
+
+
+async def test_a_radius_and_the_review_briefs_read_leave_the_registrations_unread(
+    intel: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = TableRepo()
+    called.callers = _GraphRepo().callers
+    assert (await table_impact(monkeypatch, called)).impacted_symbols
+    brief = TableRepo()
+    out = await table_impact(monkeypatch, brief, check_unsearched=False)
+    assert out.verdict == "no_static_callers"
+    assert "registrations" not in out.model_dump()
+    assert called.registration_reads == brief.registration_reads == 0
+
+
+async def test_a_failed_registrations_read_leaves_the_answer_without_them(
+    intel: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fail(*_: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("table missing")
+
+    repo = TableRepo()
+    monkeypatch.setattr(repo, "registrations_of", fail)
+    with degradations.scoped() as notes:
+        wire = (await table_impact(monkeypatch, repo)).model_dump()
+    assert wire["verdict"] == "no_static_callers"
+    assert not wire.keys() & {"registrations", "registrations_more", "note"}
+    assert any("registrations_unread" in str(n) for n in notes), notes
