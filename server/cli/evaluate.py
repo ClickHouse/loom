@@ -77,13 +77,11 @@ NOT_UNDER_LITE = (
     "Part two does not run under Loom Lite: it opens the stores beside the running server, "
     "and chDB lets one process open them."
 )
-# Step 6 writes the copy after the run read its namespace. A Standard token is a bot's,
-# whose write carries the label of what its token read, and this build stores no labelled
-# write: the import is refused 422 label_too_wide with cause unstored.
+# Step 6's claim: a Standard token's write is labelled, and this build stores no such write.
 IMPORTED = (
-    "loom import exits 0 under a person's token: your sign-in, a My coding agent token or "
-    "one from loom mint-token --user-token. A Standard token's import is refused "
-    "label_too_wide"
+    "On a server with sign-in, loom import exits 0 under a person's token: your sign-in, a "
+    '"My coding agent" token or one from loom mint-token --user-token. A Standard token\'s '
+    "import is refused label_too_wide"
 )
 
 # The tests replace these module names with a scripted server.

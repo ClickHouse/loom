@@ -454,7 +454,7 @@ async def _forget_tier(args: argparse.Namespace) -> int:
     }
     # Before declaring the org: a mistyped --org is no entry, and a `recording` cell
     # records nothing for it.
-    if not configured and (args.org or args.namespace):
+    if not configured and (args.org is not None or args.namespace is not None):
         print("forget-tier: no configured entry matches --org and --namespace", file=sys.stderr)
         return 2
     if args.org:
