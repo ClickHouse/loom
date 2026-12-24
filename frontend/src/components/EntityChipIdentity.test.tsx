@@ -48,6 +48,15 @@ describe("the entity chip's identity", () => {
     );
   });
 
+  it("addresses Open identity at the name trimmed and lower-cased", () => {
+    vi.mocked(entityHistory).mockResolvedValue({ decisions: [], entity: null });
+    render(<EntityChipIdentity entity=" K8s " scope={scope} elsewhere={false} onLeave={(go) => go()} />);
+    expect(screen.getByRole("link", { name: E.OPEN_IDENTITY })).toHaveAttribute(
+      "href",
+      "/graph?namespace=team&seed=k8s&panel=identity",
+    );
+  });
+
   it("offers Revoke… for a name a person joined, saying who decided", async () => {
     vi.mocked(entityHistory).mockResolvedValue({
       decisions: [
