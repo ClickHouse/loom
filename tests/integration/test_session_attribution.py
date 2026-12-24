@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
@@ -51,7 +51,7 @@ CONNECTION = "c-1"
 # The word in each text of session T, and of the memory that names no session. Every other
 # text is of session S, or made from one that is.
 WORDS = {T: "tramontane", "": "mistral"}
-CENT = 1e-6  # what a stored cost is rounded to
+MICRO_USD = 1e-6  # what a stored cost is rounded to
 
 
 class Bill(NamedTuple):
@@ -153,11 +153,11 @@ def suggests(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(suggestion_jobs, name, of_this_org)
 
 
-async def _run(*passes: Awaitable[Any]) -> None:
+async def _run(*passes: Coroutine[Any, Any, Any]) -> None:
     """Each pass in turn, in a task of its own, as no request's."""
     set_current_auth(None)
     for one in passes:
-        await asyncio.create_task(one)  # type: ignore[arg-type]
+        await asyncio.create_task(one)
 
 
 async def _work_on_memories(org: str, ch_client: Any) -> None:
@@ -246,7 +246,7 @@ async def test_each_pass_books_its_spend_to_the_session_it_worked_for(
     await _work_on_memories(desk.org, ch_client)
 
     rows = await _worker_rows(desk)
-    near = len(rows) * CENT
+    near = len(rows) * MICRO_USD
     total = _usd(rows)
     assert total == pytest.approx(sum(bill.usd for bill in billed), abs=near)
     by_pass = {
@@ -272,8 +272,8 @@ async def test_each_pass_books_its_spend_to_the_session_it_worked_for(
 
     cost = (await desk.receipt())["cost"]
     lines = [cost[line]["usd"] for line in ("agent_model", "loom_requests", "loom_background")]
-    assert cost["total"]["usd"] == pytest.approx(sum(lines), abs=CENT) and min(lines) > 0
-    assert lines[2] == pytest.approx(_usd(mine), abs=CENT)
+    assert cost["total"]["usd"] == pytest.approx(sum(lines), abs=MICRO_USD) and min(lines) > 0
+    assert lines[2] == pytest.approx(_usd(mine), abs=MICRO_USD)
     assert cost["partial"] == []
     cost = (await desk.receipt(session_id=T))["cost"]
     assert (cost["total"], cost["partial"][0]) == (None, "no_agent_turns")

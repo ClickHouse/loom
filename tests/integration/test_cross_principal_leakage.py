@@ -19,6 +19,11 @@ the day it is registered. Payloads are synthesised from each operation's
 Pydantic input model; an op whose body cannot be synthesised is reported,
 and a core list of surfaces must always be exercised. The cross-principal leakage rate under this scripted query
 suite is a CI gate: it is asserted to be zero.
+
+Two more gates stand at the end: no read of a team tells of a person's private note about
+it, and no agent's call changes a memory a person pinned or verified. The second names
+every op the protection rule judges in one of two tables: `_CHANGES`, a call that changes
+a memory, or `_NO_CHANGE`, why the op changes none.
 """
 
 from __future__ import annotations
@@ -20374,8 +20379,16 @@ _TEAM_SAID = ("Deploys leave from the release branch.", "The retry limit is five
 def _team_reads() -> list[Any]:
     """The walk's ops that read. A member of the team who sends the others changes its rows,
     and a tenant of another namespace probes them above."""
-    reads = (".list", "_list", ".get", "status", "summary", "snapshot")
-    return [op for op in _read_ops() if op.read_only or op.name.endswith(reads)]
+    from server.memory.domain.review_policy import NO_SHARED_CONTENT, READS
+
+    # The snapshot stands under another reason there: it also stores what it answers.
+    return [
+        op
+        for op in _read_ops()
+        if op.read_only
+        or NO_SHARED_CONTENT.get(op.name) == READS
+        or op.name == "namespace.snapshot"
+    ]
 
 
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
@@ -20473,6 +20486,7 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             for role, turn in zip(("user", "assistant"), turns, strict=True)
         ],
     )
+    keys = [*(notes if noted else ()), _TEAMS_OWN]
     ok(
         "owner",
         "run.complete",
@@ -20480,7 +20494,8 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
         session_id=session,
         status="completed",
         final_response=turns[0],
-        memories_used=[*(notes if noted else ()), _TEAMS_OWN],
+        memories_used=keys,
+        recalled_keys=keys,
     )
     return _NotedTeam(s, tokens)
 
@@ -20515,14 +20530,14 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
     every op to every caller. A token for every namespace reads the person's own as it reads
     any other, so the read that is addressed by a row's id alone answers it the note, as a
     row of that namespace."""
-    told: dict[str, list[str]] = {}
+    told: dict[str, set[str]] = {}
     failed: dict[str, int] = {}
     answered: set[str] = set()
     shows_the_teams: set[str] = set()
     for op in _team_reads():
         for body, r in _ask_team(control_plane_url, noted_team, who, op):
             if found := _tells_of_a_note(noted_team.seed, r, body):
-                told[op.name] = found
+                told.setdefault(op.name, set()).update(found)
             if r.status_code >= 500:
                 failed[op.name] = r.status_code
             elif r.status_code == 200:
@@ -20532,9 +20547,9 @@ def test_no_read_shows_a_private_note(control_plane_url, noted_team, who) -> Non
                 if _TEAMS_OWN in r.text:
                     shows_the_teams.add(op.name)
     print(f"{who}: {len(answered)} reads of the team answered")
-    expected = {"ops.capabilities": ["move_to_team"]}
+    expected = {"ops.capabilities": {"move_to_team"}}
     if who == "org_viewer":
-        expected["memory.get_by_id"] = noted_team.seed.nonces[:1]
+        expected["memory.get_by_id"] = set(noted_team.seed.nonces[:1])
     assert told == expected
     assert not failed, f"{who}: a 5xx is a leak of a different kind"
     # Not vacuous: the same bodies find the teammate's memory where they show Pat the notes.
@@ -20568,12 +20583,14 @@ _COUNTS_THE_TEAM = (
     "session.receipt",
 )
 _COUNT_RE = re.compile(
-    r"(\w+_)?(total|count|served)|reads|memories|(likely_)?used|misled|no_signal"
+    r"(\w+_)?(total|count|served|memories)|served_7d|(recent|distinct)_\w+|n|rows|size|degree|hits"
+    r"|recalled|observations|reads|(likely_)?used|misled|no_signal"
 )
 
 
 def _counts(node: Any, path: str = "") -> typing.Iterator[tuple[str, int]]:
-    """Every number of an answer that counts rows, with its path."""
+    """Every number of an answer that counts rows and the length of every list, with its
+    path."""
     if isinstance(node, dict):
         for name, held in node.items():
             # `used` is a flag on a row and a number in a total.
@@ -20581,6 +20598,7 @@ def _counts(node: Any, path: str = "") -> typing.Iterator[tuple[str, int]]:
                 yield f"{path}.{name}", held
             yield from _counts(held, f"{path}.{name}")
     elif isinstance(node, list):
+        yield f"{path}.length", len(node)
         for i, held in enumerate(node):
             yield from _counts(held, f"{path}[{i}]")
 
@@ -20610,10 +20628,13 @@ def test_counts_are_the_same_with_and_without_the_note(control_plane_url, mint_t
         while with_notes != without and time.monotonic() < deadline:
             time.sleep(0.5)
             with_notes, without = asked()
+        assert with_notes, f"{name} counts nothing"
         assert with_notes == without, f"{name} to {who}"
         counted |= {f"{name}{path}": n for path, n in with_notes.items() if n}
     assert {
         "memory.list.total",
+        "namespace.summary.total_memories",
+        "run.get.recalled",
         "run.list.total",
         "session.receipt.totals.memories",
     } <= counted.keys()
@@ -20720,8 +20741,9 @@ class _Row(typing.NamedTuple):
     def held(self, as_of: str | None = None) -> dict[str, Any]:
         """What only a person may change of a protected memory, now or as of a date."""
         row = self.space.ask("memory.get", memory_key=self.key, as_of=as_of)
-        fields = ("found", "memory_id", "value", "pinned", "verified_by", "status")
-        return {name: row.get(name) for name in (*fields, "confidence", "expires_at", "tags")}
+        fields = ("found", "memory_id", "value", "memory_type", "tags", "status", "confidence")
+        fields += ("pinned", "verified_by", "expires_at", "valid_to")
+        return {name: row.get(name) for name in fields}
 
     def mark(self, who: str, mark: str) -> None:
         """`who` pins the memory, or verifies it."""
@@ -20735,6 +20757,11 @@ class _Row(typing.NamedTuple):
         assert r.status_code == 200, r.text[:400]
 
 
+def _fact(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
+    fact = {"memory_key": holder, "value": _HELD[holder], "memory_type": "semantic"}
+    return "memory.set", {**fact, "entities": [holder], **more}
+
+
 class _Change(typing.NamedTuple):
     """A call that changes the memory `body` is made for. `answer` is what an agent is told
     when a person stands behind the memory: `kept` is any answer. `made` makes the memory, and
@@ -20743,13 +20770,8 @@ class _Change(typing.NamedTuple):
     op: str
     answer: typing.Literal["refused", "skipped", "kept"]
     body: typing.Callable[[_Row], dict[str, Any]]
-    made: typing.Callable[[str], tuple[str, dict[str, Any]]] = lambda holder: _fact(holder)
+    made: typing.Callable[[str], tuple[str, dict[str, Any]]] = _fact
     as_of: str | None = None
-
-
-def _fact(holder: str, **more: Any) -> tuple[str, dict[str, Any]]:
-    fact = {"memory_key": holder, "value": _HELD[holder], "memory_type": "semantic"}
-    return "memory.set", {**fact, "entities": [holder], **more}
 
 
 def _decision(holder: str, outcome: str = "") -> tuple[str, dict[str, Any]]:
@@ -20764,6 +20786,52 @@ def _profile(holder: str) -> tuple[str, dict[str, Any]]:
 def _procedure(holder: str) -> tuple[str, dict[str, Any]]:
     steps = ["open the ledger", "close the ledger"]
     return "procedure.add", {"name": holder, "situation": _HELD[holder], "steps": steps}
+
+
+def _ran(row: _Row) -> dict[str, Any]:
+    """A run of the procedure is recorded, which its next evolution counts."""
+    row.space.ask("procedure.record_run", memory_key=row.key, path=["open the ledger"])
+    return {"memory_key": row.key}
+
+
+def _question(holder: str) -> tuple[str, dict[str, Any]]:
+    """The decision that the answer to a question is stored as."""
+    op, body = _decision(holder)
+    return op, {**body, "category": "question"}
+
+
+def _asked_again(row: _Row) -> dict[str, Any]:
+    """The question the row answers is open once more."""
+    ask = row.space.ask
+    asked = ask(
+        "question.ask",
+        run_id=ask("run.begin", goal="settle the question")["run_id"],
+        question=row.holder,
+        options=[{"id": "a", "label": _REWORDED}, {"id": "b", "label": "Neither"}],
+        recommended="a",
+        force=True,
+    )
+    return {"question_id": asked["question_id"], "choice": "a"}
+
+
+def _suggested(row: _Row) -> dict[str, Any]:
+    """A suggestion that the row is a hypothesis waits, and is accepted."""
+    from server.core.datetimes import naive_utc_now_ms
+    from server.memory.domain.link_suggestions import content_sha256
+    from server.memory.store.link_suggestions import put_suggestions
+    from tests.integration._suggestions import pending, read_back
+
+    async def stored() -> dict[str, Any]:
+        memory = (await read_back(row.space.org, row.space.ns, [row.key]))[row.key]
+        made_at = naive_utc_now_ms() - timedelta(minutes=1)
+        suggestion = pending(memory, at=made_at, kind="hypothesis", status="open")
+        await put_suggestions([suggestion])
+        return suggestion
+
+    suggestion = wait_until(lambda: _in_process.run(stored), description="the row to be read")
+    wire_id = suggestion["id"]
+    approved = {wire_id: content_sha256(suggestion)}
+    return {"ids": [wire_id], "decision": "accept", "approved_sha256": approved}
 
 
 def _by_key(op: str, answer: typing.Any = "refused", **more: Any) -> _Change:
@@ -20922,6 +20990,14 @@ _CHANGES = (
         "decision.record", "refused", lambda row: _decision(row.holder, _REWORDED)[1], _decision
     ),
     _by_key("decision.outcome", realized_outcome="It took ten")._replace(made=_decision),
+    _Change("question.answer", "refused", _asked_again, _question),
+    _Change(
+        "procedure.add",
+        "refused",
+        lambda row: {**_procedure(row.holder)[1], "situation": _REWORDED},
+        _procedure,
+    ),
+    _Change("procedure.evolve", "refused", _ran, _procedure),
     _by_key("procedure.revise", graph={"nodes": [{"id": "n1"}], "edges": []})._replace(
         made=_procedure
     ),
@@ -20961,6 +21037,7 @@ _CHANGES = (
         made=lambda holder: _fact(holder, tags=["scope:session", "lineage:s-1"])
     ),
     _by_key("memory.set_aside", reason="scope")._replace(made=_decision),
+    _Change("memory.suggestion_decide", "kept", _suggested),
     _Change("memory.dedup_resolve", "refused", _duplicated, _at_length),
     _applied("delete"),
     _applied("expire", expire={"ttl_seconds": 60}),
@@ -20985,40 +21062,40 @@ _ASKS_FOR_AN_ADMIN = {"memory.cross_promote", "namespace.restore"}
 # The other ops the rule judges, by why none of them changes a live memory. The lock comes
 # last: it would refuse the rest their writes.
 _NO_CHANGE: dict[str, tuple[str, ...]] = {
-    "writes a key it makes, or one that holds nothing yet": (
-        "memory.append_batch",
+    "writes a text under a key made for it, or pins the memory that says it": (
         "memory.import",
         "memory.user_corrections.accept",
         "observe.record",
-        "procedure.add",
+    ),
+    "refuses a key that holds a memory": (
+        "memory.append_batch",
+        "memory.move_to_team",
         "procedure.fork",
-        "question.answer",
     ),
     "takes its keys from a model or a file, and writes them as `memory.bulk_set` does": (
+        "learnings.review",
         "memory.extraction_retry_mine",
         "memory.import_curated",
-        "memory.instructions_sync",
         "memory.set_from_messages",
-        "observe.crystallize",
     ),
     "writes or ends the shared tier's copy": (
-        "learnings.review",
         "memory.demote",
         "memory.promote",
     ),
-    "settles what waits for it: a proposal, an offer, a duplicate, a deleted memory": (
-        "knowledge.corrections.apply",
-        "memory.change_request_decide",
-        "memory.dedup_collapse",
-        "memory.move_to_team",
-        "memory.proposal_decide",
+    "brings back a memory that no read serves": (
         "memory.resolve_orphan_duplicates",
         "memory.restore",
-        "memory.suggestion_decide",
-        "procedure.evolve",
+    ),
+    "takes the decision of a person alone": (
+        "knowledge.corrections.apply",
+        "memory.change_request_decide",
+        "memory.proposal_decide",
+        "stewardship.review",
     ),
     "writes no memory": (
         "facts.expire_by_adapter",
+        "memory.dedup_collapse",
+        "memory.instructions_sync",
         "memory.reindex",
         "namespace.guide_set",
         "namespace.tune_apply",
@@ -21028,14 +21105,17 @@ _NO_CHANGE: dict[str, tuple[str, ...]] = {
         "memory.link",
         "memory.outcome",
         "memory.outcome_run",
+        "observe.crystallize",
         "run.complete",
         "run.grade",
         "run.retract_credit",
-        "stewardship.review",
         "memory.unlock",
         "memory.lock",
     ),
 }
+# The one the walk builds no body for: `test_only_a_person_accepts_what_an_agent_asked_for`
+# sends it a request that waits.
+_NO_BODY = {"memory.change_request_decide"}
 
 
 def _row_of(
@@ -21094,31 +21174,32 @@ def test_no_agent_op_changes_a_protected_memory(
     control_plane_url, mint_test_token, ch_client, change
 ) -> None:
     """The call that changes an ordinary memory leaves one a person pinned or verified as it
-    was, from an agent of either role."""
+    was, from an agent of either role. Both send it for the same memory, since the first
+    has to leave everything as it was."""
     from server.operations.base import Role
     from server.operations.registry import ALL_OPERATIONS
 
     role = {op.name: op.required_role for op in ALL_OPERATIONS}[change.op]
     admins = role > Role.WRITER or change.op in _ASKS_FOR_AN_ADMIN
-    for who in ("writer", "admin"):
-        space = _Guarded(control_plane_url, mint_test_token, ch_client)
-        held: dict[_Row, dict[str, Any]] = {}
-        for row in _rows_of(space, change):
-            body = change.body(row)
-            before = row.held(change.as_of)
+    space = _Guarded(control_plane_url, mint_test_token, ch_client)
+    held: dict[_Row, dict[str, Any]] = {}
+    for row in _rows_of(space, change):
+        body = change.body(row)
+        before = row.held(change.as_of)
+        for who in ("writer", "admin"):
             r = space.send(who, change.op, body)
             said = f"{who}, {row.holder}: {r.status_code} {r.text[:400]}"
             if who == "writer" and admins:
                 assert r.status_code == 403, said
-                break  # whatever the memory
-            if row.holder == "ordinary":
+            elif row.holder == "ordinary":
                 assert r.status_code == 200, said
                 assert row.held(change.as_of) != before, f"changed nothing: {said}"
+                break  # nothing is left for the other to change
             else:
                 assert _told_so(change, row, r), said
                 held[row] = before
-        for row, before in held.items():
-            assert row.held(change.as_of) == before, f"{who} changed the {row.holder} memory"
+    for row, before in held.items():
+        assert row.held(change.as_of) == before, f"an agent changed the {row.holder} memory"
 
 
 def test_the_other_ops_leave_a_protected_memory(
@@ -21132,19 +21213,53 @@ def test_the_other_ops_leave_a_protected_memory(
     for row in rows:
         row.mark("person", row.holder)
     held = [row.held() for row in rows]
+    seeds = []
+    for first, second in (rows, rows[::-1]):
+        seed = _Seed(space.org, space.ns, space.ns)
+        seed.keys = [first.key, second.key]
+        seed.memory_ids = [row.stored()["memory_id"] for row in (first, second)]
+        seed.value_text, seed.entity = _HELD[first.holder], first.holder
+        seeds.append(seed)
     models = {op.name: op.input_model for op in ALL_OPERATIONS}
+    unsent_ops = set()
     for op in itertools.chain.from_iterable(_NO_CHANGE.values()):
-        for pair, who in itertools.product((rows, rows[::-1]), ("writer", "admin")):
-            seed = _Seed(space.org, space.ns, space.ns)
-            seed.keys = [row.key for row in pair]
-            seed.memory_ids = [row.stored()["memory_id"] for row in pair]
-            seed.value_text, seed.entity = _HELD[pair[0].holder], pair[0].holder
+        for seed, who in itertools.product(seeds, ("writer", "admin")):
             body = _synth_payload(models[op], seed=seed, namespace=space.ns)
             if body is None:
+                unsent_ops.add(op)
                 continue
             r = _past_own_pace(control_plane_url, space.tokens[who], op, body)
             assert r.status_code < 500, f"{op}: {r.status_code} {r.text[:400]}"
         assert [row.held() for row in rows] == held, f"{op} changed a protected memory"
+    assert unsent_ops == _NO_BODY
+
+
+def test_only_a_person_accepts_what_an_agent_asked_for(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """An accepted request writes its text over the protected memory, so an agent's accept of
+    one that waits is refused, and the person's own writes it."""
+    space = _Guarded(control_plane_url, mint_test_token, ch_client)
+    for holder in ("pinned", "verified"):
+        row = _row_of(space, holder, _fact)
+        row.mark("person", holder)
+        before = row.held()
+        asked = {"memory_id": before["memory_id"], "value": _REWORDED}
+        r = space.send("writer", "memory.suggest_change", asked)
+        assert r.status_code == 200 and r.json()["recorded"], r.text[:400]
+        [card] = space.ask("memory.change_requests", fresh=True)["cards"]
+        accept = {
+            "memory_id": card["memory_id"],
+            "fingerprint": card["suggestions"][0]["fingerprint"],
+            "decision": "accept",
+            "if_version": card["current"]["version_text"],
+        }
+        for who in ("writer", "admin"):
+            r = space.send(who, "memory.change_request_decide", accept)
+            assert r.status_code == 403 and r.json()["detail"]["reason"] == "person_only", r.text
+        assert row.held() == before
+        assert space.ask("memory.change_request_decide", **accept)["decided"]
+        assert row.held()["value"] == _REWORDED
 
 
 async def test_a_person_changes_it_over_http_and_an_agent_with_their_token_does_not(

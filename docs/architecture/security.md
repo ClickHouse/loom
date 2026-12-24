@@ -1872,9 +1872,10 @@ and in every scope.
 - **Every writing op has a class.** `protection.ROUTES` names what the rule does in each op
   that can change a memory (`checked`, `skips_and_counts`, `exempt`) and lists the modules
   that skip or are exempt. `tests/unit/test_memory_protection_routes.py` fails for an op
-  or a module it does not name. `tests/integration/test_cross_principal_leakage.py` sends
-  every checked and skipping op to a pinned and to a verified memory as an agent, and fails
-  when one of them changes.
+  or a module it does not name. `tests/integration/test_cross_principal_leakage.py` calls
+  every op that can change a live memory as an agent, on a memory a person pinned and on one
+  a person verified, or on the one of the two the op acts on, and fails when it changes. The
+  file lists every other checked or skipping op with the reason why it changes none.
 - **Turning it on and off** (`namespace.admit_person_rule`, which also judges the review
   rule). Only the person's own call changes it: a token they made for an agent would
   otherwise turn it off and then change what it protects. `people` waits until every live

@@ -91,6 +91,7 @@ class Desk:
         await self.tool("loom_op", connection, session, op=op, arguments=sent)
 
     async def tool(self, name: str, connection: str, session: str = "", **arguments: Any) -> None:
+        """One tool called over the MCP connection `connection`, which declares `session`."""
         params: dict[str, Any] = {"name": name, "arguments": arguments}
         if session:
             params["_meta"] = {"loom": {"conversation_id": session}}
