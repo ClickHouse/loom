@@ -1070,11 +1070,12 @@ audit row records the call: the source, the number of copies stored, the writer 
 and by the hash of its address the label of each of the first 200 copies whose label is
 not computed from the writer's reads alone.
 
-**Throughput.** One source on one process stores 100,000 documents in under an hour
-through `put_batch` calls of 500 entries at the default `source.worker.write` bucket,
-which admits a namespace 0.5 calls a second after a burst of 40: 1,800 calls an hour, so
-200 batches and a commit a turn fit, where 100,000 puts would not. The `worker-backfill`
-leg of `bench/documents_scale.py` measures it against a server on the local embedder. A
+**Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
+second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
+of 500 entries take 200 calls and a commit a turn, which fit in that hour, where 100,000
+puts would not. The `worker-backfill` leg of `bench/documents_scale.py` measures whether
+one source on one process stores them in under an hour, against a server on the local
+embedder. A
 worker subject backfills a fresh namespace one claimed turn after another, each turn
 committing 30 seconds before its claim ends, and the leg records documents an hour, each
 call's time at p50 and p99 against the op's 60-second budget, the rows each turn's
