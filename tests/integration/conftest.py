@@ -88,6 +88,7 @@ from tests.integration._resources import (
     unique_org,
 )
 from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
+from tests.integration._tracker_loom_store import synced_issues_corpus  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",

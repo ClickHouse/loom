@@ -819,6 +819,62 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
     )
 
 
+# --- the item documents and the binding's health -------------------------------------
+
+
+def located_sql(scope: ReadScope) -> str:
+    """The live documents the caller reads at the addresses `lg_located` names: each one's
+    namespace and address, a row per namespace that holds it."""
+    return (
+        "SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
+        " AND superseded_at IS NULL AND empty(access_keys)"
+        " AND source_uri IN {lg_located:Array(String)}"
+    )
+
+
+def _family_documents(spec: StoreSpec, scope: ReadScope, wanted: Sequence[str]) -> str:
+    """Every family's item documents the caller reads, each row naming its family."""
+    cols = "namespace, source_uri" + (", host_document_id" if "id" in wanted else "")
+    return " UNION ALL ".join(
+        f"SELECT '{family}' AS family, {cols} FROM ({_documents(family, scope, wanted, _Bound())})"
+        for family in sorted(spec.kinds or {})
+    )
+
+
+def items_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many items of each family the caller reads (`n`), and of those how many have an
+    id that follows their address (`unkeyed`: a copy's document holds no host document
+    id), in one read of the documents. An item is its address: one stored in two read
+    namespaces, or in one and its shadow, counts once."""
+    return (
+        "SELECT family, uniqExact(source_uri) AS n,"
+        " uniqExactIf(source_uri, host_document_id = '') AS unkeyed"
+        f" FROM ({_family_documents(spec, scope, ['id'])}) GROUP BY family"
+    )
+
+
+def facet_counts_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many items of each family the caller reads hold each facet field that
+    `lg_fields` names, an item counted once by its address as `items_sql` counts it."""
+    return (
+        "SELECT d.family AS family, f.field AS field, uniqExact(d.source_uri) AS n"
+        f" FROM ({_family_documents(spec, scope, ())}) AS d"
+        " INNER JOIN (SELECT DISTINCT namespace, source_uri, field"
+        " FROM loom.document_facets FINAL"
+        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
+        " AND field IN {lg_fields:Array(String)} AND removed = 0) AS f"
+        " ON f.namespace = d.namespace AND f.source_uri = d.source_uri"
+        " GROUP BY family, field"
+    )
+
+
+def edge_counts_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many edges of each type the binding serves the caller: the edges projection's
+    rows, strong links between two items it reads."""
+    return f"SELECT rel_type, count() AS n FROM {_edges_projection(spec, scope)} GROUP BY rel_type"
+
+
 # A statement's text by its shape, every value bound: it holds no row, so it never expires.
 _PROJECTIONS: TtlCache[tuple[Any, ...], str] = TtlCache(
     math.inf, name="tracker.loom_store_projections", maxsize=512
@@ -933,7 +989,11 @@ __all__ = [
     "address_prefixes",
     "address_regex",
     "default_spec",
+    "edge_counts_sql",
+    "facet_counts_sql",
     "filled",
+    "items_sql",
+    "located_sql",
     "parse_spec",
     "projections",
     "read_params",

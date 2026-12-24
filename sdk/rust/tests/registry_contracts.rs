@@ -22556,6 +22556,11 @@ fn tracker_links() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "tracker.links:tracker_unavailable"
     );
+    assert_eq!(
+        encoded["edges"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.links:edges"
+    );
 }
 #[test]
 fn tracker_binding() {
@@ -22857,6 +22862,11 @@ fn tracker_source_check() {
         encoded["store"],
         serde_json::from_str::<serde_json::Value>("\"external\"").unwrap(),
         "tracker.source.check:store"
+    );
+    assert_eq!(
+        encoded["health"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.check:health"
     );
 }
 #[test]

@@ -9983,7 +9983,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds tracker.source_check waits for a source's contract check."
+          "description": "Seconds tracker.source_check waits for a source's contract check, and on a binding over Loom's store for each of its health statements."
         },
         "tracker_source_connect_timeout_s": {
           "default": 5.0,

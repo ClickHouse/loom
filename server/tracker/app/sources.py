@@ -49,6 +49,7 @@ from server.tracker.api.models import (
     AudienceCheck,
     CurrentRuleView,
     DanglingEdges,
+    StoreHealth,
     TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
@@ -2163,7 +2164,12 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     ep = sources.endpoint(key) if key is not None else None
     entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     if ep is not None and ep.store == "loom":
-        return _check_on_loom(name, store_loom.parse_spec(ep.store_spec_json), entries)
+        return await _check_on_loom(
+            registry_sources.find(input.org, name),
+            name,
+            store_loom.parse_spec(ep.store_spec_json),
+            entries,
+        )
     if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
@@ -2218,12 +2224,16 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     )
 
 
-def _check_on_loom(
-    name: str, spec: store_loom.StoreSpec | None, entries: Iterable[NamespaceEntry]
+async def _check_on_loom(
+    row: DbSource | None,
+    name: str,
+    spec: store_loom.StoreSpec | None,
+    entries: Iterable[NamespaceEntry],
 ) -> TrackerSourceCheckOutput:
     """`tracker.source.check` of a binding on Loom's store: its report from its stored
     spec and the audience check of each restricted namespace of `entries` against it, with
-    no external client and no credential."""
+    no external client and no credential, and its health counted under the caller's reach
+    from its registry row (`row`); null when that reach cannot be read."""
     rep = store_loom.report_for(spec, name) if spec is not None else None
     restricted = sorted((e for e in entries if e.restricted), key=lambda e: e.namespace)
     # no container is sampled, so no check lists one an admin alone may read
@@ -2231,7 +2241,7 @@ def _check_on_loom(
         _audience_verdict(rep, e.namespace, e.audience, admin=False, present=_LOOM_UNSAMPLED)
         for e in restricted
     ]
-    if rep is None:
+    if spec is None or rep is None:
         return TrackerSourceCheckOutput(
             name=name,
             contract={"ok": False, "summary": _SPEC_UNPARSED},
@@ -2239,13 +2249,29 @@ def _check_on_loom(
             readiness=template_readiness(None),
             store="loom",
         )
+    health = await _health(row, spec) if row is not None else None
     return TrackerSourceCheckOutput(
         name=name,
         contract=_contract_shown(rep, name),
         audiences=audiences,
         readiness=template_readiness(rep),
         store="loom",
+        health=health,
     )
+
+
+async def _health(row: DbSource, spec: store_loom.StoreSpec) -> StoreHealth | None:
+    """The binding's health under the caller's reach; None when that reach cannot be read,
+    such as with no signed-in caller where auth is required. A figure that cannot be read
+    is null in it (`loom_reads.health`)."""
+    from server.tracker.app import loom_reads
+
+    try:
+        return await loom_reads.health(row, spec)
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        logger.warning("tracker loom store health failed: %s", type(e).__name__)
+        degradations.partial("tracker", "loom_health_unread", e)
+        return None
 
 
 async def handle_tracker_source_rotate(
