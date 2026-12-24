@@ -477,6 +477,25 @@ describe("SourcesList", () => {
     expect(within(menu).getByText(NO_CONTROLS_REASON)).toBeInTheDocument();
   });
 
+  // Fails when a recording source offers Edit items, or when one kept for each meeting's
+  // attendees offers no way to edit its settings.
+  it.each([
+    ["every reader of the namespace", "namespace", { scope: "users", users: ["ada@example.com"] }],
+    ["each meeting's attendees", "mirrored", { scope: "users", users: ["ada@example.com"], audience: "participants" }],
+  ])("offers an administrator Edit settings on a recording source read by %s", async (_name, access, config) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...LISTED.sources[0]!, kind: "recording", access, config, items: [] }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(within(menu).queryByRole("menuitem", { name: "Edit items" })).toBeNull();
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit settings" }));
+    expect(await screen.findByRole("dialog", { name: "Edit settings · design-docs" })).toBeInTheDocument();
+  });
+
   it.each([
     ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],

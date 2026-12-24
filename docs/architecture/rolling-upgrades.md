@@ -785,7 +785,14 @@ in ClickHouse as before.
     `loom reconcile --restored clickhouse --point <time> --apply`, which publishes each
     head ClickHouse holds no row of except that of a document whose privacy removal is
     purged
-    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11). N
+    ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11).
+    N's publication sends no delivery of a document whose privacy removal record reads
+    `purged` and parks it (`not published: a purged privacy removal at its address`);
+    N-1's delivery worker publishes every delivery it claims, so after a Postgres
+    restore the applied reconcile runs with N and ends before an N-1 process starts, and
+    a delivery parked with that text is removed, not retried
+    ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+    N
     refuses to boot with `LOOM_RETENTION_DOCUMENTS_DAYS` set under this
     authority (unset it first, step 2) and puts no namespace retention TTL on
     `loom.documents` or `loom.chunks`; while an N-1 replica leads the
@@ -10221,36 +10228,40 @@ in ClickHouse as before.
      `author`, a column every build already writes, so nothing is gated. A sort key is
      CREATE-only, so the file declares a rebuild: a boot rebuilds an empty table, and on a
      table with rows it stops with `RebuildBlocked` until the operator has run
-     `scripts/ops/table_rebuild.py --table operator_edges`, which N-1 serves through, the
-     columns being unchanged; `loom migrate --dry-run --strict` fails until then. Loom
-     Lite copies the rows at boot. Under the old key a removal replaced every author's row
-     written before it, so the file's statement before the target tombstones, one second
-     before the removal, each author's live row older than its edge's newest tombstone. It
-     is a step on the old key: the tool runs it on the live table before its copy and
-     again before its swap, then reads the old table into the new one with it after the
-     swap, for a removal written in the last seconds before the exchange; a run stopped
-     after its exchange finishes with `--yes`, which runs it that way again. Loom Lite
-     runs it before its copy; the runner skips it after the tool's swap, where N-1 writes
-     on the new key. Its tombstone is never an edge's newest row under the old key, so it
-     changes no read there; a rerun on the old key writes nothing, and a repeat after the
-     swap writes rows the new key collapses. From the post-swap step on, every build reads
-     an edge removed under the old key as removed. N reads an edge's rows as one edge
-     (`operator_edges.collapse`): live while any author's row is live. N's `memory.link`
-     refuses a self link with `SELF_LINK`, and its tombstone rescinds the caller's row
-     alone and answers `other_authors`; its re-point and an experiment outcome it replaces
-     tombstone every author's row. N-1 on the rebuilt table keeps its rows per author too,
-     so a tombstone it writes rescinds its caller's row only. Its reads of the edges out
-     of a key take each edge's newest row, so they read as removed an edge whose newest
-     row is a tombstone while another author's row is live, and its
+     `python -P -m scripts.ops.table_rebuild --table operator_edges --dry-run`, then again
+     with `--yes` in place of `--dry-run`. N-1 serves through that rebuild, the columns
+     being unchanged; `loom migrate --dry-run --strict` fails until then. Loom Lite copies
+     the rows at boot. Under the old key a removal replaced every author's row written
+     before it, so the file's statement before the target tombstones, one second before
+     the removal, each author's live row older than its edge's newest tombstone. It is a
+     step on the old key: the tool runs it on the live table before its copy and again
+     before its swap, then reads the old table into the new one with it after the swap,
+     for a removal written in the last seconds before the exchange; a run stopped after
+     both of its post-swap delta copies finishes with `--yes`, which runs it that way
+     again. Loom Lite runs it before its copy; the runner skips it after the tool's swap,
+     where N-1 writes on the new key. Its tombstone is never an edge's newest row under
+     the old key, so it changes no read there; a rerun on the old key writes nothing, and
+     a repeat after the swap writes rows the new key collapses. From the post-swap step
+     on, every build reads an edge removed under the old key as removed. N reads an edge's
+     rows as one edge (`operator_edges.collapse`): live while any author's row is live.
+     N's `memory.link` refuses a self link with `SELF_LINK`, and its tombstone rescinds
+     the caller's row alone and answers `other_authors`; its re-point and an experiment
+     outcome it replaces tombstone every author's row. N-1 on the rebuilt table keeps its
+     rows per author too, so a tombstone it writes rescinds its caller's row only. Its
+     reads of the edges out of a key take each edge's newest row, so they read as removed
+     an edge whose newest row is a tombstone while another author's row is live, and its
      `memory.export_evidence` may list an edge once per author holding it. N-1 still
      accepts a self link. Every write is a row each build reads, so nothing is left to do
-     once every replica runs N.
-     **Rollback**: N-1 runs on the rebuilt table as above, or the tool's `--rollback` puts
-     the old key back while `loom.operator_edges_pre_rebuild` exists, with the rows
-     written since; that key merges an edge's rows into its newest, as N-1 reads it. The
-     erasure step `curation.tombstone` deletes by org and namespace and does not reach the
-     rollback copy, which holds link explanations and evidence: drop it with
-     `--drop-pre-rebuild` once the result is checked, before an erasure runs.
+     once every replica runs N. **Rollback**: N-1 runs on the rebuilt table as above, or
+     the tool's `--rollback` puts the old key back while `loom.operator_edges_pre_rebuild`
+     exists, with the rows written since: those at or above the old table's newest
+     `created_at`, then each edge the copy holds newer than the old table, as one that
+     `memory.move` carried to a new key in between keeps its `created_at`
+     ([upgrades](../operations/upgrades.md#after-a-table-rebuild-stops)); that key merges
+     an edge's rows into its newest, as N-1 reads it. The erasure step
+     `curation.tombstone` deletes by org and namespace and does not reach the rollback
+     copy, which holds link explanations and evidence: drop it with `--drop-pre-rebuild`
+     once the result is checked, before an erasure runs.
      `tests/unit/test_migrations_additive.py` checks the target,
      `tests/unit/test_operator_edges_authors_sql.py` the step, a link and a removal in one
      second and a removal written before the exchange included, and the reads,
@@ -10851,7 +10862,18 @@ in ClickHouse as before.
      that confirms answers. That build's leg previews only, so its turns leave a queued
      or running job for a turn of a build that imports; a job left unmoved for seven days
      stalls and ends `failed`. Its `ops.incidents` lists no import failure. The gate
-     checks that refusal where the base build has the op without the confirm.
+     checks that refusal where the base build has the op without the confirm. The undo
+     needs no migration either: its `undo_preview` and `undo` decisions and the `undoing`
+     and `undone` job rows are rows the table already takes. A build with the op but no
+     undo has no field `undo_job` is close to, so its transport serves the call with the
+     key in `ignored_args`, and its handler answers the mode the rest of the call asks
+     for, writing nothing: an undo's dry run is the empty dry run (422 `MODE_REQUIRED`
+     with the limits, or 503 `busy` at the org's job cap), and an undo's confirm is an
+     import confirm no previewed job matches (409 `preview_stale` with the source's
+     newest job); a build without the confirm refuses its `preview_sha256` as above. That
+     build's leg leaves a job whose undo waits or runs to a turn of a build that undoes,
+     and one left unmoved for seven days stalls and gets back the ended state it came
+     from.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -18700,18 +18722,18 @@ in ClickHouse as before.
 
 784. **The approvals list keeps only the requests the token can decide** (no migration):
      N keeps each request `grants.pending_for_me` reads only where the gate admits the
-     token as the namespace's admin, the check `grants.approve` makes there, the
-     requests in the namespaces the token's subject administers included, and for a token
-     with a role map it reads only the namespaces the map names at admin. So N lists no
-     request on a restricted namespace to a token whose own role is below admin, such as
-     the `writer` sign-in of a person who is no org admin, and none on a namespace whose
+     token as the namespace's admin, the check `grants.approve` makes there, the requests
+     in the namespaces the token's subject administers included, and for a token with a
+     role map it reads only the namespaces the map names at admin. So N lists no request
+     on a restricted namespace to a token whose own role is below admin, such as the
+     `writer` sign-in of a person who is no org admin, and none on a namespace whose
      settings carry a default label, which the gate refuses to everyone. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
-     creator holds no admin grant; to a token with a role map that acts for no one,
-     those the map does not name at admin; on a restricted namespace, to a token whose own role is
-     below admin; and those on a namespace with a default label. While both builds serve,
-     a poll that lands on N-1 lists those requests to the token and a poll on N leaves
-     them out, so the dashboard's bell can count them on one poll and not the next;
+     creator holds no admin grant; to a token with a role map that acts for no one, those
+     the map does not name at admin; on a restricted namespace, to a token whose own role
+     is below admin; and those on a namespace with a default label. While both builds
+     serve, a poll that lands on N-1 lists those requests to the token and a poll on N
+     leaves them out, so the dashboard's bell can count them on one poll and not the next;
      `grants.approve` refuses them on both builds, which check the same gate. They stay
      off every list once every replica runs N. Nothing is stored, so a rollback needs no
      step. The mixed-version gate does not check this rule;
@@ -18859,6 +18881,132 @@ in ClickHouse as before.
      `tests/unit/test_idempotency_no_replay_ops.py` and
      `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
      gate does not check this rule.
+
+790. **The org identity source and group evidence** (`401_org_identity.sql`: the tables
+     `loom.org_identity_groups` and `loom.org_identity_people`;
+     `org_identity.ORG_IDENTITY_MIGRATION`; the ops `org.set_identity_source` and
+     `org.identity_source`; `emails`, `active`, `display_name` and `member_groups` on
+     `knowledge.source.worker.put_identities`; `group_evidence` and `preview_sha256` on
+     `knowledge.source.update` and `group_evidence` in its answer and in the answer of
+     `knowledge.source.inspect`; `org_identity`, `kept_out`, `depth_cut` and `cycle_cut` in
+     an assigned source's `identities`; the stored option keys `org_identity` and
+     `group_evidence`; the user erasure step `org_identity_members.rewrite`). N-1 knows
+     neither table nor option: it reads a designated source's turn as any source's and
+     writes its groups under the source's own key, and it reads every source's group
+     entries from the source's own memberships. So `org.set_identity_source`, and a
+     `group_evidence` of `org`, are refused with 503 `OVERLOADED` and reason
+     `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says every live
+     replica runs migration 401: while N-1 serves, no source is designated, so no N-1
+     replica serves a page of a designated source's turn, and no source declares org
+     evidence, so no read of N-1 admits by less than N's. N-1 answers the two ops 404 and
+     names the new fields in `ignored_args`; a `group_evidence` sent to it changes
+     nothing. A rollback after a designation leaves the option on the row, which N-1
+     ignores: the source's turns write under its own key again, the org's memberships age
+     past their bound and admit nobody, and its directory aliases stay `verified` until an
+     admin removes them. Only N-1's re-assign and pause of the assigned source rebuild its
+     stored options, without the two keys; its other writes of the row (discovery,
+     `reads_as`) keep both, so a designation or a `group_evidence` of `org` left on a row
+     takes effect again when N rolls forward: the designated source's next turn writes
+     under the org's key and its first complete one retires what its directory lacks. A
+     rollback after a crawl source declared `group_evidence` leaves the key in its options,
+     where N-1 reads its selectors as unread and refuses to crawl it. So before rolling
+     back, clear the designation (`org.set_identity_source` with `clear`) and set every
+     `group_evidence` back to `source`. N-1's user erasure has no
+     `org_identity_members.rewrite` step and its census does not count the org's
+     membership rows, so an erasure it completes after a rollback leaves the user in them
+     and in no `erased` row: request it again once N serves alone. N's
+     `knowledge_source_retire` pass retires a removed designated source's evidence; N-1's
+     does not, and leaves the inactive row holding the option for N's next pass.
+     `tests/unit/test_org_identity_reads.py` and `tests/unit/test_org_identity_flatten.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+791. **A recording source reads a whole account, and a participants audience keeps its
+     copies in the mirror** (`402_recording_audience_gate.sql`, no statement). N's
+     recording config takes `scope: "account"`, `audience` and `audience_groups`; N
+     writes a config with an account scope, a `participants` audience or groups on
+     `knowledge.source.add` and `knowledge.source.update` only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then). Such a row is stored as rule
+     620's scoped rows are, with `kind` empty, and a participants audience with `access`
+     `mirrored`, so N-1 never reads it as an id list: its `served` is false for the
+     mirrored row and its `mirror_synced` names no recording source, so its pass never
+     turns it and never writes a meeting where the whole namespace reads it. N writes a
+     participants audience's copies, and the summaries beside them, into the namespace's
+     mirror at their address with the source's suffix, each with its own access list,
+     brings every stored copy's groups to the source's and then records the source's
+     listing row there; N-1 reads mirrored copies by their access lists, as it does any
+     other mirror's. Rolled back to N-1, the source stops syncing; its copies stay
+     readable to the people their lists name until the listing row is older than
+     `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, then to nobody. N hides a source's
+     `audience_groups` from a reader below namespace admin, as it hides `users` and
+     `exclude_users`, since a person's email may stand there; N-1's
+     `knowledge.source.list` and `knowledge.source.inspect` hide only those two, so rolled
+     back they answer the groups to every reader shown the source's details until the
+     source is removed. The fleet gate keeps any config with groups from being written
+     while N-1 serves, so only a rollback opens this. An account row read by N-1 is a
+     recording source whose config names no meeting id, as rule 620 says.
+     `tests/unit/test_recording_scope.py`, `tests/unit/test_recording_audience.py` and
+     `tests/unit/test_knowledge_sources.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+792. **A delegated token holds `writer` at most on a restricted namespace** (no migration):
+     N counts the own role of a token with a creator (a consent's or a group consent's
+     token, a service account or personal token a person creates, a session's child, a
+     strict trusted caller acting for a person) as `writer` at most on a restricted
+     namespace (`authz.restricted_own_role`), so it refuses such a token every op that
+     needs admin there, such as deciding a join request or granting a role, though the
+     token's role map or its bot's roles say `admin` and its subject holds a direct admin
+     grant. N-1 admits those acts. N also lists no request there to such a token
+     (`grants.pending_for_me`), reports its role there as `writer` at most
+     (`namespace.list_mine`, `namespace.browse`, `code.repos`, `tracker.source.list`) and
+     refuses it a restricted tracker source's admin changes. While both builds serve, such
+     a token's admin call on a restricted namespace succeeds on an N-1 replica and is
+     refused on an N replica, and a listing can show it at `admin` on one poll and
+     `writer` on the next; what an N-1 replica admitted stands, as any admin's act does. A
+     token with no creator (a sign-in, a token `loom mint-token` mints, a trusted caller
+     that is not strict) is admitted the same on both builds. Nothing is stored, so a
+     rollback needs no step: N-1 admits those acts again. The mixed-version gate does not
+     check this rule;
+     `tests/unit/test_delegation.py`, `tests/unit/test_grants_pending_for_me.py`,
+     `tests/unit/test_delegated_role.py` and `tests/unit/test_tracker_source_add.py` check
+     N's side.
+
+793. **A model without its key is refused, not answered by the fake** (no migration; no
+     stored form, wire field or setting differs). While the main model is real and has its
+     key, N leaves out a `LOOM_LLM_FALLBACK_MODEL` whose provider has no key or that names
+     the fake, and refuses each call of a job's own model without its key. N-1 answers both
+     with the fake's echo and stores it as the model's answer, on each replica and worker
+     until it is replaced. So while both serve, a `memory.ask` or `knowledge.synthesize`
+     whose `LOOM_MEMORY_ASK_SYNTH_MODEL` has no key answers 503 `PROVIDER_REFUSED` on N and
+     an echo on N-1, and an extraction the main model cannot serve fails and waits on N and
+     stores echoed sentences on N-1. The echoes N-1 cached in `loom.llm_response_cache` are
+     keyed by the fake's label (`fake-echo-1[<model>]`), which N never reads for that
+     model, and they expire by the table's TTL. A `code.ask` answer N-1 cached from a
+     fallback's echo is served by N until a file it shows changes. N removes nothing N-1 stored. A
+     rollback needs no step and brings the echoes back.
+     `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+794. **The byte step of a user's erasure keeps each original that an open ingestion job
+     of another writer names as its file, its transcript or its artifact**
+     (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
+     N's byte step, in a user's erasure and in a user's release runner under its filter,
+     reads for each open ingestion job of another writer in the org the file it was
+     uploaded with, the transcript it reads and the artifact it stored: under the
+     ClickHouse authority in the statement that reads the user's own originals, under
+     the Postgres authority in the one Postgres statement of each batch. An original
+     such a job names in its namespace is in no batch: its objects, its catalog rows and
+     its bytes rows stay. The user's upload record of it goes in an erasure with no hold,
+     as every upload record of the user's does, and under a filter where the filter takes
+     it. A server of N-1 reads the file alone. Both builds read columns and JSON keys both
+     write, and a job row with no transcript or artifact key names none of that kind. A
+     rollback needs no step of its own.
+     `tests/unit/test_legal_holds_local_ch.py`,
+     `tests/unit/test_document_object_store.py`,
+     `tests/integration/test_knowledge_pg_jobs.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

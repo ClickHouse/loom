@@ -25,7 +25,7 @@ from server.core.repo_base import _CHClient
 
 
 class ClassificationUnavailable(RuntimeError):
-    """The restricted set for an org could not be read and no snapshot exists."""
+    """The restricted set for an org could not be read and no snapshot may stand in."""
 
 
 class DirectoryNotWired(ClassificationUnavailable):
@@ -46,7 +46,7 @@ class CodeEntry(Protocol):
 class NamespaceDirectory(Protocol):
     async def is_restricted(self, org: str, namespace: str) -> bool:
         """Raises `ClassificationUnavailable` when the directory cannot be
-        read and no snapshot exists."""
+        read and no snapshot may stand in."""
         ...
 
     async def restricted_set(self, org: str) -> frozenset[str]:

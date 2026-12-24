@@ -35,6 +35,7 @@ from server.identity.api import ops_ontology as ontology
 from server.identity.api import ops_org as org_admin
 from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
+from server.identity.api import ops_org_identity as org_identity
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
 from server.identity.api import ops_org_scim as org_scim
@@ -179,6 +180,7 @@ _OPERATION_MODULES = (
     org_admins,
     model_calls,
     org_retention,
+    org_identity,
     org_scim,
     org_sso,
     org_issuers,

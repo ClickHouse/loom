@@ -244,18 +244,15 @@ Approve another person's draft or publish your draft after an administrator appr
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The skill name in the namespace that owns the draft. |
 | `revision` | `int` | required | The open draft's revision number from `skill.get`. |
 | `approved_sha256` | `str` | required | The `content_sha256` returned by `skill.get` for the files you reviewed. |
 | `action` | `Literal['approve', 'publish']` | required | Use `approve` to record a review or `publish` to serve your approved draft. |
-| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `revision` | `int` | The revision reviewed. |
 | `admin_approved` | `bool` | Whether an administrator approved this revision. |
 | `published` | `bool` | Whether readers can now use this revision. |

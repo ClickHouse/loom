@@ -29,6 +29,7 @@ from server.knowledge.domain.archive_jobs import (
     ARCHIVE_IMPORT_MIGRATION,
     ARCHIVE_PREVIEW_TTL,
     JOB_STALL,
+    LEG_FAILURES_MAX,
     DecisionRow,
     JobRow,
     new_job_id,
@@ -862,7 +863,7 @@ async def test_a_job_fails_after_five_failing_turns_in_a_row(w: World) -> None:
         raise RuntimeError("the judge broke")
 
     w.turn.judge = broken  # type: ignore[method-assign]
-    for n in range(1, archive_leg.LEG_FAILURES_MAX):
+    for n in range(1, LEG_FAILURES_MAX):
         await _leg(w)
         row = w.row(job)
         assert row.state == "previewing" and json.loads(row.checkpoint)["failures"] == n
